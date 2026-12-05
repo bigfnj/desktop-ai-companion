@@ -763,8 +763,11 @@ namespace DesktopAICompanion.PetStudioModule
 
                 SelfCheckExtractionDeletes(probe);
                 SelfCheckSkinZip(probe);
+                SkinZipBudgetSelfCheck.Run(probe);
+                SelfCheckVelocityDescription(probe);
                 // 1.3.0: the whole-pack import's rules, and the real converter on a synthetic pack (PackImportSelfCheck.cs).
                 PackImportSelfCheck.SelfCheckPackImport(probe);
+                StudioInstallSelfCheck.RunChecks(probe);
                 SelfCheckPagedThumbnails(probe);
 
                 string fixture = EmbeddedResources.LoadText(typeof(PetStudioModule).Assembly, "selftest-companion.xml");
@@ -909,6 +912,36 @@ namespace DesktopAICompanion.PetStudioModule
             return probe.Finish(out detail);
         }
 
+        // The host's file-only diagnostic calls this exact entry without constructing the studio or its theme.
+        public static bool FileSelfTest(out string detail)
+        {
+            var probe = new SelfTestProbe();
+            try
+            {
+                StudioInstallSelfCheck.RunChecks(probe);
+                SelfCheckExtractionDeletes(probe);
+                SelfCheckVelocityDescription(probe);
+                SkinZipBudgetSelfCheck.Run(probe);
+            }
+            catch (Exception ex) { probe.Exception(ex); }
+            return probe.Finish(out detail);
+        }
+
+        private static void SelfCheckVelocityDescription(SelfTestProbe probe)
+        {
+            string move = "", fall = "";
+            try
+            {
+                var node = new AnimNode { StartX = int.MinValue, StartY = 3 };
+                move = AnimCapabilities.Describe(node, AnimCapability.Move);
+                fall = AnimCapabilities.Describe(node, AnimCapability.Fall);
+            }
+            catch (OverflowException ex) { move = ex.Message; }
+            probe.Check("Studio describes the full signed horizontal speed of both a move and a fall",
+                move.IndexOf("2147483648px per frame", StringComparison.Ordinal) >= 0 &&
+                fall.IndexOf("drifting 2147483648px sideways", StringComparison.Ordinal) >= 0);
+        }
+
         /// <summary>
         /// N-remembrance-delete-logging-01 and -02: a skin import's extraction tree is deleted with one line saying so,
         /// a delete that fails names its exception's type and leaves the tree, and the orphan sweep writes one line per
@@ -992,6 +1025,13 @@ namespace DesktopAICompanion.PetStudioModule
                 PetStudioWindow.SweepOrphanedExtractions(root, cutoff, sweepHost);
                 probe.Check("WITNESS a sweep with nothing due writes nothing",
                     sweepHost.LoggedLines.Count == 0 && System.IO.Directory.Exists(young));
+                // Same prefix, length and age as a retired extraction, but its suffix was never a GUID.
+                string otherOwner = tree("petstudio-shimeji-" + new string('g', 32));
+                System.IO.Directory.SetLastWriteTimeUtc(otherOwner, now.AddHours(-7));
+                PetStudioWindow.SweepOrphanedExtractions(root, cutoff, sweepHost);
+                probe.Check("the extraction sweep preserves an old folder with a 32-character nonhex suffix",
+                    System.IO.File.Exists(System.IO.Path.Combine(otherOwner, "shime1.png")));
+                sweepHost.ClearLoggedLines();
                 PetStudioWindow.SweepOrphanedExtractions(System.IO.Path.Combine(root, "no-such-folder"), cutoff, sweepHost);
                 probe.Check("a sweep that cannot list its folder says so by the exception's type",
                     sweepHost.LoggedLines.Count == 1 &&

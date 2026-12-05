@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -70,6 +71,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             try
             {
                 CheckClassicBurndown(failures);
+                CheckClassicSourceInputs(failures);
+                CheckClassicSourceCulture(failures);
                 ShimejiConfig config = ShimejiParser.ParseActionsXml(SyntheticActionsXml);
                 // ParseActionsXml reads actions only; a real skin's frequencies arrive from behaviors.xml.
                 // GatorRide's frequency weights its hub entry but does NOT decide whether it is chained: its
@@ -2057,6 +2060,122 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         }
 
         private const string ClassicStand = "<Action Name='Stand' Type='Stay'><Animation><Pose Image='/s.png' ImageAnchor='4,8' Velocity='0,0' Duration='2'/></Animation></Action>";
+
+        // These cases go through the classic parser, compositor and emitter that Studio and the CLI share.
+        private static void CheckClassicSourceInputs(List<string> failures)
+        {
+            SpriteSheet sheet;
+            ConversionResult clean = EmitClassicFixture(ClassicStand, null, true, out sheet);
+            if (!clean.Accepted || clean.Residue.MemberNotes.Count != 0)
+            {
+                failures.Add("classic source: an ordinary pose did not convert cleanly: " + clean.Error);
+                return;
+            }
+
+            Func<string, string, string, bool> reports = delegate (string original, string replacement, string note)
+            {
+                SpriteSheet fixtureSheet;
+                ConversionResult result = EmitClassicFixture(ClassicStand.Replace(original, replacement), null, true, out fixtureSheet);
+                return result.Accepted && result.Residue.MemberNotes.Count(message => message.Contains(note)) == 1;
+            };
+            if (!reports("ImageAnchor='4,8'", "ImageAnchor='4,8,2'", "malformed ImageAnchor")
+                || !reports("ImageAnchor='4,8'", "ImageAnchor='4'", "malformed ImageAnchor")
+                || !reports("ImageAnchor='4,8'", "ImageAnchor='x,8'", "malformed ImageAnchor"))
+                failures.Add("classic source: malformed ImageAnchor was accepted without its coordinate note");
+            if (!reports("Velocity='0,0'", "Velocity='0,0,2'", "malformed Velocity")
+                || !reports("Velocity='0,0'", "Velocity='0,'", "malformed Velocity"))
+                failures.Add("classic source: malformed Velocity was accepted without its coordinate note");
+            if (!reports("Duration='2'", "Duration='many'", "unreadable Duration")
+                || !reports("Duration='2'", "Duration='${hold}'", "Duration. The converted pose holds for 8 ticks."))
+                failures.Add("classic source: unreadable Duration was accepted without its fallback note");
+            if (!reports("Image='/s.png'", "Image='/s.png' ImageRight='/right.png'", "ImageRight artwork is omitted"))
+                failures.Add("classic source: ImageRight was dropped without naming the mirrored artwork");
+
+            ConversionResult duplicate = EmitClassicFixture(ClassicStand + ClassicStand, null, true, out sheet);
+            if (duplicate.Accepted || duplicate.Error == null || !duplicate.Error.Contains("Duplicate action name 'Stand'"))
+                failures.Add("classic source: duplicate action names were not refused by name");
+
+            string second = ClassicStand.Replace("Name='Stand'", "Name='Other'").Replace("4,8", "2147483647,8");
+            ShimejiConfig extremes = ShimejiParser.ParseActionsXml("<Mascot><ActionList>" + ClassicStand + second + "</ActionList></Mascot>");
+            string error;
+            if (SpriteSheetBuilder.Build(PetEmitter.PosesToComposite(extremes), name => Solid(8, 8, Color.Red),
+                true, out sheet, out error) || sheet != null || error != "ImageAnchor extents exceed the supported coordinate range.")
+                failures.Add("classic source: combined ImageAnchor extents were not refused before compositing");
+        }
+
+        private static void CheckClassicSourceCulture(List<string> failures)
+        {
+            CultureInfo prior = CultureInfo.CurrentCulture;
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+                ShimejiConfig reference = ShimejiParser.ParseBundledConf();
+                int[] expected = reference.Poses.SelectMany(p => new[] { p.AnchorX, p.AnchorY, p.VelX, p.VelY, p.Duration }).ToArray();
+                Func<string, Bitmap> sprite = delegate (string name)
+                {
+                    // Stable and distinct art for the base configuration, without distributing a skin.
+                    int color = 0;
+                    foreach (char c in name) color = ((color * 31) + c) & 0xFFFFFF;
+                    return Solid(128, 128, Color.FromArgb((255 << 24) | color));
+                };
+                SpriteSheet sheet;
+                string error;
+                if (!expected.Contains(-2) || !SpriteSheetBuilder.Build(PetEmitter.PosesToComposite(reference), sprite,
+                    true, out sheet, out error))
+                {
+                    failures.Add("classic culture: the bundled configuration lacked the negative-motion fixture or its sheet");
+                    return;
+                }
+                SpriteSheet invariantSheet = sheet;
+                ConversionResult invariant = PetEmitter.Emit(reference, invariantSheet, sprite, "Base");
+                if (!invariant.Accepted || string.IsNullOrEmpty(invariant.EmittedXml))
+                {
+                    failures.Add("classic culture: invariant base conversion failed: " + invariant.Error);
+                    return;
+                }
+                bool parserMatches = true, writerMatches = true;
+                foreach (string name in new[] { "ar-EG", "sv-SE" })
+                {
+                    CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(name);
+                    int native;
+                    if ((name == "ar-EG" && (int.TryParse("-2", out native) || int.TryParse("+100", out native)))
+                        || (name == "sv-SE" && (-2).ToString().StartsWith("-", StringComparison.Ordinal)))
+                    {
+                        failures.Add("classic culture: the runtime lacked the expected negative-sign distinction in " + name);
+                        return;
+                    }
+                    ShimejiConfig parsed = ShimejiParser.ParseBundledConf();
+                    bool samePoseNumbers = expected.SequenceEqual(parsed.Poses.SelectMany(p => new[] { p.AnchorX, p.AnchorY, p.VelX, p.VelY, p.Duration }));
+                    parserMatches &= samePoseNumbers && HasSignedClassicBehaviorWeight();
+                    // Compare the complete XML from each actual conversion. If parsing has drifted, also run
+                    // the writer on the invariant input to distinguish the formatting result from that drift.
+                    if (!SpriteSheetBuilder.Build(PetEmitter.PosesToComposite(parsed), sprite, true, out sheet, out error))
+                    {
+                        failures.Add("classic culture: " + name + " could not composite the base configuration: " + error);
+                        return;
+                    }
+                    ConversionResult actual = PetEmitter.Emit(parsed, sheet, sprite, "Base");
+                    if (!samePoseNumbers) actual = PetEmitter.Emit(reference, invariantSheet, sprite, "Base");
+                    writerMatches &= actual.Accepted && string.Equals(actual.EmittedXml, invariant.EmittedXml, StringComparison.Ordinal);
+                }
+                if (!parserMatches) failures.Add("classic culture: an ASCII signed pose or behavior frequency was misread");
+                if (!writerMatches) failures.Add("classic culture: the emitted base XML changed with the current culture");
+            }
+            finally { CultureInfo.CurrentCulture = prior; }
+        }
+
+        private static bool HasSignedClassicBehaviorWeight()
+        {
+            string actions = ClassicStand
+                + "<Action Name='Walk' Type='Move'><Animation><Pose Image='/a.png' ImageAnchor='4,8' Velocity='-2,0' Duration='1'/></Animation></Action>";
+            string behaviors = "<Mascot><BehaviorList><Behavior Name='Alias' Action='Walk' Frequency='+100'/>"
+                + "<Behavior Name='Stand' Frequency='1'/></BehaviorList></Mascot>";
+            SpriteSheet sheet;
+            ConversionResult result = EmitClassicFixture(actions, behaviors, true, out sheet);
+            XmlData.AnimationNode walk = FindAnimationNamed(result, "Walk"), hub = FindAnimationById(result, HubId(result));
+            XmlData.NextNode edge = walk == null || hub == null ? null : Array.Find(hub.Sequence.Next, n => n.Value == walk.Id);
+            return edge != null && edge.Probability == PetEmitter.HubWeightFromFrequency(100);
+        }
 
         /// <summary>
         /// N-bd-codex-converter-1-01. The product path: 256 frames that fill a 16x16 grid at the 4096 px sheet cap,

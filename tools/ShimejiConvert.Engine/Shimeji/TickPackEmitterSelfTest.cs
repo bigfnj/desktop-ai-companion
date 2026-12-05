@@ -100,6 +100,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "sound-identity", Run = (Action)SoundIdentity },
                 new { Name = "sound-resolution", Run = (Action)SoundResolution },
                 new { Name = "sound-mute-refusal", Run = (Action)SoundMuteRefusal },
+                new { Name = "sound-mute-numeric-prefix", Run = (Action)SoundMuteNumericPrefix },
+                new { Name = "sound-wav-chunk-order", Run = (Action)SoundWavChunkOrder },
                 new { Name = "sound-mute-match-sets", Run = (Action)SoundMuteMatchSets },
                 new { Name = "sound-scripted-mute", Run = (Action)SoundScriptedMute },
                 new { Name = "source-sound-constant-kinds", Run = (Action)SourceSoundConstantKinds },
@@ -3366,6 +3368,77 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 }
         }
 
+        private static void SoundMuteNumericPrefix()
+        {
+            foreach (string prefix in new[] { "/01.wav", "/01/", "/01", "/ 01", "/1", "/0X1P1", "0x1p1", "1d" })
+                using (var fixture = new Fixture())
+                {
+                    WriteBytes(fixture, "sound/01.wav", Wave(100, 1));
+                    WriteBytes(fixture, "sound/10.wav", Wave(100, 2));
+                    XDocument actions = SoundActions("/01.wav", null, "/10.wav");
+                    actions.Root.Element("ActionList").Add(Embedded("HushNumeric", "Mute", A("Sound", prefix)));
+                    fixture.Actions(actions);
+                    if (prefix != "/01.wav" && prefix != "/01/")
+                    {
+                        Refusal(fixture, "TICK_SOUND_MUTE_NUMERIC: Mute Sound '" + prefix
+                            + "' becomes '" + prefix.TrimStart('/').ToLowerInvariant() + "'");
+                        Require(!Directory.Exists(fixture.Output), "numeric Mute refusal wrote output");
+                    }
+                    else
+                    {
+                        XDocument doc = fixture.Convert();
+                        XElement act = NamedNode(doc, "HushNumeric").Element(Ns + "act");
+                        Require(Bound(act, "param", "Sound") == prefix.Substring(1)
+                            && doc.Root.Element(Ns + "sounds").Elements(Ns + "sound")
+                                .Select(s => (string)s.Attribute("id")).SequenceEqual(new[] { "01.wav", "10.wav" }),
+                            "numeric Mute control lost its text prefix or either clip");
+                    }
+                }
+        }
+
+        private static void SoundWavChunkOrder()
+        {
+            byte[] wave = Wave(2205, 1);
+            byte[] early = new byte[2000];
+            Encoding.ASCII.GetBytes("data").CopyTo(early, 0);
+            foreach (string chunk in new[] { "JUNK", "data" })
+                using (var fixture = new Fixture())
+                {
+                    byte[] clip;
+                    using (var stream = new MemoryStream())
+                    using (var writer = new BinaryWriter(stream))
+                    {
+                        writer.Write(wave, 0, 4);
+                        writer.Write(wave.Length + early.Length);
+                        writer.Write(wave, 8, 4);
+                        writer.Write(Encoding.ASCII.GetBytes(chunk));
+                        writer.Write(early.Length);
+                        writer.Write(early);
+                        writer.Write(wave, 12, wave.Length - 12);
+                        writer.Flush();
+                        clip = stream.ToArray();
+                    }
+                    DesktopAICompanion.WavFormat.WaveLayout layout;
+                    string reason;
+                    Require(DesktopAICompanion.WavFormat.TryParse(clip, out layout, out reason)
+                        && layout.DataOffset == 2052 && layout.DataLength == 4410,
+                        "WAV order fixture did not expose the post-fmt samples: " + reason);
+                    WriteBytes(fixture, "sound/order.wav", clip);
+                    fixture.Actions(SoundActions("/order.wav", null, null));
+                    if (chunk == "data")
+                    {
+                        Refusal(fixture, "TICK_SOUND_WAV_CHUNK_ORDER: clip '/order.wav' has a data chunk before fmt");
+                        Require(!Directory.Exists(fixture.Output), "WAV chunk order refusal wrote output");
+                    }
+                    else
+                    {
+                        XElement sound = fixture.Convert().Root.Element(Ns + "sounds").Element(Ns + "sound");
+                        Require(Convert.FromBase64String(sound.Element(Ns + "base64").Value).SequenceEqual(clip),
+                            "WAV chunk order control changed the admitted clip");
+                    }
+                }
+        }
+
         private static void SoundMuteMatchSets()
         {
             // A Mute is ordinal over authored clip names. Case and leading separators can each distinguish names
@@ -3496,7 +3569,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                     S("Action", A("Name", "UnselectedSound"), A("Type", "Stay"), A("Sound", "same"), S("Animation", Pose("/p.png", 1))));
                 behaviours.Root.Element("BehaviorList").Add(
                     S("Behavior", A("Name", "HushRoot"), A("Action", "HushMap"), A("Frequency", 0), A("Sound", "/TRUE"),
-                        S("NextBehaviorList", S("BehaviorReference", A("Name", "HushRoot"), A("Action", "HushMap"), A("Frequency", 1), A("Sound", "/01")))));
+                        S("NextBehaviorList", S("BehaviorReference", A("Name", "HushRoot"), A("Action", "HushMap"), A("Frequency", 1), A("Sound", "/01/")))));
                 fixture.Actions(actions); fixture.Behaviors(behaviours);
                 XDocument document = fixture.Convert();
                 Validate(document, "sound-parameter-map-origins");
@@ -3519,7 +3592,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                     int rootId = (int)RootBehavior(document, "HushRoot").Attribute("id");
                     RequireSoundRow(SoundRow(rows, "behaviour", rootId), behaviourPath, "true", "none", "literal", "/TRUE", "string");
                     int nextId = (int)RootBehavior(document, "HushRoot").Element(Ns + "sequence").Element(Ns + "next");
-                    RequireSoundRow(SoundRow(rows, "behaviour", nextId), behaviourPath + "/NextBehaviorList[1]/BehaviorReference[1]", "01", "none", "literal", "/01", "string");
+                    RequireSoundRow(SoundRow(rows, "behaviour", nextId), behaviourPath + "/NextBehaviorList[1]/BehaviorReference[1]", "01/", "none", "literal", "/01/", "string");
                     Require(!rows.Any(row => row.GetProperty("kind").GetString() == "child" && row.GetProperty("nodeId").GetInt32() == id("HushSequence")
                         && (row.GetProperty("childIndex").GetInt32() == 1 || row.GetProperty("childIndex").GetInt32() == 4)),
                         "sound-parameter-map: inline action or absent binding acquired a child Sound row");
@@ -3531,12 +3604,12 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         {
             var cases = new[] {
                 new { Value = "/TO", Emitted = "to", Kind = "string" },
-                new { Value = "/1", Emitted = "1", Kind = "string" },
+                new { Value = "/1/", Emitted = "1/", Kind = "string" },
                 new { Value = "/true", Emitted = "true", Kind = "string" },
                 new { Value = "TRUE", Emitted = "true", Kind = "string" },
                 new { Value = "False", Emitted = "false", Kind = "string" },
-                new { Value = "/01", Emitted = "01", Kind = "string" },
-                new { Value = "/0X1P1", Emitted = "0x1p1", Kind = "string" },
+                new { Value = "/01/", Emitted = "01/", Kind = "string" },
+                new { Value = "/0X1P1/", Emitted = "0x1p1/", Kind = "string" },
                 new { Value = "\u2007clip1", Emitted = "\u2007clip1", Kind = "string" },
                 new { Value = "", Emitted = "", Kind = "string" },
                 new { Value = "/", Emitted = "", Kind = "string" },
@@ -3554,7 +3627,15 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             using (var fixture = new Fixture())
             {
                 XDocument actions = BuildActions();
-                for (int i = 0; i < cases.Length; i++) actions.Root.Element("ActionList").Add(Embedded("Kind" + i, "Mute", A("Sound", cases[i].Value)));
+                for (int i = 0; i < cases.Length; i++)
+                {
+                    string name = "Kind" + i, value = cases[i].Value;
+                    // Ordinary actions can carry these numeric Sound parameters. A Mute refuses them on older-host compatibility grounds.
+                    XElement action = value == "0x1p1" || value == "1d" || value == " 1 "
+                        ? S("Action", A("Name", name), A("Type", "Stay"), A("Sound", value), S("Animation", Pose("/p.png", 1)))
+                        : Embedded(name, "Mute", A("Sound", value));
+                    actions.Root.Element("ActionList").Add(action);
+                }
                 fixture.Actions(actions);
                 XDocument document = fixture.Convert();
                 Validate(document, "sound-parameter-map-kinds");

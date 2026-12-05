@@ -1802,6 +1802,12 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                     if (normalized.Length > 0 && (attribute.RawValue.EndsWith("/", StringComparison.Ordinal)
                         || attribute.RawValue.EndsWith("\\", StringComparison.Ordinal)))
                         normalized += "/";
+                    if (JavaDoubleConstant.IsMatch(normalized.Trim()))
+                    {
+                        CheckNumericPadding(normalized, attribute, owner);
+                        Fail(owner, "TICK_SOUND_MUTE_NUMERIC: Mute Sound '" + attribute.RawValue + "' becomes '" + normalized
+                            + "', which older hosts read as a number. Use a nonnumeric sound prefix.");
+                    }
                     if (normalized != attribute.RawValue && _scriptNames.Contains("Sound"))
                         Fail(owner, "TICK_SOUND_MUTE_OBSERVED: a script reads Sound, whose Mute prefix needs normalization");
                     _muteSounds.Add(new MuteSound { Attribute = attribute, Owner = owner, Prefix = normalized });
@@ -2127,6 +2133,9 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 {
                     if (!decodable)
                         Fail(pose, "TICK_SOUND_WAV: clip '" + soundText + "' " + reason + ", which the host's WAV rule refuses; no header repair is made");
+                    if (layout.HasDataBeforeFormat)
+                        Fail(pose, "TICK_SOUND_WAV_CHUNK_ORDER: clip '" + soundText
+                            + "' has a data chunk before fmt. Older hosts play that earlier chunk. Export the WAV with fmt before data.");
                     // Decision 70: what the clip decodes to at the mixer format, from the layout the host's one parse
                     // proved (its frames, resampled to the mixer rate, times the mixer channels).
                     long frames = layout.DataLength / Math.Max(1, layout.BlockAlign);

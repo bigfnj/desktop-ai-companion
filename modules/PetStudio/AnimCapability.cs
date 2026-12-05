@@ -309,7 +309,7 @@ namespace DesktopAICompanion.PetStudioModule
                     // and a drift it does not mention would read as a badge contradicting the velocities.
                     sb.Append("FALLS — drops ").Append(Math.Max(node.StartY, node.EndY))
                       .Append("px per frame while holding nothing");
-                    int drift = Math.Max(Math.Abs(node.StartX), Math.Abs(node.EndX));
+                    long drift = HorizontalSpeed(node);
                     if (drift > 0) sb.Append(", drifting ").Append(drift).Append("px sideways");
                     break;
                 case AnimCapability.Climb:
@@ -324,7 +324,7 @@ namespace DesktopAICompanion.PetStudioModule
                     // EndX alone -- render as "travels 0px per frame", i.e. the badge said MOVES and the
                     // sentence beside it said it did not.
                     sb.Append("MOVES — travels ")
-                      .Append(Math.Max(Math.Abs(node.StartX), Math.Abs(node.EndX)))
+                      .Append(HorizontalSpeed(node))
                       .Append("px per frame along the ground");
                     break;
                 case AnimCapability.Gaze:
@@ -352,6 +352,11 @@ namespace DesktopAICompanion.PetStudioModule
             if (underside) sb.Append(". Can catch a window's underside");
             if (climbs) sb.Append(". Can grab a wall at a screen edge");
             return sb.Append('.').ToString();
+        }
+
+        private static long HorizontalSpeed(AnimNode node)
+        {
+            return Math.Max(Math.Abs((long)node.StartX), Math.Abs((long)node.EndX));
         }
 
         /// <summary>

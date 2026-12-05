@@ -426,7 +426,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 actions.Root.Element("ActionList").Add(E("Action", A("Name", "Hush"), A("Type", "Embedded"),
                     A("Class", "com.group_finity.mascot.action.Mute"), A("Sound", "/TO")));
                 actions.Root.Element("ActionList").Elements("Action").Single(a => (string)a.Attribute("Name") == "Composite")
-                    .ReplaceNodes(E("ActionReference", A("Name", "Hush"), A("Sound", "/01")));
+                    .ReplaceNodes(E("ActionReference", A("Name", "Hush"), A("Sound", "/Chime")));
                 behaviours.Root.Element("BehaviorList").Elements("Behavior").Single(b => (string)b.Attribute("Name") == "Main")
                     .Add(A("Sound", "outer"));
                 fixture.Member("Alpha", actions, behaviours);
@@ -435,7 +435,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 XElement hush = Node(document, "Hush").Element(Ns + "act");
                 XElement child = Node(document, "Composite").Element(Ns + "act").Element(Ns + "children").Element(Ns + "child");
                 Require(hush.Elements(Ns + "param").Single(p => (string)p.Attribute("name") == "Sound").Attribute("value").Value == "to"
-                    && child.Elements(Ns + "bind").Single(p => (string)p.Attribute("name") == "Sound").Attribute("value").Value == "01",
+                    && child.Elements(Ns + "bind").Single(p => (string)p.Attribute("name") == "Sound").Attribute("value").Value == "chime",
                     "sound-product-map: provenance changed the product's normalized Sound definitions");
                 if (!includeMap)
                 {

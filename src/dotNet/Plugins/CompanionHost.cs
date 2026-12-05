@@ -1745,7 +1745,7 @@ namespace DesktopAICompanion.Plugins
     /// exposes the verbs, so the Pets capability can live in a module. Every call is best-effort and never
     /// throws into a module.
     /// </summary>
-    internal sealed class CompanionManagerBridge : ICompanionManager, ICompanionPackPreview, ICompanionInstallNew
+    internal sealed class CompanionManagerBridge : ICompanionManager, ICompanionPackPreview, ICompanionInstallNew, ICompanionAuthoringInstall
     {
         private readonly StartUp _startUp;
         private readonly CompanionHost _host;
@@ -1968,6 +1968,111 @@ namespace DesktopAICompanion.Plugins
             catch (Exception ex) { error = ex.Message; return false; }
         }
 
+        public bool InspectInstallTarget(string typeId, out string currentSha256, out string error)
+        {
+            currentSha256 = null;
+            try
+            {
+                string kept;
+                return StudioTypeFile(AppPaths.BundledPetsDirectory, AppPaths.LibraryPetsDirectory, typeId, null, null,
+                    out currentSha256, out kept, out error);
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        public bool InstallInspectedType(string typeId, string animationsXml, string expectedSha256, out string keptFile, out string error)
+        {
+            keptFile = null;
+            try
+            {
+                byte[] bytes = TypeBytes(typeId, animationsXml, out error);
+                if (bytes == null) return false;
+                string current;
+                bool installed = StudioTypeFile(AppPaths.BundledPetsDirectory, AppPaths.LibraryPetsDirectory, typeId, bytes,
+                    expectedSha256, out current, out keptFile, out error);
+                if (installed || keptFile != null) CompanionCatalog.Forget(typeId);
+                if (!installed) return false;
+                if (_startUp != null)
+                {
+                    int reloaded; string reloadError;
+                    try { _startUp.ReloadPetType(typeId, out reloaded, out reloadError); } catch { }
+                }
+                return true;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        // Null content inspects the destination. On the later write, ownership and the exact approved bytes
+        // must still agree. The modal question runs between these calls, outside the library lease.
+        internal static bool StudioTypeFile(string bundledRoot, string libraryRoot, string typeId, byte[] bytes, string expectedSha256,
+            out string currentSha256, out string keptFile, out string error, CatalogWriteHooks testHooks = null)
+        {
+            currentSha256 = null;
+            keptFile = null;
+            error = null;
+            try
+            {
+                if (!SecureDownload.IsSafeId(typeId))
+                { error = "Unsafe companion id '" + typeId + "'."; return false; }
+                if (string.IsNullOrEmpty(libraryRoot)) { error = "There is no companion library to install into."; return false; }
+                using (IDisposable lease = CatalogTickInstall.AcquireLease(libraryRoot))
+                {
+                    if (lease == null) { error = CatalogTickInstall.BusyText; return false; }
+                    if (string.Equals(typeId, CompanionCatalog.BuiltInPetId, StringComparison.OrdinalIgnoreCase))
+                    { error = "'" + typeId + "' is built in. Choose another id."; return false; }
+                    if (!string.IsNullOrEmpty(bundledRoot))
+                    {
+                        CatalogFolderOpen bundled = CatalogFiles.OpenFolder(bundledRoot, typeId);
+                        using (bundled.Folder)
+                        {
+                            if (bundled.Folder != null) { error = "'" + typeId + "' is bundled with the app. Choose another id."; return false; }
+                            if (bundled.Result != CatalogActResult.AlreadyAbsent) { error = "'" + typeId + "': " + bundled.Reason; return false; }
+                        }
+                    }
+                    if (CatalogTickInstall.KindOf(typeId, libraryRoot).Kind != CatalogKind.NotCatalog)
+                    { error = "'" + typeId + "' belongs to a catalog install. Choose another id."; return false; }
+                    string changed = "'" + typeId + "' changed while you were deciding. Review it and try Install again.";
+                    CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, typeId);
+                    if (open.Result == CatalogActResult.AlreadyAbsent)
+                    {
+                        if (bytes == null) return true;
+                        if (expectedSha256 != null) { error = changed; return false; }
+                        return CreateTypeFile(bundledRoot, libraryRoot, typeId, bytes, out error);
+                    }
+                    if (open.Folder == null) { error = "'" + typeId + "': " + open.Reason; return false; }
+                    using (CatalogFolder folder = open.Folder)
+                    {
+                        CatalogFileObservation observed = folder.Observe(CatalogTickInstall.FileName);
+                        if (observed.State != CatalogFileState.Hashed)
+                        { error = "The folder for '" + typeId + "' already exists, and its animations.xml is " + observed + ". Choose another id."; return false; }
+                        currentSha256 = observed.Hash;
+                        if (bytes == null) return true;
+                        if (!string.Equals(expectedSha256, currentSha256, StringComparison.Ordinal))
+                        { error = changed; return false; }
+                        CatalogAct write = folder.WriteIfUnchanged(CatalogTickInstall.FileName, bytes, observed, false, testHooks);
+                        keptFile = write.Kept;
+                        if (write.Result != CatalogActResult.Done) { error = "'" + typeId + "': " + write; return false; }
+                        // An external editor can change the target after the last check and before File.Replace.
+                        // Check what the replace actually displaced before reloading the companion.
+                        string wrote = "Your draft was written to '" + typeId + "/" + CatalogTickInstall.FileName + "'. ";
+                        if (keptFile == null)
+                        { error = wrote + "The host could not locate the displaced file. Studio did not request a reload."; return false; }
+                        CatalogFileObservation displaced = folder.Observe(keptFile);
+                        if (!observed.SameAs(displaced))
+                        {
+                            error = wrote + "The displaced file was kept as '" + keptFile + "' in the same folder. "
+                                + (displaced.State == CatalogFileState.Hashed ? "It differs from the version you approved."
+                                      : "Its contents could not be verified (" + displaced + ").")
+                                + " Studio did not request a reload. Review these files before installing again.";
+                            return false;
+                        }
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
         /// <summary>
         /// Create <paramref name="typeId"/>'s library folder and its animations.xml, refusing (false, with the reason, nothing
         /// written) when the id is installed in any form: the built-in default's id, a folder of that name beside the exe, or
@@ -2084,7 +2189,7 @@ namespace DesktopAICompanion.Plugins
     }
 
     /// <summary>What a module without ModulePermissions.Companions gets: every verb refuses, nothing throws.</summary>
-    internal sealed class DenyingCompanionManager : ICompanionManager, ICompanionPackPreview, ICompanionInstallNew
+    internal sealed class DenyingCompanionManager : ICompanionManager, ICompanionPackPreview, ICompanionInstallNew, ICompanionAuthoringInstall
     {
         // "Companions", not "Pets": the flag was renamed by the 1.0.0 rebase and this string is the
         // `out string error` the ABI promises as the REASON, so an author who reads it greps the enum
@@ -2115,6 +2220,10 @@ namespace DesktopAICompanion.Plugins
         // Implemented here too, for the reason SpawnPackPreview is (added after 1.12.0).
         public bool TryInstalledTypes(out IReadOnlyList<CompanionTypeInfo> types, out string error) { types = null; error = Denied; return false; }
         public bool InstallNewType(string typeId, string animationsXml, out string error) { error = Denied; return false; }
+        public bool InspectInstallTarget(string typeId, out string currentSha256, out string error)
+        { currentSha256 = null; error = Denied; return false; }
+        public bool InstallInspectedType(string typeId, string animationsXml, string expectedSha256, out string keptFile, out string error)
+        { keptFile = null; error = Denied; return false; }
     }
 
     /// <summary>

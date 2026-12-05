@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
 using System.Linq;
 using DesktopAICompanion.Tools.ShimejiConvert.Shimeji;
 using XmlData;
@@ -142,6 +143,15 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
         private static ConversionResult EmitCore(ShimejiConfig config, SpriteSheet sheet, Func<string, Bitmap> load, string skinName, Func<string, byte[]> loadSound = null)
         {
             var result = new ConversionResult { Residue = new ResidueReport() };
+            var actionNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (ShimejiAction action in config.Actions)
+            {
+                if (!string.IsNullOrEmpty(action.Name) && !actionNames.Add(action.Name))
+                {
+                    result.Error = "Duplicate action name '" + action.Name + "'. Give each top-level action its own name.";
+                    return result;
+                }
+            }
             CollapsedInto = new Dictionary<string, Emitted>(StringComparer.Ordinal);   // per-conversion, not per-process
             skinName = string.IsNullOrWhiteSpace(skinName) ? "Shimeji" : skinName.Trim();
             // Classic frame indexes cannot be -1. Keep an image-less pose as a real blank tile, rather than
@@ -2569,7 +2579,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                         action = child.Attributes.FirstOrDefault(a => a.Name == "Action"),
                         frequency = child.Attributes.FirstOrDefault(a => a.Name == "Frequency");
                     int value, previous;
-                    if (name == null || frequency == null || !int.TryParse(frequency.RawValue, out value) || value <= 0) continue;
+                    if (name == null || frequency == null || !ShimejiParser.ParseInt(frequency.RawValue, out value) || value <= 0) continue;
                     string target = action == null ? name.RawValue : action.RawValue;
                     frequencies.TryGetValue(target, out previous);
                     frequencies[target] = previous + value;
@@ -3170,6 +3180,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             // actually captured vs dropped -- BuildResidue can only see that a pose named one.)
 
             int scriptPoses = config.Poses.Count(p => p.ScriptFlattened);
+            residue.MemberNotes.AddRange(config.ClassicPoseNotes);
             if (scriptPoses > 0)
                 residue.Notes.Add(scriptPoses + " pose(s) used script-computed durations or velocities; these are flattened to fixed values, so their timing or motion is approximate.");
 
@@ -3185,11 +3196,11 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
         {
             return new MovingNode
             {
-                X = x.ToString(),
-                Y = y.ToString(),
+                X = x.ToString(CultureInfo.InvariantCulture),
+                Y = y.ToString(CultureInfo.InvariantCulture),
                 OffsetY = 0,          // anchors are already baked into the sheet
                 Opacity = opacity,
-                Interval = intervalMs.ToString(),
+                Interval = intervalMs.ToString(CultureInfo.InvariantCulture),
             };
         }
 

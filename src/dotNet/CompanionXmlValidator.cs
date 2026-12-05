@@ -1112,7 +1112,7 @@ namespace DesktopAICompanion
                     location + " contains a frame larger than the runtime supports (" + maximumFrameDimension + " px a side).");
         }
 
-        private static bool TryReadPngDimensions(
+        internal static bool TryReadPngDimensions(
             byte[] bytes,
             out int width,
             out int height)
@@ -1483,6 +1483,7 @@ namespace DesktopAICompanion
         {
             public int Tag, Channels, SampleRate, BitsPerSample, BlockAlign;
             public long DataOffset, DataLength;
+            public bool HasDataBeforeFormat;
         }
 
         /// <summary>
@@ -1524,6 +1525,7 @@ namespace DesktopAICompanion
             // fmt does not open; one with data on both sides plays the data after the fmt).
             byte[] chunk = new byte[8];
             long fmt = -1, fmtSize = 0, data = -1, dataSize = 0;
+            bool dataBeforeFormat = false;
             long at = 12;
             while (at + 8 <= end && (fmt < 0 || data < 0))
             {
@@ -1532,6 +1534,7 @@ namespace DesktopAICompanion
                 long size = ReadUInt32(chunk, 4);
                 long body = at + 8;
                 bool firstData = fmt >= 0 && data < 0 && IsChunk(chunk, 0, "data");
+                if (fmt < 0 && IsChunk(chunk, 0, "data")) dataBeforeFormat = true;
                 if (body + size > end)
                 {
                     // The source plays what a cut-short data chunk holds (its Clip reads to the end of the stream).
@@ -1626,6 +1629,7 @@ namespace DesktopAICompanion
             {
                 Tag = tag, Channels = channels, SampleRate = (int)rate, BitsPerSample = bits, BlockAlign = frame,
                 DataOffset = data, DataLength = frames * frame,
+                HasDataBeforeFormat = dataBeforeFormat,
             };
             return true;
         }

@@ -1264,15 +1264,15 @@ CASES = (
     (
         "the studio analyzes on the UI thread again",
         PETSTUDIO_WINDOW,
-        b"                report = await Task.Run(delegate { return PetAnalyzer.Analyze(xml); });",
-        b"                report = PetAnalyzer.Analyze(xml); await Task.Yield();",
+        b"report = await Task.Run(delegate { return PetAnalyzer.Analyze(xml); });",
+        b"report = PetAnalyzer.Analyze(xml); await Task.Yield();",
         "inside the awaited Task.Run",
     ),
     (
         "an overtaken analysis renders anyway",
         PETSTUDIO_WINDOW,
-        b"            if (Volatile.Read(ref _analyzeGeneration) == generation && report != null) RenderAnalysis(report, statusPrefix);",
-        b"            if (report != null) RenderAnalysis(report, statusPrefix);",
+        b"if (Volatile.Read(ref _analyzeGeneration) == generation && report != null)",
+        b"if (report != null)",
         "compared ahead of RenderAnalysis",
     ),
     # F165: the count Resync returns is discarded before the status is written.
@@ -1791,12 +1791,13 @@ CASES = (
     (
         "a Studio install leaves the on-screen copies on the old definition",
         os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
+        b"                CompanionCatalog.Forget(typeId);\n"
         b"                if (_startUp != null)\n"
         b"                {\n"
         b"                    int reloaded; string reloadError;\n"
         b"                    try { _startUp.ReloadPetType(typeId, out reloaded, out reloadError); } catch { }\n"
         b"                }\n",
-        b"",
+        b"                CompanionCatalog.Forget(typeId);\n",
         "reloads the on-screen copies",
     ),
     # F361: the Preferences Apply discards the batch's durable result.

@@ -578,6 +578,55 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             }
         }
 
+        private static void CheckSourceSpriteBudget(string img, List<string> failures)
+        {
+            string png = Path.Combine(img, "budget.png");
+            using (var sprite = Solid(2, 2, Color.Red))
+            {
+                sprite.Save(png, ImageFormat.Png);
+                sprite.Save(Path.Combine(img, "budget.bmp"), ImageFormat.Bmp);
+            }
+            var header = new byte[24];
+            using (var input = File.OpenRead(png)) input.ReadExactly(header);
+            // Only the 2x2 header goes on disk. The larger dimensions below stay in the managed header check.
+            File.WriteAllBytes(Path.Combine(img, "budget-prefix.png"), header);
+            if (!RefusedHeaderDimensions(header, 20000))
+                failures.Add("STUDIO_LARGE_PNG_HEADER: the production budget must refuse the declared 20000x20000 dimensions");
+            if (!RefusedHeaderDimensions(header, 65536))
+                failures.Add("STUDIO_PIXEL_PRODUCT_WIDTH: a pixel count above Int32.MaxValue must still exceed the limit");
+
+            var load = SpriteSheetBuilder.FileLoader(img, 3);
+            if (!RefusedForPixels(load, "/budget-prefix.png"))
+                failures.Add("STUDIO_PNG_PIXEL_BUDGET: the PNG dimensions must be refused before decoding");
+            if (!RefusedForPixels(load, "/budget.bmp"))
+                failures.Add("STUDIO_DECODED_PIXEL_BUDGET: the other source format must be refused before copying");
+            using (var allowed = SpriteSheetBuilder.FileLoader(img, 4)("/budget.png"))
+                if (allowed.Width != 2 || allowed.Height != 2 || allowed.GetPixel(0, 0).ToArgb() != Color.Red.ToArgb())
+                    failures.Add("STUDIO_PIXEL_BOUNDARY: a sprite at the limit must retain its dimensions and pixels");
+        }
+
+        private static bool RefusedHeaderDimensions(byte[] pngHeader, int side)
+        {
+            byte[] header = (byte[])pngHeader.Clone();
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(16, 4), side);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(20, 4), side);
+            try { SpriteSheetBuilder.CheckPngSourceSize(header, DesktopAICompanion.CompanionXmlValidator.MaximumImagePixels); }
+            catch (InvalidDataException ex) { return ex.Message.Contains(side + "x" + side) && ex.Message.Contains("source image limit"); }
+            return false;
+        }
+
+        private static bool RefusedForPixels(Func<string, Bitmap> load, string name)
+        {
+            try
+            {
+                using (load(name)) { }
+                return false;
+            }
+            catch (InvalidDataException ex) { return ex.Message.Contains("source image limit"); }
+            catch (ArgumentException) { return false; } // decoder saw the incomplete PNG before the budget check
+            catch (OutOfMemoryException) { return false; } // GDI+ may use this error for an incomplete image.
+        }
+
         /// <summary>N-audit-1106-161: FileLoader reads a pose image inside the skin's img folder only. A name that
         /// climbs out ("/../outside.png") or is rooted once its leading separator is trimmed ("/C:/...") is refused by
         /// name before anything is read; a name that stays inside, a ".." included, still loads (WITNESS).</summary>
@@ -589,6 +638,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             try
             {
                 Directory.CreateDirectory(Path.Combine(img, "sub"));
+                CheckSourceSpriteBudget(img, failures);
                 using (Bitmap b = Solid(4, 6, Color.FromArgb(255, 10, 200, 30))) b.Save(Path.Combine(img, "inside.png"), ImageFormat.Png);
                 using (Bitmap b = Solid(5, 7, Color.FromArgb(255, 200, 10, 30))) b.Save(outside, ImageFormat.Png);
                 // A sibling whose name starts with the img folder's: contained by text prefix alone, it would pass.

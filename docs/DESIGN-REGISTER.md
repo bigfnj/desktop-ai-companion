@@ -8262,6 +8262,14 @@ Backlog burn-down 2026-11-25, lane B (shimeji-host). Decisions a later reader co
   (N-bd-host-policy-1-04, the docstring states the scope): the base grammar's owners are the comparer and the host.
 - The parity command's optional trace-off argument is the bare word `off`, lane A's spelling, not a `--` flag
   (N-bd-host-policy-1-06), so the comparer's driver and the host agree on one argument.
+- In Companion Studio's editor, Install creates a new id or asks before replacing a writable installed
+  companion (N-audit-1201-F-C37). Picking an installed companion preserves the spelling of its id.
+  The optional host interface `ICompanionAuthoringInstall` inspects the destination under the library
+  lease. For a replacement it returns the SHA-256 of the current `animations.xml`. After confirmation,
+  the editor checks that the same draft and id are still displayed. The host rechecks ownership and
+  content, and keeps the previous definition beside its replacement. Studio asks for a different id
+  for built-in, bundled and catalog companions. On a host without the interface, the editor's Install
+  command explains how to update the host or save the file. Studio's minimum host version is 1.10.0.
 - Companion Studio's Install pack does not offer another pack's folders for replace (N-audit-1106-309, owner decision
   revised from (a) to (c) on 2026-11-28 after Codex's third look). It replaces only THIS pack's own earlier install, found by its
   pack id; an updated pack has a new pack id, installs beside the earlier copy under fresh ids, and its outcome names the

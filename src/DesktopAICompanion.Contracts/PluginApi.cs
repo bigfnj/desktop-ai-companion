@@ -818,6 +818,20 @@ namespace DesktopAICompanion.Modules
         bool InstallNewType(string typeId, string animationsXml, out string error);
     }
 
+    /// <summary>Optional companion authoring capability. An editor inspects the id before asking to replace it.
+    /// The host checks ownership again during the write, under its companion library lease.</summary>
+    public interface ICompanionAuthoringInstall
+    {
+        // Success with a null hash means a new id. An existing writable companion returns its animations.xml SHA-256.
+        // Catalog, built-in and bundled ids, and folders without a readable definition, are refused by name.
+        bool InspectInstallTarget(string typeId, out string currentSha256, out string error);
+        // Null creates a new folder only. Pass an observed hash after the user approves replacing that version.
+        // A replacement keeps the displaced definition beside the new one and returns its filename in keptFile.
+        // If an external editor changes the file during replacement, false can mean the draft was written
+        // and different bytes were kept. Display the host's diagnostic, which says what happened.
+        bool InstallInspectedType(string typeId, string animationsXml, string expectedSha256, out string keptFile, out string error);
+    }
+
     /// <summary>A module's settings pane. Declarative schema (host-rendered) is the default; secrets are
     /// write-only and never read back into the UI.</summary>
     public sealed class OptionsPane

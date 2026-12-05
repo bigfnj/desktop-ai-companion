@@ -20,6 +20,76 @@ namespace DesktopAICompanion.Plugins
     /// </summary>
     internal static class PetStudioModuleSelfTest
     {
+        internal const string FilesFlag = "--petstudio-files-selftest";
+        private const string FilesMarker = "dp-petstudio-files-selftest.txt";
+
+        internal static bool RunFiles()
+        {
+            var sb = new StringBuilder();
+            string scratch = null;
+            bool ok = false;
+            try
+            {
+                scratch = Path.Combine(Path.GetTempPath(), SelfTestScratch.NameFor("petstudio-files"));
+                Directory.CreateDirectory(scratch);
+                ok = CheckStudioInstallFile(sb, Path.Combine(scratch, "editor-install"));
+                ok &= RunModuleFileChecks(sb, scratch);
+            }
+            catch (Exception ex) { ok = false; sb.AppendLine("FAIL: Studio file checks threw " + ex.GetBaseException()); }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(scratch, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            string report = sb.ToString() + (ok ? "RESULT=PASS" : "RESULT=FAIL") + Environment.NewLine;
+            try { File.WriteAllText(Path.Combine(Path.GetTempPath(), FilesMarker), report); }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(sb.ToString() + "FAIL: could not write " + FilesMarker + " (" + ex.Message + ")" +
+                    Environment.NewLine + "RESULT=FAIL");
+                return false;
+            }
+            Console.Out.Write(report);
+            return ok;
+        }
+
+        private static bool RunModuleFileChecks(StringBuilder sb, string scratch)
+        {
+            string bundled = Path.Combine(AppContext.BaseDirectory, "modules", "petstudio");
+            if (!Check(sb, "Studio file checks require the bundled PetStudio.dll", File.Exists(Path.Combine(bundled, "PetStudio.dll"))))
+                return false;
+            string modulesRoot = Path.Combine(scratch, "modules");
+            SelfTestScratch.CopyTree(bundled, Path.Combine(modulesRoot, "petstudio"));
+            using (var loader = new ModuleHost { DataRootForSelfTest = Path.Combine(scratch, "module-data") })
+            {
+                int loaded = loader.LoadFrom(modulesRoot, new RecordingHost(), s => sb.AppendLine("  " + s));
+                if (!Check(sb, "the isolated Studio file-check payload loads", loaded == 1 && loader.Modules.Count == 1)) return false;
+                IModule studio = loader.Modules[0];
+                if (!Check(sb, "the file-check payload identifies itself as petstudio", studio.Info?.Id == "petstudio")) return false;
+                MethodInfo run = studio.GetType().GetMethod("FileSelfTest", BindingFlags.Public | BindingFlags.Static,
+                    null, new[] { typeof(string).MakeByRefType() }, null);
+                if (!Check(sb, "the loaded Studio provides FileSelfTest(out string)",
+                    run != null && run.ReturnType == typeof(bool) && run.GetParameters()[0].IsOut)) return false;
+                object[] arguments = new object[] { null };
+                bool passed = (bool)run.Invoke(null, arguments);
+                string detail = arguments[0] as string ?? "";
+                bool sawAssertion = false, sawFailure = false;
+                foreach (string row in detail.Split('\n'))
+                {
+                    string line = row.TrimEnd('\r');
+                    if (line.Length == 0 || line == "RESULT=PASS" || line == "RESULT=FAIL") continue;
+                    if (line.StartsWith("PASS: ", StringComparison.Ordinal) || line.StartsWith("FAIL: ", StringComparison.Ordinal))
+                        sawAssertion = true;
+                    if (line.StartsWith("FAIL: ", StringComparison.Ordinal) || line.StartsWith("EXC: ", StringComparison.Ordinal) ||
+                        line.StartsWith("SKIP: ", StringComparison.Ordinal)) sawFailure = true;
+                    sb.AppendLine(line);
+                }
+                if (!Check(sb, "the loaded Studio returned file-check assertions", sawAssertion)) return false;
+                return passed && !sawFailure;
+            }
+        }
+
         public static bool Run()
         {
             var sb = new StringBuilder();
@@ -121,6 +191,7 @@ namespace DesktopAICompanion.Plugins
 
                     loader.ShutdownAll(s => sb.AppendLine("  " + s));
                 }
+                ok &= CheckStudioInstallFile(sb, Path.Combine(tempRoot, "editor-install"));
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
             finally
@@ -528,6 +599,88 @@ namespace DesktopAICompanion.Plugins
             if (bundledOnly.Count == 0 && fixtureOnly.Count == 0) return "";
             return " -- bundled only (" + bundledOnly.Count + "): " + string.Join("; ", bundledOnly.GetRange(0, Math.Min(3, bundledOnly.Count)).ToArray())
                    + " | fixture only (" + fixtureOnly.Count + "): " + string.Join("; ", fixtureOnly.GetRange(0, Math.Min(3, fixtureOnly.Count)).ToArray());
+        }
+
+        // The editor's real host file operation, on a private library. No form, pet runtime or module is required.
+        internal static bool CheckStudioInstallFile(StringBuilder sb, string scratch)
+        {
+            string library = Path.Combine(scratch, "library"), bundled = Path.Combine(scratch, "bundled");
+            Directory.CreateDirectory(library);
+            Directory.CreateDirectory(bundled);
+            string seen = null, kept = null, error = null;
+            bool Apply(string id, string content, string expected, CatalogWriteHooks testHooks = null)
+            {
+                return CompanionManagerBridge.StudioTypeFile(bundled, library, id, content == null ? null : Encoding.UTF8.GetBytes(content),
+                    expected, out seen, out kept, out error, testHooks);
+            }
+            bool ok = true;
+            string fox = Path.Combine(library, "fox", CatalogTickInstall.FileName);
+            bool free = Apply("fox", null, null) && seen == null;
+            bool created = Apply("fox", "first draft", null) && kept == null && File.ReadAllText(fox) == "first draft";
+            bool seenFirst = Apply("fox", null, null) && seen == CompanionProvenance.HashFile(fox);
+            string first = seen;
+            bool replaced = Apply("fox", "revised draft", first) && File.ReadAllText(fox) == "revised draft" &&
+                kept != null && File.ReadAllText(Path.Combine(library, "fox", kept)) == "first draft";
+            ok &= Check(sb, "studio host install: a fresh id creates once and an approved replacement keeps the previous definition",
+                free && created && seenFirst && replaced);
+
+            bool inspected = Apply("fox", null, null);
+            string askedAbout = seen;
+            File.WriteAllText(fox, "an intervening edit");
+            bool changed = !Apply("fox", "would replace changed data", askedAbout) && File.ReadAllText(fox) == "an intervening edit";
+            ok &= Check(sb, "studio host install: an intervening edit survives a confirmed replacement", inspected && changed);
+            string lateDir = Path.Combine(library, "late"), lateXml = Path.Combine(lateDir, CatalogTickInstall.FileName);
+            Directory.CreateDirectory(lateDir);
+            File.WriteAllText(lateXml, "approved definition");
+            bool inspectedLate = Apply("late", null, null);
+            string lateApproval = seen;
+            var lateWrite = new CatalogWriteHooks { Race = path => File.WriteAllText(path, "intervening definition") };
+            bool conflict = !Apply("late", "my draft", lateApproval, lateWrite);
+            ok &= Check(sb, "studio host install: a late external edit is kept and reported after replacement",
+                inspectedLate && conflict && File.ReadAllText(lateXml) == "my draft" && kept != null &&
+                File.ReadAllText(Path.Combine(lateDir, kept)) == "intervening definition" && error.Contains("'late/animations.xml'") &&
+                error.Contains(kept) && error.Contains("differs from the version you approved") && error.Contains("did not request a reload"));
+
+            bool freeAtClick = Apply("arrived", null, null) && seen == null;
+            string arrivedDir = Path.Combine(library, "arrived"), arrivedXml = Path.Combine(arrivedDir, CatalogTickInstall.FileName);
+            Directory.CreateDirectory(arrivedDir);
+            File.WriteAllText(arrivedXml, "other install");
+            ok &= Check(sb, "studio host install: a create-only choice leaves a newly occupied id unchanged",
+                freeAtClick && !Apply("arrived", "would overwrite", null) && File.ReadAllText(arrivedXml) == "other install");
+
+            string catalogDir = Path.Combine(library, "catalog-fox");
+            Directory.CreateDirectory(catalogDir);
+            string catalogXml = Path.Combine(catalogDir, CatalogTickInstall.FileName);
+            File.WriteAllText(catalogXml, "before catalog");
+            bool inspectedPlain = Apply("catalog-fox", null, null);
+            string approved = seen;
+            File.WriteAllText(Path.Combine(catalogDir, CatalogTickInstall.StampFileName), "catalog stamp");
+            bool nowCatalog = !Apply("catalog-fox", "would replace a catalog companion", approved) && error.Contains("'catalog-fox'") &&
+                error.Contains("belongs to a catalog install") && File.ReadAllText(catalogXml) == "before catalog";
+            // A record can reserve a helper that has no folder. Folder existence alone cannot authorize creating it.
+            string owner = Path.Combine(library, "pack");
+            Directory.CreateDirectory(owner);
+            var record = new CatalogInstallRecord { Entry = "pack" };
+            record.Released.Add("reserved");
+            File.WriteAllBytes(Path.Combine(owner, CatalogTickInstall.RecordFileName), CatalogTickInstall.Serialize(record));
+            bool reserved = !Apply("reserved", "would create a catalog member", null) && error.Contains("'reserved'") &&
+                error.Contains("catalog") && !Directory.Exists(Path.Combine(library, "reserved"));
+            ok &= Check(sb, "studio host install: catalog ids and reserved members are refused by name at the write",
+                inspectedPlain && nowCatalog && reserved);
+
+            Directory.CreateDirectory(Path.Combine(bundled, "bundled-pet"));
+            bool bundledRefused = !Apply("bundled-pet", "would shadow", null) && error.Contains("'bundled-pet'") && error.Contains("bundled");
+            bool builtInRefused = !Apply(CompanionCatalog.BuiltInPetId, "would shadow", null) && error.Contains(CompanionCatalog.BuiltInPetId);
+            Directory.CreateDirectory(Path.Combine(library, "occupied"));
+            bool occupied = !Apply("occupied", "would fill a reserved folder", null) &&
+                !File.Exists(Path.Combine(library, "occupied", CatalogTickInstall.FileName));
+            ok &= Check(sb, "studio host install: built-in, bundled and existing definition-less folders cannot be claimed",
+                bundledRefused && builtInRefused && occupied && !Directory.Exists(Path.Combine(library, "bundled-pet")));
+            using (IDisposable other = CatalogTickInstall.AcquireLease(library))
+                ok &= Check(sb, "studio host install: a held library lease refuses a new write",
+                    other != null && !Apply("busy-pet", "would create while busy", null) && error == CatalogTickInstall.BusyText &&
+                    !Directory.Exists(Path.Combine(library, "busy-pet")));
+            return ok;
         }
 
         private static bool Check(StringBuilder sb, string name, bool cond) { sb.AppendLine((cond ? "PASS: " : "FAIL: ") + name); return cond; }

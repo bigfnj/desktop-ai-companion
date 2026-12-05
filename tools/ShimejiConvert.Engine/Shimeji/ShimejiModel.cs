@@ -145,6 +145,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         public readonly List<ShimejiAction> Actions = new List<ShimejiAction>();
         public readonly List<ShimejiBehaviorCondition> BehaviorConditions = new List<ShimejiBehaviorCondition>();
         public readonly List<ShimejiPose> Poses = new List<ShimejiPose>();
+        internal readonly SortedSet<string> ClassicPoseNotes = new SortedSet<string>(System.StringComparer.Ordinal);
 
         /// <summary>Root-level behaviour selection weights from behaviors.xml, keyed by behaviour name (which
         /// is the name of the action it runs). Empty when the skin ships no behaviors.xml. The emitter weights

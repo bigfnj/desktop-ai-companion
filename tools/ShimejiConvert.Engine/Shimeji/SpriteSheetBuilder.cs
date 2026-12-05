@@ -95,6 +95,11 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         /// refuses one that resolves outside it.</summary>
         public static Func<string, Bitmap> FileLoader(string imgDir)
         {
+            return FileLoader(imgDir, DesktopAICompanion.CompanionXmlValidator.MaximumImagePixels);
+        }
+
+        internal static Func<string, Bitmap> FileLoader(string imgDir, long maximumPixels)
+        {
             return delegate(string image)
             {
                 string name = (image ?? "").TrimStart('/', '\\');
@@ -111,9 +116,37 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 if (!File.Exists(path)) throw new FileNotFoundException("Sprite not found: " + path);
                 // GDI+ rejects valid long Windows filenames. Let FileStream open the validated path.
                 using (var input = File.OpenRead(path))
-                using (var raw = new Bitmap(input))
-                    return new Bitmap(raw); // detach before disposing the decoder and stream
+                    return ReadSourceSprite(input, maximumPixels);
             };
+        }
+
+        private static Bitmap ReadSourceSprite(Stream input, long maximumPixels)
+        {
+            var header = new byte[24];
+            int length = input.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+            input.Position = 0;
+            if (length == header.Length)
+                CheckPngSourceSize(header, maximumPixels);
+
+            // For other supported image formats, read the decoder's dimensions before forcing a pixel copy.
+            using (Image source = Image.FromStream(input, useEmbeddedColorManagement: false, validateImageData: false))
+            {
+                CheckSpritePixels(source.Width, source.Height, maximumPixels);
+                return new Bitmap(source);
+            }
+        }
+
+        internal static void CheckPngSourceSize(byte[] header, long maximumPixels)
+        {
+            int width, height;
+            if (DesktopAICompanion.CompanionXmlValidator.TryReadPngDimensions(header, out width, out height))
+                CheckSpritePixels(width, height, maximumPixels);
+        }
+
+        private static void CheckSpritePixels(int width, int height, long maximumPixels)
+        {
+            if ((long)width * height > maximumPixels)
+                throw new InvalidDataException("The sprite is " + width + "x" + height + " pixels. The source image limit is " + maximumPixels + " pixels.");
         }
 
         /// <summary>How many decoded bitmaps the last <see cref="Build"/> still held when it began composing:
@@ -298,15 +331,22 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 //    (whose tight cell has no such gap) stood on it correctly. Anything a source frame draws
                 //    BELOW its own anchor is below the floor line, so dropping it is also what the original
                 //    means. Reclaiming that band makes the sheet smaller too.
-                int ox = 0, right = 0, oy = 0;
+                int ox = 0, oy = 0, minY = 0;
+                long right = 0;
                 foreach (ShimejiPose f in frames)
                 {
                     Bitmap b = images[f.Image];
                     ox = Math.Max(ox, f.AnchorX);
-                    right = Math.Max(right, b.Width - f.AnchorX);
+                    right = Math.Max(right, (long)b.Width - f.AnchorX);
                     oy = Math.Max(oy, f.AnchorY);
+                    minY = Math.Min(minY, f.AnchorY);
                 }
-                int cellW = Math.Max(1, ox + right);
+                if (ox + right > int.MaxValue || (long)oy - minY > int.MaxValue)
+                {
+                    error = "ImageAnchor extents exceed the supported coordinate range.";
+                    return false;
+                }
+                int cellW = Math.Max(1, (int)(ox + right));
                 int cellH = Math.Max(1, oy);
 
                 int n = frames.Count;
@@ -399,8 +439,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         /// </summary>
         internal static double ClampSheet(double scale, int cellW, int cellH, int tilesX, int tilesY)
         {
-            double sheetW = tilesX * cellW * scale;
-            double sheetH = tilesY * cellH * scale;
+            double sheetW = (double)tilesX * cellW * scale;
+            double sheetH = (double)tilesY * cellH * scale;
             double factor = 1.0;
             if (sheetW > MaxSheetDimension) factor = Math.Min(factor, MaxSheetDimension / sheetW);
             if (sheetH > MaxSheetDimension) factor = Math.Min(factor, MaxSheetDimension / sheetH);
@@ -474,7 +514,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                             // top half. Otherwise align the sprite's own top to the cell top and skip nothing.
                             offsetY = 0;
                             int anchorFromTop = (int)Math.Round(f.AnchorY * scale);
-                            srcY = (f.AnchorY * 2 <= src.Height) ? anchorFromTop : 0;
+                            srcY = (f.AnchorY <= src.Height / 2) ? Math.Max(0, anchorFromTop) : 0;
                             // Belt and braces: whatever the arithmetic, never skip so far that the tile comes
                             // out empty. A blank tile is invisible at conversion time and only shows up as a
                             // pet that vanishes mid-animation.
@@ -500,6 +540,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                         else
                         {
                             offsetY = (int)Math.Round((oy - f.AnchorY) * scale);
+                            if (offsetY >= scaledCellH) continue;
                             srcY = 0;
                         }
                         int placeX = col * scaledCellW + offsetX;

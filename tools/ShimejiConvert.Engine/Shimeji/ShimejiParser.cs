@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -837,7 +838,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             // nested composite action is counted here and never composited (F455). Its readers are the
             // script-flattening residue note and the parser self-tests.
             foreach (XElement pose in doc.Descendants().Where(e => CanonLocal(e) == "Pose"))
-                config.Poses.Add(ParsePose(pose));
+                config.Poses.Add(ParsePose(pose, config.ClassicPoseNotes));
         }
 
         private const int ScriptDurationFallback = 8;  // a gentle hold, not the 1-tick flash a raw parse gives
@@ -848,11 +849,22 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                                  s.IndexOf("#{", StringComparison.Ordinal) >= 0);
         }
 
-        private static ShimejiPose ParsePose(XElement p)
+        private static ShimejiPose ParsePose(XElement p, ISet<string> notes = null)
         {
             string durAttr = Attr(p, "Duration");
             string velAttr = Attr(p, "Velocity");
             string anchorAttr = Attr(p, "ImageAnchor");
+            int duration;
+            if (!ParseInt(durAttr, out duration))
+            {
+                bool scripted = IsScript(durAttr);
+                duration = scripted ? ScriptDurationFallback : 1;
+                if (durAttr != null)
+                    notes?.Add(scripted ? "A script sets Duration. The converted pose holds for 8 ticks."
+                                        : "An unreadable Duration was replaced with a one-tick hold.");
+            }
+            if (notes != null && !string.IsNullOrWhiteSpace(Attr(p, "ImageRight")))
+                notes.Add("ImageRight artwork is omitted. The converted pet mirrors its left-facing artwork when it faces right.");
 
             var pose = new ShimejiPose
             {
@@ -860,27 +872,29 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 Sound = Attr(p, "Sound"),
                 // A ${...}/#{...} duration cannot be evaluated offline; flatten to a gentle hold rather than the
                 // 1-tick flash a raw int-parse fallback would produce (a cause of "animations play too fast").
-                Duration = ParseInt(durAttr, IsScript(durAttr) ? ScriptDurationFallback : 1),
+                Duration = duration,
                 ScriptFlattened = IsScript(durAttr) || IsScript(velAttr) || IsScript(anchorAttr),
             };
-            ParsePair(anchorAttr, out pose.AnchorX, out pose.AnchorY);
-            ParsePair(velAttr, out pose.VelX, out pose.VelY);
+            if (!ParsePair(anchorAttr, out pose.AnchorX, out pose.AnchorY))
+                notes?.Add("Classic conversion found a non-literal or malformed ImageAnchor. Missing or unreadable coordinates use 0 and coordinates after the second are ignored.");
+            if (!ParsePair(velAttr, out pose.VelX, out pose.VelY))
+                notes?.Add("Classic conversion found a non-literal or malformed Velocity. Missing or unreadable coordinates use 0 and coordinates after the second are ignored.");
             return pose;
         }
 
-        private static int ParseInt(string s, int fallback)
+        internal static bool ParseInt(string s, out int value)
         {
-            int v;
-            return int.TryParse(s, out v) ? v : fallback;
+            return int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
         }
 
-        private static void ParsePair(string s, out int x, out int y)
+        private static bool ParsePair(string s, out int x, out int y)
         {
             x = 0; y = 0;
-            if (string.IsNullOrEmpty(s)) return;
+            if (s == null) return true;
             string[] parts = s.Split(',');
-            if (parts.Length >= 1) x = ParseInt(parts[0].Trim(), 0);
-            if (parts.Length >= 2) y = ParseInt(parts[1].Trim(), 0);
+            bool parsedX = ParseInt(parts[0].Trim(), out x);
+            bool parsedY = parts.Length >= 2 && ParseInt(parts[1].Trim(), out y);
+            return parts.Length == 2 && parsedX && parsedY;
         }
 
         private static void ParseBehaviorConditions(XDocument doc, ShimejiConfig config)
@@ -918,8 +932,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 if (HasAncestor(el, "NextBehavior") || HasAncestor(el, "NextBehaviorList")) continue;
                 string name = Attr(el, "Name");
                 if (string.IsNullOrEmpty(name)) continue;
-                int freq = ParseInt(Attr(el, "Frequency"), 0);
-                if (freq <= 0) continue;
+                int freq;
+                if (!ParseInt(Attr(el, "Frequency"), out freq) || freq <= 0) continue;
                 int existing;
                 config.BehaviorFrequency.TryGetValue(name, out existing);
                 config.BehaviorFrequency[name] = existing + freq;

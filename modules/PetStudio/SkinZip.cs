@@ -24,10 +24,18 @@ namespace DesktopAICompanion.PetStudioModule
     /// </summary>
     internal static class SkinZip
     {
+        internal const int MaximumEntries = 4096;
+        internal const long MaximumExpandedBytes = 128L * 1024 * 1024;
+
         /// <summary>Extract <paramref name="zipPath"/> into <paramref name="destination"/>. Returns how many
         /// archive-root entries were skipped. Throws IOException for an entry that would land outside the
         /// destination, and writes nothing in that case.</summary>
         internal static int ExtractToDirectory(string zipPath, string destination)
+        {
+            return ExtractToDirectory(zipPath, destination, MaximumEntries, MaximumExpandedBytes);
+        }
+
+        internal static int ExtractToDirectory(string zipPath, string destination, int maximumEntries, long maximumBytes)
         {
             string root = Path.GetFullPath(destination);
             if (!root.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
@@ -35,6 +43,16 @@ namespace DesktopAICompanion.PetStudioModule
 
             using (ZipArchive archive = ZipFile.OpenRead(zipPath))
             {
+                if (archive.Entries.Count > maximumEntries)
+                    throw new IOException("This skin archive contains more than " + maximumEntries + " entries.");
+                long available = maximumBytes;
+                foreach (ZipArchiveEntry entry in archive.Entries)
+                {
+                    if (entry.Length > available)
+                        throw new IOException("This skin archive expands beyond the limit of " + maximumBytes + " bytes.");
+                    available -= entry.Length;
+                }
+
                 var plan = new List<KeyValuePair<ZipArchiveEntry, string>>();
                 int skipped = 0;
                 foreach (ZipArchiveEntry entry in archive.Entries)
@@ -48,15 +66,35 @@ namespace DesktopAICompanion.PetStudioModule
                 }
 
                 Directory.CreateDirectory(root);
+                var buffer = new byte[81920];
                 foreach (KeyValuePair<ZipArchiveEntry, string> item in plan)
                 {
                     // A directory entry ("img/") has an empty Name and creates the folder only.
                     if (item.Key.Name.Length == 0) { Directory.CreateDirectory(item.Value); continue; }
                     Directory.CreateDirectory(Path.GetDirectoryName(item.Value));
-                    item.Key.ExtractToFile(item.Value, false);
+                    using (Stream input = item.Key.Open())
+                    using (var output = new FileStream(item.Value, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        CopyEntry(input, output, item.Key.Length, buffer);
+                    File.SetLastWriteTime(item.Value, item.Key.LastWriteTime.LocalDateTime);
                 }
                 return skipped;
             }
+        }
+
+        // The directory's lengths set the budget before extraction. Check the bytes actually returned by the
+        // decompressor as well, before passing them to the destination.
+        internal static void CopyEntry(Stream input, Stream output, long remaining, byte[] buffer)
+        {
+            int count;
+            while ((count = input.Read(buffer, 0, buffer.Length)) != 0)
+            {
+                if (count > remaining)
+                    throw new InvalidDataException("A skin archive entry expands beyond its declared length.");
+                output.Write(buffer, 0, count);
+                remaining -= count;
+            }
+            if (remaining != 0)
+                throw new InvalidDataException("A skin archive entry ended before its declared length.");
         }
 
         /// <summary>True for an entry whose name is nothing but separators ("/", "\", "//"): it names the

@@ -3123,7 +3123,7 @@ Assert-True (
     ([regex]::Matches($petStudioWindowCode, 'PetAnalyzer\.Analyze\(').Count -eq 1)
 ) 'the studio analyzes on a pool thread: PetAnalyzer.Analyze is called once in the window, inside the awaited Task.Run (BUG-012)'
 Assert-True (
-    $beginAnalyzeBody -cmatch '(?s)await Task\.Run.*Volatile\.Read\(ref _analyzeGeneration\) == generation && report != null\) RenderAnalysis\('
+    $beginAnalyzeBody -cmatch '(?s)await Task\.Run.*Volatile\.Read\(ref _analyzeGeneration\) == generation && report != null\)\s+RenderAnalysis\('
 ) 'an analysis a newer request overtook is dropped unrendered: the generation is compared ahead of RenderAnalysis'
 
 # F165: the dropped-step count Resync hands back reaches the ONE status the analysis writes. The note used

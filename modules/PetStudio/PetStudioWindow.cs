@@ -697,8 +697,8 @@ namespace DesktopAICompanion.PetStudioModule
                 return;
             }
             BeginOrphanSweep();
-            string xml, error;
-            if (!_pets.TryReadTypeXml(id, out xml, out error) || string.IsNullOrWhiteSpace(xml))
+            string xml, error, installId;
+            if (!StudioInstall.ReadPicked(_pets, id, out installId, out xml, out error))
             {
                 SetStatus("Couldn't read '" + id + "': " +
                     (string.IsNullOrWhiteSpace(error) ? "not found." : error));
@@ -711,7 +711,7 @@ namespace DesktopAICompanion.PetStudioModule
             // reporting the victim's path back as a success -- with no partial file left to recover from.
             // LoadConvertedIntoEditor already does exactly this for the import path, and says why.
             _openedPath = null;
-            _installId.Text = SafeId(id);
+            _installId.Text = installId;
             _path.Text = "Installed: " + id;
             // Save is offered, as the two sibling loaders offer it: with _openedPath null it prompts for a
             // path, so an author who picks an installed pet and edits it can keep the edit. Until 1.1.18 this
@@ -1981,7 +1981,6 @@ namespace DesktopAICompanion.PetStudioModule
             }
             string xml = _editor.Text ?? "";
             SetStatus(statusPrefix + "Analyzing…");
-            PetReport report = null;
             try
             {
                 // PetAnalyzer.Analyze is UI-free by its own header -- the host's parse, validation and graph
@@ -1994,7 +1993,9 @@ namespace DesktopAICompanion.PetStudioModule
                 // against that frozen sheet, so the decode COULD move to a second Task.Run behind this one if
                 // that one stall ever mattered (RA-144). No ConfigureAwait(false): everything after the await
                 // is UI-affine.
-                report = await Task.Run(delegate { return PetAnalyzer.Analyze(xml); });
+                PetReport report = await Task.Run(delegate { return PetAnalyzer.Analyze(xml); });
+                if (Volatile.Read(ref _analyzeGeneration) == generation && report != null)
+                    RenderAnalysis(report, statusPrefix);
             }
             catch (Exception ex)
             {
@@ -2005,7 +2006,6 @@ namespace DesktopAICompanion.PetStudioModule
             {
                 Interlocked.Exchange(ref _analyzeInFlight, 0);
             }
-            if (Volatile.Read(ref _analyzeGeneration) == generation && report != null) RenderAnalysis(report, statusPrefix);
             if (_analyzeRerun)
             {
                 // The text changed while this ran; analyze what is there now.
@@ -2548,18 +2548,12 @@ namespace DesktopAICompanion.PetStudioModule
         private void Install()
         {
             string id = (_installId.Text ?? "").Trim();
-            if (id.Length == 0)
-            {
-                SetStatus("Give the companion an id to install it under (letters, digits, - and _).");
-                return;
-            }
-            string error;
-            if (_pets.InstallType(id, _editor.Text ?? "", out error))
-            {
-                SetStatus("Installed as '" + id + "'. It is now in Options, Companions.");
-                return;
-            }
-            SetStatus("Couldn't install: " + error);
+            string xml = _editor.Text ?? "";
+            SetStatus(StudioInstall.Install(_pets, id, xml,
+                question => MessageBox.Show(this, question, "Replace installed companion", MessageBoxButton.YesNo,
+                    MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes,
+                () => string.Equals(id, (_installId.Text ?? "").Trim(), StringComparison.Ordinal)
+                    && string.Equals(xml, _editor.Text ?? "", StringComparison.Ordinal)));
         }
 
         private void SetStatus(string text)
