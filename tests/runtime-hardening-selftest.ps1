@@ -6145,6 +6145,13 @@ $spPackBody = Get-MethodBody $petStudioWindowCode 'private async Task ImportPack
 $spRecoverBody = Get-MethodBody $petStudioWindowCode 'private async void RecoverPackClicked()' `
     @("`n        private ", "`n        internal ")
 Assert-True ($spPackBody.Length -gt 0 -and $spRecoverBody.Length -gt 0 -and $spImportCode.Length -gt 0) 'studio-packs: ImportPackAsync, RecoverPackClicked and PackImport.cs could be sliced out for inspection'
+# A refused import keeps the draft on screen. Its old import report goes with that draft.
+$packFlow = $spPackBody -replace '\s+', ' '
+Assert-True ($packFlow.Contains('if (packRoot == null || string.IsNullOrEmpty(mainKey)) { SetStatus(PackImport.NotAPackLayout); return; }') -and
+    $packFlow.Contains('if (!keys.Contains(mainKey)) { SetStatus("Couldn''t list this pack''s image sets, so nothing was converted."); return; }') -and
+    $packFlow.Contains('if (result == null) { SetStatus("The pack was not converted: " + refusal); return; } _packRoot = packRoot; LoadPackReport(result, options, PackImport.PackTitle(packRoot, root, _importTitle));') -and
+    $spPackBody -cnotmatch '\bHideImportLoss\s*\(') (
+    'w2-studio r4: pack import refusals preserve the current report')
 Assert-True ([regex]::Matches($spImportCode, 'ShimejiEngine\.ConvertPack\(').Count -eq 1) (
     'studio-packs: WITNESS the ConvertPack pattern finds the one call, in PackImport.cs')
 Assert-True (

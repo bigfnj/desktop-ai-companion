@@ -1373,7 +1373,6 @@ namespace DesktopAICompanion.PetStudioModule
             string mainKey = PackImport.MemberKeyOf(main);
             if (packRoot == null || string.IsNullOrEmpty(mainKey))
             {
-                HideImportLoss();
                 SetStatus(PackImport.NotAPackLayout);
                 return;
             }
@@ -1388,7 +1387,6 @@ namespace DesktopAICompanion.PetStudioModule
             if (_closed) return;
             if (!keys.Contains(mainKey))
             {
-                HideImportLoss();
                 SetStatus("Couldn't list this pack's image sets, so nothing was converted.");
                 return;
             }
@@ -1411,7 +1409,6 @@ namespace DesktopAICompanion.PetStudioModule
             if (_closed) return;
             if (result == null)
             {
-                HideImportLoss();
                 SetStatus("The pack was not converted: " + refusal);
                 return;
             }

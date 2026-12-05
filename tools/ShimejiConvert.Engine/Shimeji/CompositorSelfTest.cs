@@ -618,14 +618,15 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 failures.Add("STUDIO_PIXEL_PRODUCT_WIDTH: a pixel count above Int32.MaxValue must still exceed the limit");
 
             var load = SpriteSheetBuilder.FileLoader(img, 3);
+            bool pngRefusedByLoader = RefusedForPixels(() => load("/budget.png"));
             using (var file = File.OpenRead(png))
             using (var input = new CountingReadStream(file))
             {
                 // The PNG is valid. A decoder that reads it after the header rewind adds to BytesRead,
                 // even when it later seeks back and the decoded-dimension check gives the same refusal.
                 if (!RefusedForPixels(() => SpriteSheetBuilder.ReadSourceSprite(input, 3)) ||
-                    input.BytesRead != header.Length)
-                    failures.Add("STUDIO_PNG_PIXEL_BUDGET: the PNG dimensions must be refused before decoding");
+                    input.BytesRead != header.Length || !pngRefusedByLoader)
+                    failures.Add("STUDIO_PNG_PIXEL_BUDGET: FileLoader must refuse the PNG and its reader must stop at the header");
             }
             if (!RefusedForPixels(() => load("/budget.bmp")))
                 failures.Add("STUDIO_DECODED_PIXEL_BUDGET: the other source format must be refused before copying");

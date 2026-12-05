@@ -37359,10 +37359,37 @@ CASES += (
      ("CLI_PREFLIGHT_REFUSAL:", "CLI_MISSING_DOCUMENT:")),
     ("w2-studio: r3 L2 a valid empty directory is refused at the end marker",
      os.path.join(REPO, "modules", "PetStudio", "SkinZipDirectory.cs"),
+     # Over-refusal control: equality is a valid empty span at the applicable classic or ZIP64 end record.
      b'if (directoryStart > directoryEnd || directoryBytes != directoryEnd - directoryStart)',
      b'if (directoryStart >= directoryEnd || directoryBytes != directoryEnd - directoryStart)',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
-     "Studio checks the ZIP directory size against the span ending at the footer"),
+     "Studio checks the ZIP directory size against the span ending at the applicable end record"),
+    # Omit each real call on fields already known to satisfy that validator. Other input still takes
+    # the normal validation path. The complete-file fixtures observe the result returned by each call.
+    ("w2-studio: r4 a valid empty comment skips its whole-file length check",
+     os.path.join(REPO, "modules", "PetStudio", "SkinZipDirectory.cs"),
+     b'            checkedFields |= CheckCommentLength(commentBytes, remainingBytes);',
+     b'            if (commentBytes != 0 || remainingBytes != 0)\n'
+     b'                checkedFields |= CheckCommentLength(commentBytes, remainingBytes);',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "Studio checks the comment length while reading a complete classic ZIP"),
+    ("w2-studio: r4 a valid ZIP64 locator skips the classic-field comparison",
+     os.path.join(REPO, "modules", "PetStudio", "SkinZipDirectory.cs"),
+     b'                checkedFields |= CheckZip64Fields((entries, entriesOnDisk, directoryBytes, directoryStart), (entryCount, fullSize, fullStart));',
+     b'                if (entries != ushort.MaxValue || entriesOnDisk != ushort.MaxValue ||\n'
+     b'                    directoryBytes != uint.MaxValue || directoryStart != uint.MaxValue)\n'
+     b'                    checkedFields |= CheckZip64Fields((entries, entriesOnDisk, directoryBytes, directoryStart), (entryCount, fullSize, fullStart));',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "Studio checks the classic fields against the ZIP64 end record in a complete ZIP64 file"),
+    ("w2-studio: r4 a small valid directory skips its whole-file span check",
+     os.path.join(REPO, "modules", "PetStudio", "SkinZipDirectory.cs"),
+     b'            checkedFields |= CheckDirectoryLayout(hasZip64, entryCount, directoryStart, directoryBytes, directoryEnd);',
+     b'            bool smallValidSpan = entryCount >= 0 && directoryStart >= 0 && directoryStart < 1024 &&\n'
+     b'                directoryBytes > 0 && directoryBytes < 1024 && directoryStart + directoryBytes == directoryEnd;\n'
+     b'            if (!smallValidSpan)\n'
+     b'                checkedFields |= CheckDirectoryLayout(hasZip64, entryCount, directoryStart, directoryBytes, directoryEnd);',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "Studio checks the actual directory span in a complete ZIP with a directory signature"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

@@ -8110,6 +8110,11 @@ CASES = (
      b"    needs: scope\n    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.scope != 'records-only') }}\n",
      b"",
      "packs the module-author NuGet packages on every push the scope job"),
+    ("w2-studio r4: a refused pack layout clears the current import report",
+     PETSTUDIO_WINDOW,
+     b"                SetStatus(PackImport.NotAPackLayout);\n",
+     b"                HideImportLoss();\n                SetStatus(PackImport.NotAPackLayout);\n",
+     "w2-studio r4: pack import refusals preserve the current report"),
 )
 
 

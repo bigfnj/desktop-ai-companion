@@ -30,6 +30,8 @@ namespace DesktopAICompanion.PetStudioModule
                 // Our tiny ZipArchive writer emitted an ordinary 22-byte footer with no comment.
                 int footer = original.Length - 22;
                 int directoryBytes = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(original.AsSpan(footer + 12)));
+                probe.Check("Studio checks the comment length while reading a complete classic ZIP",
+                    () => CheckedField(archivePath, directoryBytes, SkinZipDirectory.CheckedFields.CommentLength));
                 string metadataDir = Path.Combine(root, "too-much-metadata");
                 probe.Check("Studio refuses oversized ZIP directory metadata before extraction",
                     Refuses(archivePath, metadataDir, 3, 4, "central-directory metadata limit", directoryBytes - 1)
@@ -66,6 +68,8 @@ namespace DesktopAICompanion.PetStudioModule
 
                 string zip64 = Path.Combine(root, "tiny-zip64.zip");
                 WriteSmallZip64(original, footer, directoryBytes, zip64);
+                probe.Check("Studio checks the classic fields against the ZIP64 end record in a complete ZIP64 file",
+                    () => CheckedField(zip64, directoryBytes, SkinZipDirectory.CheckedFields.Zip64Fields));
                 string zip64Dir = Path.Combine(root, "zip64-out");
                 probe.Check("Studio accepts a single-disk ZIP64 skin with a comment", () =>
                     SkinZip.ExtractToDirectory(zip64, zip64Dir, 3, 4, directoryBytes) == 1 &&
@@ -83,6 +87,8 @@ namespace DesktopAICompanion.PetStudioModule
                     (uint)(directoryBytes + signature.Length));
                 string signedPath = Path.Combine(root, "signed-directory.zip"), signedDir = Path.Combine(root, "signed-out");
                 File.WriteAllBytes(signedPath, signedDirectory);
+                probe.Check("Studio checks the actual directory span in a complete ZIP with a directory signature",
+                    () => CheckedField(signedPath, directoryBytes + signature.Length, SkinZipDirectory.CheckedFields.DirectoryLayout));
                 probe.Check("Studio accepts the optional ZIP directory digital-signature record", () =>
                     SkinZip.ExtractToDirectory(signedPath, signedDir, 3, 4, directoryBytes + signature.Length) == 1 &&
                     File.ReadAllBytes(Path.Combine(signedDir, "one")).AsSpan().SequenceEqual(one));
@@ -115,10 +121,17 @@ namespace DesktopAICompanion.PetStudioModule
             }
         }
 
+        private static bool CheckedField(string path, int directoryBytes, SkinZipDirectory.CheckedFields field)
+        {
+            using var file = File.OpenRead(path);
+            var checkedFields = SkinZipDirectory.Check(file, 3, directoryBytes);
+            return (checkedFields & field) == field && file.Position == 0;
+        }
+
         private static void CheckEndRecordFields(SelfTestProbe probe)
         {
             // Exercise the numeric checks before any directory bytes are scanned or extracted.
-            probe.Check("Studio checks the ZIP directory size against the span ending at the footer", () =>
+            probe.Check("Studio checks the ZIP directory size against the span ending at the applicable end record", () =>
             {
                 const string mismatch = "The ZIP directory offsets do not match this file. Save the skin as a standalone ZIP.";
                 SkinZipDirectory.CheckDirectoryLayout(false, 1, 8, 12, 20);
