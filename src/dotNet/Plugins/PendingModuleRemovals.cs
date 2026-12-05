@@ -33,6 +33,9 @@ namespace DesktopAICompanion.Plugins
     /// user's one action behind a success message; the pane's "Couldn't uninstall/update" handlers existed
     /// and could never fire. The launch-time rewrite in ProcessPending is the one place that still catches,
     /// because it runs where nobody is watching and logs instead.
+    ///
+    /// A write that fails part-way leaves the marker as it was (marathon 1201 round 4): a list that is not empty is
+    /// written beside the marker and swapped over it whole (WriteIds), never written over the live file.
     /// </summary>
     internal static class PendingModuleRemovals
     {
@@ -303,13 +306,38 @@ namespace DesktopAICompanion.Plugins
         /// </summary>
         internal static void PublishUnlessRemovedSince(string folder, string reviewed, string markerPath, Action beforeReRead, Action publish)
         {
+            HandOverUnlessRemovedSince(folder, reviewed, markerPath, beforeReRead, publish, "this update was not queued");
+        }
+
+        /// <summary>
+        /// A NEW MODULE'S PLACEMENT, CONDITIONAL ON THE UNINSTALL ITS PRESS REVIEWED (marathon 1201 round 4, the review's third
+        /// point): the Modules pane's install flow when the install folder is absent after the download, a reinstall's
+        /// included (an uninstall whose folder went and whose cleanup still waits leaves exactly that). It moved the module
+        /// into place and then Unmark forgot every line of the folder, an uninstall confirmed after the press with it. Now
+        /// <paramref name="place"/> (the move) and the cancel are the publication's one step under the removal lease
+        /// (<see cref="PublishUnlessRemovedSince"/>): another line refuses before the move, the reviewed one is cancelled
+        /// after it, and a cancel that fails then is partial progress (UninstallStillWaitsException).
+        /// </summary>
+        internal static void InstallUnlessRemovedSince(string folder, string reviewed, Action place)
+        {
+            InstallUnlessRemovedSince(folder, reviewed, FilePath, place);
+        }
+
+        internal static void InstallUnlessRemovedSince(string folder, string reviewed, string markerPath, Action place)
+        {
+            HandOverUnlessRemovedSince(folder, reviewed, markerPath, PauseBeforeReRead, place, "this module was not installed");
+        }
+
+        private static void HandOverUnlessRemovedSince(string folder, string reviewed, string markerPath, Action beforeReRead, Action publish,
+            string refused)
+        {
             if (string.IsNullOrWhiteSpace(folder)) throw new InvalidDataException("No module folder was named.");
-            using (Locked(markerPath, "this update was not queued"))
+            using (Locked(markerPath, refused))
             {
                 List<string> marked = ReadIdsReReading(markerPath, beforeReRead);
                 if (marked == null)
-                    throw new IOException("The list of uninstalls waiting for the next start could not be read, so this update was " +
-                        "not queued: an uninstall of it may be waiting. Try again in a moment.");
+                    throw new IOException("The list of uninstalls waiting for the next start could not be read, so " + refused +
+                        ": an uninstall of it may be waiting. Try again in a moment.");
                 string wanted = folder.Trim();
                 List<string> mine = marked.FindAll(line => string.Equals(FolderOf(line), wanted, StringComparison.OrdinalIgnoreCase));
                 if (mine.Exists(line => !string.Equals(line, reviewed, StringComparison.Ordinal)))
@@ -688,7 +716,15 @@ namespace DesktopAICompanion.Plugins
         /// The delete is NOT guarded by File.Exists (N-followups2-01, the write half of N-codex-review-01): a probe this
         /// account is refused answers false, so an emptied marker it could not probe stayed, naming uninstalls already
         /// finished, and nothing said so. File.Delete of a file that is not there is already a no-op; only a missing
-        /// folder is "already gone", and every other failure throws to the callers above.</summary>
+        /// folder is "already gone", and every other failure throws to the callers above.
+        ///
+        /// A LIST THAT IS NOT EMPTY REPLACES THE MARKER WHOLE (marathon 1201 round 4, the review's first point). It was
+        /// written straight over the live file, so a write that failed after the open (a full disk, a process ending, an
+        /// I/O error part-way) left it empty or shortened: every uninstall the cut-off lines named was lost, unrelated ones
+        /// included. Round 3 leaned on this write twice, to give older lines their operation before a revocation and to
+        /// cancel the uninstall an update reviewed, and both promise the uninstall still waits when it throws. Now the list is
+        /// written to a new file beside the marker, flushed, then swapped over it (<see cref="ReplaceWhole"/>), so until the
+        /// swap the earlier list stands as it was.</summary>
         internal static void WriteIds(string markerPath, IEnumerable<string> ids)
         {
             var kept = new List<string>();
@@ -700,7 +736,58 @@ namespace DesktopAICompanion.Plugins
                 catch (DirectoryNotFoundException) { }
                 return;
             }
-            File.WriteAllLines(markerPath, kept, new UTF8Encoding(false));
+            ReplaceWhole(markerPath, kept);
+        }
+
+        /// <summary>--module-host-selftest's seam: runs while a removal-marker write has its new file open with the first line
+        /// written and flushed, where the self-test fails the write part-way (round 4). Handed the path being written. Null in
+        /// the app.</summary>
+        internal static Action<string> PartWayThroughWriteForSelfTest;
+
+        /// <summary>
+        /// The removal marker REPLACED WHOLE (round 4): the lines go to a new file in the marker's own folder, flushed through
+        /// to disk, which ModuleKit's AtomicFile then swaps over the marker, as the update marker's publication and the
+        /// revocation ledger are written. A failure before the swap leaves the earlier marker as it was, and the new file is
+        /// deleted. A marker that is not there yet is created by the same swap, so no probe of it is needed (a probe this
+        /// account is refused answers "not there", N-codex-review-01). Throws an IOException on failure, as the in-place write
+        /// did, the Win32 error of the swap's fallback included.
+        /// </summary>
+        private static void ReplaceWhole(string markerPath, List<string> lines)
+        {
+            string fresh = markerPath + "." + Guid.NewGuid().ToString("N") + ".new";
+            try
+            {
+                WriteLinesFlushed(fresh, lines);
+                try { DesktopAICompanion.ModuleKit.AtomicFile.ReplaceExisting(fresh, markerPath, null, CancellationToken.None); }
+                catch (Win32Exception ex) { throw new IOException(ex.Message, ex); }
+            }
+            finally
+            {
+                try { File.Delete(fresh); } catch { }
+            }
+        }
+
+        /// <summary>Write <paramref name="lines"/> to <paramref name="path"/> and flush them through to disk. Shares reading, as
+        /// File.WriteAllLines did.</summary>
+        private static void WriteLinesFlushed(string path, List<string> lines)
+        {
+            using (var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read, 4096, FileOptions.WriteThrough))
+            using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
+            {
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    writer.WriteLine(lines[i]);
+                    Action<string> partWay = i == 0 ? PartWayThroughWriteForSelfTest : null;
+                    if (partWay != null)
+                    {
+                        writer.Flush();
+                        stream.Flush(true);
+                        partWay(path);
+                    }
+                }
+                writer.Flush();
+                stream.Flush(true);
+            }
         }
 
         /// <summary>The marked ids, an empty list for no marker, or NULL for a marker that exists but could not

@@ -1593,17 +1593,18 @@ CASES = (
         "disposed after it is converted",
     ),
     # F367: a new module is extracted straight into modules/<id> again.
+    # Re-pointed by marathon-1201 lane w2-hostmods round 4: the move into place now runs inside the conditional placement
+    # under the removal lease, so the anchor ends at the modules root's creation, and the mutant extracts in place before it.
     (
         "a new module is unpacked straight into modules/<id> again",
         PETSPANE_MODULES,
         b"                using (var zipStream = new MemoryStream(bytes))\n"
         b"                    await ZipFile.ExtractToDirectoryAsync(zipStream, stagedHere, true, _netCts.Token);\n"
-        b"                Directory.CreateDirectory(ModulesRoot());\n"
-        b"                Directory.Move(stagedHere, installDir);\n"
-        b"                stagedHere = null;   // it is the install folder now\n",
+        b"                Directory.CreateDirectory(ModulesRoot());\n",
         b"                Directory.CreateDirectory(installDir);\n"
         b"                using (var zipStream = new MemoryStream(bytes))\n"
-        b"                    await ZipFile.ExtractToDirectoryAsync(zipStream, installDir, true, _netCts.Token);\n",
+        b"                    await ZipFile.ExtractToDirectoryAsync(zipStream, installDir, true, _netCts.Token);\n"
+        b"                Directory.CreateDirectory(ModulesRoot());\n",
         "never extracted in place",
     ),
     # F366: the update's cancel goes silent and strands its staging folder again.
@@ -8380,6 +8381,18 @@ CASES = (
      os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleUpdates.cs"),
      b"            PublishStaged(folder, attempt, reviewedRemoval, DefaultStagingRoot, FilePath, PendingModuleRemovals.FilePath, pause);\n",
      b"            PublishStaged(folder, attempt, PendingModuleRemovals.RevisionOf(folder), DefaultStagingRoot, FilePath, PendingModuleRemovals.FilePath, pause);\n",
+     "lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets"),
+    # Round 4 (the review's third point): the publication and a new module's placement share HandOverUnlessRemovedSince, and
+    # the assertion now reads the order there; each mutant has one entry point step around the lease. "w2-hostmods r4:".
+    ("w2-hostmods r4: the update's publication runs outside the removal lease",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
+     b"            HandOverUnlessRemovedSince(folder, reviewed, markerPath, beforeReRead, publish, \"this update was not queued\");\n",
+     b"            publish();\n",
+     "lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets"),
+    ("w2-hostmods r4: a new module's placement runs outside the removal lease",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
+     b"            HandOverUnlessRemovedSince(folder, reviewed, markerPath, PauseBeforeReRead, place, \"this module was not installed\");\n",
+     b"            place();\n",
      "lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets"),
 
     # ---- lane bl/c r4 ----

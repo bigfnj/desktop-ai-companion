@@ -1104,6 +1104,14 @@ namespace DesktopAICompanion.Wpf
                 return;
             }
 
+            // The user's removal choice at the press (N-audit-1201-F-C04): an uninstall that already waited is the update's to
+            // cancel (F352, the row says so); one confirmed or marked after the press is the user's later choice, and wins.
+            // Read as the confirmation's durable revision (round 3), which the publication compares under the removal lease.
+            // READ BEFORE ANY QUESTION (round 4, the review's second point): read after the permission question, an uninstall
+            // confirmed in another copy of the app while the question was open became the revision this update may cancel,
+            // and the question reviews no uninstall at all.
+            string reviewedRemoval = RemovalRevisionNow(folder);
+
             // Consent BEFORE the download, and before anything is staged (ConfirmUpdatePermissions says why).
             ModulePermissions added;
             if (!ConfirmUpdatePermissions(module, folder, out added))
@@ -1118,10 +1126,6 @@ namespace DesktopAICompanion.Wpf
             // The attempt's own staging folder until PublishStaged hands it to the next launch; the catches delete it (F366),
             // and nothing but it (N-audit-1201-F-C04), because nothing else ever would have.
             string stagedHere = null;
-            // The user's removal choice at the press (N-audit-1201-F-C04): an uninstall that already waited is the update's to
-            // cancel (F352, the row says so); one confirmed or marked after the press is the user's later choice, and wins.
-            // Read as the confirmation's durable revision (round 3), which the publication compares under the removal lease.
-            string reviewedRemoval = RemovalRevisionNow(folder);
             int drawsAtPress = _draws;
             bool redraw = false;
             _publishing.Add(folder);
@@ -1217,11 +1221,13 @@ namespace DesktopAICompanion.Wpf
             return _seams.IsBeingRemoved(folder) ? DesktopAICompanion.Plugins.PendingModuleRemovals.UnreadableRevision : null;
         }
 
-        /// <summary>What the status line says when an uninstall confirmed during the download keeps the folder marked.</summary>
+        /// <summary>What the status line says when an uninstall confirmed after the press keeps the folder marked. "After you
+        /// pressed", not "while it downloaded" (round 4): the confirmation may land while the press's own question is open,
+        /// before any download, and in another copy of the app.</summary>
         private static string UninstallWinsText(CatalogModule module)
         {
             return "Didn't apply " + (module.Name ?? module.Id) + " v" + module.Version +
-                   ": you chose to uninstall it while it downloaded, and the uninstall still runs at the next start.";
+                   ": an uninstall of it was confirmed after you pressed the button, and the uninstall still runs at the next start.";
         }
 
         /// <summary>
@@ -1283,17 +1289,20 @@ namespace DesktopAICompanion.Wpf
         }
 
         /// <summary>The failed row's Reinstall: its question first (<see cref="ConfirmReinstallPermissions"/>), then the
-        /// install flow, whose reinstall branch stages the build for the next start.</summary>
+        /// install flow, whose reinstall branch stages the build for the next start. The removal revision is read at the press,
+        /// before the question, and handed through to the publication (round 4, the review's second point): read after it, by
+        /// the install flow, an uninstall confirmed while the question was open became the one this reinstall may cancel.</summary>
         private async Task ReinstallModuleAsync(CatalogModule module, Button repair)
         {
             if (module == null) return;
+            string reviewedRemoval = RemovalRevisionNow(module.Id);
             if (!ConfirmReinstallPermissions(module))
             {
                 _status.Text = "Left " + (module.Name ?? module.Id) + " as it is. v" + module.Version + " declares: " +
                                DesktopAICompanion.Plugins.ModulePermissionConsent.Listed(module.Permissions, module.UnknownPermissions) + ".";
                 return;
             }
-            await InstallModuleAsync(module, repair);
+            await InstallModuleAsync(module, repair, reviewedRemoval);
         }
 
         /// <summary>
@@ -1879,7 +1888,8 @@ namespace DesktopAICompanion.Wpf
             // this pane still downloads the same module (N-audit-1201-F-C04): a redraw drew it enabled for a second attempt.
             install.IsEnabled = runnable && !_updatingAll && !_publishing.Contains(module.Id);
             if (_publishing.Contains(module.Id)) install.ToolTip = DownloadingNote;
-            install.Click += async delegate { await InstallModuleAsync(module, install); };
+            // The Install button asks no question, so its press is the click: the removal revision is read there (round 4).
+            install.Click += async delegate { await InstallModuleAsync(module, install, RemovalRevisionNow(module.Id)); };
             sp.Children.Add(install);
             if (!runnable)
             {
@@ -1901,7 +1911,10 @@ namespace DesktopAICompanion.Wpf
             return row;
         }
 
-        private async Task InstallModuleAsync(CatalogModule module, Button install)
+        /// <summary>The install flow, with <paramref name="reviewedRemoval"/> the removal revision read at the press, before any
+        /// question (see UpdateModuleAsync, N-audit-1201-F-C04 rounds 3 and 4): a reinstall's publication, and a new module's
+        /// placement, cancel a pending uninstall only when it is that one.</summary>
+        private async Task InstallModuleAsync(CatalogModule module, Button install, string reviewedRemoval)
         {
             if (module == null) return;
             // See UpdateModuleAsync (N-audit-1201-F-C04): one attempt per folder, a stale button's press refused.
@@ -1914,9 +1927,6 @@ namespace DesktopAICompanion.Wpf
             _status.Text = "Downloading " + module.Name + "…";
             // See UpdateModuleAsync: the attempt's own staging folder, deleted by the catches.
             string stagedHere = null;
-            // See UpdateModuleAsync (N-audit-1201-F-C04): a reinstall's publication unmarks a removal just as an update's does,
-            // so the user's removal choice is read at the press and compared by the publication (round 3).
-            string reviewedRemoval = RemovalRevisionNow(module.Id);
             int drawsAtPress = _draws;
             bool redraw = false;
             _publishing.Add(module.Id);
@@ -1993,22 +2003,35 @@ namespace DesktopAICompanion.Wpf
                 using (var zipStream = new MemoryStream(bytes))
                     await ZipFile.ExtractToDirectoryAsync(zipStream, stagedHere, true, _netCts.Token);
                 Directory.CreateDirectory(ModulesRoot());
-                Directory.Move(stagedHere, installDir);
-                stagedHere = null;   // it is the install folder now
-                if (_seams.SupersedeUpdateNotice != null) _seams.SupersedeUpdateNotice(module.Id);   // N-audit-1201-F-V02
                 // A removal of this id that never finished (its data folder was locked, say) would otherwise
-                // delete the module just installed on the next launch (F352).
+                // delete the module just installed on the next launch (F352), so placing it cancels that removal.
                 //
-                // A failed marker write THROWS since RA-296, and this catch is what keeps a stale marker from
-                // turning a successful install into "Couldn't install": the module is in place; only the
-                // housekeeping failed, and the status says exactly that and what to do if it bites.
+                // ONLY THE REMOVAL THE PRESS REVIEWED (round 4, the review's third point). This branch is a reinstall's too
+                // when the install folder went during the download, which is what an uninstall does whose cleanup still waits,
+                // and it moved the module into place and then forgot EVERY line of the folder, whatever its operation: an
+                // uninstall confirmed after the press was cancelled unseen. Now the move and the cancel are one step under the
+                // removal marker's lease, as a publication's are (PendingModuleRemovals.PublishUnlessRemovedSince): a line other
+                // than the reviewed one refuses before anything is placed (RemovalConfirmedSinceException, the catch below
+                // discards this attempt's copy), and a marker that cannot be read refuses too.
+                //
+                // A cancel that fails AFTER the move (a marker write that fails, RA-296) is partial progress: the module is in
+                // place and only the housekeeping failed, and the status says exactly that and what to do if it bites.
                 string unmarkWarning = "";
-                try { _seams.UnmarkRemoval(module.Id); }
-                catch (Exception ex)
+                try
                 {
-                    unmarkWarning = " A pending-uninstall marker could not be updated (" + PaneText.Short(ex.Message) +
+                    _seams.InstallUnlessRemovedSince(module.Id, reviewedRemoval, delegate
+                    {
+                        Directory.Move(stagedHere, installDir);
+                        stagedHere = null;   // it is the install folder now
+                    });
+                }
+                catch (DesktopAICompanion.Plugins.PendingModuleRemovals.UninstallStillWaitsException ex)
+                {
+                    unmarkWarning = " A pending-uninstall marker could not be updated (" +
+                                    PaneText.Short(ex.InnerException != null ? ex.InnerException.Message : ex.Message) +
                                     "); if the module is missing after the restart, install it again.";
                 }
+                if (_seams.SupersedeUpdateNotice != null) _seams.SupersedeUpdateNotice(module.Id);   // N-audit-1201-F-V02
 
                 _status.Text = module.Name + " installed." + unmarkWarning;
                 Reload();
@@ -2031,7 +2054,8 @@ namespace DesktopAICompanion.Wpf
                 DiscardStaged(stagedHere);
                 if (IsUp) _status.Text = "Stopped installing " + module.Name + "; nothing was left behind.";
             }
-            // A reinstall's publication refused over an uninstall confirmed since its press (round 3), as an update's is.
+            // A reinstall's publication, or a new module's placement (round 4), refused over an uninstall confirmed since its
+            // press (round 3), as an update's is.
             catch (DesktopAICompanion.Plugins.PendingModuleRemovals.RemovalConfirmedSinceException)
             {
                 DiscardStaged(stagedHere);
@@ -2145,9 +2169,12 @@ namespace DesktopAICompanion.Wpf
         /// <summary>The id the loader admitted the module in a folder under (round 3, point 3b); null when none loaded.</summary>
         internal Func<string, string> AdmittedIdOf;
         internal Func<CatalogModule, CancellationToken, Task<byte[]>> DownloadVerified;
-        /// <summary>Forgetting a pending uninstall of a module just installed (F352): the shipped removal marker. Install's
-        /// own call since N-audit-1106-031, so a probe's install never touches the data folder's marker.</summary>
-        internal Action<string> UnmarkRemoval;
+        /// <summary>A new module's placement, cancelling the pending uninstall the press reviewed (F352), as one step under the
+        /// removal marker's lease (round 4): the folder, the revision the press read (<see cref="RemovalRevisionOf"/>), and the
+        /// move that places the module. Refuses before the move over any other line. It replaced the UnmarkRemoval seam
+        /// (Install's own call since N-audit-1106-031), which forgot every line of the folder after the move. Shipped:
+        /// PendingModuleRemovals.InstallUnlessRemovedSince over the data folder's marker.</summary>
+        internal Action<string, string, Action> InstallUnlessRemovedSince;
         internal Func<string, string, MessageBoxImage, bool> AskYesNo;
         internal bool CountsAsLoaded;
         /// <summary>The Check button's (and the problem panel's Try again) check-now fetch (feature/catalog-insight).</summary>
@@ -2187,7 +2214,7 @@ namespace DesktopAICompanion.Wpf
                 AdmittedPermissionsOf = ModulesPaneControl.LiveAdmittedPermissions,
                 IsStaged = DesktopAICompanion.Plugins.PendingModuleUpdates.IsStaged,
                 IsBeingRemoved = DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked,
-                UnmarkRemoval = DesktopAICompanion.Plugins.PendingModuleRemovals.Unmark,
+                InstallUnlessRemovedSince = DesktopAICompanion.Plugins.PendingModuleRemovals.InstallUnlessRemovedSince,
                 LoadedInfo = ModulesPaneControl.LiveLoadedInfo,
                 AdmittedIdOf = ModulesPaneControl.LiveAdmittedId,
                 DownloadVerified = delegate (CatalogModule m, CancellationToken t)

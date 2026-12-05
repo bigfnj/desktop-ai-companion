@@ -358,6 +358,8 @@ CASES = [
      "            if (taken.Count < 2)\n",
      "            if (taken.Count < 1)\n",
      "wpf", "WITNESS one offer shows no Update all"),
+    # Re-pointed by marathon-1201 lane w2-hostmods round 4: the row's Update is also held while its own download runs
+    # (N-audit-1201-F-C04), so the mutant drops only the Update all half of the condition.
     ("feature/modules-update-all: a row's Update is not held while Update all runs", MODULESPANE,
      "                    IsEnabled = !_updatingAll && !updateDownloading,   // Update all is staging this module, or another, right now\n",
      "                    IsEnabled = !updateDownloading,   // Update all is staging this module, or another, right now\n",
@@ -375,6 +377,8 @@ CASES = [
      "            _checkButton.IsEnabled = false;\n",
      "            _updatingAll = true;\n",
      "wpf", "while it runs, Update all, every row's Update and Uninstall"),
+    # Re-pointed by marathon-1201 lane w2-hostmods round 4: the card is also held while its own download runs
+    # (N-audit-1201-F-C04), so the mutant drops only the Update all half of the condition.
     ("feature/modules-update-all: an Install card is not held while Update all runs", MODULESPANE,
      "            install.IsEnabled = runnable && !_updatingAll && !_publishing.Contains(module.Id);",
      "            install.IsEnabled = runnable && !_publishing.Contains(module.Id);",
@@ -389,6 +393,8 @@ CASES = [
      "                            _status.Text = \"Downloading update \" + (n + 1) + \" of \" + toFetch.Count + \"…\";",
      "wpf", "the progress names each module as it is fetched"),
     # Re-pointed by lane 1201-pfhost (F-A35): Update all stages and marks the row's folder.
+    # Re-pointed by marathon-1201 lane w2-hostmods round 4: the mark is the publication now (Publish, PublishStaged, round
+    # 3); the mutant hands the payload to nobody and lets go of it, as dropping MarkForUpdate did.
     ("feature/modules-update-all: Update all stops marking what it staged", MODULESPANE,
      "                                string partial = Publish(folder, stagedHere, null);\n",
      "                                string partial = null;\n",
@@ -445,6 +451,8 @@ CASES = [
      "            if (_seams.IsStaged(id)) return new UpdateOffer { Installed = info, Folder = id, Staged = true };",
      "            if (_seams.IsStaged(id) && info == null) return new UpdateOffer { Installed = info, Folder = id, Staged = true };",
      "wpf", "an update already staged shows as staged on its row"),
+    # Re-pointed by marathon-1201 lane w2-hostmods round 4: the redraw moved to the finally, once the folder is free
+    # (N-audit-1201-F-C04), and is asked for by this flag.
     ("feature/modules-update-all: the row is not redrawn after its own update stages", MODULESPANE,
      "                // Restart declined: the row now says the update is staged, rather than offering it again.\n"
      "                redraw = true;\n",
@@ -455,11 +463,13 @@ CASES = [
      "                    // The buttons come back",
      "                    // The buttons come back",
      "wpf", "WITNESS once the run has finished every button left is enabled again"),
+    # Re-pointed by marathon-1201 lane w2-hostmods round 4: the question takes the row's folder now.
     ("feature/modules-update-all: Update all asks no consent", MODULESPANE,
      "                    if (!ConfirmUpdatePermissions(offer.Module, offer.Folder, out added))\n",
      "                    added = ModulePermissions.None;\n"
      "                    if (added != ModulePermissions.None)\n",
      "wpf", "consent is asked per module whose update widens its permissions"),
+    # Re-pointed by marathon-1201 lane w2-hostmods round 4: the declined line names what was asked through AskedFor now.
     ("feature/modules-update-all: a declined consent is fetched anyway", MODULESPANE,
      "                                   + AskedFor(offer.Module, added) + \".\";\n"
      "                        continue;\n"
@@ -473,6 +483,8 @@ CASES = [
      "            if (_downloadsInFlight > 0 || _checkInFlight)\n",
      "            if (_checkInFlight)\n",
      "wpf", "pressed while a row's own update is downloading, it starts nothing"),
+    # Re-pointed by marathon-1201 lane w2-hostmods round 4: the row's save is the publication now (Publish, round 3); the
+    # mutant hands the payload to nobody and lets go of it, as dropping MarkForUpdate did.
     ("feature/modules-update-all: the row's own Update stops marking its payload", MODULESPANE,
      "                        string partial = Publish(folder, stagedHere, reviewedRemoval);\n",
      "                        string partial = null;\n",
@@ -524,6 +536,7 @@ CASES = [
      "            ShowProblem(CatalogText.ProblemForFailure(failure, now, _occasion));\n",
      "            ShowProblem(CatalogText.ProblemForFailure(new Exception(CatalogText.Reason(failure)), now, _occasion));\n",
      "wpf", "catalog: a catalog reached and refused opens the red panel"),
+    # Re-pointed by marathon-1201 lane w2-hostmods round 4: the refused entry is looked up under the admitted catalog id.
     ("feature/catalog-insight: the skipped module's row says nothing about its missing update", MODULESPANE,
      "            CatalogRejection refusedEntry = offer == null && info != null ? RefusedEntry(CatalogIdOf(id, info)) : null;\n",
      "            CatalogRejection refusedEntry = null;\n",
@@ -1170,10 +1183,14 @@ CASES = [
      "            if (allow && !_seams.AskYesNo(\n",
      "            if (allow && id == null && !_seams.AskYesNo(\n",
      "wpf", "abi180: grant: Allow sign-in asks first"),
+    # Re-pointed by marathon-1201 lane w2-hostmods round 4: the row is offered from the loader's admission (AdmittedSignIn,
+    # round 3), which never answers true with a null id, so the added test is false at run time without a constant the
+    # compiler would flag.
     ("abi180: the installed row offers no sign-in button", MODULESPANE,
      "            if (_seams.SignInGranted != null && AdmittedSignIn(id, out grantId))\n",
      "            if (_seams.SignInGranted != null && AdmittedSignIn(id, out grantId) && grantId == null)\n",
      "wpf", "abi180: grant: a loaded module declaring ClaudeCodeSignIn says it is not allowed and offers one Allow sign-in"),
+    # Re-pointed by marathon-1201 lane w2-hostmods round 4: the declaration read is the admitted one (round 3).
     ("abi180: a module not declaring ClaudeCodeSignIn is offered the button too", MODULESPANE,
      "            if (!admitted.HasValue || (admitted.Value & ModulePermissions.ClaudeCodeSignIn) != ModulePermissions.ClaudeCodeSignIn) return false;\n",
      "            if (!admitted.HasValue) return false;\n",
@@ -1220,10 +1237,13 @@ CASES = [
      "                Directory.Move(stagedHere, installDir);\n",
      "",
      "wpf", "install-press: Install downloads the module and moves it whole into modules/<id>"),
+    # Re-pointed by marathon-1201 lane w2-hostmods round 4: the move and the cancel are one step under the removal lease
+    # (InstallUnlessRemovedSince); the mutant moves the module into place and cancels nothing.
     ("bd-w2-host-1: Install keeps a pending uninstall of the id it installed", MODULESPANE,
-     "                try { _seams.UnmarkRemoval(module.Id); }\n",
-     "                try { }\n",
+     "                    _seams.InstallUnlessRemovedSince(module.Id, reviewedRemoval, delegate\n",
+     "                    new Action<string, string, Action>((f, r, p) => p())(module.Id, reviewedRemoval, delegate\n",
      "wpf", "install-press: Install forgets a pending uninstall"),
+    # Re-pointed by marathon-1201 lane w2-hostmods round 4: the reinstall's mark is the publication now (Publish, round 3).
     ("bd-w2-host-1: Reinstall stages without marking it for the next launch", MODULESPANE,
      "                            string partial = Publish(module.Id, stagedHere, reviewedRemoval);\n",
      "                            string partial = null;\n",
@@ -1238,6 +1258,7 @@ CASES = [
      "                            System.Windows.Forms.Application.ProductVersion, \"\", out requirement))\n",
      "wpf", "reinstall-newer: Reinstall of a build this host cannot run is held and downloads nothing"),
     # The held button keeps its handler, so a press still downloads.
+    # Re-pointed by marathon-1201 lane w2-hostmods round 4: the press goes through ReinstallModuleAsync (round 1's question).
     ("bd-w7-options-ui-1: a held Reinstall keeps its Click handler (N-audit-1106-259)", MODULESPANE,
      "                if (offersReinstall)\n                    repair.Click += async delegate { await ReinstallModuleAsync(offered, repair); };\n",
      "                if (offered != null)\n                    repair.Click += async delegate { await ReinstallModuleAsync(offered, repair); };\n",
@@ -1282,11 +1303,14 @@ CASES = [
      "            string installDir = SafeModuleDir(folder);\n",
      "wpf", "alias-folder: the row stages alpha into a folder named with a space"),
     # A loaded module's own id is listed as a new install again.
+    # Re-pointed by marathon-1201 lane w2-hostmods round 4: the own id is the admitted one (CatalogIdOf, round 3); the
+    # mutant adds only the folder name back.
     ("pfhost: F-A35 new: a loaded module's own id is offered as a new install again", MODULESPANE,
      "                local.Add(CatalogIdOf(folder, LoadedInfo(folder)));\n",
      "                local.Add(folder);\n",
      "wpf", "alias-folder: alpha loaded from folder beta is offered alpha 2.0, never beta 3.0, and not as a new install"),
     # The sign-in grant is asked under the row's folder, which the store's gate never checks.
+    # Re-pointed by marathon-1201 lane w2-hostmods round 4: the grant id is the admitted one (AdmittedSignIn, round 3).
     ("bd-w7-options-ui-1: the sign-in grant is keyed by the row's folder (N-audit-1106-257)", MODULESPANE,
      "            grantId = id.Trim();\n",
      "            grantId = folder;\n",

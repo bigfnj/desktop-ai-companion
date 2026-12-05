@@ -1803,6 +1803,7 @@ namespace DesktopAICompanion
                 ok &= ModulesPaneHostModsFixes(sb);
                 ok &= ModulesPaneHostModsRound2(sb);
                 ok &= ModulesPaneHostModsRound3(sb);
+                ok &= ModulesPaneHostModsRound4(sb);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
 
@@ -4464,7 +4465,11 @@ namespace DesktopAICompanion
                     IsStaged = delegate (string id) { return DesktopAICompanion.Plugins.PendingModuleUpdates.IsStaged(id, Marker, StagingRoot); },
                     IsBeingRemoved = delegate (string id) { return DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked(id, RemovalMarker); },
                     RemovalNotices = () => RemovalNotices,
-                    UnmarkRemoval = delegate (string id) { DesktopAICompanion.Plugins.PendingModuleRemovals.Unmark(id, RemovalMarker); },
+                    // A new module's placement, conditional on the uninstall the press reviewed (round 4): the probe's removal marker.
+                    InstallUnlessRemovedSince = delegate (string folder, string reviewed, Action place)
+                    {
+                        DesktopAICompanion.Plugins.PendingModuleRemovals.InstallUnlessRemovedSince(folder, reviewed, RemovalMarker, place);
+                    },
                     LoadedInfo = delegate (string id)
                     {
                         if (LoadedModules != null) return DesktopAICompanion.Wpf.ModulesPaneControl.LoadedInfoIn(LoadedModules, id);

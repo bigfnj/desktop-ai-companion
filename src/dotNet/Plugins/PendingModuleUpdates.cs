@@ -729,10 +729,11 @@ namespace DesktopAICompanion.Plugins
 
         /// <summary>
         /// What the row says about an update this start could not apply (N-audit-1201-F-V02), from the folders as the failure
-        /// left them: with the installed copy in place, that the update stays staged and the next start tries again; with the
-        /// module's folder gone (the swap failed and so did putting the installed copy back, or an earlier start's copy could
-        /// not be recovered), that the module is not installed this start, where its previous copy is, and that the next start
-        /// puts it back first. The Modules pane shows it even when the folder, and so the module's row, is missing.
+        /// left them: with the installed copy in place, what became of the update (staged, set aside, gone, or not to be told;
+        /// <see cref="ObservePayload"/>, round 4) and so whether the next start tries again; with the module's folder gone (the
+        /// swap failed and so did putting the installed copy back, or an earlier start's copy could not be recovered), that the
+        /// module is not installed this start, where its previous copy is, and whether the next start puts it back on its way
+        /// to the update. The Modules pane shows it even when the folder, and so the module's row, is missing.
         /// </summary>
         internal static string FailedSwapNotice(string modulesRoot, string stagingRoot, string id, Exception error)
         {
@@ -755,13 +756,75 @@ namespace DesktopAICompanion.Plugins
                        "cannot say whether the next start can try again; if the module is missing or still old after a restart, " +
                        "update or reinstall it from the catalog.";
             }
+            // WHAT IS SAID OF THE UPDATE IS WHAT WAS SEEN OF IT (round 4, the review's fifth point): "It stays staged" was said
+            // whenever the installed copy was in place, though nothing looked at the staged folder. A set-aside copy that
+            // could not be put back (RecoverSuperseded) fails here with nothing staged at all.
+            StagedPayload payload = ObservePayload(stagingRoot, id);
             if (installed)
-                return "The update staged for " + id + " could not be applied at this start: " + reason +
-                       " It stays staged, and the next start tries again.";
+                return "The update staged for " + id + " could not be applied at this start: " + reason + " " +
+                       InstalledPayloadSentence(payload, id);
             return "The update staged for " + id + " could not be applied at this start, and the module's folder is missing: " +
                    reason + (backup
-                       ? " Its previous copy is kept in the staging folder as " + id + ReplacedSuffix + ", and the next start puts it back, then tries the update again."
+                       ? " Its previous copy is kept in the staging folder as " + id + ReplacedSuffix + MissingPayloadSentence(payload, id)
                        : " No previous copy was found to put back; reinstall it from the catalog.");
+        }
+
+        /// <summary>What a failed swap's notice saw of the update itself (round 4): staged, set aside by a publication that
+        /// did not finish, neither, or not to be told.</summary>
+        internal enum StagedPayload { Staged, SetAside, None, Unknown }
+
+        /// <summary>The update's own folders, looked at (round 4): "&lt;id&gt;.staged", else "&lt;id&gt;.superseded". Unknown when
+        /// either could not be inspected (a file or a link where the folder should be, access refused).</summary>
+        internal static StagedPayload ObservePayload(string stagingRoot, string id)
+        {
+            try
+            {
+                using (var directories = new ModuleUpdateDirectories())
+                {
+                    if (directories.Present(StagedDirectory(id, stagingRoot))) return StagedPayload.Staged;
+                    return directories.Present(SupersededDirectory(id, stagingRoot)) ? StagedPayload.SetAside : StagedPayload.None;
+                }
+            }
+            catch { return StagedPayload.Unknown; }
+        }
+
+        /// <summary>The notice's last sentence while the installed copy is in place: what the next start can do with the update,
+        /// as seen. The marker keeps the folder (the swap's failure leaves it unfinished), so a staged or set-aside update is
+        /// tried again.</summary>
+        private static string InstalledPayloadSentence(StagedPayload payload, string id)
+        {
+            switch (payload)
+            {
+                case StagedPayload.Staged: return "It stays staged, and the next start tries again.";
+                case StagedPayload.SetAside:
+                    return "The update is set aside in the staging folder as " + id + SupersededSuffix + "; the next start puts it back " +
+                           "and tries again.";
+                case StagedPayload.None:
+                    return "No staged copy of the update was found, so the next start has nothing to apply; the installed copy " +
+                           "stays. Update it again from the catalog.";
+                default:
+                    return "The app could not check whether the update is still staged; if the module is still old after a restart, " +
+                           "update it again from the catalog.";
+            }
+        }
+
+        /// <summary>The rest of the notice while the module's folder is missing and its previous copy is kept: the next start
+        /// puts the copy back only on its way to applying a staged update (ApplyUpdate skips an id with nothing staged).</summary>
+        private static string MissingPayloadSentence(StagedPayload payload, string id)
+        {
+            switch (payload)
+            {
+                case StagedPayload.Staged: return ", and the next start puts it back, then tries the update again.";
+                case StagedPayload.SetAside:
+                    return ", and the update is set aside as " + id + SupersededSuffix + "; the next start puts both back, then tries " +
+                           "the update again.";
+                case StagedPayload.None:
+                    return ". No staged copy of the update was found, so the next start does not put it back by itself; reinstall " +
+                           "the module from the catalog.";
+                default:
+                    return ". The app could not check whether the update is still staged; if the module is still missing after a " +
+                           "restart, reinstall it from the catalog.";
+            }
         }
 
         /// <summary>

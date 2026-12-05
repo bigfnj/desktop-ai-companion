@@ -169,6 +169,9 @@ namespace DesktopAICompanion.Plugins
                 ok &= SignInAnswerIsOneSnapshot(sb);
                 ok &= RevocationOperationSurvivesReplay(sb);
                 ok &= PublicationKeepsWhatWasAccepted(sb);
+                ok &= RemovalMarkerWriteIsWhole(sb);
+                ok &= CredentialsFolderPresenceIsTold(sb);
+                ok &= RetryNoticeSaysWhatItSaw(sb);
                 ok &= WeeklyScanLeavesStagedOut(sb);
                 ok &= RestartWaitsForReplacedProcess(sb);
             }
@@ -4745,6 +4748,332 @@ namespace DesktopAICompanion.Plugins
             {
                 ok = false;
                 sb.AppendLine("EXC (publication round 3): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// Marathon 1201 round 4, the review's first point: a removal-marker write that fails part-way, AFTER its file is open
+        /// and a line is written, leaves the marker as it was. The seam PendingModuleRemovals.PartWayThroughWriteForSelfTest
+        /// fails each write with its first line written and flushed, and records which file that was: a new one beside the
+        /// marker, never the marker. Three uninstalls each time, so a cut-off list would lose some and keep others, through
+        /// the three callers that promise the uninstall still waits: (a) an Unmark, (b) the cancel after an update's
+        /// publication, (c) a start's older-line migration and its final rewrite (two writes failing, the start's two
+        /// held modules unfinished). The WITNESSes: a write under the readability probe's open handle still replaces the
+        /// marker, and the start goes through once the writes do.
+        /// </summary>
+        private static bool RemovalMarkerWriteIsWhole(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("module-removal-write");
+            bool ok = true;
+            var failedOn = new List<string>();
+            try
+            {
+                Func<string, Action<string>> failWritesOf = delegate (string marker)
+                {
+                    return delegate (string path)
+                    {
+                        bool beside = string.Equals(Path.GetDirectoryName(path), Path.GetDirectoryName(marker), StringComparison.OrdinalIgnoreCase) &&
+                            Path.GetFileName(path).StartsWith(Path.GetFileName(marker) + ".", StringComparison.OrdinalIgnoreCase);
+                        failedOn.Add(string.Equals(path, marker, StringComparison.OrdinalIgnoreCase) ? "the marker" : beside ? "beside" : path);
+                        throw new IOException("the write fails part-way here");
+                    };
+                };
+
+                // (a) An Unmark of one of three uninstalls.
+                string unmarkMarker = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "unmark")).FullName, "pending-module-removals.txt");
+                foreach (string id in new[] { "alpha", "bravo", "charlie" }) PendingModuleRemovals.MarkForRemoval(id, id, unmarkMarker);
+                byte[] unmarkBefore = File.ReadAllBytes(unmarkMarker);
+                string unmarkRefusal = "(none)";
+                failedOn.Clear();
+                PendingModuleRemovals.PartWayThroughWriteForSelfTest = failWritesOf(unmarkMarker);
+                try { PendingModuleRemovals.Unmark("alpha", unmarkMarker, delegate { }); }
+                catch (IOException ex) { unmarkRefusal = ex.Message; }
+                finally { PendingModuleRemovals.PartWayThroughWriteForSelfTest = null; }
+                string unmarkGot = "refused " + unmarkRefusal + ", failed on " + string.Join(",", failedOn.ToArray()) + ", intact " +
+                    SameBytes(unmarkBefore, unmarkMarker) + ", left beside " + LeftBeside(unmarkMarker);
+                ok &= Check(sb, "removal-write: an Unmark whose write fails part-way leaves the marker's three uninstalls byte for byte, and nothing beside it (round 4; " +
+                    unmarkGot + ")",
+                    unmarkGot == "refused the write fails part-way here, failed on beside, intact True, left beside 0");
+
+                // The same Unmark under the readability probe's open handle, as the pane's shared read holds it: replaced whole.
+                using (FileStream probe = PendingModuleUpdates.OpenMarkerProbe(unmarkMarker))
+                    PendingModuleRemovals.Unmark("alpha", unmarkMarker, delegate { });
+                ok &= Check(sb, "removal-write: WITNESS a write while the readability probe's handle is open replaces the marker whole (round 4; marker " +
+                    MarkerIdsForSelfTest(unmarkMarker) + ", left beside " + LeftBeside(unmarkMarker) + ")",
+                    MarkerIdsForSelfTest(unmarkMarker) == "bravo,charlie" && LeftBeside(unmarkMarker) == 0);
+
+                // (b) The cancel after an update's publication: handed over, the reviewed uninstall still waits, and so do the others.
+                string pubRoot = Directory.CreateDirectory(Path.Combine(root, "publication")).FullName;
+                string modulesRoot = Path.Combine(pubRoot, "modules"), stagingRoot = Path.Combine(pubRoot, "staging");
+                string updates = Path.Combine(pubRoot, "pending-module-updates.txt");
+                string removals = Path.Combine(pubRoot, "pending-module-removals.txt");
+                string installed = Directory.CreateDirectory(Path.Combine(modulesRoot, "demo")).FullName;
+                File.WriteAllText(Path.Combine(installed, "demo.dll"), "old");
+                foreach (string id in new[] { "demo", "bravo", "charlie" }) PendingModuleRemovals.MarkForRemoval(id, id, removals);
+                string reviewed = PendingModuleRemovals.RevisionOf("demo", removals);
+                byte[] removalsBefore = File.ReadAllBytes(removals);
+                string attempt = PendingModuleUpdates.PrepareAttemptDirectory("demo", stagingRoot);
+                File.WriteAllText(Path.Combine(attempt, "demo.dll"), "new");
+                string partial = "(none)";
+                failedOn.Clear();
+                PendingModuleRemovals.PartWayThroughWriteForSelfTest = failWritesOf(removals);
+                try { PendingModuleUpdates.PublishStaged("demo", attempt, reviewed, stagingRoot, updates, removals, null); }
+                catch (PendingModuleRemovals.UninstallStillWaitsException ex) { partial = ex.Message; }
+                finally { PendingModuleRemovals.PartWayThroughWriteForSelfTest = null; }
+                string publicationGot = "staged " + ReadOr(Path.Combine(PendingModuleUpdates.StagedDirectory("demo", stagingRoot), "demo.dll")) +
+                    ", failed on " + string.Join(",", failedOn.ToArray()) + ", intact " + SameBytes(removalsBefore, removals) +
+                    ", left beside " + LeftBeside(removals);
+                ok &= Check(sb, "removal-write: a publication whose cancel fails part-way is partial progress, and the marker keeps its three uninstalls byte for byte (round 4; " +
+                    publicationGot + "; " + partial + ")",
+                    publicationGot == "staged new, failed on beside, intact True, left beside 0" &&
+                    partial.StartsWith("the uninstall waiting for the next start could not be cancelled (the write fails part-way here)", StringComparison.Ordinal));
+
+                // (c) A start whose older line's migration fails part-way, and so does its final rewrite; bravo and charlie are
+                // held by another copy of the app, so they stay unfinished and must stay marked.
+                var legacy = new RemovalGrantFixture(root, "migration");
+                foreach (string id in new[] { "aibrain", "bravo", "charlie" }) InstallRemovalFixture(legacy.Modules, id);
+                HostCredentialStore.SetGrant(legacy.Grants, "aibrain", true, null);
+                File.WriteAllText(legacy.Marker, "aibrain\taibrain" + Environment.NewLine);
+                PendingModuleRemovals.MarkForRemoval("bravo", "bravo", legacy.Marker);
+                PendingModuleRemovals.MarkForRemoval("charlie", "charlie", legacy.Marker);
+                byte[] legacyBefore = File.ReadAllBytes(legacy.Marker);
+                failedOn.Clear();
+                using (new FileStream(Path.Combine(legacy.Modules, "bravo", "bravo.dll"), FileMode.Open, FileAccess.Read, FileShare.None))
+                using (new FileStream(Path.Combine(legacy.Modules, "charlie", "charlie.dll"), FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    PendingModuleRemovals.PartWayThroughWriteForSelfTest = failWritesOf(legacy.Marker);
+                    try { legacy.Start(); }
+                    finally { PendingModuleRemovals.PartWayThroughWriteForSelfTest = null; }
+                }
+                string legacyGot = "installed " + Directory.Exists(Path.Combine(legacy.Modules, "aibrain")) + "/" +
+                    Directory.Exists(Path.Combine(legacy.Modules, "bravo")) + "/" + Directory.Exists(Path.Combine(legacy.Modules, "charlie")) +
+                    ", aibrain allowed " + HostCredentialStore.IsGranted(legacy.Grants, "aibrain") + ", failed on " +
+                    string.Join(",", failedOn.ToArray()) + ", intact " + SameBytes(legacyBefore, legacy.Marker) + ", left beside " + LeftBeside(legacy.Marker);
+                ok &= Check(sb, "removal-write: a start whose older-line migration and final rewrite fail part-way leaves all three uninstalls marked, byte for byte (round 4; " +
+                    legacyGot + ")",
+                    legacyGot == "installed True/True/True, aibrain allowed True, failed on beside,beside, intact True, left beside 0");
+                legacy.Start();
+                ok &= Check(sb, "removal-write: WITNESS once the writes go through, the next start gives the older line its operation and removes all three (round 4; installed " +
+                    Directory.Exists(Path.Combine(legacy.Modules, "aibrain")) + "/" + Directory.Exists(Path.Combine(legacy.Modules, "bravo")) + "/" +
+                    Directory.Exists(Path.Combine(legacy.Modules, "charlie")) + ", marker " + File.Exists(legacy.Marker) + ")",
+                    !Directory.Exists(Path.Combine(legacy.Modules, "aibrain")) && !Directory.Exists(Path.Combine(legacy.Modules, "bravo")) &&
+                    !Directory.Exists(Path.Combine(legacy.Modules, "charlie")) && !File.Exists(legacy.Marker) &&
+                    HostCredentialStore.IsGrantRecordedForSelfTest(legacy.Grants, "aibrain") == false);
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (removal write round 4): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                PendingModuleRemovals.PartWayThroughWriteForSelfTest = null;
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        private static bool SameBytes(byte[] before, string path)
+        {
+            try
+            {
+                byte[] now = File.ReadAllBytes(path);
+                if (now.Length != before.Length) return false;
+                for (int i = 0; i < now.Length; i++) if (now[i] != before[i]) return false;
+                return true;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>How many of a marker's new files (round 4, "&lt;marker&gt;.&lt;hex&gt;.new") are left beside it.</summary>
+        private static int LeftBeside(string marker)
+        {
+            try { return Directory.GetFiles(Path.GetDirectoryName(marker), Path.GetFileName(marker) + ".*.new").Length; }
+            catch { return -1; }
+        }
+
+        /// <summary>
+        /// Marathon 1201 round 4, the review's fourth point: a credentials folder whose presence cannot be told is no empty
+        /// record. Directory.Exists answers false for a folder this account cannot inspect, and the sign-in snapshot took that
+        /// for "no record": the gate said ConsentRequired, the Modules row offered Allow and the start question asked, over a
+        /// record that holds an Allow. The folder is put inside one that denies this account read-data and read-attributes
+        /// (the deny UnprobeableMarkers uses, lifted in finally); the WITNESS proves the deny defeats Directory.Exists here.
+        /// A folder that is not there still reads as an empty record (the other WITNESS), and so does the record once it can
+        /// be inspected again. A deny that cannot be set is said as DEGRADED, and the case is then not exercised.
+        /// </summary>
+        private static bool CredentialsFolderPresenceIsTold(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("module-signin-folder");
+            bool ok = true;
+            DirectoryInfo deniedInfo = null;
+            System.Security.AccessControl.FileSystemAccessRule denyRule = null;
+            try
+            {
+                var loaded = new List<ModuleInfo>
+                {
+                    new ModuleInfo { Id = "aibrain", Permissions = ModulePermissions.ClaudeCodeSignIn },
+                    new ModuleInfo { Id = "remembrance", Permissions = ModulePermissions.ClaudeCodeSignIn },
+                };
+                Func<string, string> answers = delegate (string credentials)
+                {
+                    bool readable;
+                    bool granted = HostCredentialStore.IsGranted(credentials, "aibrain", out readable);
+                    HostCredentialState gate = new HostCredentialStore(credentials, delegate { return true; }, null)
+                        .Read("aibrain", HostCredentialId.ClaudeCodeSignIn).State;
+                    bool? row = DesktopAICompanion.Wpf.ModulesPaneControl.SignInGrantAnswer(credentials, "aibrain");
+                    string button;
+                    DesktopAICompanion.Wpf.ModulesPaneControl.SignInRowText(row, out button);
+                    return "gate " + gate + ", readable " + readable + ", granted " + granted + ", row " +
+                        (row.HasValue ? row.Value.ToString() : "no answer") + ", button " + (button ?? "none") + ", asked " +
+                        string.Join(",", SignInGrantQuestion.ModulesToAsk(loaded, credentials).ToArray());
+                };
+
+                string absent = Path.Combine(root, "absent", "credentials");
+                string absentGot = answers(absent);
+                ok &= Check(sb, "signin-folder: WITNESS a credentials folder that is not there is an empty record: no answer recorded, Allow offered, both asked (round 4; " +
+                    absentGot + ")",
+                    absentGot == "gate ConsentRequired, readable True, granted False, row False, button Allow sign-in, asked aibrain,remembrance");
+
+                string denied = Path.Combine(root, "denied");
+                string credentialsDir = Path.Combine(denied, "credentials");
+                HostCredentialStore.SetGrant(credentialsDir, "aibrain", true, null);
+                bool aclApplied = false;
+                try
+                {
+                    deniedInfo = new DirectoryInfo(denied);
+                    System.Security.AccessControl.DirectorySecurity acl = FileSystemAclExtensions.GetAccessControl(deniedInfo);
+                    denyRule = new System.Security.AccessControl.FileSystemAccessRule(
+                        System.Security.Principal.WindowsIdentity.GetCurrent().User,
+                        System.Security.AccessControl.FileSystemRights.ReadData | System.Security.AccessControl.FileSystemRights.ReadAttributes,
+                        System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit,
+                        System.Security.AccessControl.PropagationFlags.None,
+                        System.Security.AccessControl.AccessControlType.Deny);
+                    acl.AddAccessRule(denyRule);
+                    FileSystemAclExtensions.SetAccessControl(deniedInfo, acl);
+                    aclApplied = true;
+                }
+                catch (Exception aclException)
+                {
+                    denyRule = null;
+                    sb.AppendLine("NOTE: DEGRADED: this account could not be denied a scratch folder's read access (" +
+                        aclException.GetType().Name + "), so a credentials folder whose presence cannot be told was NOT exercised");
+                }
+                if (aclApplied)
+                {
+                    bool existsDefeated = !Directory.Exists(credentialsDir);
+                    string deniedGot = answers(credentialsDir);
+                    bool readableAnswer = HostCredentialStore.AnswersReadable(credentialsDir);
+
+                    // The deny goes BEFORE the lines are judged, so the WITNESS below reads the folder as it is.
+                    System.Security.AccessControl.DirectorySecurity lifted = FileSystemAclExtensions.GetAccessControl(deniedInfo);
+                    lifted.RemoveAccessRule(denyRule);
+                    FileSystemAclExtensions.SetAccessControl(deniedInfo, lifted);
+                    denyRule = null;
+
+                    ok &= Check(sb, "signin-folder: WITNESS a credentials folder in a folder that refuses this account its attributes is there, yet Directory.Exists answers false",
+                        existsDefeated && Directory.Exists(credentialsDir));
+                    ok &= Check(sb, "signin-folder: a credentials folder whose presence cannot be told is unavailable to the gate, the Modules row and the start question, never an empty record (round 4; " +
+                        deniedGot + ", answers readable " + readableAnswer + ")",
+                        deniedGot == "gate Unavailable, readable False, granted False, row no answer, button none, asked " && !readableAnswer);
+                    string liftedGot = answers(credentialsDir);
+                    ok &= Check(sb, "signin-folder: WITNESS once the folder can be inspected the same record answers its Allow (round 4; " + liftedGot + ")",
+                        liftedGot == "gate None, readable True, granted True, row True, button Revoke sign-in, asked remembrance");
+                }
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (credentials folder round 4): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                if (denyRule != null && deniedInfo != null)
+                {
+                    try
+                    {
+                        System.Security.AccessControl.DirectorySecurity restore = FileSystemAclExtensions.GetAccessControl(deniedInfo);
+                        restore.RemoveAccessRule(denyRule);
+                        FileSystemAclExtensions.SetAccessControl(deniedInfo, restore);
+                    }
+                    catch (Exception restoreFailure) { sb.AppendLine("NOTE: the scratch folder's deny could not be lifted (" + restoreFailure.GetType().Name + ")"); }
+                }
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// Marathon 1201 round 4, the review's fifth point: a failed swap's notice says what it saw of the update itself. (a)
+        /// The review's case: a publication that ended part-way left the accepted update set aside, and the start's move putting
+        /// it back fails (a file in it held), so nothing is staged; the notice used to say "It stays staged". The WITNESS: the
+        /// next start puts it back and applies it, as the notice now says. (b) With the installed copy in place, nothing
+        /// staged or set aside, and a staged path that cannot be inspected (a file where the folder should be); and with the
+        /// module's folder missing and nothing staged, where the next start does not put the previous copy back by itself.
+        /// </summary>
+        private static bool RetryNoticeSaysWhatItSaw(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("module-retry-notice");
+            bool ok = true;
+            try
+            {
+                string modulesRoot = Path.Combine(root, "modules"), stagingRoot = Path.Combine(root, "staging");
+                string marker = Path.Combine(root, "pending-module-updates.txt");
+
+                // (a) Set aside, and the put-back fails.
+                string installed = Directory.CreateDirectory(Path.Combine(modulesRoot, "demo")).FullName;
+                File.WriteAllText(Path.Combine(installed, "demo.dll"), "old");
+                string setAside = Directory.CreateDirectory(PendingModuleUpdates.SupersededDirectory("demo", stagingRoot)).FullName;
+                File.WriteAllText(Path.Combine(setAside, "demo.dll"), "accepted");
+                File.WriteAllLines(marker, new[] { "demo" });
+                var reported = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                using (new FileStream(Path.Combine(setAside, "demo.dll"), FileMode.Open, FileAccess.Read, FileShare.None))
+                    PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, null, (id, message) => reported[id] = message);
+                string setAsideNotice;
+                reported.TryGetValue("demo", out setAsideNotice);
+                bool nothingStaged = !Directory.Exists(PendingModuleUpdates.StagedDirectory("demo", stagingRoot));
+                ok &= Check(sb, "update-report: a swap whose set-aside update could not be put back says it is set aside, not that it stays staged (round 4; staged " +
+                    !nothingStaged + "; " + (setAsideNotice ?? "no report") + ")",
+                    nothingStaged && setAsideNotice != null && !setAsideNotice.Contains("It stays staged") &&
+                    setAsideNotice.Contains("The update is set aside in the staging folder as demo.superseded; the next start puts it back and tries again."));
+                PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, null, null);
+                ok &= Check(sb, "update-report: WITNESS the next start puts the set-aside update back and applies it, as the notice says (round 4; installed " +
+                    ReadOr(Path.Combine(installed, "demo.dll")) + ")",
+                    ReadOr(Path.Combine(installed, "demo.dll")) == "accepted" &&
+                    !Directory.Exists(PendingModuleUpdates.SupersededDirectory("demo", stagingRoot)));
+
+                // (b) Nothing staged; a staged path that cannot be inspected; the folder missing with nothing staged.
+                string other = Directory.CreateDirectory(Path.Combine(modulesRoot, "other")).FullName;
+                File.WriteAllText(Path.Combine(other, "other.dll"), "old");
+                IOException swapFailed = new IOException("held for the test", unchecked((int)0x80070020));
+                string none = PendingModuleUpdates.FailedSwapNotice(modulesRoot, stagingRoot, "other", swapFailed);
+                Directory.CreateDirectory(stagingRoot);   // the start in (a) applied everything and may have left no staging root
+                File.WriteAllText(PendingModuleUpdates.StagedDirectory("other", stagingRoot), "a file where the staged folder should be");
+                string unknown = PendingModuleUpdates.FailedSwapNotice(modulesRoot, stagingRoot, "other", swapFailed);
+                File.Delete(PendingModuleUpdates.StagedDirectory("other", stagingRoot));
+                Directory.CreateDirectory(PendingModuleUpdates.ReplacedDirectory("gone", stagingRoot));
+                string missing = PendingModuleUpdates.FailedSwapNotice(modulesRoot, stagingRoot, "gone", swapFailed);
+                ok &= Check(sb, "update-report: a swap notice with nothing staged, or a staged folder it cannot inspect, says so, never that the update stays staged (round 4; " +
+                    none + " || " + unknown + " || " + missing + ")",
+                    none.EndsWith(" No staged copy of the update was found, so the next start has nothing to apply; the installed copy stays. Update it again from the catalog.", StringComparison.Ordinal) &&
+                    unknown.EndsWith(" The app could not check whether the update is still staged; if the module is still old after a restart, update it again from the catalog.", StringComparison.Ordinal) &&
+                    missing.Contains("Its previous copy is kept in the staging folder as gone.replaced. No staged copy of the update was found, so the next start does not put it back by itself") &&
+                    !none.Contains("It stays staged") && !unknown.Contains("It stays staged") && !missing.Contains("then tries the update again"));
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (retry notice round 4): " + ex.GetType().Name + ": " + ex.Message);
             }
             finally
             {

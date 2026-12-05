@@ -3039,13 +3039,14 @@ CASES = (
     ("burn/host-shell: a failed removal-marker write is swallowed again",
      PENDING_REMOVALS,
     # (Re-pointed by N-followups2-01, which dropped the File.Exists before the delete.)
+    # (Re-pointed by marathon-1201 lane w2-hostmods round 4: a list that is not empty replaces the marker whole, ReplaceWhole.)
      b"            if (kept.Count == 0)\n"
      b"            {\n"
      b"                try { File.Delete(markerPath); }\n"
      b"                catch (DirectoryNotFoundException) { }\n"
      b"                return;\n"
      b"            }\n"
-     b"            File.WriteAllLines(markerPath, kept, new UTF8Encoding(false));\n",
+     b"            ReplaceWhole(markerPath, kept);\n",
      b"            try\n"
      b"            {\n"
      b"                if (kept.Count == 0)\n"
@@ -3054,12 +3055,22 @@ CASES = (
      b"                    catch (DirectoryNotFoundException) { }\n"
      b"                    return;\n"
      b"                }\n"
-     b"                File.WriteAllLines(markerPath, kept, new UTF8Encoding(false));\n"
+     b"                ReplaceWhole(markerPath, kept);\n"
      b"            }\n"
      b"            catch { }\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "a removal marker that cannot be written throws"),
+     # A documented multi-label owner since marathon-1201 lane w2-hostmods round 4 (graded COLLATERAL with the one label):
+     # every check below makes a removal-marker write fail and needs that failure to surface, which is all this mutant
+     # takes away. Rounds 3 and 4 added the six after the first. The WITNESS "once the writes go through" fails beside them
+     # in its own group (it replays the start the failed writes left), so the row grades FIRED-IN-GROUP.
+     ("a removal marker that cannot be written throws",
+      "uninstall-grant: a replay of an uninstall already finished records no new revocation",
+      "uninstall-grant: an older line is given an operation before its revocation is recorded, and a marker that cannot be rewritten leaves it whole",
+      "update-removal: a publication whose uninstall cannot be cancelled is handed over and reported as partial progress",
+      "removal-write: an Unmark whose write fails part-way",
+      "removal-write: a publication whose cancel fails part-way",
+      "removal-write: a start whose older-line migration and final rewrite fail part-way")),
 
     # RA-296: the update marker's write swallows again.
     ("burn/host-shell: a failed update-marker write is swallowed again",
@@ -37714,8 +37725,11 @@ CASES += (
      b"                        string partial = Publish(folder, stagedHere, reviewedRemoval);\n",
      b"                        string partial = Publish(folder, stagedHere, RemovalRevisionNow(folder));\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     # Round 4: the revision read at landing also cancels an uninstall confirmed during the question, which round 4's
+     # update-review-at-press check guards; it is the third owner (graded COLLATERAL with two before it was declared).
      ("uninstall-during-download: an uninstall confirmed while that row's update downloads is kept",
-      "uninstall-reconfirmed: an uninstall confirmed again during the update that would cancel the first one wins")),
+      "uninstall-reconfirmed: an uninstall confirmed again during the update that would cancel the first one wins",
+      "update-review-at-press: an uninstall confirmed while the update's question is open refuses the publication, and stays")),
     # F-V01: the failed row never asks IsStaged again. Its held button then carries a handler, so the WITNESS press downloads.
     # Round 2's redraw-mid-download WITNESS reads the same line: the failed row drawn after its reinstall published offers
     # Reinstall again instead of saying it is staged.
@@ -37911,20 +37925,21 @@ CASES += (
      b"                throw;\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      "update-report: a swap whose new copy is in place and only the old copy's delete fails is applied, not reported failed"),
+    # Both re-pointed by round 4: the installed branch's last sentence is what was seen of the update (InstalledPayloadSentence).
     ("w2-hostmods: F-V02 (r2) a swap that leaves the module's folder missing says it stays staged",
      PENDING_UPDATES,
      b"            if (installed)\n"
-     b"                return \"The update staged for \" + id + \" could not be applied at this start: \" + reason +\n",
+     b"                return \"The update staged for \" + id + \" could not be applied at this start: \" + reason + \" \" +\n",
      b"            if (installed || !installed)\n"
-     b"                return \"The update staged for \" + id + \" could not be applied at this start: \" + reason +\n",
+     b"                return \"The update staged for \" + id + \" could not be applied at this start: \" + reason + \" \" +\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      "update-report: a swap whose installed copy could not be put back says the module's folder is missing"),
     ("w2-hostmods: F-V02 (r2) a swap that leaves the module's folder missing says it stays staged, as the pane sees it",
      PENDING_UPDATES,
      b"            if (installed)\n"
-     b"                return \"The update staged for \" + id + \" could not be applied at this start: \" + reason +\n",
+     b"                return \"The update staged for \" + id + \" could not be applied at this start: \" + reason + \" \" +\n",
      b"            if (installed || !installed)\n"
-     b"                return \"The update staged for \" + id + \" could not be applied at this start: \" + reason +\n",
+     b"                return \"The update staged for \" + id + \" could not be applied at this start: \" + reason + \" \" +\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "update-folder-missing: an update notice whose module's folder is gone still has a line of its own"),
     ("w2-hostmods: F-V02 (r2) an update notice with no row is not shown",
@@ -38049,9 +38064,12 @@ CASES += (
      b"                                string partial = Publish(folder, stagedHere, RemovalRevisionNow(folder));\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "update-all-uninstall-since: Update all leaves a module whose uninstall was confirmed while it downloaded"),
+    # Re-pointed by round 4: the install flow's placement catches the same exception, so the anchor takes Publish's try with it.
     ("w2-hostmods r3: the pane reports a publication whose uninstall could not be cancelled as a failed update",
      W2_PANE,
+     b"            try { _seams.PublishStaged(folder, attempt, reviewedRemoval); }\n"
      b"            catch (DesktopAICompanion.Plugins.PendingModuleRemovals.UninstallStillWaitsException ex)\n",
+     b"            try { _seams.PublishStaged(folder, attempt, reviewedRemoval); }\n"
      b"            catch (DesktopAICompanion.Plugins.PendingModuleRemovals.UninstallStillWaitsException ex) when (ex == null)\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "update-uninstall-stays: an update handed over whose uninstall could not be cancelled is reported as staged"),
@@ -38128,6 +38146,53 @@ CASES += (
      b"RefusedEntry(id)",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "admitted-refused: a row loaded from a folder named otherwise says its catalog entry was refused"),
+    # ---- marathon-1201 lane w2-hostmods, round 4 (Codex C's sealed re-review of c15eb7ef..f666f47a) ----
+    # HIGH-1: a removal-marker write that fails part-way leaves the marker as it was. The mutant writes straight over the live
+    # marker through the same flushed writer, so the self-test's part-way fault lands in the marker itself.
+    ("w2-hostmods r4: the removal marker is written straight over itself again",
+     PENDING_REMOVALS,
+     b"            ReplaceWhole(markerPath, kept);\n",
+     b"            WriteLinesFlushed(markerPath, kept);\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "removal-write: an Unmark whose write fails part-way leaves the marker's three uninstalls byte for byte, and nothing beside it"),
+    # MEDIUM-2: the removal revision is read at the press, before any question. One mutant per path, each putting the read
+    # back after its question, where round 3 had it.
+    ("w2-hostmods r4: the update reads the uninstall revision after its question",
+     W2_PANE,
+     b"            update.IsEnabled = false;\n",
+     b"            reviewedRemoval = RemovalRevisionNow(folder);\n"
+     b"            update.IsEnabled = false;\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "update-review-at-press: an uninstall confirmed while the update's question is open refuses the publication, and stays"),
+    ("w2-hostmods r4: the reinstall reads the uninstall revision after its question",
+     W2_PANE,
+     b"            await InstallModuleAsync(module, repair, reviewedRemoval);\n",
+     b"            await InstallModuleAsync(module, repair, RemovalRevisionNow(module.Id));\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "reinstall-review-at-press: an uninstall confirmed while the reinstall's question is open refuses the publication, and stays"),
+    # MEDIUM-3: the direct-install branch cancels only the uninstall the press reviewed. The mutant hands the placement
+    # whatever revision is there when it runs, so an uninstall confirmed during the download is the one it cancels.
+    ("w2-hostmods r4: a new module's placement cancels whatever uninstall it finds",
+     W2_PANE,
+     b"_seams.InstallUnlessRemovedSince(module.Id, reviewedRemoval, delegate",
+     b"_seams.InstallUnlessRemovedSince(module.Id, RemovalRevisionNow(module.Id), delegate",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "reinstall-folder-gone: a reinstall whose install folder went during the download places nothing over an uninstall confirmed since, and it stays"),
+    # MEDIUM-4: a credentials folder whose presence cannot be told is unavailable, never an empty record. The mutant asks
+    # Directory.Exists again, which answers false for a folder it cannot inspect.
+    ("w2-hostmods r4: a credentials folder that cannot be inspected reads as an empty record",
+     W2_CREDS,
+     b"                FolderPresence folder = InspectFolder(directory);\n",
+     b"                FolderPresence folder = System.IO.Directory.Exists(directory) ? FolderPresence.Present : FolderPresence.Absent;\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "signin-folder: a credentials folder whose presence cannot be told is unavailable to the gate, the Modules row and the start question, never an empty record"),
+    # LOW-5: the retry notice says what it observed of the payload. The mutant puts round 3's constant back.
+    ("w2-hostmods r4: the retry notice says the update stays staged without looking",
+     PENDING_UPDATES,
+     b"                       InstalledPayloadSentence(payload, id);\n",
+     b"                       \"It stays staged, and the next start tries again.\";\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "update-report: a swap whose set-aside update could not be put back says it is set aside, not that it stays staged"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

@@ -819,7 +819,8 @@ namespace DesktopAICompanion.Plugins
         /// with no lock, an old grants.json could meet a ledger a completion had cleared in between, and an Allow neither
         /// committed state would count was counted. When the lock cannot be had the answer is unavailable, never one built
         /// from two moments. A credentials folder that does not exist is one observation of an empty record, so it needs no
-        /// lock (and the lock would create the folder on a read).</summary>
+        /// lock (and the lock would create the folder on a read). A folder whose presence could not be told is not one
+        /// (round 4): the answer is unavailable.</summary>
         private static bool TryReadCountedAnswer(string directory, string id, out bool granted, out bool notAsked)
         {
             granted = false;
@@ -842,7 +843,8 @@ namespace DesktopAICompanion.Plugins
         internal static Action BetweenFinishWritesForSelfTest;
 
         /// <summary>grants.json and the ledger as ONE committed state (see TryReadCountedAnswer): both read under the grants'
-        /// lock, or false. No credentials folder reads as an empty record, lock-free.</summary>
+        /// lock, or false. A credentials folder the file system says is not there reads as an empty record, lock-free; one
+        /// whose presence could not be told (round 4) is false, as an unreadable record is.</summary>
         private static bool TryReadSnapshot(string directory, out List<string> grants, out List<string> declined,
             out Dictionary<string, string> answeredOver, out Dictionary<string, string> revocations)
         {
@@ -852,7 +854,9 @@ namespace DesktopAICompanion.Plugins
             revocations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             try
             {
-                if (!System.IO.Directory.Exists(directory)) return true;
+                FolderPresence folder = InspectFolder(directory);
+                if (folder == FolderPresence.Absent) return true;
+                if (folder == FolderPresence.Unknown) return false;
                 using (IDisposable snapshot = GrantsLock(directory))
                 {
                     if (snapshot == null) return false;
@@ -863,6 +867,31 @@ namespace DesktopAICompanion.Plugins
                 }
             }
             catch { return false; }
+        }
+
+        private enum FolderPresence { Absent, Present, Unknown }
+
+        /// <summary>
+        /// Whether the credentials folder is there, told apart three ways (marathon 1201 round 4, the review's fourth point):
+        /// ABSENT ONLY WHEN THE FILE SYSTEM SAYS SO. Directory.Exists answers false for a folder it could not inspect as well
+        /// as for one that is not there (access refused, a bad path, a network error), so a folder this account cannot read
+        /// was taken for "no record", the snapshot answered with no answers at all, the gate said ConsentRequired where its
+        /// contract is Unavailable, and the Modules row and the start question offered Allow over a record nobody could
+        /// read. Now only FileNotFound and DirectoryNotFound mean absent, as the record's own files are read
+        /// (<see cref="TryReadShared"/>, FileRead.Missing); any other failure, or a file where the folder should be, is
+        /// Unknown, which the snapshot answers as unavailable.
+        /// </summary>
+        private static FolderPresence InspectFolder(string directory)
+        {
+            try
+            {
+                System.IO.FileAttributes attributes = System.IO.File.GetAttributes(directory);
+                return (attributes & System.IO.FileAttributes.Directory) == System.IO.FileAttributes.Directory
+                    ? FolderPresence.Present : FolderPresence.Unknown;
+            }
+            catch (FileNotFoundException) { return FolderPresence.Absent; }
+            catch (DirectoryNotFoundException) { return FolderPresence.Absent; }
+            catch (Exception) { return FolderPresence.Unknown; }
         }
 
         /// <summary>The grants' lock, which every write of grants.json and of the revocations takes (N-audit-1201-F-C07).</summary>
