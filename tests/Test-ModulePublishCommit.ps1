@@ -2,29 +2,7 @@
 param([string]$RepoRoot = (Split-Path -Parent $PSScriptRoot))
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-. (Join-Path $PSScriptRoot 'OwnedTestTree.ps1')
-
-function Remove-ModuleCommitFixture([string]$Path, [string]$Parent) {
-    if ([IO.Path]::GetFileName($Path) -cnotmatch '^dac-module-commit-[0-9a-f]{32}\z') {
-        throw 'Synthetic cleanup scope mismatch.'
-    }
-    $clock = $null
-    while ($true) {
-        try {
-            Remove-OwnedTestTree $Path $Parent
-            return $true
-        } catch {
-            $cause = $_.Exception.GetBaseException()
-            if ($cause -isnot [IO.IOException] -or $cause.HResult -ne -2147024864) { throw }
-            # Give a just-finished Git process or file scanner two seconds to release its handle.
-            # Recheck ownership and links on every attempt, including after a partial removal.
-            if ($null -eq $clock) { $clock = [Diagnostics.Stopwatch]::StartNew() }
-            $remaining = 2000 - $clock.ElapsedMilliseconds
-            if ($remaining -le 0) { return $false }
-            Start-Sleep -Milliseconds ([int][Math]::Min([long]100, $remaining))
-        }
-    }
-}
+. (Join-Path $PSScriptRoot 'ModuleCommitFixture.ps1')
 
 $source = Join-Path $RepoRoot 'packaging\New-ModulePublish.ps1'
 $tokens = $null; $errors = $null
@@ -156,9 +134,10 @@ try {
             }
             Remove-ModuleCommitFixture $retryFixture $fixture
         }
-        if (-not $removed -or $retryCount.Value -lt 1 -or (Test-Path -LiteralPath $retryFixture)) {
+        if (-not $removed -or (Test-Path -LiteralPath $retryFixture)) {
             throw 'MODULE_COMMIT_CLEANUP_RETRY: expected a retry followed by removal of the fixture.'
         }
+        if ($retryCount.Value -lt 1) { throw 'MODULE_COMMIT_CLEANUP_RETRY_WITNESS: the file was removed without a retry.' }
         $checks++
     } finally { $held.Dispose() }
 
@@ -177,14 +156,5 @@ try {
 } catch {
     $checksFailed = $true
     throw
-} finally {
-    try {
-        if (-not (Remove-ModuleCommitFixture $fixture $parent)) {
-            Write-Warning -WarningAction Continue ("MODULE_COMMIT_CLEANUP_FAILED: sharing violation persisted for two seconds. Retained: " + $fixture)
-        }
-    } catch {
-        if (-not $checksFailed) { throw }
-        Write-Warning -WarningAction Continue ("MODULE_COMMIT_CLEANUP_FAILED: " + $_.Exception.Message + ". Retained: " + $fixture)
-    }
-}
+} finally { Complete-ModuleCommitFixture $fixture $parent $checksFailed }
 Write-Output ('SUMMARY: Test-ModulePublishCommit passed ' + $checks + ' checks.')

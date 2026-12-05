@@ -2,7 +2,7 @@
 # Exercise the real checker as a child so an exception in its finally must preserve the actual process verdict.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-. (Join-Path $PSScriptRoot 'OwnedTestTree.ps1')
+. (Join-Path $PSScriptRoot 'ModuleCommitFixture.ps1')
 $checker = Join-Path $PSScriptRoot 'Test-ModulePublishCommit.ps1'
 $edition = (Get-Process -Id $PID).Path
 $parent = [IO.Path]::GetTempPath()
@@ -10,6 +10,32 @@ $scratch = Join-Path $parent ('dac-commit-cleanup-' + [guid]::NewGuid().ToString
 [void][IO.Directory]::CreateDirectory($scratch)
 $failed = $true
 try {
+    # Execute this suite's own cleanup call against one nested directory. Its generated repositories can also
+    # have a sharing violation. Calling the helper directly here would miss a regression in the final caller.
+    $topLevelTry = @($MyInvocation.MyCommand.ScriptBlock.Ast.EndBlock.Statements | Where-Object {
+        $_ -is [Management.Automation.Language.TryStatementAst] -and $null -ne $_.Finally })
+    if ($topLevelTry.Count -ne 1) { throw 'Expected one top-level cleanup finally in the suite.' }
+    $completeSuite = [scriptblock]::Create('& ' + $topLevelTry[0].Finally.Extent.Text)
+    & {
+        param($scratch, $parent, $failed)
+        [void][IO.Directory]::CreateDirectory($scratch)
+        $held = [IO.File]::Open((Join-Path $scratch 'held'), 'CreateNew', 'Write', 'None')
+        $retries = [ref]0
+        function Start-Sleep([int]$Milliseconds) {
+            $retries.Value++
+            $held.Dispose()
+            Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds
+        }
+        try {
+            & $completeSuite
+        } catch {
+            throw ('MODULE_COMMIT_CLEANUP_SUITE_RETRY: the suite cleanup threw ' + $_.Exception.Message)
+        } finally { $held.Dispose() }
+        if ($retries.Value -lt 1 -or [IO.Directory]::Exists($scratch)) {
+            throw 'MODULE_COMMIT_CLEANUP_SUITE_RETRY: expected a retry and physical removal.'
+        }
+    } (Join-Path $scratch ('dac-commit-cleanup-' + [guid]::NewGuid().ToString('N'))) $scratch $false
+    $checks = 1
     # This publisher makes the checker's genuine first commit-path assertion fail, without running Git.
     $fakeRepo = Join-Path $scratch 'failed-publisher'
     $packaging = [IO.Directory]::CreateDirectory((Join-Path $fakeRepo 'packaging'))
@@ -63,7 +89,6 @@ function Get-UncommittedPayloadPaths {}
             [IO.File]::WriteAllText($Receipt, ($result | ConvertTo-Json -Compress))
         }
     }.ToString())
-    $checks = 0
     foreach ($scenario in @('hold-green', 'hold-failed', 'refuse-failed', 'refuse-green')) {
         $privateTemp = [IO.Directory]::CreateDirectory((Join-Path $scratch $scenario)).FullName
         $receipt = Join-Path $scratch ($scenario + '.json')
@@ -99,15 +124,22 @@ function Get-UncommittedPayloadPaths {}
             $code -eq 1 -and $result.Error -clike 'MODULE_COMMIT_OWNS_PATHS:*' -and $result.Summaries.Count -eq 0
         }
         if ($mode -ceq 'hold') {
-            if (-not ($retained -and $reported -and $verdict) -or $result.Elapsed -lt 2000 -or $result.Elapsed -gt 10000) {
-                throw ('MODULE_COMMIT_CLEANUP_PERSISTENT: ' + $scenario + ' exit ' + $code + ' ' + [IO.File]::ReadAllText($receipt))
+            if (-not $verdict) {
+                throw ('MODULE_COMMIT_CLEANUP_PERSISTENT_VERDICT: ' + $scenario + ' exit ' + $code + ' ' + [IO.File]::ReadAllText($receipt))
+            }
+            if ($result.Elapsed -lt 2000 -or $result.Elapsed -gt 10000) {
+                throw ('MODULE_COMMIT_CLEANUP_PERSISTENT_ELAPSED: ' + $scenario + ' took ' + $result.Elapsed + ' ms.')
+            }
+            if (-not ($retained -and $reported)) {
+                throw ('MODULE_COMMIT_CLEANUP_PERSISTENT_EVIDENCE: retained=' + $retained + ' reported=' + $reported)
             }
         } elseif (-not ($retained -and $reported -and $verdict)) {
-            throw ('MODULE_COMMIT_CLEANUP_ORIGINAL_FAILURE: exit ' + $code + ' ' + [IO.File]::ReadAllText($receipt))
+            throw ('MODULE_COMMIT_CLEANUP_ORIGINAL_FAILURE: retained=' + $retained + ' reported=' + $reported +
+                ' verdict=' + $verdict + ' exit=' + $code + ' ' + [IO.File]::ReadAllText($receipt))
         }
         Write-Output ('PASS ' + $scenario + ' exit=' + $code + ' warnings=' + $result.Warnings.Count + ' cleanupMs=' + $result.Elapsed)
         $checks++
     }
     $failed = $false
-} finally { Complete-OwnedTestTree $scratch $parent $failed }
+} finally { Complete-ModuleCommitFixture $scratch $parent $failed -Prefix 'dac-commit-cleanup-' }
 Write-Output "ModuleCommitCleanupChecks=$checks"

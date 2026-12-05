@@ -39,6 +39,9 @@ from mutation_process import run_text, utf8_stdio
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(REPO, "tests")
+MODULE_CHECK = "Test-ModulePublishCommit.ps1"
+MODULE_CLEANUP = "Test-ModulePublishCommitCleanup.ps1"
+MODULE_FIXTURE = "ModuleCommitFixture.ps1"
 CHILD_MARKER = "MUTATION-CHILD-THREW: "
 EDITIONS = {"pwsh": "pwsh", "desktop": "powershell.exe"}
 JOURNAL = None
@@ -220,31 +223,39 @@ CASES = (
     ),
 ) + tuple(
     # F-L06 uses Windows file sharing and depends on how each PowerShell edition surfaces cleanup errors.
-    ("1201-fl06: %s (%s)" % (description, edition), os.path.join(TESTS, "Test-ModulePublishCommit.ps1"),
+    ("1201-fl06: %s (%s)" % (description, edition), os.path.join(TESTS, target),
      old, new, os.path.join(TESTS, checker), edition, label)
-    for description, old, new, checker, label in (
-        ("cleanup gives up on its first sharing violation",
+    for description, target, old, new, checker, label in (
+        ("cleanup gives up on its first sharing violation", MODULE_FIXTURE,
          b"            if ($remaining -le 0) { return $false }\n", b"            return $false\n",
-         "Test-ModulePublishCommit.ps1", "MODULE_COMMIT_CLEANUP_RETRY"),
-        ("cleanup claims success after a sleep without removing the fixture",
+         MODULE_CHECK, "MODULE_COMMIT_CLEANUP_RETRY:"),
+        ("cleanup claims success after a sleep without removing the fixture", MODULE_FIXTURE,
          b"            Start-Sleep -Milliseconds ([int][Math]::Min([long]100, $remaining))\n",
          b"            Start-Sleep -Milliseconds ([int][Math]::Min([long]100, $remaining))\n            return $true\n",
-         "Test-ModulePublishCommit.ps1", "MODULE_COMMIT_CLEANUP_RETRY"),
-        ("cleanup throws when its retry deadline expires",
+         MODULE_CHECK, "MODULE_COMMIT_CLEANUP_RETRY:"),
+        ("the held file grants delete sharing and no retry occurs", MODULE_CHECK,
+         b"(Join-Path $retryFixture 'held'), 'CreateNew', 'Write', 'None')",
+         b"(Join-Path $retryFixture 'held'), 'CreateNew', 'Write', 'Delete')",
+         MODULE_CHECK, "MODULE_COMMIT_CLEANUP_RETRY_WITNESS"),
+        ("cleanup throws when its retry deadline expires", MODULE_FIXTURE,
          b"            if ($remaining -le 0) { return $false }\n", b"            if ($remaining -le 0) { throw }\n",
-         "Test-ModulePublishCommitCleanup.ps1", "MODULE_COMMIT_CLEANUP_PERSISTENT"),
-        ("cleanup cuts the sharing deadline to a tenth of a second",
+         MODULE_CLEANUP, "MODULE_COMMIT_CLEANUP_PERSISTENT_VERDICT"),
+        ("cleanup cuts the sharing deadline to a tenth of a second", MODULE_FIXTURE,
          b"            $remaining = 2000 - $clock.ElapsedMilliseconds\n", b"            $remaining = 100 - $clock.ElapsedMilliseconds\n",
-         "Test-ModulePublishCommitCleanup.ps1", "MODULE_COMMIT_CLEANUP_PERSISTENT"),
-        ("cleanup retries ownership and other non-sharing errors",
+         MODULE_CLEANUP, "MODULE_COMMIT_CLEANUP_PERSISTENT_ELAPSED"),
+        ("cleanup retries ownership and other non-sharing errors", MODULE_FIXTURE,
          b"            if ($cause -isnot [IO.IOException] -or $cause.HResult -ne -2147024864) { throw }\n", b"",
-         "Test-ModulePublishCommit.ps1", "MODULE_COMMIT_CLEANUP_SCOPE"),
-        ("a cleanup refusal replaces the failing check",
+         MODULE_CHECK, "MODULE_COMMIT_CLEANUP_SCOPE"),
+        ("a cleanup refusal replaces the failing check", MODULE_CHECK,
          b"    $checksFailed = $true\n", b"    $checksFailed = $false\n",
-         "Test-ModulePublishCommitCleanup.ps1", "MODULE_COMMIT_CLEANUP_ORIGINAL_FAILURE"),
-        ("a cleanup refusal is swallowed after the checks passed",
-         b"        if (-not $checksFailed) { throw }\n", b"",
-         "Test-ModulePublishCommitCleanup.ps1", "MODULE_COMMIT_CLEANUP_GREEN_REFUSAL"),
+         MODULE_CLEANUP, "MODULE_COMMIT_CLEANUP_ORIGINAL_FAILURE"),
+        ("a cleanup refusal is swallowed after the checks passed", MODULE_FIXTURE,
+         b"        if (-not $HadFailure) { throw }\n", b"",
+         MODULE_CLEANUP, "MODULE_COMMIT_CLEANUP_GREEN_REFUSAL"),
+        ("the cleanup suite's own finally removes its scratch without retry", MODULE_CLEANUP,
+         b"finally { Complete-ModuleCommitFixture $scratch $parent $failed -Prefix 'dac-commit-cleanup-' }",
+         b"finally { Complete-OwnedTestTree $scratch $parent $failed }",
+         MODULE_CLEANUP, "MODULE_COMMIT_CLEANUP_SUITE_RETRY"),
     )
     for edition in ("desktop", "pwsh")
 )
