@@ -5,7 +5,10 @@ function Test-RepinDraftSupersession {
     $repository = 'fixture-owner/fixture-repo'
     $newBranch = 'agentbroker-repin/claude-code-2.1.10-aaaaaaaaaaaa'
     $fixture = @{ Pulls = [ordered]@{}; Comments = @{}; Events = [Collections.Generic.List[string]]::new()
-                  FailClose = 0; FailComment = 0; FailCreate = $false; MakeReadyOnComment = 0; NextNumber = 90; Detaches = 0 }
+                  FailClose = 0; FailComment = 0; FailCreate = $false; MakeReadyOnComment = 0
+                  SuccessorMadeReadyOnComment = 0; SuccessorUnmarkedOnComment = 0; NextNumber = 90; Detaches = 0
+                  UnmarkWhenListingComments = 0; Actor = @{ type = 'Bot'; login = 'github-actions[bot]' }
+                  ViewerMode = 'LOGIN'; ViewerQueries = 0 }
     function Add-FixturePull([int]$Number, [string]$Branch, [string]$Body = '') {
         $fixture.Pulls["$Number"] = [pscustomobject]@{
             number = $Number; state = 'open'; draft = $true; body = $Body
@@ -38,9 +41,27 @@ function Test-RepinDraftSupersession {
         $global:LASTEXITCODE = 0
         if ($a[0] -ceq 'api') {
             $url = [string]$a[1]
+            if ($url -ceq 'graphql') {
+                $query = [array]::IndexOf($a, '-f')
+                $select = [array]::IndexOf($a, '--jq')
+                if ($query -lt 0 -or $select -lt 0 -or ($a[$query + 1] -replace '\s+', '') -cne 'query={viewer{login}}' -or
+                    $a[$select + 1] -cne '.data.viewer.login') { throw 'fixture expected the authenticated viewer login query' }
+                $fixture.ViewerQueries++
+                switch ($fixture.ViewerMode) {
+                    'FAILED' { $global:LASTEXITCODE = 1; return }
+                    'EMPTY' { return '' }
+                    'NULL' { return 'null' }
+                    'MULTILINE' { return @($fixture.Actor.login, $fixture.Actor.login) }
+                    'LOGIN' { return $fixture.Actor.login }
+                    default { throw 'unexpected fixture viewer mode' }
+                }
+            }
             if ($url -ceq "repos/$repository/pulls?state=open&base=master&per_page=100" -or $url -like "repos/$repository/issues/*/comments?per_page=100") {
                 if (($a[2..3] -join ' ') -cne '--paginate --slurp') { throw 'fixture expected every page' }
-                if ($url.Contains('/issues/')) { $rows = @($fixture.Comments[$url.Split('/')[4]].ToArray()) }
+                if ($url.Contains('/issues/')) {
+                    $rows = @($fixture.Comments[$url.Split('/')[4]].ToArray())
+                    if ($fixture.UnmarkWhenListingComments) { $fixture.Pulls[[string]$fixture.UnmarkWhenListingComments].body = 'marker removed before comment' }
+                }
                 else { $rows = @($fixture.Pulls.Values | Where-Object { $_.state -ceq 'open' -and $_.base.ref -ceq 'master' }) }
                 # Put the data on the second page: a first-page-only implementation cannot pass.
                 return ('[[],' + (ConvertTo-Json -Compress -Depth 6 -InputObject $rows) + ']')
@@ -68,6 +89,7 @@ function Test-RepinDraftSupersession {
                 $number = $fixture.NextNumber
                 $fixture.NextNumber++
                 Add-FixturePull $number $a[[array]::IndexOf($a, '--head') + 1] $body
+                $fixture.Pulls["$number"].user = $fixture.Actor
                 $fixture.Events.Add("create $number")
                 return "https://github.com/$repository/pull/$number"
             }
@@ -76,8 +98,10 @@ function Test-RepinDraftSupersession {
                 if ($fixture.FailComment -eq $number) { $global:LASTEXITCODE = 1; return }
                 $message = $a[[array]::IndexOf($a, '--body') + 1]
                 $fixture.Events.Add("comment $number")
-                $fixture.Comments["$number"].Add(@{ user = @{ type = 'Bot'; login = 'github-actions[bot]' }; body = $message })
+                $fixture.Comments["$number"].Add(@{ user = $fixture.Actor; body = $message })
                 if ($fixture.MakeReadyOnComment -eq $number) { $fixture.Pulls["$number"].draft = $false }
+                if ($fixture.SuccessorMadeReadyOnComment) { $fixture.Pulls[[string]$fixture.SuccessorMadeReadyOnComment].draft = $false }
+                if ($fixture.SuccessorUnmarkedOnComment) { $fixture.Pulls[[string]$fixture.SuccessorUnmarkedOnComment].body = 'marker removed during review' }
             }
             'close' {
                 $number = [int]$a[2]
@@ -92,7 +116,10 @@ function Test-RepinDraftSupersession {
     $parent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\','/')
     $scratch = Join-Path $parent ('dac-repin-supersession-' + [guid]::NewGuid().ToString('N'))
     $repoBefore = $script:RepoRoot
+    $workflowBefore = $env:GITHUB_WORKFLOW_REF
+    $workflowRef = "$repository/.github/workflows/agentbroker-repin.yml@refs/heads/master"
     try {
+        $env:GITHUB_WORKFLOW_REF = $workflowRef
         $script:RepoRoot = $scratch
         $pins = Join-Path $scratch 'tools/AgentBroker.Pins'
         [void][IO.Directory]::CreateDirectory($pins)
@@ -204,8 +231,78 @@ function Test-RepinDraftSupersession {
             $number++
         }
         Assert ($fixture.Events.Count -eq 0 -and $fixture.Pulls['30'].state -ceq 'open') 'REPIN_SUPERSESSION_CANONICAL_SUCCESSOR: noncanonical higher versions cannot authorize a closure'
+
+        $fixture.Pulls.Clear()
+        $fixture.Comments.Clear()
+        $fixture.Events.Clear()
+        Add-FixturePull 401 'agentbroker-repin/claude-code-2.1.5-bbbbbbbbbbbb'
+        Add-FixturePull 402 'agentbroker-repin/claude-code-2.1.6-cccccccccccc'
+        Add-FixturePull 403 $newBranch $script:SupersessionMarker
+        $fixture.SuccessorMadeReadyOnComment = 403
+        $null = Open-PlannedPullRequests $scratch @($plan)
+        Assert (($fixture.Events -join ',') -ceq 'comment 401' -and -not $fixture.Pulls['403'].draft -and
+            $fixture.Pulls['401'].state -ceq 'open' -and $fixture.Pulls['402'].state -ceq 'open' -and
+            $fixture.Comments['401'].Count -eq 1 -and $fixture.Comments['402'].Count -eq 0) 'REPIN_SUPERSESSION_SUCCESSOR_READY: accepting the successor for review during the first comment leaves both older drafts open and the second untouched'
+        $fixture.SuccessorMadeReadyOnComment = 0
+
+        $fixture.Pulls['403'].draft = $true
+        $fixture.Events.Clear()
+        $fixture.Comments['401'].Clear()
+        $fixture.SuccessorUnmarkedOnComment = 403
+        $null = Open-PlannedPullRequests $scratch @($plan)
+        Assert (($fixture.Events -join ',') -ceq 'comment 401' -and $fixture.Pulls['403'].body -ceq 'marker removed during review' -and
+            $fixture.Pulls['401'].state -ceq 'open' -and $fixture.Pulls['402'].state -ceq 'open' -and
+            $fixture.Comments['401'].Count -eq 1 -and $fixture.Comments['402'].Count -eq 0) 'REPIN_SUPERSESSION_MARKER_REMOVED: withdrawing the successor marker during the first comment leaves both older drafts open and the second untouched'
+        $fixture.SuccessorUnmarkedOnComment = 0
+        $fixture.Pulls['403'].body = $script:SupersessionMarker
+        $fixture.Comments['401'].Clear()
+        $fixture.Events.Clear()
+
+        $fixture.UnmarkWhenListingComments = 403
+        $null = Open-PlannedPullRequests $scratch @($plan)
+        Assert ($fixture.Pulls['403'].body -ceq 'marker removed before comment' -and $fixture.Events.Count -eq 0 -and
+            $fixture.Comments['401'].Count -eq 0 -and $fixture.Comments['402'].Count -eq 0 -and
+            $fixture.Pulls['401'].state -ceq 'open' -and $fixture.Pulls['402'].state -ceq 'open') 'REPIN_SUPERSESSION_BEFORE_COMMENT: withdrawing the successor marker while listing comments prevents a new link and keeps both older drafts open'
+        $fixture.UnmarkWhenListingComments = 0
+        $fixture.Pulls['403'].body = $script:SupersessionMarker
+
+        $env:GITHUB_WORKFLOW_REF = "$repository/.github/workflows/another-job.yml@refs/heads/master"
+        $null = Open-PlannedPullRequests $scratch @($plan)
+        Assert ($fixture.Events.Count -eq 0 -and $fixture.Pulls['401'].state -ceq 'open' -and
+            $fixture.Pulls['402'].state -ceq 'open') 'REPIN_SUPERSESSION_OTHER_WORKFLOW: a bot invocation from another workflow leaves the marked successor and older drafts alone'
+        $env:GITHUB_WORKFLOW_REF = $workflowRef
+
+        foreach ($actor in @(@{ type = 'User'; login = 'maintainer' }, @{ type = 'Bot'; login = 'another-job[bot]' })) {
+            $fixture.Actor = $actor
+            $before = $fixture.ViewerQueries
+            $null = Open-PlannedPullRequests $scratch @($plan)
+            Assert ($fixture.ViewerQueries -gt $before -and $fixture.Events.Count -eq 0 -and
+                $fixture.Comments['401'].Count -eq 0 -and $fixture.Comments['402'].Count -eq 0 -and
+                $fixture.Pulls['401'].state -ceq 'open' -and $fixture.Pulls['402'].state -ceq 'open') ("REPIN_SUPERSESSION_CALLER_" + $actor.type.ToUpperInvariant() + ': the authenticated caller cannot act on the correctly marked bot successor')
+        }
+        $fixture.Actor = @{ type = 'Bot'; login = 'github-actions[bot]' }
+        foreach ($unavailable in 'FAILED', 'EMPTY', 'NULL', 'MULTILINE') {
+            $fixture.ViewerMode = $unavailable
+            $before = $fixture.ViewerQueries
+            $failure = ''
+            try { $null = Open-PlannedPullRequests $scratch @($plan) } catch { $failure = $_.Exception.Message }
+            $identityFailed = if ($unavailable -ceq 'FAILED') { $failure.StartsWith('gh api failed (exit ') }
+                else { $failure -ceq 'GitHub did not identify the authenticated account for draft cleanup. Retry the check.' }
+            Assert ($fixture.ViewerQueries -gt $before -and $identityFailed -and $fixture.Events.Count -eq 0 -and
+                $fixture.Pulls['401'].state -ceq 'open' -and $fixture.Pulls['402'].state -ceq 'open') ("REPIN_SUPERSESSION_VIEWER_$unavailable" + ': unavailable viewer identity reports a retryable failure and leaves both drafts open')
+        }
+        $fixture.ViewerMode = 'LOGIN'
+
+        $env:GITHUB_WORKFLOW_REF = $null
+        $fixture.Pulls.Remove('403')
+        $fixture.Actor = @{ type = 'User'; login = 'maintainer' }
+        $fixture.NextNumber = 404
+        $null = Open-PlannedPullRequests $scratch @($plan)
+        Assert (($fixture.Events -join ',') -ceq 'create 404' -and $fixture.Pulls['404'].user.login -ceq 'maintainer' -and
+            $fixture.Pulls['404'].draft -and $fixture.Pulls['401'].state -ceq 'open' -and $fixture.Pulls['402'].state -ceq 'open') 'REPIN_SUPERSESSION_LOCAL_CREATE: a local caller can open the requested draft and keeps both older bot drafts open'
     }
     finally {
+        $env:GITHUB_WORKFLOW_REF = $workflowBefore
         $script:RepoRoot = $repoBefore
         if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($scratch)) -cne $parent) { throw 'Re-pin fixture cleanup scope mismatch.' }
         if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }

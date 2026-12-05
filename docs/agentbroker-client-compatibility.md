@@ -214,8 +214,9 @@ extension folder declares, read from the path for this text and never trusted.
 ## Scheduled re-pin check, 2026-10-27
 
 `.github/workflows/agentbroker-repin.yml` runs daily and on manual dispatch, on
-`windows-latest`. Every step is `tools/agentbroker/Invoke-AgentBrokerRepinCheck.ps1`,
-runnable here with the same downloads in one invocation:
+`windows-latest`. The workflow uses `tools/agentbroker/Invoke-AgentBrokerRepinCheck.ps1`
+to check vendor builds and manage draft pull requests. Running the script locally
+supports the same downloads, checks and draft creation.
 
 1. It fetches the newest `@anthropic-ai/claude-code` from npm, requires its
    `optionalDependencies` to bind `@anthropic-ai/claude-code-win32-x64` at the same
@@ -233,10 +234,14 @@ runnable here with the same downloads in one invocation:
    description. An npm CLI and a VS Code extension that ship the same `claude.exe`
    are one build and one pull request (on 2026-10-27 versions 2.1.310 and 2.1.312
    did). An open, closed, or merged pull request records the decision for its build.
-   When the workflow creates a draft, it closes older open bot drafts for the same
-   product and base branch and comments on each with the new pull request number.
-   A retry can finish those closures. Finding a historical draft does not start a
-   sweep of existing pull requests. Different builds of the same version
+   In this workflow, the GitHub Actions bot comments on older open bot drafts for the
+   same product and base branch with the new pull request number, then closes them.
+   A retry can finish those closures. Local runs still create drafts and check build
+   history. Only the workflow performs cleanup. Before commenting and again before
+   closing, it checks that both pull requests are still drafts and the successor
+   still has its workflow marker. A maintainer can change a draft between that
+   final check and GitHub processing the close. Finding a historical draft does
+   not start a sweep of existing pull requests. Different builds of the same version
    remain available for separate review. Ineligible builds go to the run summary.
 
 It never merges, approves or pushes to the base branch; the owner's merge is the

@@ -7,8 +7,9 @@ name: agentbroker-repin
 # build that passes every check and has no prior pull request. A new draft closes older bot drafts for that product.
 # It never merges and never applies a pin:
 # the owner's merge is the review. Builds with a FAIL or UNPROVEN check go to the run summary only. The Codex desktop
-# app is a Store package this job cannot fetch; it stays a manual re-pin. Every step is runnable locally:
-# tools/agentbroker/Invoke-AgentBrokerRepinCheck.ps1 (see docs/agentbroker-client-compatibility.md).
+# app is a Store package this job cannot fetch; it stays a manual re-pin. Local checks and draft creation use
+# tools/agentbroker/Invoke-AgentBrokerRepinCheck.ps1. Only this workflow closes older drafts.
+# See docs/agentbroker-client-compatibility.md.
 on:
   schedule:
     - cron: '23 6 * * *'

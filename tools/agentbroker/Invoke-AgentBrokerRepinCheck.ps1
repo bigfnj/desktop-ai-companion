@@ -14,8 +14,8 @@
     Pull request phase (-OpenPullRequests): for each eligible build that has no prior pull request (open, closed or merged; matched by its
     branch, agentbroker-repin/<build>), creates that branch from the current commit with the entry merged into
     tools/AgentBroker.Pins/agentbroker-pins.json, pushes it and opens a DRAFT pull request. -DryRun prints the plan and
-    changes nothing. A new draft supersedes older open bot drafts for that product. Each receives a comment naming its
-    successor before closure. A retry resumes incomplete closures. Historical draft decisions remain on record.
+    changes nothing. In the agentbroker-repin workflow, the Actions bot comments on and closes older open bot drafts
+    for the same product. A retry resumes incomplete closures. Local runs can still create drafts and check prior decisions.
 
     The Codex desktop app is a Microsoft Store package that this check cannot fetch; it stays a manual re-pin with
     Test-AgentBrokerRepin.ps1 against the installed package.
@@ -401,12 +401,30 @@ function Get-RepinDraftBuild($Pull, [string]$Repository, [string]$Base) {
     return Get-RepinBranchBuild $Pull.head.ref
 }
 
+function Get-RepinSuccessorBuild($Pull, [string]$Branch, [string]$Repository, [string]$Base) {
+    if ($Pull.head.ref -cne $Branch -or -not ([string]$Pull.body).Contains($script:SupersessionMarker)) { return }
+    return Get-RepinDraftBuild $Pull $Repository $Base
+}
+
 function Close-SupersededRepinDrafts([string]$Branch, [int]$Number, [string]$Repository, [string]$Base) {
+    # The workflow serializes cleanup runs. Local callers can still create and deduplicate drafts.
+    if ($env:GITHUB_WORKFLOW_REF -cnotlike "$Repository/.github/workflows/agentbroker-repin.yml@refs/*") {
+        Write-Output 'Skipped draft cleanup outside the agentbroker-repin workflow.'
+        return
+    }
     $api = "repos/$Repository"
     $current = Get-RepinApiResult "$api/pulls/$Number"
-    $build = Get-RepinDraftBuild $current $Repository $Base
-    # Only a PR opened by the superseding workflow can resume an interrupted cleanup on a dedupe hit.
-    if (-not $build -or $current.head.ref -cne $Branch -or -not ([string]$current.body).Contains($script:SupersessionMarker)) { return }
+    $build = Get-RepinSuccessorBuild $current $Branch $Repository $Base
+    if (-not $build) { return }
+    # The workflow initiator and the CLI credential can identify different accounts.
+    $viewer = @(Invoke-Native 'gh' @('api', 'graphql', '-f', 'query={ viewer { login } }', '--jq', '.data.viewer.login'))
+    if ($viewer.Count -ne 1 -or [string]::IsNullOrWhiteSpace($viewer[0]) -or $viewer[0] -ceq 'null') {
+        throw 'GitHub did not identify the authenticated account for draft cleanup. Retry the check.'
+    }
+    if ($viewer[0] -cne $script:BotName) {
+        Write-Output 'Skipped draft cleanup because the authenticated account is not the GitHub Actions bot.'
+        return
+    }
     $comment = "Superseded by #$Number, the newer $($build.Product) re-pin draft."
     $baseQuery = [uri]::EscapeDataString($Base)
     $open = @(Get-RepinApiResult "$api/pulls?state=open&base=$baseQuery&per_page=100" -Paginate)
@@ -414,16 +432,19 @@ function Close-SupersededRepinDrafts([string]$Branch, [int]$Number, [string]$Rep
         $older = Get-RepinDraftBuild $candidate $Repository $Base
         if (-not $older -or $older.Product -cne $build.Product -or $older.Version -ge $build.Version) { continue }
         $target = [string]$candidate.number
-        $fresh = Get-RepinApiResult "$api/pulls/$target"
-        if ($fresh.head.ref -cne $candidate.head.ref -or -not (Get-RepinDraftBuild $fresh $Repository $Base)) { continue }
-
         $comments = @(Get-RepinApiResult "$api/issues/$target/comments?per_page=100" -Paginate)
         $alreadyCommented = @($comments | Where-Object { $null -ne $_.user -and $_.user.type -ceq 'Bot' -and $_.user.login -ceq $script:BotName -and $_.body -ceq $comment }).Count -gt 0
-        if (-not $alreadyCommented) { Invoke-Native 'gh' @('pr', 'comment', $target, '--repo', $Repository, '--body', $comment) | Out-Null }
+        if (-not $alreadyCommented) {
+            $current = Get-RepinApiResult "$api/pulls/$Number"
+            if (-not (Get-RepinSuccessorBuild $current $Branch $Repository $Base)) { return }
+            $fresh = Get-RepinApiResult "$api/pulls/$target"
+            if ($fresh.head.ref -cne $candidate.head.ref -or -not (Get-RepinDraftBuild $fresh $Repository $Base)) { continue }
+            Invoke-Native 'gh' @('pr', 'comment', $target, '--repo', $Repository, '--body', $comment) | Out-Null
+        }
 
         # A maintainer may have taken either draft out of this workflow during enumeration or commenting.
         $current = Get-RepinApiResult "$api/pulls/$Number"
-        if ($current.head.ref -cne $Branch -or -not (Get-RepinDraftBuild $current $Repository $Base)) { return }
+        if (-not (Get-RepinSuccessorBuild $current $Branch $Repository $Base)) { return }
         $fresh = Get-RepinApiResult "$api/pulls/$target"
         if ($fresh.head.ref -cne $candidate.head.ref -or -not (Get-RepinDraftBuild $fresh $Repository $Base)) { continue }
         Invoke-Native 'gh' @('pr', 'close', $target, '--repo', $Repository) | Out-Null
