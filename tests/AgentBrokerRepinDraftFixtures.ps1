@@ -492,6 +492,49 @@ function Test-RepinDraftSupersession {
             "$($warnings[0])".Contains('-%25preview.yml') -and
             -not "$($warnings[0])".Contains($env:GH_TOKEN) -and ($fixture.Events -join ',') -like 'create *' -and
             $fixture.Pulls['561'].state -ceq 'open') 'REPIN_HOSTED_WARNING_DATA: a hosted warning redacts credentials, escapes the observed reference, and leaves ordinary drafting available'
+
+        $env:GITHUB_WORKFLOW_REF = $workflowRef
+        $OutputDirectory = Join-Path $scratch 'mixed-results'
+        [void][IO.Directory]::CreateDirectory($OutputDirectory)
+        $extension = 'anthropic.claude-code-2.1.9@win32-x64.vsix'
+        $document = @{
+            pullRequests = @($plan, $codexPlan)
+            results = @(
+                @{ package = 'claude-code-win32-x64-2.1.10.tgz'; verdict = 'DRAFT FOR REVIEW'; eligible = $true }
+                @{ package = $extension; verdict = 'ERROR'; eligible = $false; error = 'fixture read failed' }
+                @{ package = 'openai.chatgpt-3.0.0@win32-x64.vsix'; verdict = 'DRAFT FOR REVIEW'; eligible = $true }
+            )
+        }
+        [IO.File]::WriteAllText((Join-Path $OutputDirectory 'results.json'), ($document | ConvertTo-Json -Depth 6))
+        foreach ($mode in 'DRAFT', 'PREVIEW') {
+            $DryRun = $mode -ceq 'PREVIEW'
+            $fixture.Pulls.Clear()
+            $fixture.Events.Clear()
+            Add-FixturePull 571 $olderPlan.Branch
+            Add-FixturePull 572 'agentbroker-repin/codex-vscode-2.9.0-bbbbbbbbbbbb'
+            Add-FixturePull 573 $codexPlan.Branch
+            $fixture.NextNumber = 574
+            $output = [Collections.Generic.List[string]]::new()
+            $failure = ''
+            try { Invoke-PullRequestPhase 6>&1 | ForEach-Object { $output.Add([string]$_) } }
+            catch { $failure = $_.Exception.Message }
+            $warnings = @($output | Where-Object { $_.StartsWith('::warning::Re-pin draft cleanup skipped') })
+            $reported = $warnings.Count -eq 1 -and $warnings[0].Contains($extension) -and
+                $failure -ceq "Could not check: $extension (fixture read failed)" -and
+                $output.Contains('Re-pin cleanup authenticated viewer: github-actions[bot]')
+            $held = $fixture.Pulls['571'].state -ceq 'open' -and $fixture.Pulls['572'].state -ceq 'open' -and
+                $fixture.Comments['571'].Count -eq 0 -and $fixture.Comments['572'].Count -eq 0
+            if ($DryRun) {
+                $closures = @($output | Where-Object { $_.StartsWith('DRY-RUN: would close re-pin draft #') })
+                $creation = @($output | Where-Object { $_.StartsWith('DRY-RUN: gh pr create ') -and $_.Contains($newBranch) })
+                Assert ($reported -and $held -and $closures.Count -eq 0 -and $creation.Count -eq 1 -and
+                    $fixture.Events.Count -eq 0) 'REPIN_HELPER_ERROR_PREVIEW: a failed extension check names the build and previews eligible drafting without predicting closures for either product'
+            } else {
+                Assert ($reported -and $held -and ($fixture.Events -join ',') -ceq 'create 574' -and
+                    $fixture.Pulls['574'].draft -and $fixture.Pulls['574'].head.ref -ceq $newBranch -and
+                    $fixture.Pulls['573'].state -ceq 'open') 'REPIN_HELPER_ERROR_DRAFT: a failed extension check names the build, preserves older drafts of both products, and reports the error after drafting the eligible CLI'
+            }
+        }
     }
     finally {
         $env:GITHUB_WORKFLOW_REF = $workflowBefore

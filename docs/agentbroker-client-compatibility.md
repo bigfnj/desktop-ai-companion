@@ -238,12 +238,18 @@ supports the same downloads, checks and draft creation.
    bot draft for the same product and base branch once that build is absent from
    the run's eligible results. If the Claude CLI and VS Code extension ship
    different eligible images, both drafts stay open, even when their versions
-   differ. Unmarked historical drafts remain for the maintainer to review.
+   differ. If any build check returns ERROR, the workflow warns with the affected
+   package names and drafts the other eligible builds. It skips supersession
+   comments and closures for the entire run. Unmarked historical drafts remain
+   for the maintainer to review.
 
    Before closing a draft, the bot comments with its successor's pull request
    number. If the close fails, a retry recognizes the comment and finishes the
    close. A reopen recorded at or after a previous supersession comment keeps
    the draft open, including when a different build later becomes the newest.
+   To keep a marked draft open, mark it ready for review or remove the marker
+   line from its description. Closing and reopening it to start a build before
+   the bot posts a supersession comment leaves it eligible for later cleanup.
    The bot checks the marker and draft state of both pull requests again before
    each write. A maintainer can still change a draft between the final read and
    GitHub processing the write. A cleanup error is reported after the other

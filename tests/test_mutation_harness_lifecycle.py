@@ -246,7 +246,12 @@ class SiblingChildEnvironmentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             markers = Path(folder, "markers")
             markers.mkdir()
+            control = markers / "dp-sweep-control"
+            control.mkdir()
+            old_time = time.time() - 2 * 3600
+            os.utime(control, (old_time, old_time))
             for mode in ("nonzero", "timeout"):
+                existing = set(markers.iterdir())
                 seen = []
 
                 def fail(command, *, env, **options):
@@ -267,11 +272,18 @@ class SiblingChildEnvironmentTests(unittest.TestCase):
                     else:
                         self.assertEqual(harness.run_bytes(["synthetic"]).returncode, 7)
                 self.assertEqual(len(seen), 1)
-                retained = markers / seen[0].name
+                added = set(markers.iterdir()) - existing
+                self.assertEqual(len(added), 1, "failed child state was discarded")
+                retained = added.pop()
                 self.assertFalse(seen[0].exists())
                 self.assertTrue((retained / "state.txt").is_file(), "failed child state was discarded")
                 self.assertEqual((retained / "state.txt").read_text(encoding="utf-8"), mode)
                 self.assertIn(str(retained), messages.getvalue())
+                os.utime(retained, (old_time, old_time))
+                # Match the name and one-hour age checks in SelfTestScratch.SweepOldRoots.
+                cutoff = time.time() - 3600
+                sweep_candidates = {p for p in markers.glob("dp-*") if p.is_dir() and p.stat().st_mtime <= cutoff}
+                self.assertEqual(sweep_candidates, {control}, "failed child evidence is eligible for the host scratch sweep")
 
 
 class GuardHarnessLifecycleTests(unittest.TestCase):

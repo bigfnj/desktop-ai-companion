@@ -37147,6 +37147,11 @@ CASES += (
      b'    return launch([*command, "-p:UseSharedCompilation=false"], env=build_env, **options)\n',
      b'    return launch(command, env=build_env, **options)\n',
      None, None, MUTATION_UNITTESTS, None, "test_guards_build_completes_with_empty_run_temp"),
+    ("F-L07: the TEMPLATE child inherits the caller's build server settings",
+     os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
+     b'    mutation_process.set_isolated_build_environment(child_env)\n',
+     b'',
+     None, None, MUTATION_UNITTESTS, None, "test_guards_build_completes_with_empty_run_temp"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

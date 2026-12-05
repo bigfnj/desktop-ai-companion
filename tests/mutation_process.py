@@ -125,7 +125,8 @@ def run_with_private_data(launch, command, marker_temp, *, env=None, **options):
             else:
                 # The child has finished. Keep its state with this run's other evidence
                 # until the sibling harness decides whether the complete run was clean.
-                evidence = os.path.join(marker_temp, os.path.basename(data_root))
+                # SelfTestScratch.SweepOldRoots enumerates dp-* in every later child's TEMP.
+                evidence = os.path.join(marker_temp, "kept-" + os.path.basename(data_root))
                 os.rename(data_root, evidence)
                 print("child data kept for run verdict: " + evidence, file=sys.stderr)
         except OSError as error:

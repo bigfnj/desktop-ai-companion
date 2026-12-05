@@ -345,7 +345,13 @@ function Invoke-PullRequestPhase {
     $planned = @($document.pullRequests)
     $errors = @($document.results | Where-Object { $_.verdict -eq 'ERROR' })
     if ($planned.Count -eq 0) { Write-Output 'No build is eligible for a pull request; nothing to open.' }
-    if ($planned.Count -gt 0 -or $env:GITHUB_ACTIONS -ceq 'true') { Open-PlannedPullRequests $out $planned }
+    if ($errors.Count -gt 0) {
+        $packages = @($errors | ForEach-Object { $_.package } | Select-Object -Unique) -join ', '
+        Write-Output ("::warning::Re-pin draft cleanup skipped because these builds returned ERROR: " + (ConvertTo-RepinWarningData $packages))
+    }
+    if ($planned.Count -gt 0 -or $env:GITHUB_ACTIONS -ceq 'true') {
+        Open-PlannedPullRequests $out $planned -SkipCleanup:($errors.Count -gt 0)
+    }
     # Builds the helper could not read at all fail the run after the others are drafted, so the owner is told.
     if ($errors.Count -gt 0) { throw ('Could not check: ' + (($errors | ForEach-Object { $_.package + ' (' + $_.error + ')' }) -join '; ')) }
 }
@@ -414,6 +420,13 @@ function Get-RepinSuccessorBuild($Pull, [string]$Branch, [string]$Repository, [s
     return Get-RepinDraftBuild $Pull $Repository $Base
 }
 
+function ConvertTo-RepinWarningData([string]$observed) {
+    foreach ($credential in @($env:GH_TOKEN, $env:GITHUB_TOKEN)) {
+        if ($credential) { $observed = $observed.Replace($credential, '[redacted]') }
+    }
+    return $observed.Replace('%', '%25').Replace([string][char]13, '%0D').Replace([string][char]10, '%0A')
+}
+
 function Get-RepinCleanupAccess([string]$Repository) {
     $workflow = [string]$env:GITHUB_WORKFLOW_REF
     if ($workflow -cnotlike "$Repository/.github/workflows/agentbroker-repin.yml@refs/*") {
@@ -431,11 +444,7 @@ function Get-RepinCleanupAccess([string]$Repository) {
         $observed = [string]$viewer[0]
     }
     if ($env:GITHUB_ACTIONS -ceq 'true') {
-        foreach ($credential in @($env:GH_TOKEN, $env:GITHUB_TOKEN)) {
-            if ($credential) { $observed = $observed.Replace($credential, '[redacted]') }
-        }
-        $escaped = $observed.Replace('%', '%25').Replace([string][char]13, '%0D').Replace([string][char]10, '%0A')
-        $reason = "::warning::$reason Observed: $escaped"
+        $reason = "::warning::$reason Observed: $(ConvertTo-RepinWarningData $observed)"
     }
     return @{ Allowed = $false; Message = $reason }
 }
@@ -546,7 +555,7 @@ function New-RepinDraft([string]$out, $pr, [string]$repository, [string]$base) {
     }
 }
 
-function Open-PlannedPullRequests([string]$out, $planned) {
+function Open-PlannedPullRequests([string]$out, $planned, [switch]$SkipCleanup) {
     $gh = Get-Command gh -ErrorAction SilentlyContinue
     $canQuery = $null -ne $gh
     if ($DryRun -and $canQuery -and -not ($env:GH_TOKEN -or $env:GITHUB_TOKEN)) {
@@ -594,7 +603,7 @@ function Open-PlannedPullRequests([string]$out, $planned) {
             if (-not $DryRun -and -not $gitAuthReady) { Invoke-Native 'gh' @('auth', 'setup-git') | Out-Null; $gitAuthReady = $true }
             New-RepinDraft $out $pr $repository $base
         }
-        if (-not $canQuery -or (-not $DryRun -and -not $access.Allowed)) { continue }
+        if ($SkipCleanup -or -not $canQuery -or (-not $DryRun -and -not $access.Allowed)) { continue }
         try {
             if (-not $number -and -not $DryRun) {
                 $created = @(Find-BuildPullRequest $pr.Branch $repository)
