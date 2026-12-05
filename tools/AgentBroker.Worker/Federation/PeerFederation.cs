@@ -87,6 +87,25 @@ public sealed partial class PeerFederation : IPeerFederation
                 return peer.BrokerId;
         return null;
     }
+    // Lane attach-pairing R3 (cross-family review finding 1): the pairing generation that TLS authenticated, not only its broker
+    // ID. The store's stamp rotates on a new pairing, is removed on a revoke and survives a location-only refresh. At most two
+    // reads: a refresh, revoke or new pairing between the read and the capture replaces the record, and the second read
+    // authenticates against whichever pairing then pins this certificate, or none.
+    internal readonly record struct AuthenticatedPeer(Guid BrokerId, BrokerStore.PeerAuthorization Authorization);
+    internal AuthenticatedPeer? AuthenticatePeerAuthorization(HttpContext context)
+    {
+        if (!context.Request.IsHttps || context.Connection.RemoteIpAddress is not { } remote || !NetworkPolicy.PrivateV4(remote) ||
+            context.Connection.ClientCertificate is not { } cert) return null;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var match = store.Peers().FirstOrDefault(peer => CertificateContinuity.MatchesPinnedCertificate(cert, peer.BrokerId, peer.CertificateSha256, Now));
+            if (match is null) return null;
+            if (store.CapturePeerAuthorization(match) is { } authorization) return new(match.BrokerId, authorization);
+        }
+        return null;
+    }
+    private AuthenticatedPeer RequirePeerAuthorization(HttpContext c) =>
+        AuthenticatePeerAuthorization(c) ?? throw new UnauthorizedAccessException("An explicitly paired TLS identity is required.");
     private void PairCertificate(HttpContext context, BrokerAdvertisement peer)
     {
         if (!context.Request.IsHttps || context.Connection.RemoteIpAddress is not { } remote || context.Connection.ClientCertificate is not { } cert ||
@@ -157,9 +176,11 @@ public sealed partial class PeerFederation : IPeerFederation
             RequirePeer(c); return Task.FromResult<IResult>(Results.Json(new PeerDirectory(store.BrokerId, store.PresentedDirectory(true)), Json));
         })));
         application.MapPost("/federation/messages", (Func<HttpContext, Task<IResult>>)((HttpContext c) => Handle(c, async () => {
-            Guid caller = RequirePeer(c); var message = await Read<BrokerMessage>(c, MaximumMessageBodyBytes);
-            // Recheck after body read so revocation during a slow upload cannot authorize admission.
-            if (RequirePeer(c) != caller) throw new UnauthorizedAccessException();
+            var caller = RequirePeerAuthorization(c); var message = await Read<BrokerMessage>(c, MaximumMessageBodyBytes);
+            // Recheck after body read so revocation during a slow upload cannot authorize admission. Lane attach-pairing R3: the
+            // same pairing generation, so a new pairing during the upload cannot either; a location-only refresh keeps it.
+            if (RequirePeer(c) != caller.BrokerId) throw new UnauthorizedAccessException();
+            Current(caller.Authorization);
             if (message.AmendsMessageId.HasValue) return Results.BadRequest();
             return await AcceptMessageAsync(c, caller, message);
         })));

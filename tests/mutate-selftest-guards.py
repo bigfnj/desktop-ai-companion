@@ -15473,6 +15473,15 @@ CASES = (
      'ATTACHMENTS_OLDER_WORKER_LIST'),
     # Review round (finding 6): an older worker still enforces its own allow list, and File attachments says so. The
     # mutant drops the hint, so the ordinary On text claims what that worker does not grant.
+    # Lane attach-pairing R3 (Codex D, low): no broker status is not a status showing attachments off. The mutant drops the
+    # unknown-state branch, so the row says Off while a broker that was running may still have attachments on.
+    ('broker-pane: attachments: an unknown state reads Off',
+     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.Attachments.cs"),
+     b'        if (snapshot is null && !settings.AttachmentsEnabled) return AttachmentsUnknownText;\n',
+     b'',
+     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
+     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
+     'ATTACHMENTS_INFO_ROW_UNKNOWN'),
     ('broker-pane: attachments: an older worker list goes unmentioned',
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.Attachments.cs"),
      b'        if (view is not null && snapshot is not null && OlderWorkerList(view, snapshot)) return AttachmentsOlderWorkerText;\n',

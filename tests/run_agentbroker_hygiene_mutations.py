@@ -907,6 +907,7 @@ L2_PEER_DIRECTORY_WITNESSES = (
 ATTACHMENT_FED = "tools/AgentBroker.Worker/Federation/PeerFederation.Attachments.cs"
 ATTACHMENT_GROUP = ("--attachments-only",)
 # Lane attach-pairing: the recipient's whole attachment gate (attachments on, and the sender paired).
+STORE_SOURCE_R3 = "src/AgentBroker.Core/BrokerStore.cs"
 GATE_LINE = "        if (attachments is not { Enabled: true } || peer is null)\n"
 # ---- lane 1108-p: attachment pull lifetime ----
 ATTACHMENT_LIFECYCLE_GROUP = ("--attachment-lifecycle-only",)
@@ -967,31 +968,57 @@ ATTACHMENT_WITNESSES = (
             "ATTACHMENT_PEER_CHOICE_RETIRED: an older pane's peer-attachments request, allow or stop, attachments on or off, paired or not, is answered attachments_follow_pairing, never ok, and changes nothing"),
     # The view's AllowedBrokers stops naming the paired brokers, so an older pane would show none of them as able to send.
     Witness("attachment-pairing-view-shape", "tools/AgentBroker.Worker/Attachments/AttachmentStore.cs", "worker", ATTACHMENT_GROUP,
-            (("Enabled ? store.Peers().Select(peer => peer.BrokerId).ToArray() : []", "Array.Empty<Guid>()", 1),),
+            (("Enabled ? (peers ?? store.Peers()).Select(peer => peer.BrokerId).ToArray() : []", "Array.Empty<Guid>()", 1),),
             "ATTACHMENT_VIEW_SHAPE_BOTH_WAYS: an older pane reads this worker's status and sees every paired broker allowed while attachments are on and none while off, and this protocol still reads an older worker's allow list, unreadable list and unsaved change"),
     # Lane attach-pairing, review round. Finding 1: StillPaired's two clauses, one re-pair case each.
-    Witness("attachment-r2b-repair-pairedat", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("        current.PairedAt == pairing.PairedAt && current.CertificateSha256.Equals(pairing.CertificateSha256, StringComparison.OrdinalIgnoreCase);",
-              "        true && current.CertificateSha256.Equals(pairing.CertificateSha256, StringComparison.OrdinalIgnoreCase);", 1),),
+    Witness("attachment-r2b-repair-pairedat", STORE_SOURCE_R3, "network", ATTACHMENT_GROUP,
+            # R3: a same-certificate pairing no longer rotates the generation (StillPaired's PairedAt clause is gone; the
+            # generation stamp carries it).
+            (("            peerAuthorizations[peer.BrokerId] = Guid.NewGuid();", "            if (existing is null) peerAuthorizations[peer.BrokerId] = Guid.NewGuid();", 1),),
             "ATTACHMENT_REPAIRED_BEFORE_ADMISSION: the same broker and certificate paired again after the files arrived but before admission refuse the message attachments_refused_by_policy and keep nothing"),
-    Witness("attachment-r2b-repair-certificate", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("        current.PairedAt == pairing.PairedAt && current.CertificateSha256.Equals(pairing.CertificateSha256, StringComparison.OrdinalIgnoreCase);",
-              "        current.PairedAt == pairing.PairedAt && true;", 1),),
-            "ATTACHMENT_RECERTIFIED_BEFORE_ADMISSION: a revoke and a pairing under another certificate after the files arrived but before admission refuse the message attachments_refused_by_policy and keep nothing"),
+    # attachment-r2b-repair-certificate RETIRED in R3: StillPaired's certificate clause is gone. A new certificate always comes
+    # through a revoke (AuthorizePeer refuses peer_identity_changed otherwise), and the revoke removes the generation, so no
+    # mutant can reach ATTACHMENT_RECERTIFIED_BEFORE_ADMISSION before the revoke checks (ATTACHMENT_REVOKED_MID_PULL) fail.
+    # Lane attach-pairing R3 (Codex D's cross-family review). Finding 1: the pairing generation TLS authenticated is carried to
+    # the attachment gate, the body recheck and the store's commit; a location-only refresh keeps it.
+    Witness("attachment-gate-authenticated-pairing", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
+            (("        store.IsPeerAuthorized(authenticated.Authorization) ? current : null;", "        true ? current : null;", 1),),
+            "ATTACHMENT_REPAIRED_AFTER_AUTHENTICATION_REFUSED: a new pairing under another certificate after the request authenticated and before the attachment gate is refused attachments_refused_by_policy, with no file request and nothing kept"),
+    Witness("attachment-route-body-generation", "tools/AgentBroker.Worker/Federation/PeerFederation.cs", "network", ATTACHMENT_GROUP,
+            (("            Current(caller.Authorization);\n", "", 1),),
+            "ATTACHMENT_REPAIRED_DURING_UPLOAD_REFUSED: a new pairing of the same broker while the request body is read ends the pairing that authenticated it, so the post-body recheck refuses the request and nothing is admitted"),
+    Witness("attachment-refresh-keeps-generation", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
+            (("store.Accept(message, authenticated.Authorization, principal)",
+              "store.Accept(message, store.CapturePeerAuthorization(peer!) ?? throw new BrokerException(BrokerStore.PeerAuthorizationChanged, \"changed\"), principal)", 1),),
+            "ATTACHMENT_REFRESH_KEEPS_PAIRING: a location-only refresh of the pairing between authentication and admission keeps it, so the message is admitted with its file"),
+    # Finding 2: R0 and the in-gate known test take completed admissions only.
+    Witness("attachment-r0-completed-only", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
+            (("        if (store.HasCompletedAdmission(message.Id)) return Results.Json(", "        if (store.FindReceipt(message.Id) is not null) return Results.Json(", 1),),
+            "ATTACHMENT_INCOMPLETE_PUBLICATION_RECHECKED: a received envelope whose publication is incomplete is promoted only after its files are pulled again and only under the pairing that authenticated the retry"),
+    Witness("attachment-known-completed-only", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
+            (("                    bool known = store.HasCompletedAdmission(message.Id);", "                    bool known = store.FindReceipt(message.Id) is not null;", 1),),
+            "ATTACHMENT_INCOMPLETE_PUBLICATION_RECHECKED: a received envelope whose publication is incomplete is promoted only after its files are pulled again and only under the pairing that authenticated the retry"),
+    # Finding 3: serve start checks the authenticated generation and the outbound receipt's current eligibility.
+    Witness("attachment-serve-start-generation", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
+            (("                    Current(authenticated.Authorization);\n", "", 1),),
+            "ATTACHMENT_SERVE_START_RECHECKED: a file request is served only if, at serve start, the pairing that authenticated it is still current and its outbound message is still eligible"),
+    Witness("attachment-serve-start-eligibility", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
+            (("                    if (!Servable(store.FindReceiptWithText(id), caller)) return Results.NotFound();\n", "", 1),),
+            "ATTACHMENT_SERVE_START_RECHECKED: a file request is served only if, at serve start, the pairing that authenticated it is still current and its outbound message is still eligible"),
     # Finding 2: the in-gate R0 test, retargeted from attachment-r6-r0-before-allow to a re-pair between two forwards'
     # admissions; finding 3: with `known ||` gone from the pairing check, its use in the admission condition is killable too.
     Witness("attachment-r6-r0-before-pairing", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("                    bool known = store.FindReceipt(message.Id) is not null;", "                    bool known = false;", 1),),
-            "ATTACHMENT_PAIRING_RACE_KEEPS_ADMITTED: the same broker paired again after one forward admitted a message and before another forward of it reaches the pairing check: the other forward answers the admitted receipt and the files stay"),
+            (("                    bool known = store.HasCompletedAdmission(message.Id);", "                    bool known = false;", 1),),
+            "ATTACHMENT_PAIRING_RACE_KEEPS_ADMITTED: once one forward admitted a message, another forward of it is answered with the admitted receipt by the store, after the same broker was paired again and after its file was removed, and the files that remain stay"),
     Witness("attachment-r6-known-admits", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("                    if (known || present && paired && !otherText)", "                    if (present && paired && !otherText)", 1),),
-            "ATTACHMENT_PAIRING_RACE_KEEPS_ADMITTED: the same broker paired again after one forward admitted a message and before another forward of it reaches the pairing check: the other forward answers the admitted receipt and the files stay"),
+            (("                    if (known || present && !otherText)", "                    if (present && !otherText)", 1),),
+            "ATTACHMENT_PAIRING_RACE_KEEPS_ADMITTED: once one forward admitted a message, another forward of it is answered with the admitted receipt by the store, after the same broker was paired again and after its file was removed, and the files that remain stay"),
     # Finding 8: the gate's unpaired half (reached through the BeforeAttachmentGate seam) and the view's off half.
     Witness("attachment-gate-unpaired", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
             ((GATE_LINE, "        if (attachments is not { Enabled: true })\n", 1),),
             "ATTACHMENT_UNPAIRED_AT_GATE_REFUSED: a pairing revoked after the route authenticated the forward and before the attachment gate looks it up is refused attachments_refused_by_policy, with no file request and nothing kept"),
     Witness("attachment-view-off-names-none", "tools/AgentBroker.Worker/Attachments/AttachmentStore.cs", "worker", ATTACHMENT_GROUP,
-            (("Enabled ? store.Peers().Select(peer => peer.BrokerId).ToArray() : []", "store.Peers().Select(peer => peer.BrokerId).ToArray()", 1),),
+            (("Enabled ? (peers ?? store.Peers()).Select(peer => peer.BrokerId).ToArray() : []", "(peers ?? store.Peers()).Select(peer => peer.BrokerId).ToArray()", 1),),
             "ATTACHMENT_VIEW_SHAPE_BOTH_WAYS: an older pane reads this worker's status and sees every paired broker allowed while attachments are on and none while off, and this protocol still reads an older worker's allow list, unreadable list and unsaved change"),
     # Finding 4: the pairing cap is the bound on who may send files.
     Witness("attachment-pairing-cap", "src/AgentBroker.Core/BrokerStore.cs", "core", ATTACHMENT_GROUP,
@@ -1018,7 +1045,7 @@ ATTACHMENT_WITNESSES = (
             ((GATE_LINE, "        if (attachments is null || peer is null)\n", 1),),
             "ATTACHMENT_OFF_REFUSED: attachments off at the recipient refuse a paired broker's files as attachments_refused_by_policy before any file request, and nothing is kept"),
     Witness("attachment-recipient-only", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("                receipt.Message.Recipient.BrokerId != caller ||\n", "", 1),),
+            (("receipt.Message.Sender.BrokerId == store.BrokerId && receipt.Message.Recipient.BrokerId == caller &&", "receipt.Message.Sender.BrokerId == store.BrokerId &&", 1),),
             "ATTACHMENT_ENDPOINT_RECIPIENT_ONLY: another paired broker cannot fetch a file addressed to someone else"),
     Witness("attachment-content-length", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
             (("        if (response.Content.Headers.ContentLength != entry.Bytes) return PullOutcome.Mismatch;\n", "", 1),),
@@ -1045,7 +1072,7 @@ STAGE_SAVE = "                    LocalOutputFile.Save(destination, loaded[index
 OUTBOX_SWEEP = "            if (receipt is null && age > OrphanGrace || receipt?.Status is MessageStatus.Refused or MessageStatus.Expired || age > Retention)"
 RESERVE_FULL = "            if (admittedPeer + bytes > Limits.PerPeerAdmittedBytes || admitted + bytes > Limits.QuarantineBytes) return ReserveResult.RefuseFull;"
 RESERVE_DEFER = "            if (admitted + orphan + reserved + bytes > Limits.QuarantineBytes)"
-GET_STATUS = "                receipt.Status is not (MessageStatus.Accepted or MessageStatus.Submitting) || receipt.Message.ExpiresAt <= Now ||"
+GET_STATUS = "        receipt.Status is MessageStatus.Accepted or MessageStatus.Submitting && receipt.Message.ExpiresAt > Now;"
 PULL_CAPS = "            if (pulls.Count >= limits.MaximumPullStates || running >= limits.MaximumPulls || runningForPeer >= limits.MaximumPullsPerPeer)"
 ATTACHMENT_R2_WITNESSES = (
     # Core (T-1, T-14)
@@ -1172,7 +1199,7 @@ ATTACHMENT_R2_WITNESSES = (
             ((PULL_CAPS, "            if (running >= limits.MaximumPulls || runningForPeer >= limits.MaximumPullsPerPeer)", 1),),
             "ATTACHMENT_PULL_STATES_BOUNDED: 50 aborted forwards never hold more than the pull-state cap, finished states go once their grace passes, and every linked source is released"),
     Witness("attachment-r2-get-status", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            ((GET_STATUS, "                receipt.Message.ExpiresAt <= Now ||", 1),),
+            ((GET_STATUS, "        receipt.Message.ExpiresAt > Now;", 1),),
             "ATTACHMENT_GET_STATUS: a file request for a message no longer Accepted or Submitting is 404, though its staging is kept"),
     Witness("attachment-r2-get-index", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
             (("                index < 0 || index >= envelope!.Attachments.Count) return Results.NotFound();",
@@ -1188,11 +1215,11 @@ ATTACHMENT_R2_WITNESSES = (
               "            if (RandomAccess.GetLength(handle) >= 0) return OutgoingState.Ready;", 1),),
             "ATTACHMENT_GET_LENGTH: a staged file whose length is not the declared size is 404"),
     Witness("attachment-r2-get-expired", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            ((GET_STATUS, "                receipt.Status is not (MessageStatus.Accepted or MessageStatus.Submitting) ||", 1),),
+            ((GET_STATUS, "        receipt.Status is MessageStatus.Accepted or MessageStatus.Submitting;", 1),),
             "ATTACHMENT_GET_EXPIRED: a file request for a message past its deadline is 404"),
     Witness("attachment-r2-get-disabled", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("            if (attachments is not { Enabled: true } || receipt is null || receipt.Message.Sender.BrokerId != store.BrokerId ||",
-              "            if (attachments is null || receipt is null || receipt.Message.Sender.BrokerId != store.BrokerId ||", 1),),
+            (("            if (attachments is not { Enabled: true } || !Servable(receipt, caller) ||",
+              "            if (attachments is null || !Servable(receipt, caller) ||", 1),),
             "ATTACHMENT_GET_DISABLED: a sender broker with attachments off serves no file, even one it staged"),
     # Round 6 (S-019): GetOrStartPull's text binding refuses the same swap while the pull's state is held, so the mutant drops
     # that check too; on its own it would leave the swap refused and fail a later check instead.
@@ -1333,14 +1360,16 @@ ATTACHMENT_R2B_WITNESSES = (
             (('        if (attachments is not null) RequireOneText(key, textSha256, attachments);\n', '', 1),
              ("                if (existing.TextSha256 != textSha256)\n                    throw new BrokerException(AttachmentCodes.EnvelopeInvalid, \"A different text was sent under a message ID whose attachments are pending.\");\n", "", 1)),
             'ATTACHMENT_ONE_ENVELOPE_PER_ID: a second submission of the same message ID with a different envelope during its pull is refused attachment_envelope_invalid; the original is admitted'),
+    # R3: the block is the only read of `unpaired`, so the mutant leaves it read; deleting the read too fails the Worker's
+    # warnings-as-errors build (CS0219) instead of testing anything.
     Witness('attachment-r2b-pairing-abandon', 'tools/AgentBroker.Worker/Federation/PeerFederation.Attachments.cs', 'network', ATTACHMENT_GROUP,
-            (('                if (!paired)\n                {\n                    Abandon(key, attachments);\n                    throw new BrokerException(AttachmentCodes.RefusedByPolicy, "This broker no longer accepts attachments from that broker.");\n                }\n', '', 1),),
+            (('                if (unpaired)\n                {\n                    Abandon(key, attachments);\n                    throw new BrokerException(AttachmentCodes.RefusedByPolicy, "This broker no longer accepts attachments from that broker.");\n                }\n', '                _ = unpaired;\n', 1),),
             'ATTACHMENT_REVOKED_BEFORE_ADMISSION: a pairing revoked after the files arrived but before admission refuses the message attachments_refused_by_policy and keeps nothing'),
     Witness('attachment-r2b-stale-defer', 'tools/AgentBroker.Worker/Federation/PeerFederation.Attachments.cs', 'network', ATTACHMENT_GROUP,
             # Round 6 moved the stale branch to the end of the Verified case. The mutant now drops the recheck from the admission
             # condition, so a stale Verified admits without its file (the old mutant returned a null receipt); the same label
             # catches it.
-            (('                    if (known || present && paired && !otherText)\n', '                    if (known || paired && !otherText)\n', 1),),
+            (('                    if (known || present && !otherText)\n', '                    if (known || !otherText)\n', 1),),
             'ATTACHMENT_STALE_VERIFIED_REPULLS: a verified pull whose files were removed before admission pulls again; the message is never admitted without its files'),
     Witness('attachment-r2b-linked-count', 'tools/AgentBroker.Worker/Federation/PeerFederation.Attachments.cs', 'network', ATTACHMENT_GROUP,
             (('            Interlocked.Increment(ref AttachmentLinkedSourcesLive);\n', '', 1),),
@@ -1377,8 +1406,8 @@ ATTACHMENT_R2B_WITNESSES = (
               "        // a revoke during the body publishes nothing (PullAsync turns the refusal into Revoked).\n", 1),),
             "ATTACHMENT_REVOKED_MID_BODY: a pairing revoked while the file's body is arriving publishes nothing and answers attachments_refused_by_policy"),
     # Lane attach-pairing, check b (was attachment-r2b-allow-before-admission): the pairing check at admission is dropped.
-    Witness("attachment-r2b-pairing-before-admission", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("                    paired = StillPaired(peer!);", "                    paired = true;", 1),),
+    Witness("attachment-r2b-pairing-before-admission", STORE_SOURCE_R3, "network", ATTACHMENT_GROUP,
+            (("            if (requiredAuthorization is not null && !(peerAuthorizations.TryGetValue(requiredAuthorization.BrokerId, out var generation) &&\n                generation == requiredAuthorization.Stamp)) Fail(PeerAuthorizationChanged);\n", "", 1),),
             "ATTACHMENT_REVOKED_BEFORE_ADMISSION: a pairing revoked after the files arrived but before admission refuses the message attachments_refused_by_policy and keeps nothing"),
     Witness("attachment-r2b-defer-mapping", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
             (("                case ReserveResult.Defer:\n                    return null;\n", "", 1),),
@@ -1392,7 +1421,7 @@ ATTACHMENT_R2B_WITNESSES = (
               "    private void DisposeWhenDone(PullState state) { }\n", 1),),
             "ATTACHMENT_PULL_STATES_BOUNDED: 50 aborted forwards never hold more than the pull-state cap, finished states go once their grace passes, and every linked source is released"),
     Witness("attachment-r2b-retry-no-pull", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("        if (store.FindReceipt(message.Id) is not null) return Results.Json(store.Accept(message, caller, principal), Json);\n", "", 1),),
+            (("        if (store.HasCompletedAdmission(message.Id)) return Results.Json(store.Accept(message, caller, principal), Json);\n", "", 1),),
             "ATTACHMENT_IDEMPOTENT_RETRY: a retry of an admitted message is answered by the store and never pulls again"),
     Witness("attachment-r2b-policy-before-invalid", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
             ((GATE_LINE +
@@ -2255,7 +2284,9 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 127, ("worker", ("--waiti
                    # (ATTACHMENT_REPAIRED_BEFORE_ADMISSION, ATTACHMENT_RECERTIFIED_BEFORE_ADMISSION, ATTACHMENT_UNPAIRED_AT_GATE_REFUSED,
                    # ATTACHMENT_PAIRING_RACE_KEEPS_ADMITTED).
                    ("core", ("--attachments-only",)): 65, ("worker", ("--attachments-only",)): 90,
-                   ("network", ("--attachments-only",)): 85,
+                   # R3 (Codex D): Network 90 (ATTACHMENT_REPAIRED_AFTER_AUTHENTICATION_REFUSED, ATTACHMENT_REPAIRED_DURING_UPLOAD_REFUSED,
+                   # ATTACHMENT_REFRESH_KEEPS_PAIRING, ATTACHMENT_SERVE_START_RECHECKED, ATTACHMENT_INCOMPLETE_PUBLICATION_RECHECKED).
+                   ("network", ("--attachments-only",)): 90,
                    ("network", ATTACHMENT_LIFECYCLE_GROUP): 22, ("network", ATTACHMENT_FINISH_GROUP): 17}
 # 1.10.6 lane N round 2 (028 :1416-1419), derived from the frozen test source, to be measured by the window's healthy
 # baselines: 18 check( calls in RuntimeLifecycleChecks.DiscoveryTrace.cs, 9 in NativeStageEventChecks.cs, SendAdvisoryChecks'
@@ -3386,8 +3417,8 @@ WITNESSES += (
               "return (receipt.Reason == SenderAdmission.PairedMailboxReason ? ChannelDecision.Refuse : ChannelDecision.Defer, receipt.Reason);", 1),),
             "ADMISSION_CHANNEL_PAIRED_HOLD: the bridge defers a paired mailbox receipt with its original reason"),
     Witness("mailbox-held-file-response", "tools/AgentBroker.Worker/Federation/PeerFederation.Attachments.cs", "network", MAILBOX_NETWORK_GROUP,
-            (("!store.MayServePeerAttachment(receipt, AttachmentCodes.FetchPending) ||",
-              '(store.MayServePeerAttachment(receipt, AttachmentCodes.FetchPending) ? false : throw new InvalidDataException("Denied synthetic fetch")) ||', 1),),
+            (("store.MayServePeerAttachment(receipt, AttachmentCodes.FetchPending) &&",
+              '(store.MayServePeerAttachment(receipt, AttachmentCodes.FetchPending) ? true : throw new InvalidDataException("Denied synthetic fetch")) &&', 1),),
             "MAILBOX_HELD_FILE: a staged file returns an empty not-found response while its envelope waits for peer support"),
     Witness("mailbox-file-approved-claim", "src/AgentBroker.Core/BrokerStore.MailboxForwarding.cs", "network", MAILBOX_NETWORK_GROUP,
             (("return MayForwardMailbox(receipt) &&", "return receipt.Status != MessageStatus.Submitting && MayForwardMailbox(receipt) &&", 1),),

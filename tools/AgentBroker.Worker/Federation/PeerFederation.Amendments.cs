@@ -22,9 +22,11 @@ public sealed partial class PeerFederation
         {
             application.MapPost("/" + AmendmentRoute + path, (Func<HttpContext, Task<IResult>>)(context => Handle(context, async () =>
             {
-                Guid caller = RequirePeer(context);
+                var caller = RequirePeerAuthorization(context);
                 var message = await Read<BrokerMessage>(context, MaximumMessageBodyBytes);
-                if (RequirePeer(context) != caller) throw new UnauthorizedAccessException();
+                // Lane attach-pairing R3: the same pairing generation after the body, as on /federation/messages.
+                if (RequirePeer(context) != caller.BrokerId) throw new UnauthorizedAccessException();
+                Current(caller.Authorization);
                 if (!message.AmendsMessageId.HasValue) return Results.BadRequest();
                 return await AcceptMessageAsync(context, caller, message, principal);
             })));

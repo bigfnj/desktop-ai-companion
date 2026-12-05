@@ -953,7 +953,9 @@ public sealed class AttachmentStore
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return []; }
     }
 
-    internal Protocol.AttachmentsView View()
+    // Lane attach-pairing R3: the status snapshot passes the pairings it already read for its Paired list, so both come from
+    // one read; other callers read them here.
+    internal Protocol.AttachmentsView View(IReadOnlyList<PeerTrust>? peers = null)
     {
         (int Count, long Bytes) usage;
         lock (gate) usage = (inboxFiles, inboxFolderBytes.Values.Sum());
@@ -961,7 +963,7 @@ public sealed class AttachmentStore
         // members and reads AllowedBrokers. AllowedBrokers is now what pairing grants: every paired broker while attachments
         // are on in this running broker, none while they are off. Nothing can be unreadable or unsaved any more, so
         // PolicyUnreadable is always false and PolicyUnsaved is never set.
-        return new(Enabled, Enabled ? store.Peers().Select(peer => peer.BrokerId).ToArray() : [], usage.Count, usage.Bytes,
+        return new(Enabled, Enabled ? (peers ?? store.Peers()).Select(peer => peer.BrokerId).ToArray() : [], usage.Count, usage.Bytes,
             Enabled && resolvedDirectory is not null && File.Exists(ReadmePath) ? ReadmePath : null,
             false, QuarantineUnavailable ? true : null);
     }

@@ -22,6 +22,10 @@ internal static partial class AttachmentFederationChecks
         await RevokedBeforeAdmissionAsync(scratch, identity, check);
         await RepairedBeforeAdmissionAsync(scratch, identity, check);
         await UnpairedAtGateAsync(scratch, identity, check);
+        await RepairedAfterAuthenticationAsync(scratch, identity, check);
+        await RepairedDuringUploadAsync(scratch, identity, check);
+        await RefreshKeepsPairingAsync(scratch, identity, check);
+        await ServeStartRecheckedAsync(scratch, identity, check);
         await ReserveDeferNoGetAsync(scratch, identity, check);
         await PrevalidatedGuardsAsync(scratch, identity, check);
         await SenderBoundNotEarlyAsync(scratch, identity, check);

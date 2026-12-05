@@ -31,6 +31,7 @@ public sealed partial class AgentBrokerModule
     internal const string AttachmentStorageWarning = "An attachment folder is unavailable. Check write access, local NTFS storage and links inside the attachments folder.";
     internal const string AttachmentsWaitingText = "On in settings, but no running broker reports attachments on (see Status).";
     internal const string AttachmentsStillOnText = "Off in settings, but the running broker still sends files and may accept them from paired brokers until it restarts.";
+    internal const string AttachmentsUnknownText = "Off in settings, but no broker status is available, so a broker still running may have attachments on (see Status).";
     internal const string AttachmentsOlderWorkerText = "On, but the running broker is an older version that accepts files only from the paired brokers allowed on it before this update, until it restarts.";
 
     // At most two sentences and 280 characters (ATTACHMENTS_INFO_ROW_TEXT), like every static pane explanation. Round 2
@@ -44,6 +45,9 @@ public sealed partial class AgentBrokerModule
         const string caps = "Up to 4 files, 8 MiB each, 16 MiB per message";
         var view = snapshot?.Attachments;
         bool running = view?.Enabled == true;
+        // Lane attach-pairing R3: no status at all is not a status showing attachments off; a broker that was running may
+        // still have them on (ATTACHMENTS_INFO_ROW_UNKNOWN).
+        if (snapshot is null && !settings.AttachmentsEnabled) return AttachmentsUnknownText;
         if (!settings.AttachmentsEnabled && !running)
             return "Off. When on, every paired broker with attachments on may send files here, and agents here may send to them: up to 4 files, 8 MiB each, 16 MiB per message; received files are checked, quarantined and marked as downloaded from the internet.";
         if (running && view?.QuarantineUnavailable == true) return AttachmentStorageWarning;
@@ -124,13 +128,17 @@ public sealed partial class AgentBrokerModule
                 module.ApplyStatus(new(true, false, "standby", onView with { Attachments = older }));
                 return [module.AttachmentsText(), .. PairedDetails()];
             }
+            // Review R3: the warning must convey the legacy restriction (an older version that accepts only the brokers allowed
+            // on it) and the restart condition, within the row's limits, not merely equal the production constant.
+            static bool LegacyWarning(string text) => text.Length is > 0 and <= 280 && text.Split(". ").Length <= 2 &&
+                text.Contains("older version", StringComparison.Ordinal) && text.Contains("allowed", StringComparison.Ordinal) &&
+                text.Contains("until it restarts", StringComparison.Ordinal) && !text.StartsWith("On:", StringComparison.Ordinal);
             string[] fewer = OlderView(new AttachmentsView(true, [a.BrokerId], 2, 3 * 1024 * 1024, null, false));
             string[] unreadable = OlderView(new AttachmentsView(true, [a.BrokerId, b.BrokerId], 2, 3 * 1024 * 1024, null, true));
             string[] unsaved = OlderView(new AttachmentsView(true, [a.BrokerId, b.BrokerId], 2, 3 * 1024 * 1024, null, false, PolicyUnsaved: true));
             module.ApplyStatus(new(true, false, "standby", onView));
             check(details.Length == 2 && on.StartsWith("On: every paired broker", StringComparison.Ordinal) &&
-                new[] { fewer, unreadable, unsaved }.All(older => older[0] == AttachmentsOlderWorkerText && older.Skip(1).SequenceEqual(details, StringComparer.Ordinal)) &&
-                AttachmentsOlderWorkerText.Length <= 280 &&
+                new[] { fewer, unreadable, unsaved }.All(older => LegacyWarning(older[0]) && older.Skip(1).SequenceEqual(details, StringComparer.Ordinal)) &&
                 details.All(detail => !detail.Contains("attachment", StringComparison.OrdinalIgnoreCase)) &&
                 card.Actions.All(action => !action.Label.Contains("attachment", StringComparison.OrdinalIgnoreCase)),
                 "ATTACHMENTS_OLDER_WORKER_LIST: pairing is the permission, so no Brokers action or Paired row offers a per-broker attachments choice; an older worker's allow list, unreadable list or unsaved change leaves the rows alone, and File attachments says that worker keeps its own list until it restarts");
@@ -163,6 +171,17 @@ public sealed partial class AgentBrokerModule
             module.settings = module.settings with { AttachmentsEnabled = true };
             check(waiting.StartsWith(AttachmentsWaitingText, StringComparison.Ordinal) && waiting.Length <= 280 && stillOn == AttachmentsStillOnText,
                 "ATTACHMENTS_INFO_ROW_FROM_WORKER: the row reports what the running broker does: waiting for a restart while only the setting is on, still on until a restart while only the worker is");
+            // Review R3: with the setting off, no status at all is not "Off"; a status that shows attachments off is.
+            module.settings = module.settings with { AttachmentsEnabled = false };
+            module.ApplyStatus(new(false, false, "unavailable"));
+            string unknown = module.AttachmentsText();
+            module.ApplyStatus(new(true, false, "standby", view with { Attachments = null }));
+            string knownOff = module.AttachmentsText();
+            module.settings = module.settings with { AttachmentsEnabled = true };
+            module.ApplyStatus(new(true, false, "standby", onView));
+            check(unknown == AttachmentsUnknownText && !unknown.StartsWith("Off.", StringComparison.Ordinal) &&
+                unknown.Contains("no broker status", StringComparison.Ordinal) && unknown.Length <= 280 && knownOff.StartsWith("Off. When on", StringComparison.Ordinal),
+                "ATTACHMENTS_INFO_ROW_UNKNOWN: with the setting off, no broker status reads as unknown, never as Off, while a status showing attachments off reads Off");
             int notified = 0;
             Action counter = () => notified++;
             pane.InfoChanged += counter;

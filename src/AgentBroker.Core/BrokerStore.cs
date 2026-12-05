@@ -444,17 +444,40 @@ public sealed partial class BrokerStore : IDisposable
     public MessageReceipt Accept(BrokerMessage message, Guid authenticatedBroker, SenderPrincipal principal) =>
         Accept(message, authenticatedBroker, new LocalSenderAssessment(principal));
 
+    // Lane attach-pairing R3 (cross-family review finding 1): a peer admission under the pairing generation that authenticated
+    // the request. Under the store lock, before any other check and at the commit itself, the store refuses it with this code
+    // once that pairing was revoked or replaced by a new pairing; a location-only refresh keeps the generation.
+    public const string PeerAuthorizationChanged = "peer_authorization_changed";
+
+    public MessageReceipt Accept(BrokerMessage message, PeerAuthorization authorization, SenderPrincipal principal) =>
+        AcceptWithSubjects(message, authorization.BrokerId, new LocalSenderAssessment(principal), "caller_sender", "peer_recipient",
+            requiredAuthorization: authorization);
+
+    // Lane attach-pairing R3 (finding 2): a stored record whose publication completed, so a retry of it is idempotent. One still
+    // marked incomplete (its admission evidence could not be confirmed) is not: an attachment retry meets the attachment
+    // prerequisites again before the store may promote it.
+    public bool HasCompletedAdmission(Guid messageId)
+    {
+        lock (gate)
+        {
+            EnsureOpen();
+            return Stored(messageId, null, out _) is { IncompletePublication: false };
+        }
+    }
+
     public MessageReceipt Accept(BrokerMessage message, Guid authenticatedBroker, LocalSenderAssessment assessment) =>
         AcceptWithSubjects(message, authenticatedBroker, assessment, "caller_sender", "peer_recipient");
 
     // Subject labels change diagnostics only; admission, idempotence and exact-address routing stay shared.
     private MessageReceipt AcceptWithSubjects(BrokerMessage message, Guid authenticatedBroker, LocalSenderAssessment assessment, string senderSubject, string recipientSubject,
-        Guid? implicitReplyParent = null)
+        Guid? implicitReplyParent = null, PeerAuthorization? requiredAuthorization = null)
     {
         var principal = assessment.Principal;
         lock (gate)
         {
             EnsureOpen();
+            if (requiredAuthorization is not null && !(peerAuthorizations.TryGetValue(requiredAuthorization.BrokerId, out var generation) &&
+                generation == requiredAuthorization.Stamp)) Fail(PeerAuthorizationChanged);
             if (message is null || message.Sender is null || message.Recipient is null) Fail("invalid_message");
             message!.Sender.Validate(); message.Recipient.Validate();
             // Notices never pass through here, so nothing a caller or a peer submits can claim to be one.

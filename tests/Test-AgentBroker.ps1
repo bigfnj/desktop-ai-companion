@@ -361,8 +361,10 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # eight and gains three (417 - 8 + 3). Measured elevated on that lane's tree: Worker 2845, Network 412; each floor
 # refused a single-check removal mutant run elevated. Its review round adds one Core check (the pairing cap bounds the
 # brokers that may send files) and four Network checks (two re-pairs before admission, a revoke at the gate, and the
-# re-pair race between two forwards): measured elevated Core 837, Network 416, Worker still 2845.
-$assertionFloors = @{ Core = 837; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 416; Worker = 2845 }
+# re-pair race between two forwards): measured elevated Core 837, Network 416, Worker still 2845. Its third round (Codex
+# D, the authenticated pairing generation) adds five Network checks: a new pairing after authentication, a new pairing
+# during the upload, a location-only refresh, the serve-start recheck and an incomplete publication; Network 421.
+$assertionFloors = @{ Core = 837; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 421; Worker = 2845 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')
