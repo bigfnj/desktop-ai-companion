@@ -193,11 +193,11 @@ try {
     Write-Output $rows[0]
     Write-Output "FIXTURE_KEY_POST_KILL target=$($target.Name) exists=$targetExists decoy=$decoy exists=$decoyExists missing=$($missing.Name)"
     if ($targetExists) { throw "FIXTURE_KEY_KILLED_CHILD_CLEAN: $($target.Name)" }
+    if ($CheckBaseline -and -not [Security.Cryptography.CngKey]::Exists($baselineName,$provider,$silent)) {
+        throw "FIXTURE_KEY_OWNED_SENTINEL_SURVIVES_HEALTHY_CLEANUP: $baselineName"
+    }
     if (-not $decoyExists) { throw "FIXTURE_KEY_DECOY_SURVIVES: $decoy" }
     $failedCount = if ($LauncherAudit) { @($report.Failed).Count } else { @($report.Failed.PSObject.Properties | ForEach-Object { $_.Name }).Count }
-    if ($CheckBaseline -and -not [Security.Cryptography.CngKey]::Exists($baselineName,$provider,$silent)) {
-        throw "FIXTURE_KEY_BASELINE_SURVIVES: $baselineName"
-    }
     if ($result.Code -ne 1 -or @($report.Deleted).Count -ne 1 -or $report.Deleted[0] -cne $target.Name -or
         @($report.NotFound).Count -ne 1 -or $report.NotFound[0] -cne $missing.Name -or
         @($report.Unregistered).Count -ne 1 -or $report.Unregistered[0] -cne $decoy -or
@@ -206,7 +206,7 @@ try {
     }
     Write-Output 'PASS FIXTURE_KEY_KILLED_CHILD_CLEAN'
     if ($CheckBaseline) {
-        Write-Output 'PASS FIXTURE_KEY_BASELINE_SURVIVES'
+        Write-Output 'PASS FIXTURE_KEY_OWNED_SENTINEL_SURVIVES_HEALTHY_CLEANUP'
     }
 } finally {
     if ($null -ne $holder) {

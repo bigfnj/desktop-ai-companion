@@ -330,6 +330,8 @@ Invoke-CheckedChild 'mutate-hardening-guards.py --check-patterns' $PythonExecuta
 # one with --only (a whole run is a lane check, not a gate step); here only their patterns are counted.
 Invoke-CheckedChild 'mutate-offline-scripts.py --check-patterns' $PythonExecutable `
     @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'mutate-offline-scripts.py'), '--check-patterns') '^[1-9][0-9]* cases, 0 not matching exactly once\.$'
+Invoke-CheckedChild 'run_agentbroker_fixture_key_mutations.py --check' $PythonExecutable `
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_agentbroker_fixture_key_mutations.py'), '--check') '^[1-9][0-9]* witnesses, 0 stale$'
 Invoke-CheckedChild 'run_agentbroker_hygiene_mutations.py --check' $PythonExecutable `
     @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_agentbroker_hygiene_mutations.py'), '--check') '^[1-9][0-9]* witnesses, 0 stale$'
 Invoke-CheckedChild 'run_codex_tolerant_note_mutations.py --check-anchors' $PythonExecutable `

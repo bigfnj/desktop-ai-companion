@@ -102,9 +102,23 @@ def grade(case: Case, runtime: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group()
+    action.add_argument('--check', action='store_true', help='check every source anchor without running a case')
     action.add_argument('--apply', action='store_true', help='run every case on disposable copies')
     action.add_argument('--only', choices=[case.name for case in CASES], help='run one named case')
     options = parser.parse_args()
+    if options.check:
+        stale = []
+        for case in CASES:
+            helpers = {PY_HELPER if runtime == 'python' else PS_HELPER for runtime in case.runtimes}
+            for helper in sorted(helpers):
+                if (TESTS / helper).read_bytes().count(case.old.encode()) != 1:
+                    stale.append(f'{helper}: {case.name}')
+        for name in stale:
+            print(f'STALE {name}')
+        print(f'{len(CASES)} witnesses, {len(stale)} stale')
+        if stale:
+            raise SystemExit(1)
+        return
     if not options.apply and not options.only:
         for case in CASES:
             print(case.name)

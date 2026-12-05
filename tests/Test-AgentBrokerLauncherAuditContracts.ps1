@@ -7,6 +7,12 @@ if (-not $PSBoundParameters.ContainsKey('HelperPath')) {
     $HelperPath = Join-Path $PSScriptRoot 'AgentBrokerLauncherFixtureKeys.ps1'
 }
 . $HelperPath
+# Retain the actual caller's first statement before installing the in-memory cleanup double.
+$removeDefinition = (Get-Command Remove-RegisteredLauncherKey -CommandType Function).ScriptBlock.Ast
+$recordCheck = $removeDefinition.Body.EndBlock.Statements[0]
+if ($recordCheck.Extent.Text -cne 'Assert-LauncherRemovalRecord $Audit $Confirmed $Name') {
+    throw 'FIXTURE_LAUNCHER_REMOVAL_RECORD: the real removal must check eligibility before touching the provider.'
+}
 
 # Supply every name that the real registration and finalization code can observe.
 # A removal records its exact argument and acts only on this in-memory collection.
@@ -16,6 +22,25 @@ function Get-LauncherProviderNames { $names.ToArray() }
 function Remove-RegisteredLauncherKey($Audit, $Confirmed, [string]$Name) {
     $removed.Add($Name)
     return $names.Remove($Name)
+}
+
+function Test-LauncherRemovalRecord {
+    $registered = @{ 'owned-baseline' = $true; 'owned-without-journal' = $true; 'owned-fresh' = $true }
+    $confirmed = @{ 'owned-baseline' = $true; 'owned-fresh' = $true }
+    $baseline = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    [void]$baseline.Add('owned-baseline')
+    $audit = @{ Registered = $registered; Baseline = $baseline }
+    $checkRecord = [scriptblock]::Create($recordCheck.Extent.Text)
+    $name = 'owned-fresh'
+    & $checkRecord
+    foreach ($name in 'owned-baseline', 'owned-without-journal') {
+        $message = ''
+        try { & $checkRecord } catch { $message = $_.Exception.Message }
+        if ($message -cne 'Missing exact fresh journal record.') {
+            throw 'FIXTURE_LAUNCHER_REMOVAL_RECORD: expected exact fresh-record refusal for each ineligible fixture label.'
+        }
+    }
+    Write-Output 'PASS FIXTURE_LAUNCHER_REMOVAL_RECORD'
 }
 
 function Test-UnrelatedObservation([string]$Parent) {
@@ -138,6 +163,7 @@ function Test-LegacyTreeStop {
 $owner = Join-Path ([IO.Path]::GetTempPath()) ('launcher-contracts-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $owner -ErrorAction Stop
 try {
+    Test-LauncherRemovalRecord
     Test-UnrelatedObservation $owner
     Test-CompleteRecovery $owner
     Test-LegacyTreeStop

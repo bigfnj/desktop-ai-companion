@@ -77,7 +77,7 @@ internal static class FixtureKeyAudit
             // Watch and Reserve hold the same lock for every append in this process.
             if (!reportedRegistrationGap)
             {
-                Console.WriteLine("FIXTURE_KEY_REGISTRATION_GAP: no fixture-key supervisor; a killed run cannot be finalized.");
+                Console.Error.WriteLine("FIXTURE_KEY_REGISTRATION_GAP: no fixture-key supervisor; a killed run cannot be finalized.");
                 reportedRegistrationGap = true;
             }
             return;
@@ -284,27 +284,7 @@ internal static class FixtureKeyAudit
             var baseline = File.ReadAllLines(snapshot).ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (baseline.Any(s => s.Length != 64 || !s.All(char.IsAsciiHexDigit)))
                 throw new IOException("Invalid fixture-key baseline.");
-            var paths = new HashSet<string>(Paths);
-            var reservations = new HashSet<string>(StringComparer.Ordinal);
-            var invalid = new Dictionary<string, string>();
-            string[] lines = File.ReadAllText(manifest).Split('\n');
-            for (int i = 0; i < lines.Length; i++)
-            {
-                if (lines[i].Length == 0) continue;
-                try
-                {
-                    if (i == lines.Length - 1) throw new IOException("Unterminated fixture-key record.");
-                    var record = JsonSerializer.Deserialize<KeyIntent>(lines[i]) ?? throw new IOException("Empty fixture-key record.");
-                    if (record.Directory is null) throw new IOException("Missing fixture-key directory.");
-                    string path = ValidateRelative(root, record.Directory);
-                    if (record is { BrokerId: null, Name: null }) { paths.Add(path); continue; }
-                    if (!paths.Contains(path) || record.BrokerId is not Guid id || id == Guid.Empty ||
-                        record.Name != BrokerIdentity.KeyNameFor(path, id)) throw new IOException("Invalid exact-name reservation.");
-                    reservations.Add(record.Name);
-                }
-                catch (Exception error) when (error is JsonException or IOException or ArgumentException or UnauthorizedAccessException)
-                { invalid["manifest line " + (i + 1)] = error.Message; }
-            }
+            var (paths, reservations, invalid) = ParseManifest(root, File.ReadAllText(manifest));
             var result = Recover(paths, reservations, baseline);
             foreach (var failure in invalid) result.Failed.Add(failure.Key, failure.Value);
             try { OwnedScratch.RemoveProcessEnvironment(); }
@@ -326,6 +306,55 @@ internal static class FixtureKeyAudit
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine("FIXTURE_KEY_AUDIT_FAILED: " + error.Message); return 2; }
+    }
+
+    // Validation returns data and numbered input errors. The parser never opens a key provider.
+    private static (HashSet<string> Paths, HashSet<string> Reservations, Dictionary<string, string> Invalid)
+        ParseManifest(string root, string text)
+    {
+        var paths = new HashSet<string>(Paths);
+        var reservations = new HashSet<string>(StringComparer.Ordinal);
+        var invalid = new Dictionary<string, string>();
+        string[] lines = text.Split('\n');
+        for (int i = 0; i < lines.Length; i++)
+        {
+            if (lines[i].Length == 0) continue;
+            try
+            {
+                if (i == lines.Length - 1) throw new IOException("Unterminated fixture-key record.");
+                var record = JsonSerializer.Deserialize<KeyIntent>(lines[i]) ?? throw new IOException("Empty fixture-key record.");
+                if (record.Directory is null) throw new IOException("Missing fixture-key directory.");
+                string path = ValidateRelative(root, record.Directory);
+                if (record is { BrokerId: null, Name: null }) { paths.Add(path); continue; }
+                if (!paths.Contains(path) || record.BrokerId is not Guid id || id == Guid.Empty ||
+                    record.Name != BrokerIdentity.KeyNameFor(path, id)) throw new IOException("Invalid exact-name reservation.");
+                reservations.Add(record.Name);
+            }
+            catch (Exception error) when (error is JsonException or IOException or ArgumentException or UnauthorizedAccessException)
+            { invalid["manifest line " + (i + 1)] = error.Message; }
+        }
+        return (paths, reservations, invalid);
+    }
+
+    internal static void VerifyManifestParser()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "fixture-parser-" + Guid.NewGuid().ToString("N"));
+        string path = Path.Combine(root, "holder");
+        Guid id = Guid.NewGuid();
+        string name = BrokerIdentity.KeyNameFor(path, id);
+        string directory = JsonSerializer.Serialize(new KeyIntent("holder", null, null));
+        string reservation = JsonSerializer.Serialize(new KeyIntent("holder", id, name));
+        string text = string.Join('\n', new[] {
+            "{", "{}", reservation, directory, JsonSerializer.Serialize(new KeyIntent(" ", null, null)),
+            JsonSerializer.Serialize(new KeyIntent("holder", id, "invalid-fixture-name")), reservation, "{}"
+        });
+        var records = ParseManifest(root, text);
+        string[] expectedErrors = { "manifest line 1", "manifest line 2", "manifest line 3",
+                                    "manifest line 5", "manifest line 6", "manifest line 8" };
+        if (!records.Paths.SetEquals(new[] { path }) || !records.Reservations.SetEquals(new[] { name }) ||
+            !records.Invalid.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(expectedErrors))
+            throw new InvalidOperationException("FIXTURE_KEY_MANIFEST_PARSER: invalid lines must not hide later valid records.");
+        Console.WriteLine("PASS FIXTURE_KEY_MANIFEST_PARSER");
     }
 
     private static IEnumerable<string> PreviousManifests(string scratch, string current)

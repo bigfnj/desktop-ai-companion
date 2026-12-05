@@ -61,7 +61,7 @@ if (args is ["--fixture-key-drain-only"])
 {
     try
     {
-        foreach (Action rule in new Action[] { FixtureKeyAudit.VerifySupervisorTimeout, FixtureKeyAudit.VerifyBaselineRefusal, ScratchLifetimeChecks.VerifyAuditCompletion })
+        foreach (Action rule in new Action[] { FixtureKeyAudit.VerifySupervisorTimeout, FixtureKeyAudit.VerifyManifestParser, FixtureKeyAudit.VerifyBaselineRefusal, ScratchLifetimeChecks.VerifyAuditCompletion })
         {
             rule();
             assertions++;

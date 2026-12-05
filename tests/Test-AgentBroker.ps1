@@ -266,7 +266,7 @@ foreach ($shell in 'powershell.exe', 'pwsh') {
     $contractOutput = @(& $shell -NoProfile -NonInteractive -File $launcherContracts)
     $contractExit = $LASTEXITCODE
     foreach ($line in $contractOutput) { Write-Host $line }
-    foreach ($label in 'FIXTURE_LAUNCHER_LEGACY_STOP_REFUSED', 'FIXTURE_LAUNCHER_RECOVERY_COMPLETE', 'FIXTURE_LAUNCHER_UNRELATED_COUNT', 'FIXTURE_LAUNCHER_NONASCII_REFUSED') {
+    foreach ($label in 'FIXTURE_LAUNCHER_LEGACY_STOP_REFUSED', 'FIXTURE_LAUNCHER_RECOVERY_COMPLETE', 'FIXTURE_LAUNCHER_UNRELATED_COUNT', 'FIXTURE_LAUNCHER_NONASCII_REFUSED', 'FIXTURE_LAUNCHER_REMOVAL_RECORD') {
         if ($contractExit -ne 0 -or @($contractOutput -ceq "PASS $label").Count -ne 1) {
             throw "$shell launcher audit contract failed at $label (exit $contractExit)."
         }
@@ -388,7 +388,7 @@ foreach ($harness in $harnesses) {
             $proof = @( & (Join-Path $PSScriptRoot 'Test-AgentBrokerFixtureKeyRecovery.ps1') -Project $harness.Name -Configuration $Configuration -CheckBaseline:$managed -LauncherAudit:(-not $managed) )
             foreach ($line in $proof) { Write-Host $line }
             $proofLabels = if ($managed) {
-                'PASS FIXTURE_KEY_BASELINE_SURVIVES', 'FIXTURE_KEY_CUSTODY_CLEAN remaining=0 count=3'
+                'PASS FIXTURE_KEY_OWNED_SENTINEL_SURVIVES_HEALTHY_CLEANUP', 'FIXTURE_KEY_CUSTODY_CLEAN remaining=0 count=3'
             } else { 'FIXTURE_KEY_CUSTODY_CLEAN remaining=0 count=2' }
             foreach ($label in @('PASS FIXTURE_KEY_KILLED_CHILD_CLEAN') + @($proofLabels)) {
                 if (@($proof -ceq $label).Count -ne 1) { throw "$($harness.Name) killed-child fixture proof failed at $label." }
@@ -405,7 +405,7 @@ foreach ($harness in $harnesses) {
             $drain = @(& $executable --fixture-key-drain-only)
             $drainExit = $LASTEXITCODE
             foreach ($line in $drain) { Write-Host $line }
-            foreach ($label in 'FIXTURE_KEY_SUPERVISOR_DRAIN', 'FIXTURE_SCRATCH_AUDIT_COMPLETION', 'FIXTURE_KEY_BASELINE_REFUSAL') {
+            foreach ($label in 'FIXTURE_KEY_SUPERVISOR_DRAIN', 'FIXTURE_SCRATCH_AUDIT_COMPLETION', 'FIXTURE_KEY_BASELINE_REFUSAL', 'FIXTURE_KEY_MANIFEST_PARSER') {
                 if ($drainExit -ne 0 -or @($drain -ceq "PASS $label").Count -ne 1) {
                     throw "Worker fixture supervisor contract failed at $label (exit $drainExit)."
                 }

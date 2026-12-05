@@ -51,7 +51,7 @@ function New-LauncherFixtureKeyAudit([string]$Root, [string[]]$Directories) {
     $file.Dispose()
     $audit = [pscustomobject]@{ Root=$rootPath; Journal=$journal; Folders=$folders; Baseline=$baseline; Registered=@{}; SeenFolders=@{}; CandidateIntents=$null; IntentNames=@{} }
     Write-LauncherKeyRecord $audit ([ordered]@{ type='begin'; folders=@($folders.Keys) })
-    Write-Host "FIXTURE_KEY_REGISTRATION_GAP a worker without a write-ahead intent can create a current-user key before the launcher observes its public broker ID. Unregistered keys matching owned folders are reported and retained. Journal: $journal"
+    [Console]::Error.WriteLine("FIXTURE_KEY_REGISTRATION_GAP a worker without a write-ahead intent can create a current-user key before the launcher observes its public broker ID. Unregistered keys matching owned folders are reported and retained. Journal: $journal")
     return $audit
 }
 
@@ -104,10 +104,14 @@ function Register-AvailableLauncherFixtureKeys($Audit) {
     }
 }
 
-function Remove-RegisteredLauncherKey($Audit, $Confirmed, [string]$Name) {
+function Assert-LauncherRemovalRecord($Audit, $Confirmed, [string]$Name) {
     if (-not $Audit.Registered.ContainsKey($Name) -or -not $Confirmed.ContainsKey($Name) -or $Audit.Baseline.Contains($Name)) {
         throw 'Missing exact fresh journal record.'
     }
+}
+
+function Remove-RegisteredLauncherKey($Audit, $Confirmed, [string]$Name) {
+    Assert-LauncherRemovalRecord $Audit $Confirmed $Name
     $provider = [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider
     $quiet = [Security.Cryptography.CngKeyOpenOptions]::Silent
     if (-not [Security.Cryptography.CngKey]::Exists($Name,$provider,$quiet)) { return $false }
