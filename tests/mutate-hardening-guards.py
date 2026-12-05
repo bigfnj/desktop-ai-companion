@@ -4737,10 +4737,25 @@ CASES = (
         "w2-hostrt-a: Play suppresses existing speech when spawning onto a blocked monitor",
     ),
     (
-        "w2-hostrt-a: R4 the observed pet mix compares its screen with the persisted target",
+        "w2-hostrt-a: R5 the observed pet merge forces every current key",
+        APP_SETTINGS_CS,
+        b"e => new CompanionCountEntry { Id = e.Id, Count = e.Count });",
+        b'e => new CompanionCountEntry { Id = e.Id, Count = e.Count }, '
+        b'new HashSet<string>(IndexByKey(current.Pets, e => (e.Id ?? "").ToUpperInvariant()).Keys, StringComparer.Ordinal));',
+        "w2-hostrt-a: settings merge checks write intent for its assigned field. Mismatches: Pets",
+    ),
+    (
+        "w2-hostrt-a: R5 the observed pet mix compares the persisted target with the baseline",
         APP_SETTINGS_CS,
         b"if (all || !AppSettingsDocument.PetMixEquals(current.Pets, baseline.Pets))",
-        b"if (all || !AppSettingsDocument.PetMixEquals(current.Pets, target.Pets))",
+        b"if (all || !AppSettingsDocument.PetMixEquals(target.Pets, baseline.Pets))",
+        "w2-hostrt-a: settings merge checks write intent for its assigned field. Mismatches: Pets",
+    ),
+    (
+        "w2-hostrt-a: R5 the observed pet merge reads write intent when selecting the replacement",
+        APP_SETTINGS_CS,
+        b"target.Pets = all || AppSettingsDocument.PetMixEquals(target.Pets, baseline.Pets)",
+        b"target.Pets = all || Wrote(nameof(current.Pets)) || AppSettingsDocument.PetMixEquals(target.Pets, baseline.Pets)",
         "w2-hostrt-a: settings merge checks write intent for its assigned field. Mismatches: Pets",
     ),
     (

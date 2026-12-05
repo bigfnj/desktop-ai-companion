@@ -9590,7 +9590,8 @@ foreach ($branch in $intentBranches) {
     if ($intentExceptions -ccontains $field) {
         if ($condition -cne "current.$field != baseline.$field") { $intentBadFields += $field }
     } elseif ($field -ceq 'Pets') {
-        if ($condition -cne '!AppSettingsDocument.PetMixEquals(current.Pets, baseline.Pets)' -or $intentMerge -cnotmatch $intentPetsDeltaCall) {
+        if ($condition -cne '!AppSettingsDocument.PetMixEquals(current.Pets, baseline.Pets)' -or
+            $intentMerge -cnotmatch $intentPetsDeltaCall -or $intentMerge -cmatch 'nameof\s*\(\s*current\.Pets\s*\)') {
             $intentBadFields += $field
         }
     } elseif (!$condition.StartsWith("Wrote(nameof(current.$field)) || ", [StringComparison]::Ordinal)) {

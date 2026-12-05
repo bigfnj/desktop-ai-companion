@@ -133,6 +133,11 @@ namespace DesktopAICompanion
                 writes == store.DurableWrites && primary.SequenceEqual(File.ReadAllBytes(path)) &&
                 backup.SequenceEqual(File.ReadAllBytes(path + ".bak")),
                 "An unchanged observed pet mix must preserve the sibling's removal and both files.");
+            using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                AssertTrue(screen.PersistObservedPetMix(previousScreen),
+                    "An unchanged observed pet mix must succeed while the settings file is locked.");
+            }
             var changedScreen = Mix(("alpha", 2), ("bravo", 2));
             AssertTrue(screen.PersistObservedPetMix(changedScreen) && store.DurableWrites == writes + 1 &&
                 OnDisk(("alpha", 2), ("charlie", 1)), "A changed observed mix must save only its per-id delta.");
