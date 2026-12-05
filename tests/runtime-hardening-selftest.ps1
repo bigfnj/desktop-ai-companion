@@ -3651,6 +3651,38 @@ Assert-True (($buildStepSlices[0] -cmatch '(?m)^        id: build\s*$') -and
              ($moduleSelfTestSlices[0] -cmatch ('(?m)^' + [regex]::Escape($moduleSelfTestCondition) + '\s*$'))) (
     "build.yml's module self-test step runs whenever the build step succeeded, red product self-tests or not (RA-001)")
 
+# The product step exercises the inherited data-root and input settings on GitHub Actions.
+# Only that explicit switch may skip local isolation. Inspect executable statements in the runner's AST.
+$ciProductStep = @($buildWorkflowSteps | Where-Object { $_ -cmatch '\A Run product self-tests\r?\n' })
+$ciRunLine = '          try { $output = @(& .\tests\Invoke-SelfTests.ps1 -ExecutablePath $exe -OutputRoot $outputRoot -UseCiInheritedEnvironment) }'
+Assert-True ($ciProductStep.Count -eq 1 -and
+    [regex]::Matches($ciProductStep[0], '(?m)^' + [regex]::Escape($ciRunLine) + '\r?$').Count -eq 1) (
+    'build.yml requests the inherited environment in the product self-test step')
+
+$ciSwitch = @($runnerSyntax.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -ceq 'UseCiInheritedEnvironment' })
+$ciTop = $runnerSyntax.EndBlock.Statements
+$ciRefusal = 'if ($UseCiInheritedEnvironment -and -not [string]::Equals($env:GITHUB_ACTIONS, ''true'', [StringComparison]::Ordinal)) { throw ''-UseCiInheritedEnvironment requires GITHUB_ACTIONS=true.'' }'
+$ciPreflight = 'if ($UseCiInheritedEnvironment) { Assert-SelfTestInheritedDataRoot -ExecutablePath $ExecutablePath Write-Host ''CI self-tests inherit DESKTOP_AI_COMPANION_DATA_ROOT and DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT from the workflow.'' }'
+$ciEnter = 'if (-not $UseCiInheritedEnvironment) { $childEnvironment = Enter-SelfTestChildEnvironment -MarkerDirectory $LogDirectory -ExecutablePath $ExecutablePath }'
+$ciExit = 'if (-not $UseCiInheritedEnvironment) { Exit-SelfTestChildEnvironment -State $childEnvironment -KeepData:$anyFailure }'
+$ciCalls = @($runnerSyntax.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and
+    $n.GetCommandName() -cin @('Enter-SelfTestChildEnvironment', 'Invoke-SelfTestChild', 'Exit-SelfTestChildEnvironment') }, $true))
+$ciTry = @($ciTop | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] -and
+    $_.Body.Extent.Text.Contains('Invoke-SelfTestChild -ExecutablePath') })
+$ciScoped = $false
+if ($ciTry.Count -eq 1 -and $null -ne $ciTry[0].Finally -and $ciCalls.Count -eq 3) {
+    $ciSetup = @($ciTry[0].Body.Statements | Where-Object { ($_.Extent.Text -replace '\s+', ' ') -ceq $ciEnter })
+    $ciRestore = @($ciTry[0].Finally.Statements | Where-Object { ($_.Extent.Text -replace '\s+', ' ') -ceq $ciExit })
+    $ciScoped = $ciSetup.Count -eq 1 -and $ciRestore.Count -eq 1 -and $ciCalls[1].GetCommandName() -ceq 'Invoke-SelfTestChild' -and
+        $ciSetup[0].Extent.EndOffset -lt $ciCalls[1].Extent.StartOffset -and $ciCalls[1].Extent.EndOffset -lt $ciRestore[0].Extent.StartOffset
+}
+Assert-True ($ciSwitch.Count -eq 1 -and $ciSwitch[0].StaticType -eq [switch] -and $null -eq $ciSwitch[0].DefaultValue -and
+    $ciTop.Count -gt 4 -and $ciTop[0].Extent.Text -ceq 'Set-StrictMode -Version Latest' -and
+    ($ciTop[1].Extent.Text -replace '\s+', ' ') -ceq $ciRefusal -and
+    $ciTop[3].Extent.Text -ceq '. (Join-Path $PSScriptRoot ''SelfTestChildEnvironment.ps1'')' -and
+    ($ciTop[4].Extent.Text -replace '\s+', ' ') -ceq $ciPreflight -and
+    $ciScoped) 'Invoke-SelfTests.ps1 refuses the inherited environment outside CI before launch and scopes local setup and restoration'
+
 # Closed source policy for these canonical workflows, not YAML parsing or trigger validation. LF/CRLF
 # are supported; lone CR, NEL, LS and PS are refused. Outside recognized opaque block bodies, quoted
 # tokens and a conservative nonnegative combined count of unquoted []/{} must close on each line.

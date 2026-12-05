@@ -46,6 +46,10 @@
 .PARAMETER TimeoutSeconds
     How long one flag may run before it is killed and reported as a failure. Default 180.
 
+.PARAMETER UseCiInheritedEnvironment
+    On GitHub Actions, leave the data-root and no-real-input settings as supplied by the job.
+    The marker TEMP and TMP still point at this run's log directory.
+
 .OUTPUTS
     One line per failure, each prefixed with the literal SELFTEST-FAILURE: sentinel. No failures
     means no such line. Progress is written with Write-Host.
@@ -72,12 +76,20 @@ param(
     # reached by regression in --wpf-options-selftest, a device open that never returns in
     # --audio-selftest -- blocked the local gate for ever and CI until its 30-minute job timeout, with
     # no failure line naming the flag (F398). Test-ModuleSelfTests.ps1 already carried this bound.
-    [int]$TimeoutSeconds = 180
+    [int]$TimeoutSeconds = 180,
+    [switch]$UseCiInheritedEnvironment
 )
 
 Set-StrictMode -Version Latest
+if ($UseCiInheritedEnvironment -and -not [string]::Equals($env:GITHUB_ACTIONS, 'true', [StringComparison]::Ordinal)) {
+    throw '-UseCiInheritedEnvironment requires GITHUB_ACTIONS=true.'
+}
 . (Join-Path $PSScriptRoot 'SelfTestDesktopResource.ps1')
 . (Join-Path $PSScriptRoot 'SelfTestChildEnvironment.ps1')
+if ($UseCiInheritedEnvironment) {
+    Assert-SelfTestInheritedDataRoot -ExecutablePath $ExecutablePath
+    Write-Host 'CI self-tests inherit DESKTOP_AI_COMPANION_DATA_ROOT and DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT from the workflow.'
+}
 
 # Every failure line carries this. See .OUTPUTS for why a sentinel rather than the pipeline.
 $FailurePrefix = 'SELFTEST-FAILURE: '
@@ -280,7 +292,9 @@ $anyFailure = $false
 try {
     $env:TEMP = $LogDirectory
     $env:TMP = $LogDirectory
-    $childEnvironment = Enter-SelfTestChildEnvironment -MarkerDirectory $LogDirectory
+    if (-not $UseCiInheritedEnvironment) {
+        $childEnvironment = Enter-SelfTestChildEnvironment -MarkerDirectory $LogDirectory -ExecutablePath $ExecutablePath
+    }
     foreach ($flag in $SelfTestFlags.Keys) {
         $marker = $SelfTestFlags[$flag]
         $census = ''
@@ -451,7 +465,9 @@ try {
 finally {
     $env:TEMP = $previousTemp
     $env:TMP = $previousTmp
-    Exit-SelfTestChildEnvironment -State $childEnvironment -KeepData:$anyFailure
+    if (-not $UseCiInheritedEnvironment) {
+        Exit-SelfTestChildEnvironment -State $childEnvironment -KeepData:$anyFailure
+    }
     if ($autoLogDirectory) {
         if ($anyFailure) {
             # The failing lines and the tail were printed above; the whole log stays for the case where

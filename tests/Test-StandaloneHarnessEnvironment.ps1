@@ -13,6 +13,17 @@ function Check-Environment([bool]$Passed, [string]$Name) {
     if (-not $Passed) { [void]$failures.Add($Name) }
 }
 
+function Get-RunnerBoundaryStatement($Statement, [bool]$Module) {
+    if ($Module) { return $Statement }
+    $guard = $Statement.Parent.Parent
+    if ($guard -isnot [Management.Automation.Language.IfStatementAst] -or $guard.ElseClause -or
+        $guard.Clauses.Count -ne 1 -or $guard.Clauses[0].Item1.Extent.Text -cne '-not $UseCiInheritedEnvironment' -or
+        $guard.Clauses[0].Item2.Statements.Count -ne 1 -or $guard.Clauses[0].Item2.Statements[0] -ne $Statement) {
+        throw 'Invoke-SelfTests.ps1 local environment must be guarded by the CI mode switch.'
+    }
+    return $guard
+}
+
 function Get-EnvironmentProjection([string]$File, [bool]$Module) {
     $tokens = $null
     $errors = $null
@@ -22,29 +33,42 @@ function Get-EnvironmentProjection([string]$File, [bool]$Module) {
     $enter = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and
         $n.Left.Extent.Text -ceq '$childEnvironment' -and $n.Right.Extent.Text -like 'Enter-SelfTestChildEnvironment *' }, $true))
     if ($import.Count -ne 1 -or $enter.Count -ne 1) { throw "$File environment setup missing or ambiguous." }
-    $run = $enter[0].Parent.Parent
-    if ($run -isnot [Management.Automation.Language.TryStatementAst] -or $run.Body -ne $enter[0].Parent) {
+    $setup = Get-RunnerBoundaryStatement $enter[0] $Module
+    $run = $setup.Parent.Parent
+    if ($run -isnot [Management.Automation.Language.TryStatementAst] -or $run.Body -ne $setup.Parent) {
         throw "$File environment setup must run unconditionally inside its try."
     }
     $markers = @($run.Body.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and
         $_.Left.Extent.Text -cin @('$env:TEMP', '$env:TMP') -and $_.Extent.EndOffset -le $enter[0].Extent.StartOffset })
     $launch = if ($Module) { 'Invoke-ModuleSelfTest' } else { 'Invoke-SelfTestChild' }
-    $calls = @($run.Body.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -ceq $launch }, $true))
-    $exit = @($run.Finally.Statements | Where-Object { $_ -is [Management.Automation.Language.PipelineAst] -and
-        $_.PipelineElements[0].GetCommandName() -ceq 'Exit-SelfTestChildEnvironment' })
+    $calls = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -ieq $launch }, $true))
+    foreach ($call in $calls) {
+        if ($call.Extent.StartOffset -le $setup.Extent.EndOffset -or $call.Extent.EndOffset -gt $run.Body.Extent.EndOffset) {
+            throw "$File launch outside protected try."
+        }
+    }
+    $exit = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and
+        $n.GetCommandName() -ceq 'Exit-SelfTestChildEnvironment' }, $true))
+    if ($exit.Count -ne 1) { throw "$File environment cleanup missing or ambiguous." }
+    $restore = Get-RunnerBoundaryStatement $exit[0].Parent $Module
     $reset = @($run.Finally.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and
         $_.Left.Extent.Text -cin @('$env:TEMP', '$env:TMP') })
-    if ($markers.Count -ne 2 -or $reset.Count -ne 2 -or $exit.Count -ne 1 -or -not $calls.Count -or
-        $calls[0].Extent.StartOffset -le $enter[0].Extent.EndOffset) { throw "$File environment launch/restore order changed." }
+    if ($markers.Count -gt 2 -or $reset.Count -ne 2 -or $restore.Parent -ne $run.Finally -or -not $calls.Count) {
+        throw "$File environment launch/restore order changed."
+    }
+    # Keep missing marker assignments observable by the same environment check as an incorrect value.
+    $setupLines = @($markers | ForEach-Object { $_.Extent.Text }) + $setup.Extent.Text
     $result = @{
-        Setup = [scriptblock]::Create((@($markers[0].Extent.Text, $markers[1].Extent.Text, $enter[0].Extent.Text) -join [Environment]::NewLine))
-        Restore = [scriptblock]::Create((@($reset[0].Extent.Text, $reset[1].Extent.Text, $exit[0].Extent.Text) -join [Environment]::NewLine))
+        Setup = [scriptblock]::Create(($setupLines -join [Environment]::NewLine))
+        Restore = [scriptblock]::Create((@($reset[0].Extent.Text, $reset[1].Extent.Text, $restore.Extent.Text) -join [Environment]::NewLine))
     }
     if ($Module) {
         $function = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Invoke-ModuleSelfTest' }, $true)
         $save = @($function.Body.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and
             $_.Left.Extent.Text -ceq '$previousInput' })
-        $child = @($function.Body.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -ceq 'Invoke-SelfTestChild' }, $true))
+        $child = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -ieq 'Invoke-SelfTestChild' }, $true))
+        if (@($child | Where-Object { $_.Extent.StartOffset -lt $function.Body.Extent.StartOffset -or
+                    $_.Extent.EndOffset -gt $function.Body.Extent.EndOffset }).Count) { throw "$File launch outside protected try." }
         if ($save.Count -ne 1 -or $child.Count -ne 1) { throw "$File individual module launch boundary changed." }
         $childTry = $child[0]
         while ($childTry -and $childTry -isnot [Management.Automation.Language.TryStatementAst]) { $childTry = $childTry.Parent }
@@ -74,12 +98,16 @@ function Test-RunnerEnvironment([string]$File, [string]$Scratch, [bool]$Module) 
     $projection = Get-EnvironmentProjection $File $Module
     $runTemp = Join-Path $Scratch 'markers'
     $LogDirectory = $runTemp
+    $UseCiInheritedEnvironment = $false
+    $ExecutablePath = $exe = Join-Path $Scratch 'app\synthetic.exe'
     $callerData = Join-Path $Scratch 'owned-by-caller'
     [void][IO.Directory]::CreateDirectory($runTemp)
     [void][IO.Directory]::CreateDirectory($callerData)
     $sentinel = Join-Path $callerData 'sentinel'
     [IO.File]::WriteAllText($sentinel, 'caller data')
-    foreach ($case in 'missing', 'whitespace', 'relative', 'drive-relative', 'root-relative', 'provided', 'keep-failed') {
+    $cases = @('missing', 'whitespace', 'relative', 'drive-relative', 'root-relative', 'provided', 'keep-failed')
+    if ($Module) { $cases += 'completed-with-problems' }
+    foreach ($case in $cases) {
         $previousTemp = $env:TEMP
         $previousTmp = $env:TMP
         if ($case -eq 'provided') { $env:DESKTOP_AI_COMPANION_DATA_ROOT = $callerData }
@@ -94,7 +122,7 @@ function Test-RunnerEnvironment([string]$File, [string]$Scratch, [bool]$Module) 
         $priorInput = $env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT
         $anyFailure = $case -eq 'keep-failed'
         $runFinished = -not $anyFailure
-        $problems = @()
+        $problems = if ($case -eq 'completed-with-problems') { @('synthetic module failure') } else { @() }
         $childEnvironment = $null
         $seenData = $null
         try {
@@ -146,7 +174,8 @@ function Test-RunnerEnvironment([string]$File, [string]$Scratch, [bool]$Module) 
             $env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT -ceq $priorInput -and
             $env:TEMP -ceq $previousTemp -and $env:TMP -ceq $previousTmp -and [IO.File]::Exists($sentinel)) "$File restore"
         if ($case -ne 'provided' -and $sibling) {
-            Check-Environment ([IO.Directory]::Exists($seenData) -eq $anyFailure) "$File owned data cleanup"
+            $keepData = $anyFailure -or $case -eq 'completed-with-problems'
+            Check-Environment ([IO.Directory]::Exists($seenData) -eq $keepData) "$File owned data cleanup"
         }
     }
 }

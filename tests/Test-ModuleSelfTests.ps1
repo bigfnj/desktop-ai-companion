@@ -754,7 +754,7 @@ function Test-DocumentsWatch([string]$Scratch) {
 try {
     $env:TEMP = $runTemp
     $env:TMP = $runTemp
-    $childEnvironment = Enter-SelfTestChildEnvironment -MarkerDirectory $runTemp -PreserveRealInput
+    $childEnvironment = Enter-SelfTestChildEnvironment -MarkerDirectory $runTemp -ExecutablePath $exe -PreserveRealInput
     if (-not ('DpDocumentsWatch' -as [type])) { Add-Type -TypeDefinition $documentsWatchSource -Language CSharp }
     if ($watchParent) {
         $realStart = Get-FolderFootprint (Join-Path $watchParent $watchName)

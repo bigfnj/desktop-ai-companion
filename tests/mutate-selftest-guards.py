@@ -37203,18 +37203,20 @@ def plan_input_policy(cases, allow_real_input):
     return policy, attended
 
 
+def withheld_input_reason(allow_real_input):
+    if input_vetoed({}):
+        return "by %s=1" % NO_REAL_INPUT_VARIABLE
+    if allow_real_input:
+        return "(no real-keypress case selected)"
+    return "by default (--allow-real-input is for the owner at the keyboard)"
+
+
 def real_input_notice(allow_real_input, attended):
     if attended:
         return ("REAL INPUT: attended (--allow-real-input) by the owner. Only the direct Blinking LED baseline and %d selected "
                 "real-keypress case(s) may press Scroll Lock. All other children receive %s=1."
                 % (len(attended), NO_REAL_INPUT_VARIABLE))
-    if input_vetoed({}):
-        reason = "by %s=1" % NO_REAL_INPUT_VARIABLE
-    elif allow_real_input:
-        reason = "(no real-keypress case selected)"
-    else:
-        reason = "by default (--allow-real-input is for the owner at the keyboard)"
-    return "REAL INPUT: withheld %s. Every child receives %s=1." % (reason, NO_REAL_INPUT_VARIABLE)
+    return "REAL INPUT: withheld %s. Every child receives %s=1." % (withheld_input_reason(allow_real_input), NO_REAL_INPUT_VARIABLE)
 
 
 # THE REAL Documents\Remembrance, WATCHED AROUND EVERY RUN (N-remembrance-test-documents-01, lane feature/modules-fixes,
@@ -38622,8 +38624,7 @@ def score(plan, *, allow_real_input=False):
               "was run" % leaked)
     print("%d/%d fired." % (fired, len(cases) - not_run))
     if not_run:
-        print("%d case(s) NOT RUN: they test the real Scroll Lock press, and %s=1 withholds real input (listed above)."
-              % (not_run, NO_REAL_INPUT_VARIABLE))
+        print("%d case(s) NOT RUN: real input was withheld %s." % (not_run, withheld_input_reason(allow_real_input)))
     return 0 if fired == len(cases) - not_run and rebuilt and leaked is None else 1
 
 
@@ -38714,11 +38715,7 @@ def finish_run_directory(directory, keep, description):
         print("SCRATCH CLEANUP FAILED: %s: %s (left for the aged sweep)" % (directory, error), file=sys.stderr)
 
 
-def main():
-    global RUN_TEMP, RUN_DATA, CHILD_ENV, DOCUMENTS_REMEMBRANCE, JOURNAL
-    # Before anything is printed (N-bd-w7-aibrain-1-03): a FAIL detail quoting a pane's check mark ended the run under a
-    # redirected cp1252 stdout, with every later selected case unrun. mutation_process.utf8_stdio says why UTF-8.
-    utf8_stdio()
+def argument_parser():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     add_selection_arguments(parser)
     parser.add_argument("--allow-real-input", action="store_true",
@@ -38726,6 +38723,15 @@ def main():
                              "%s=1 still withholds input" % NO_REAL_INPUT_VARIABLE)
     parser.add_argument("--check-patterns", action="store_true",
                         help="count every case's pattern in its file and exit 1 on any not matching once; builds nothing")
+    return parser
+
+
+def main():
+    global RUN_TEMP, RUN_DATA, CHILD_ENV, DOCUMENTS_REMEMBRANCE, JOURNAL
+    # Before anything is printed (N-bd-w7-aibrain-1-03): a FAIL detail quoting a pane's check mark ended the run under a
+    # redirected cp1252 stdout, with every later selected case unrun. mutation_process.utf8_stdio says why UTF-8.
+    utf8_stdio()
+    parser = argument_parser()
     args = parser.parse_args()
     if args.check_patterns:
         # Every case or none: a selection would leave the rest unread, which is the gap this flag exists to close.
@@ -38743,7 +38749,7 @@ def main():
     if not attended:
         selected = {case[0] for case in plan.cases}
         for name in NEEDS_REAL_INPUT:
-            # These startup notices precede every runtime refusal. Only indented verdicts count for a shard.
+            # After a valid run plan, announce withheld cases before repair or baseline checks. Shards count indented verdicts.
             print("REAL INPUT: NOT RUN (%s) %s" % ("selected" if name in selected else "unselected", name))
     documents = documents_folder()
     DOCUMENTS_REMEMBRANCE = os.path.join(documents, "Remembrance") if documents else None

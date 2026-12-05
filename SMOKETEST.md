@@ -1,7 +1,7 @@
 ﻿# Live smoke test
 
 **What this is.** The checks that require a human to open the app and look at it. Everything else in this
-repo (the gate, 843 source invariants, 17 self-tests, two soaks, the mutation suites) proves the code does
+repo (the gate, 845 source invariants, 17 self-tests, two soaks, the mutation suites) proves the code does
 what it says. Nothing in it proves the code says the right thing.
 
 *(Those two numbers were wrong three times, so they are now GATE-ENFORCED rather than maintained:
@@ -398,9 +398,10 @@ Run the MSI **over a running app** — that is the path that used to fail.
 - [ ] **H9. Companion Studio.** Open a companion, edit the XML, preview it on the desktop. Then the behaviour timeline:
       drag animations into a chain and press **Run**. This button has no automated coverage at all.
 - [ ] **H10. Blinking LED.** Toggle it, confirm the Scroll Lock light blinks and the companion comments.
-      For a direct `--module-selftest=blinkingled` run on the maintainer's machine, set
-      `DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1` to suppress Scroll Lock presses. The self-test prints a
-      `SKIPPED:` line for each omitted check. The module runner honors this setting for Blinking LED. Its CI job
+      On the maintainer's machine, agents must set `DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1` before
+      running `tests/Test-ModuleSelfTests.ps1`, `tests/run-gate.ps1`, the isolated gate, or a direct
+      `--module-selftest=blinkingled`. When unset, the module self-test presses Scroll Lock. With the setting
+      enabled it prints a `SKIPPED:` line for each omitted check. Its CI job
       leaves the setting unset and exercises the SendInput call. The guards mutation harness suppresses input by
       default. Only the workstation owner, present at the keyboard, should leave the setting unset and pass
       `--allow-real-input` for the two real-keypress cases. Use the manual toggle above to verify the physical light.

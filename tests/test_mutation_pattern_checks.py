@@ -844,6 +844,11 @@ class GuardsInputPolicyChecks(ScratchCase):
             self.assertEqual(guards.main(), 2 if refusal else 0, output.getvalue())
 
         check_startup()
+        if not refusal and any(name in selected for name in self.held):
+            reason = "by %s=1" % key if (caller_pin or "").strip() == "1" else "by default"
+            summaries = [line for line in output.getvalue().splitlines() if "case(s) NOT RUN:" in line]
+            self.assertEqual(len(summaries), 1)
+            self.assertIn("real input was withheld " + reason, summaries[0])
         self.assertEqual(source.read_bytes(), b"clean\n")
         self.assertEqual(routes, set() if refusal == "recovery" else
                          {"CoreTests", "PowerShell", "explicit-text", "explicit-bytes", "build"})
@@ -882,6 +887,20 @@ class GuardsInputPolicyChecks(ScratchCase):
 
     def test_GUARDS_CLI_DEFAULT_WITHHOLDS_REAL_INPUT(self):
         self.check_default()
+
+    def test_GUARDS_ATTENDED_REQUEST_RESPECTS_EXPLICIT_VETO(self):
+        guards = load("mutate-selftest-guards.py", "guard_input_veto")
+        key = guards.NO_REAL_INPUT_VARIABLE
+        with mock.patch.object(guards, "CHILD_ENV", {}), mock.patch.object(os, "environ", {}):
+            self.assertEqual(guards.input_environment({key: "1"}, attended=True)[key], "1")
+
+    def test_GUARDS_PARSER_REJECTS_ABBREVIATED_INPUT_OPTION(self):
+        guards = load("mutate-selftest-guards.py", "guard_input_spelling")
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as refused:
+            guards.argument_parser().parse_args(["--allow"])
+        self.assertEqual(refused.exception.code, 2)
+        self.assertIn("unrecognized arguments: --allow", error.getvalue())
 
     def test_GUARDS_CLI_CALLER_ZERO_STAYS_WITHHELD(self):
         self.check_default(caller_pin="0")

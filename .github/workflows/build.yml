@@ -154,7 +154,7 @@ jobs:
           $output = @()
           $failures = @()
           $runnerAborted = $false
-          try { $output = @(& .\tests\Invoke-SelfTests.ps1 -ExecutablePath $exe -OutputRoot $outputRoot) }
+          try { $output = @(& .\tests\Invoke-SelfTests.ps1 -ExecutablePath $exe -OutputRoot $outputRoot -UseCiInheritedEnvironment) }
           catch {
             $runnerAborted = $true
             $failures += "SELFTEST-FAILURE: Invoke-SelfTests.ps1 aborted midway: $($_.Exception.Message)"

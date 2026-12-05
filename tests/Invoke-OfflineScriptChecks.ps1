@@ -286,6 +286,7 @@ $powerShellChecks = @(
     @{ Name = 'Test-GateDispatchContracts.ps1'; Path = (Join-Path $PSScriptRoot 'Test-GateDispatchContracts.ps1'); Args = @(); Summary = '^GateDispatchChecks=[1-9][0-9]*$' },
     @{ Name = 'Test-HostSelfTestAssertionFloors.ps1'; Path = (Join-Path $PSScriptRoot 'Test-HostSelfTestAssertionFloors.ps1'); Args = @(); Summary = '^HostMarkerChecks=[1-9][0-9]*$' },
     @{ Name = 'Test-StandaloneHarnessEnvironment.ps1'; Path = (Join-Path $PSScriptRoot 'Test-StandaloneHarnessEnvironment.ps1'); Args = @(); Summary = '^StandaloneHarnessEnvironmentChecks=[1-9][0-9]*$' },
+    @{ Name = 'Test-SelfTestChildEnvironment.ps1'; Path = (Join-Path $PSScriptRoot 'Test-SelfTestChildEnvironment.ps1'); Args = @(); Summary = '^SelfTestChildEnvironmentChecks=[1-9][0-9]*$' },
     @{ Name = 'Test-HarnessOutputContracts.ps1'; Path = (Join-Path $PSScriptRoot 'Test-HarnessOutputContracts.ps1'); Args = @(); Summary = '^HarnessOutputChecks=[1-9][0-9]*$' },
     @{ Name = 'Install-LocalAgentBroker.ps1'; Path = (Join-Path $PSScriptRoot '..\tools\agentbroker\Install-LocalAgentBroker.ps1'); Args = @('-SelfTest'); Summary = '^PathPolicyChecks=[1-9][0-9]*$' },
     @{ Name = 'Grant-ClaudeLocalMcpAllowance.ps1'; Path = (Join-Path $PSScriptRoot '..\tools\agentbroker\Grant-ClaudeLocalMcpAllowance.ps1'); Args = @('-SelfTest'); Summary = '^\{"SelfTestPassed":true,"Checks":[1-9][0-9]*,"LiveSettingsReadOrChanged":false,"FixtureCleaned":true\}$' },
