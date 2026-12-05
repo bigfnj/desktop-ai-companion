@@ -4611,6 +4611,20 @@ CASES = (
         "w2-hostrt-a: AboutWindow catches construction failures and releases modal ownership without swallowing dispatch exceptions",
     ),
     (
+        "w2-hostrt-a: an existing Settings window drops its activation diagnostic",
+        OPTIONS_SHELL,
+        b"StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.warning, \"Could not activate or redirect the open Settings window: \" + ex.Message);",
+        b"System.Diagnostics.Debug.WriteLine(ex.Message);",
+        "w2-hostrt-a: Settings logs local redirect failures and lets the discard question and confirmed redirect propagate",
+    ),
+    (
+        "w2-hostrt-a: R4 Settings catches exceptions from a confirmed pane switch",
+        OPTIONS_SHELL,
+        b"if (choice == System.Windows.MessageBoxResult.Yes) window.ShowPane(paneTitle, true);",
+        b"if (choice == System.Windows.MessageBoxResult.Yes) { try { window.ShowPane(paneTitle, true); } catch (Exception) { } }",
+        "w2-hostrt-a: Settings logs local redirect failures and lets the discard question and confirmed redirect propagate",
+    ),
+    (
         "w2-hostrt-a: R3 Settings catches exceptions from the redirect question",
         OPTIONS_SHELL,
         b"                RedirectOpenWindow(_openWindow, initialPaneTitle);",
@@ -4721,6 +4735,13 @@ CASES = (
         b"if (spawningOntoBlockedMonitor) _speech?.SetFullscreenSuppressed(true);",
         b"if (spawningOntoBlockedMonitor) _speech?.SetFullscreenSuppressed(false);",
         "w2-hostrt-a: Play suppresses existing speech when spawning onto a blocked monitor",
+    ),
+    (
+        "w2-hostrt-a: R4 the observed pet mix compares its screen with the persisted target",
+        APP_SETTINGS_CS,
+        b"if (all || !AppSettingsDocument.PetMixEquals(current.Pets, baseline.Pets))",
+        b"if (all || !AppSettingsDocument.PetMixEquals(current.Pets, target.Pets))",
+        "w2-hostrt-a: settings merge checks write intent for its assigned field. Mismatches: Pets",
     ),
     (
         "w2-hostrt-a: a settings merge reads another field's write intent",

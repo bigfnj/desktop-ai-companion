@@ -9579,12 +9579,20 @@ foreach ($choice in $rtCardChoices) {
 $intentMerge = [regex]::Match($settingsStoreCodeCore, '(?ms)^        private static void MergeChangedFields\(.*?^        \}').Value
 $intentBranches = [regex]::Matches($intentMerge, '(?m)^            if \(all \|\| ([^\r\n]+)\)\r?\n                target\.(\w+) =')
 $intentExceptions = @('SchemaVersion', 'ScalePercent')
+# The screen's observed pet counts merge only their delta. The six-argument call leaves other writers' keys alone.
+$intentPetsDeltaCall = ':\s*MergeKeyedList\(current\.Pets, baseline\.Pets, target\.Pets,\s*' +
+    'e => \(e\.Id \?\? ""\)\.ToUpperInvariant\(\), \(x, y\) => x\.Count == y\.Count,\s*' +
+    'e => new CompanionCountEntry \{ Id = e\.Id, Count = e\.Count \}\);'
 $intentBadFields = @()
 foreach ($branch in $intentBranches) {
     $field = $branch.Groups[2].Value
     $condition = $branch.Groups[1].Value
     if ($intentExceptions -ccontains $field) {
         if ($condition -cne "current.$field != baseline.$field") { $intentBadFields += $field }
+    } elseif ($field -ceq 'Pets') {
+        if ($condition -cne '!AppSettingsDocument.PetMixEquals(current.Pets, baseline.Pets)' -or $intentMerge -cnotmatch $intentPetsDeltaCall) {
+            $intentBadFields += $field
+        }
     } elseif (!$condition.StartsWith("Wrote(nameof(current.$field)) || ", [StringComparison]::Ordinal)) {
         $intentBadFields += $field
     }
@@ -9593,7 +9601,7 @@ $intentTargets = @($intentBranches | ForEach-Object { $_.Groups[2].Value })
 Assert-True ($intentTargets.Count -ge 45 -and
     $intentTargets.Count -eq @($intentTargets | Sort-Object -Unique).Count -and
     $intentTargets.Count -eq [regex]::Matches($intentMerge, '(?m)^            if \(all \|\| ').Count -and
-    $intentTargets -ccontains 'SchemaVersion' -and $intentTargets -ccontains 'ScalePercent' -and $intentBadFields.Count -eq 0
+    $intentTargets -ccontains 'SchemaVersion' -and $intentTargets -ccontains 'ScalePercent' -and $intentTargets -ccontains 'Pets' -and $intentBadFields.Count -eq 0
 ) ('w2-hostrt-a: settings merge checks write intent for its assigned field. Mismatches: ' + ($intentBadFields -join ', '))
 
 $intentMethods = [regex]::Matches($legacyCandidatesCode, '(?ms)^        (?:public|internal|private) bool (\w+)\([^\r\n]*\)\r?\n        \{(.*?)^        \}')

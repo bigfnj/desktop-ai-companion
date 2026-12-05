@@ -1476,14 +1476,12 @@ namespace DesktopAICompanion
             // (marathon 2026-12-01, F-A37); see MergeKeyedList.
             // PersistObservedPetMix submits a changed screen snapshot. Merge its per-pet delta so a
             // concurrent addition or removal by another instance survives.
-            if (all || Wrote(nameof(current.Pets)) || !AppSettingsDocument.PetMixEquals(current.Pets, baseline.Pets))
+            if (all || !AppSettingsDocument.PetMixEquals(current.Pets, baseline.Pets))
                 target.Pets = all || AppSettingsDocument.PetMixEquals(target.Pets, baseline.Pets)
                     ? AppSettingsDocument.ClonePetMix(current.Pets)
                     : MergeKeyedList(current.Pets, baseline.Pets, target.Pets,
                         e => (e.Id ?? "").ToUpperInvariant(), (x, y) => x.Count == y.Count,
-                        e => new CompanionCountEntry { Id = e.Id, Count = e.Count },
-                        Wrote(nameof(current.Pets)) && AppSettingsDocument.PetMixEquals(current.Pets, baseline.Pets)
-                            ? new HashSet<string>(IndexByKey(current.Pets, e => (e.Id ?? "").ToUpperInvariant()).Keys, StringComparer.Ordinal) : null);
+                        e => new CompanionCountEntry { Id = e.Id, Count = e.Count });
             if (all || Wrote(nameof(current.PetSizes)) || !AppSettingsDocument.PetSizesEqual(current.PetSizes, baseline.PetSizes))
                 target.PetSizes = all || AppSettingsDocument.PetSizesEqual(target.PetSizes, baseline.PetSizes)
                     ? AppSettingsDocument.ClonePetSizes(current.PetSizes)
