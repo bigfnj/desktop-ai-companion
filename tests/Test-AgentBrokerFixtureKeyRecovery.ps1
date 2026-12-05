@@ -1,12 +1,12 @@
 [CmdletBinding()]
 param([ValidateSet('Worker','Network')][string]$Project = 'Worker', [switch]$LauncherAudit,
-    [ValidateSet('Release','Debug')][string]$Configuration = 'Release', [switch]$CheckBaseline)
+    [ValidateSet('Release','Debug')][string]$Configuration = 'Release', [switch]$CheckOwnedSentinel)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $assemblyName = "AgentBroker.$Project.Tests"
 $assembly = Join-Path $PSScriptRoot "$assemblyName\bin\$Configuration\net10.0-windows\$assemblyName.dll"
 if (-not [IO.File]::Exists($assembly)) { throw "Build the $Configuration test executable first: $assembly" }
-if ($LauncherAudit -and $CheckBaseline) { throw 'The baseline fixture requires the managed supervisor.' }
+if ($LauncherAudit -and $CheckOwnedSentinel) { throw 'The owned sentinel requires the managed supervisor.' }
 $scratch = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetDirectoryName($assembly)) 'scratch'))
 $token = [guid]::NewGuid().ToString('N')
 . (Join-Path $PSScriptRoot 'AgentBrokerLauncherFixtureKeys.ps1')
@@ -118,11 +118,11 @@ try {
     $custody = Join-Path $private 'proof-owner.txt'
     $parameters = New-Object Security.Cryptography.CngKeyCreationParameters
     $parameters.Provider = $provider
-    if ($CheckBaseline) {
+    if ($CheckOwnedSentinel) {
         $baselineLeaf = 'fixture-key-holder-' + [guid]::NewGuid().ToString('N')
         $baselineId = [guid]::NewGuid()
         $baselineName = Get-ProofName (Join-Path $root $baselineLeaf) $baselineId
-        if ([Security.Cryptography.CngKey]::Exists($baselineName,$provider,$silent)) { throw 'The baseline fixture must be fresh.' }
+        if ([Security.Cryptography.CngKey]::Exists($baselineName,$provider,$silent)) { throw 'The owned sentinel must be fresh.' }
         [IO.File]::WriteAllLines($custody, [string[]]@($baselineName))
         $baselineKey = [Security.Cryptography.CngKey]::Create([Security.Cryptography.CngAlgorithm]::Rsa,$baselineName,$parameters)
         $ownedNames += $baselineName
@@ -193,7 +193,7 @@ try {
     Write-Output $rows[0]
     Write-Output "FIXTURE_KEY_POST_KILL target=$($target.Name) exists=$targetExists decoy=$decoy exists=$decoyExists missing=$($missing.Name)"
     if ($targetExists) { throw "FIXTURE_KEY_KILLED_CHILD_CLEAN: $($target.Name)" }
-    if ($CheckBaseline -and -not [Security.Cryptography.CngKey]::Exists($baselineName,$provider,$silent)) {
+    if ($CheckOwnedSentinel -and -not [Security.Cryptography.CngKey]::Exists($baselineName,$provider,$silent)) {
         throw "FIXTURE_KEY_OWNED_SENTINEL_SURVIVES_HEALTHY_CLEANUP: $baselineName"
     }
     if (-not $decoyExists) { throw "FIXTURE_KEY_DECOY_SURVIVES: $decoy" }
@@ -205,7 +205,7 @@ try {
         throw 'FIXTURE_KEY_REPORT: unexpected exact-name dispositions or supervisor exit status.'
     }
     Write-Output 'PASS FIXTURE_KEY_KILLED_CHILD_CLEAN'
-    if ($CheckBaseline) {
+    if ($CheckOwnedSentinel) {
         Write-Output 'PASS FIXTURE_KEY_OWNED_SENTINEL_SURVIVES_HEALTHY_CLEANUP'
     }
 } finally {

@@ -3831,7 +3831,7 @@ WITNESSES += (
         "bool RemoveFake(string name) { attempted.Add(name); return false; }", 1),),
         "FIXTURE_KEY_REGISTERED_DELETE"),
 )
-EXPECTED_COUNTS[("worker", FIXTURE_RULES)] = 3
+EXPECTED_COUNTS[("worker", FIXTURE_RULES)] = 4
 
 
 def group_key(project: str, args: tuple[str, ...]) -> str:

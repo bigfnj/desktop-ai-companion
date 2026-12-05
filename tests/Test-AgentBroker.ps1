@@ -385,7 +385,7 @@ foreach ($harness in $harnesses) {
                 }
             }
             $managed = $harness.Name -ceq 'Worker'
-            $proof = @( & (Join-Path $PSScriptRoot 'Test-AgentBrokerFixtureKeyRecovery.ps1') -Project $harness.Name -Configuration $Configuration -CheckBaseline:$managed -LauncherAudit:(-not $managed) )
+            $proof = @( & (Join-Path $PSScriptRoot 'Test-AgentBrokerFixtureKeyRecovery.ps1') -Project $harness.Name -Configuration $Configuration -CheckOwnedSentinel:$managed -LauncherAudit:(-not $managed) )
             foreach ($line in $proof) { Write-Host $line }
             $proofLabels = if ($managed) {
                 'PASS FIXTURE_KEY_OWNED_SENTINEL_SURVIVES_HEALTHY_CLEANUP', 'FIXTURE_KEY_CUSTODY_CLEAN remaining=0 count=3'
