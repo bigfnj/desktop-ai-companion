@@ -44,14 +44,17 @@ public sealed partial class AgentBrokerModule : IModule
     {
         Id = "agentbroker",
         Name = "AgentBroker",
-        // Release note for the next version step (lane attach-pairing bumps nothing; move this under the new Version):
-        // File attachments: pairing is now the permission. After this update, while "Allow file attachments with paired
-        //        brokers" is on, every paired broker that has attachments on can send files here, including a broker that
-        //        was never allowed, or was stopped, with "Allow or stop attachments" in versions 1.10.5 to 1.10.17: that list
-        //        is no longer read, and the action is gone. The switch still defaults to off. To keep a broker from sending
-        //        files, revoke its pairing or turn the switch off. A 1.10.5 to 1.10.17 worker still running under the new
-        //        pane keeps its own list until it restarts, and File attachments says so.
-        Version = "1.10.17", // Corrections: the send tool takes a new optional amendsMessageId, so an earlier message can be corrected by a
+        Version = "2.0.0",   // File attachments now follow pairing when the 2.0.0 broker is running. With "Allow file attachments with paired
+                             //        brokers" on, any paired broker with attachments on may send files here, even one you stopped or never
+                             //        allowed in 1.10.5 to 1.10.17. The old list is ignored and "Allow or stop attachments" is gone. The
+                             //        switch defaults to off if no choice was saved. A saved On stays on. If you relied on a stop, act before
+                             //        updating. Under Brokers, tick that broker's Paired row and press Revoke sharing twice within 15 seconds
+                             //        to end sharing with it. To stop file sharing with everyone, turn the switch off and press Apply. In
+                             //        standby (see Status), saving here does not change the running broker. Have its owner restart it with
+                             //        the intended setting. A still-running 1.10.5 to 1.10.17 broker enforces its old list until replaced by
+                             //        the updated worker. File attachments can warn about the old list. An ordinary On does not identify the
+                             //        worker version (the backlog marathon of 2026-12-01).
+                             // 1.10.17: Corrections: the send tool takes a new optional amendsMessageId, so an earlier message can be corrected by a
                              //        new message with its own messageId, text, deadline and receipt, from the same exact sender to the same
                              //        exact recipient; without a conversationId it joins the earlier message's conversation, and the earlier
                              //        message's receipt is left as it was. The link shows as message.amendsMessageId in receipts and inbox
