@@ -80,8 +80,9 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
         /// and owns no window UI Automation can see. The second is not "Teams is not running", and is never said as it.</summary>
         public static CaptionRead NoClient(string why) { return new CaptionRead(CaptionReadKind.NoClient, null, why, ""); }
 
-        /// <summary>A region that would not parse ("layout"), a read still running at its bound ("stalled"), a failure (the
-        /// exception's type name), or no profile at all ("no profile").</summary>
+        /// <summary>A region that would not parse ("layout"), more than one region or profiles that disagree ("ambiguous"), a
+        /// read still running at its bound ("stalled"), a failure (the exception's type name), or no profile at all ("no
+        /// profile").</summary>
         public static CaptionRead Unreadable(string why, string profile)
         {
             return new CaptionRead(CaptionReadKind.Unreadable, null, why, profile);
@@ -93,6 +94,10 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
         public const string NoProfileWhy = "no profile";
         /// <summary>The reason a region that would not parse gives.</summary>
         public const string LayoutWhy = "layout";
+        /// <summary>The reason a read gives when more than one region matches, in one window or across windows, or when the
+        /// profiles that found one region do not parse it alike: which one holds the captions cannot be told, so none is
+        /// read.</summary>
+        public const string AmbiguousWhy = "ambiguous";
         /// <summary>The reason a read gives when Teams runs and has no window UI Automation can see.</summary>
         public const string NoWindowWhy = "no window";
     }

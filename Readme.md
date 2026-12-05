@@ -523,8 +523,9 @@ records to `Remembrance` in the application's data folder instead of `Documents\
 says so; an existing install keeps its folder. Requires the v1.7.0 (or newer) host: 1.6.0 draws its questions and 1.7.0 greys its Remove token off Claude Code.
 
 **Teams captions in the meeting transcript.** Turn on **Use Teams live captions in meeting transcripts** under
-**Sources**, then enable live captions in Teams. This version still needs a Teams layout profile from a real meeting.
-Until one is available, the Captions row explains why reading is unavailable and the recording uses local Whisper as before.
+**Sources**, then enable live captions in Teams. This version knows one Teams layout: new Teams version 26304 in
+English, with captions at the bottom of the meeting window. Another placement, version or display language may not be
+found; the Captions row then says no captions were found, and the recording follows your usual transcription settings.
 
 When the reader finds captions, the saved meeting transcript uses the corrected lines with their speaker names.
 For a late start, a closed pane or captions that stop changing, local Whisper can fill gaps that contain audio activity.

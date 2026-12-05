@@ -2,8 +2,9 @@
 #
 # Describes the SHAPE of Microsoft Teams' live captions in a running meeting, and nothing of what they say, so that
 # Remembrance's caption reader can be given the selectors it needs (modules\Remembrance\Captions\TeamsCaptionSource.cs,
-# TeamsCaptionSource.Profiles). Remembrance ships with no Teams profile until this has been run once in a real meeting:
-# guessing the selectors could read the meeting chat into a captions file, which is worse than reading nothing.
+# TeamsCaptionSource.Profiles). Each profile there is written from a real meeting, never guessed: guessing the selectors
+# could read the meeting chat into a captions file, which is worse than reading nothing. One ships, for Teams 26304 with
+# captions at the bottom; run this for another placement, Teams version or display language.
 #
 # WHAT IT READS. The UI Automation tree of every top-level window that belongs to an ms-teams process (new Teams), read
 # twice, a few seconds apart, through the same managed client the app uses (System.Windows.Automation). Properties only:
@@ -15,11 +16,15 @@
 #     it is off screen, and the LENGTH of its name, never the name itself;
 #   - whether its name, AutomationId or class mentions "caption" (one yes/no, not the text);
 #   - whether its name's length changed, or it appeared, between the two reads (caption text changes as people talk).
-# Every Name, Value and HelpText is withheld. An AutomationId or class name is withheld whole when it holds a space, an
-# "@" or more than 64 characters (a person's name, a title or an address usually does; a structural id usually does not);
-# in the rest a run of six or more digits becomes "#" and a GUID "{guid}". A framework id outside the known list is
-# withheld. No window title is read (titles carry the meeting's name). WHAT IS LEFT STILL COMES FROM TEAMS, so the
-# output must be read on this computer before it is shared: the script says so at the top and at the end.
+# Every Name, Value and HelpText is withheld from the output. NAMES ARE READ INTO MEMORY all the same: the cache request
+# fetches the Name of each window's root element (its title, which carries the meeting's name) and of every element under
+# it, only to count its length and to test whether it mentions "caption"; no name is ever printed or stored. An
+# AutomationId or class name is withheld whole when it holds a space, an "@" or more than 64 characters (a person's name,
+# a title or an address usually does; a structural id usually does not); in the rest a run of six or more digits becomes
+# "#" and a GUID "{guid}". A framework id outside the known list is withheld. A SINGLE-TOKEN ID OR CLASS CAN STILL BE A
+# PERSON'S NAME (a first name alone, or a name joined into one word), and none of the rules above withholds it. WHAT IS
+# LEFT STILL COMES FROM TEAMS, so the output must be read on this computer before it is shared: the script says so at the
+# top and at the end.
 #
 # HOW TO USE IT (the owner's step; see lanes\f's report for the full list):
 #   1. Join a meeting in the Teams desktop app (new Teams) and turn on live captions; let people talk.
@@ -79,7 +84,8 @@ function Get-KnownFramework([string] $Text) {
 }
 
 $ShareWarning = 'The ids and class names below come from Teams itself and are printed as Teams set them, apart from those ' +
-                'withheld. Read this output on this computer before you share it, and delete any line that holds a ' +
+                "withheld. One with no space in it can still be a person's name (a first name alone, or a name joined into " +
+                'one word), so read this output on this computer before you share it, and delete any line that holds a ' +
                 "person's name, a meeting's title or anything else from the meeting."
 
 function Test-MentionsCaption([string] $Text) {

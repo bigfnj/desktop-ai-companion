@@ -33481,10 +33481,12 @@ CASES = (
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "captions: the purge never takes a captions file, either layout's name"),
+    # Re-pointed by marathon-1201 lane captions-matcher: the confirmation now rides on the once-an-interval search, so the
+    # mutant reads an EMPTY held region again instead of searching when due (a held region with lines is still searched).
     ("remembrance captions: an empty region the window no longer holds is never confirmed",
      os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
-     b"                    if (held != null && !confirm) return held;\n",
-     b"                    if (held != null) return held;\n",
+     b"                    if (!due)\n",
+     b"                    if (!due || ReadRegion(_held) is CaptionRead e && e.Kind == CaptionReadKind.Lines && e.Lines.Count == 0)\n",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      'captions reader: with the captions region taken out of the window, a read is "none showing"'),
@@ -33608,13 +33610,18 @@ CASES = (
       "captions in the module: a read the last recording left waiting makes the next one say Teams is not answering",
       "captions in the module: a read still running after 10 s is Teams not answering",
       "captions in the module: a read that comes back after the stop is dropped, never written")),
+    # Widened by marathon-1201 lane captions-r3: the held-region checks throw through the same withheld children (the
+    # ElementOnlyCacheForDiagnostics seam), and with the catch in place no read throws, so each of them fails too.
     ("remembrance captions: a cache that cannot hand over children reads as empty captions",
      os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
      b"            children = element.CachedChildren;\n",
      b"            try { children = element.CachedChildren; } catch (InvalidOperationException) { return list; }\n",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL,
      "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
-     "captions reader: a cache that cannot hand over the region's children is \"not readable\""),
+     ("captions reader: a cache that cannot hand over the region's children is \"not readable\"",
+      "captions reader: held region: a search that throws is not readable",
+      "captions reader: held region: a held read that throws is not readable",
+      "captions reader: held region: a search after a failed one clears it")),
     ("remembrance captions: a Teams process with no window reads as Teams not running",
      os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
      b'                    return CaptionRead.NoClient(_teamsRunning() ? CaptionRead.NoWindowWhy : "");\n',
@@ -34062,6 +34069,281 @@ CASES += (
      b"        private static int Format(int value)\n        {\n            using var scope = new CaptionDependencyFixtureScope();\n            return value;\n        }\n",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "compiled members and types stay within the two reviewed reader files: DesktopAICompanion.RemembranceModule.CaptionDependencyFixtureScope"),
+)
+
+# ---- marathon-1201, lane captions-matcher: the reader's uniqueness rule ----
+# Text only when exactly one physical region matches across every window and every profile (TeamsCaptionSource.Search).
+# Each case was measured with the lane's own runner (one --module-selftest=remembrance run per mutant, failing labels
+# compared as grade() compares them); the multi-label owners below are documented by what the mutant reaches, and each
+# fragment names exactly one label.
+CASES += (
+    # Rule 1. The old Locate: the first match only. Both checks with two regions in one window lose the second.
+    ("remembrance caption uniqueness: Locate takes only the first match",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"            foreach (AutomationElement candidate in window.FindAll(TreeScope.Descendants, condition))\n",
+     b"            if (string.IsNullOrEmpty(profile.ContainerClassToken)) { AutomationElement first = window.FindFirst(TreeScope.Descendants, condition); if (first != null) found.Add(first); return found; }\n"
+     b"            foreach (AutomationElement candidate in window.FindAll(TreeScope.Descendants, condition))\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: uniqueness: two captions regions in one window",
+      "captions reader: uniqueness: a second region appearing beside a held one",
+      # Added by lane captions-r3: 7c38b825's Teams-layout check fails here too (it graded FIRED-IN-GROUP without it).
+      'captions reader: Teams bottom layout: two "Live Captions" groups are ambiguous')),
+    # Rule 2. The verdict itself: with it gone the first region is read, so every two-region check fails (since lane
+    # captions-r3 the held-region checks with a second region at the next search, or in a window added, too).
+    ("remembrance caption uniqueness: two regions read the first",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"            if (regions.Count > 1)\n            {\n                _ambiguous = true;\n                return Ambiguous();\n            }\n",
+     b"",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: uniqueness: two captions regions in one window",
+      "captions reader: uniqueness: one captions region in each of two windows",
+      "captions reader: uniqueness: a second region appearing beside a held one",
+      "captions reader: held region: a second region appearing inside the same set of Teams windows",
+      "captions reader: held region: a window holding a second captions region, added while one is held",
+      # 7c38b825's Teams-layout check fails here too (it graded FIRED-IN-GROUP without it).
+      'captions reader: Teams bottom layout: two "Live Captions" groups are ambiguous')),
+    ("remembrance caption uniqueness: only the first window is searched",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"            foreach (AutomationElement window in windows)\n",
+     b"            foreach (AutomationElement window in new[] { windows[0] })\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: uniqueness: one captions region in each of two windows",
+      "captions reader: held region: a second region appearing inside the same set of Teams windows",
+      "captions reader: held region: a window holding a second captions region, added while one is held")),
+    # Rule 3. No de-duplication by RuntimeId: one region found by two profiles counts twice.
+    ("remembrance caption uniqueness: one region found by two profiles counts twice",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                if (key.Length == 0 || region.Key != key) continue;\n",
+     b"                if (key.Length >= 0 || region.Key != key) continue;\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: uniqueness: two profiles that find the same region and parse it alike"),
+    ("remembrance caption uniqueness: profiles that disagree on one region are not compared",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                else if (!SameParse(first, read)) return Ambiguous();\n",
+     b"                else if (!SameParse(first, first)) return Ambiguous();\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: uniqueness: two profiles that find the same region and parse it differently",
+      # lane captions-r3: profiles that differ only in item keys are compared by the same call
+      "captions reader: uniqueness: two profiles that read one region to the same speaker and text under different item keys")),
+    # Rule 4. A held region that answers is never searched past: the second region is never found, and the same search no
+    # longer confirms an empty region (the existing removed-region check), which rides on it. Since lane captions-r3 the
+    # second region inside an unchanged set of two windows is never found either; a changed set still searches first.
+    ("remembrance caption uniqueness: a held region is never searched past",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                    if (!due)\n",
+     b"                    if (true)\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: uniqueness: a second region appearing beside a held one",
+      'captions reader: with the captions region taken out of the window, a read is "none showing"',
+      "captions reader: held region: a second region appearing inside the same set of Teams windows")),
+    # ...and the other side of "at most once an interval": a search at every read is caught by the read inside the interval.
+    ("remembrance caption uniqueness: a held region is searched past at every read",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                    if (!due)\n",
+     b"                    if (!due && _held == null)\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: uniqueness: a second region appearing beside a held one",
+      "captions reader: held region: a second region appearing inside the same set of Teams windows")),
+)
+
+# ---- marathon-1201, lane captions-r3: what a held region may return between searches ----
+# Before Remembrance 2.13.0. A held region is re-read inside the locate interval only while Teams' windows are the ones
+# the search looked in (by RuntimeId) and while its own cached container properties still match every profile that
+# found it; a read that throws is said again until the next search; profiles that agree on a region's
+# words but not on its item keys are ambiguous. Measured first with the lane's runner
+# (lanes\captions-r3\mutate-r3.py: one --module-selftest=remembrance run per mutant), then here with --only. Named
+# "remembrance caption held:" so `--only=remembrance caption held:` runs exactly these. The clear of the remembered
+# failure in the no-window branch is not a row: after that branch the next read with windows is due and its search
+# clears it anyway (measured: the mutant builds a different DLL and fails nothing).
+CASES += (
+    # Since round 2 each container test has its own check, so the whole re-check gone fails all four.
+    ("remembrance caption held: the held region's container is never re-checked",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"            foreach (Profile profile in region.Profiles)\n                if (!IsContainer(root, profile)) return null;\n",
+     b"",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: held region: the held element renamed away from its profile",
+      "captions reader: held region: the held element turned into another control type",
+      "captions reader: held region: the held element given another AutomationId",
+      "captions reader: held region: the held element stripped of its class token")),
+    ("remembrance caption held: a failed search or held read is not said again",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                    if (_failed != null) return _failed;\n",
+     b"",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: held region: a search that throws is not readable",
+      "captions reader: held region: a held read that throws is not readable")),
+    ("remembrance caption held: the next search keeps an old failure",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"            _ambiguous = false;\n            _failed = null;\n",
+     b"            _ambiguous = false;\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: held region: a search after a failed one clears it"),
+    ("remembrance caption held: profiles that differ only in item keys agree",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                if (a.Lines[i].Key != b.Lines[i].Key || a.Lines[i].Speaker != b.Lines[i].Speaker",
+     b"                if (a.Lines[i].Speaker != b.Lines[i].Speaker",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: uniqueness: two profiles that read one region to the same speaker and text under different item keys"),
+    ("remembrance caption held: a changed set of Teams windows keeps the held region",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                if (shown == null || shown != _searchedWindows)\n",
+     b"                if (shown == null)\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: held region: a held region whose window is no longer among Teams' windows",
+      "captions reader: held region: a window holding a second captions region, added while one is held",
+      # R5: the zero-match successor of f1 is a window change too
+      "captions reader: held region: a held region whose window is replaced by one with no captions region")),
+    # ---- round 2 (the cold review's findings 1 to 3) ----
+    # Search drops the held region for every caller. Without it, a search at a window change that finds two regions
+    # leaves the old one held, and the next read inside the interval returns its lines (f2's read at 2 s); the existing
+    # uniqueness check's read after the interval catches the same for the held path's search.
+    ("remembrance caption held: a search keeps the old held region",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"            _held = null;\n            _ambiguous = false;\n",
+     b"            _ambiguous = false;\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: held region: a window holding a second captions region, added while one is held",
+      "captions reader: uniqueness: a second region appearing beside a held one",
+      # R5: and after a window change whose search finds no region (f1b)
+      "captions reader: held region: a held region whose window is replaced by one with no captions region")),
+    # R5 (Codex C's review of 48c9a892): the narrower regression, the clear moved below the zero-region early return. A
+    # search that finds two regions, or one, still drops (or replaces) the hold; only a search that finds none keeps the
+    # old one, and only f1b reads again after such a search with the windows unchanged.
+    ("remembrance caption held: a search that finds no region keeps the old held region",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"            _held = null;\n"
+     b"            _ambiguous = false;\n"
+     b"            _failed = null;\n"
+     b"            var regions = new List<Region>();\n"
+     b"            foreach (AutomationElement window in windows)\n"
+     b"                foreach (Profile profile in _profiles)\n"
+     b"                    foreach (AutomationElement found in Locate(window, profile))\n"
+     b"                        AddRegion(regions, found, profile);\n"
+     b"            if (regions.Count == 0) return CaptionRead.NoneShowing();\n",
+     b"            _ambiguous = false;\n"
+     b"            _failed = null;\n"
+     b"            var regions = new List<Region>();\n"
+     b"            foreach (AutomationElement window in windows)\n"
+     b"                foreach (Profile profile in _profiles)\n"
+     b"                    foreach (AutomationElement found in Locate(window, profile))\n"
+     b"                        AddRegion(regions, found, profile);\n"
+     b"            if (regions.Count == 0) return CaptionRead.NoneShowing();\n"
+     b"            _held = null;\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: held region: a held region whose window is replaced by one with no captions region"),
+    # A window identity that cannot be told searches at every read (seam: WindowRuntimeIdForDiagnostics).
+    ("remembrance caption held: an unknown window set is compared like a known one",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                if (shown == null || shown != _searchedWindows)\n",
+     b"                if (shown != _searchedWindows)\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: held region: a window whose RuntimeId cannot be read",
+      "captions reader: held region: a window whose RuntimeId comes back empty")),
+    ("remembrance caption held: a window whose RuntimeId cannot be read is left out of the set",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                catch (ElementNotAvailableException) { return null; }\n",
+     b"                catch (ElementNotAvailableException) { continue; }\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: held region: a window whose RuntimeId cannot be read"),
+    ("remembrance caption held: a window with an empty RuntimeId is left out of the set",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                if (id == null || id.Length == 0) return null;\n",
+     b"                if (id == null || id.Length == 0) continue;\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: held region: a window whose RuntimeId comes back empty"),
+    # Each half of the container re-check, skipped alone; each has its own check on the same held element.
+    ("remembrance caption held: the re-check skips the control type",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                if (!Equals(cached.GetCachedPropertyValue(test.Key, true), test.Value)) return false;\n",
+     b"                if (test.Key.Id != AutomationElement.ControlTypeProperty.Id && !Equals(cached.GetCachedPropertyValue(test.Key, true), test.Value)) return false;\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: held region: the held element turned into another control type"),
+    ("remembrance caption held: the re-check skips the AutomationId",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                if (!Equals(cached.GetCachedPropertyValue(test.Key, true), test.Value)) return false;\n",
+     b"                if (test.Key.Id != AutomationElement.AutomationIdProperty.Id && !Equals(cached.GetCachedPropertyValue(test.Key, true), test.Value)) return false;\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: held region: the held element given another AutomationId"),
+    ("remembrance caption held: the re-check skips the Name",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                if (!Equals(cached.GetCachedPropertyValue(test.Key, true), test.Value)) return false;\n",
+     b"                if (test.Key.Id != AutomationElement.NameProperty.Id && !Equals(cached.GetCachedPropertyValue(test.Key, true), test.Value)) return false;\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: held region: the held element renamed away from its profile"),
+    ("remembrance caption held: the re-check skips the class token",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"            return HasContainerClass(profile, delegate { return Cached(cached, AutomationElement.ClassNameProperty); });\n",
+     b"            return true;\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: held region: the held element stripped of its class token"),
+)
+
+# ---- marathon-1201, lane captions-matcher, follow-up: "ambiguous" in words, and the first shipped profile ----
+# Measured with the lane's runner as above. "ambiguous" has its own words at the pane row, the Status line and the
+# captions file; each site falls back to the next wording when its branch is lost, and only that site's check fails.
+CASES += (
+    ("remembrance caption ambiguity: the pane row says the generic failure",
+     os.path.join(REPO, "modules", "Remembrance", "RemembranceModule.Captions.cs"),
+     b"            if (why == CaptionRead.AmbiguousWhy)\n                return AmbiguousSentence;\n",
+     b"            if (why == CaptionRead.StalledWhy)\n                return AmbiguousSentence;\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions in the module: ambiguous captions are said on the row as more than one place"),
+    ("remembrance caption ambiguity: the Status line says the read failed",
+     os.path.join(REPO, "modules", "Remembrance", "RemembranceModule.Captions.cs"),
+     b"                            : why == CaptionRead.AmbiguousWhy\n",
+     b"                            : why == CaptionRead.StalledWhy\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions in the module: ambiguous captions on the Status line say none was read"),
+    ("remembrance caption ambiguity: the captions file gap says the read failed",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "CaptionLog.cs"),
+     b"                    if (why == CaptionRead.AmbiguousWhy)\n",
+     b"                    if (why == CaptionRead.StalledWhy)\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions in the module: ambiguous captions in the file are a gap that says none was read"),
+    # The shipped profile, on a synthetic window built to the observed Teams 26304 bottom layout. ItemType null is not a
+    # row: on that shape the Slider and the Buttons have no children, so every element two levels down is a Group anyway
+    # (measured: the mutant builds a different DLL and fails nothing).
+    ("remembrance caption profile: speaker and words swapped",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                SpeakerIndex = 0,\n                TextIndex = 1,\n",
+     b"                SpeakerIndex = 1,\n                TextIndex = 0,\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: Teams bottom layout: the shipped profile reads the synthetic bottom layout"),
+    ("remembrance caption profile: items one level down",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                ItemDepth = 2,\n",
+     b"                ItemDepth = 1,\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: Teams bottom layout: the shipped profile reads the synthetic bottom layout"),
+    ("remembrance caption profile: the container's name misspelt",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                ContainerName = \"Live Captions\",\n",
+     b"                ContainerName = \"Live captions\",\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: Teams bottom layout: the shipped profile reads the synthetic bottom layout",
+      'captions reader: Teams bottom layout: two "Live Captions" groups are ambiguous')),
+    # A loose shipped profile (any list, by type alone) reads the plain synthetic window: the shipped-profiles check,
+    # which before a profile shipped could not fail, now fails, and the Teams-shaped checks lose their region.
+    ("remembrance caption profile: any list by type alone",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"                ContainerType = ControlType.Group,\n                ContainerName = \"Live Captions\",\n",
+     b"                ContainerType = ControlType.List,\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: the shipped profiles never read a window that is not Teams' captions as captions",
+      "captions reader: Teams bottom layout: the shipped profile reads the synthetic bottom layout",
+      'captions reader: Teams bottom layout: two "Live Captions" groups are ambiguous')),
+    # Re-pointed by lane captions-r3 round 2: Locate and the held region's re-check now take their property tests from one
+    # list (ContainerTests), so the mutant skips the Name in Locate's loop only, which is what this row always meant.
+    ("remembrance caption profile: Locate never tests the container's name",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "TeamsCaptionSource.cs"),
+     b"            foreach (KeyValuePair<AutomationProperty, object> test in ContainerTests(profile))\n"
+     b"                conditions.Add(new PropertyCondition(test.Key, test.Value));\n",
+     b"            foreach (KeyValuePair<AutomationProperty, object> test in ContainerTests(profile))\n"
+     b"                if (test.Key.Id != AutomationElement.NameProperty.Id) conditions.Add(new PropertyCondition(test.Key, test.Value));\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     ("captions reader: Teams bottom layout: the shipped profile reads the synthetic bottom layout",
+      "captions reader: Teams bottom layout: negative control")),
 )
 
 CASES += (

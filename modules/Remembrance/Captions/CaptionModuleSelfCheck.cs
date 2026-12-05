@@ -483,6 +483,32 @@ namespace DesktopAICompanion.RemembranceModule
                         try { module.Shutdown(); } catch { }
                     }
 
+                    // ---- ambiguous (marathon-1201): more than one place looked like captions, none read; said as that ----
+                    {
+                        var fake = new FakeCaptionSource().Then(CaptionRead.Unreadable(CaptionRead.AmbiguousWhy, ""));
+                        clock = TimeSpan.Zero;
+                        RemembranceModule module = start(true, fake, "ambiguous");
+                        module.StartRecordingForSelfTest();
+                        ui.Drain();
+                        CapturePaths paths = module.LastCaptureForSelfTest;
+                        for (int i = 1; i <= 5; i++) tickAt(module, i);
+                        string row = load(module)[CaptionsRowId];
+                        string status = module.StatusLineForSelfTest();
+                        clock = TimeSpan.FromSeconds(6);
+                        stop(module);
+                        string file = paths != null && File.Exists(paths.Captions) ? File.ReadAllText(paths.Captions) : "";
+                        check("captions in the module: ambiguous captions are said on the row as more than one place, none read: " + row,
+                            row == "⚠ Remembrance found more than one place in Teams that looks like captions, or more than one way to " +
+                                   "read them, so it read none of them rather than risk reading the wrong one. The recording goes on " +
+                                   "without captions, and the captions file says from when.");
+                        check("captions in the module: ambiguous captions on the Status line say none was read: " + status,
+                            status.Contains("  |  ⚠ captions: more than one captions area or reading found, none read"));
+                        check("captions in the module: ambiguous captions in the file are a gap that says none was read",
+                            file.Contains("] Gap: Remembrance found more than one place in Teams that looked like " +
+                                          "captions, or more than one way to read them, and read none of them."));
+                        try { module.Shutdown(); } catch { }
+                    }
+
                     // ---- a captions file that cannot be written: logged once, by type, and said after the stop ----
                     {
                         WriteCaptionsText = delegate { return "IOException"; };

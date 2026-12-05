@@ -563,7 +563,8 @@ namespace DesktopAICompanion.RemembranceModule
             }
         }
 
-        /// <summary>The not-readable sentence: no layout profile at all, Teams not answering, or a layout that has changed.</summary>
+        /// <summary>The not-readable sentence: no layout profile at all, Teams not answering, a layout that has changed, or
+        /// more than one place (or reading) that looks like captions.</summary>
         internal static string NotReadableSentence(string why)
         {
             if (why == CaptionRead.NoProfileWhy)
@@ -576,8 +577,16 @@ namespace DesktopAICompanion.RemembranceModule
             if (why == CaptionRead.LayoutWhy)
                 return "⚠ Teams' captions are not in a layout Remembrance knows: Teams may have changed how its window is built. " +
                        "A Remembrance update is needed to read them.";
+            // ONE REGION OR NONE (marathon-1201): more than one place matched, or the profiles that found one place read it
+            // differently, so none was read. Not that Teams changed, and not that the read failed.
+            if (why == CaptionRead.AmbiguousWhy)
+                return AmbiguousSentence;
             return "⚠ Remembrance could not read Teams' captions: the read failed" + (string.IsNullOrEmpty(why) ? "." : " (" + why + ").");
         }
+
+        internal const string AmbiguousSentence =
+            "⚠ Remembrance found more than one place in Teams that looks like captions, or more than one way to read them, " +
+            "so it read none of them rather than risk reading the wrong one.";
 
         // WHAT A MISSING REGION ESTABLISHES (lane bl/f review): Remembrance did not find the captions where it looks. Not that
         // Teams changed, and not, from the microphone record alone, that Teams is out of a call: a listener can be in a meeting
@@ -681,7 +690,9 @@ namespace DesktopAICompanion.RemembranceModule
                         ? "  |  ⚠ captions: cannot be read yet (this version does not know Teams' layout)"
                         : why == CaptionRead.LayoutWhy
                             ? "  |  ⚠ captions: not in a layout Remembrance knows"
-                            : "  |  ⚠ captions: the read failed";
+                            : why == CaptionRead.AmbiguousWhy
+                                ? "  |  ⚠ captions: more than one captions area or reading found, none read"
+                                : "  |  ⚠ captions: the read failed";
                 default: return "  |  captions: turned off for this recording";
             }
         }
