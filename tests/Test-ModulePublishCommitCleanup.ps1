@@ -5,11 +5,13 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'ModuleCommitFixture.ps1')
 $checker = Join-Path $PSScriptRoot 'Test-ModulePublishCommit.ps1'
 $edition = (Get-Process -Id $PID).Path
-$parent = [IO.Path]::GetTempPath()
-$scratch = Join-Path $parent ('dac-commit-cleanup-' + [guid]::NewGuid().ToString('N'))
-[void][IO.Directory]::CreateDirectory($scratch)
+$scratch = New-ModuleCommitFixture -Prefix 'dac-commit-cleanup-'
+$parent = [IO.Path]::GetDirectoryName($scratch)
 $failed = $true
 try {
+    if ($parent -ine (Join-Path (Split-Path -Parent $PSScriptRoot) 'artifacts')) {
+        throw 'MODULE_COMMIT_CLEANUP_ARTIFACTS: suite scratch must be in the test checkout artifacts directory.'
+    }
     # Execute this suite's own cleanup call against one nested directory. Its generated repositories can also
     # have a sharing violation. Calling the helper directly here would miss a regression in the final caller.
     $topLevelTry = @($MyInvocation.MyCommand.ScriptBlock.Ast.EndBlock.Statements | Where-Object {
@@ -35,8 +37,8 @@ try {
             throw 'MODULE_COMMIT_CLEANUP_SUITE_RETRY: expected a retry and physical removal.'
         }
     } (Join-Path $scratch ('dac-commit-cleanup-' + [guid]::NewGuid().ToString('N'))) $scratch $false
-    $checks = 1
-    # This publisher makes the checker's genuine first commit-path assertion fail, without running Git.
+    $checks = 2
+    # This publisher makes the checker's genuine first commit-path assertion fail without committing a fixture payload.
     $fakeRepo = Join-Path $scratch 'failed-publisher'
     $packaging = [IO.Directory]::CreateDirectory((Join-Path $fakeRepo 'packaging'))
     [IO.File]::WriteAllText((Join-Path $packaging.FullName 'New-ModulePublish.ps1'), @'
@@ -46,7 +48,7 @@ function Get-UncommittedPayloadPaths {}
 '@)
     $worker = Join-Path $scratch 'run.ps1'
     [IO.File]::WriteAllText($worker, {
-        param($CheckerPath, $Publisher, $PrivateTemp, $Receipt, $Mode)
+        param($CheckerPath, $Publisher, $PrivateTemp, $SuitePath, $Receipt, $Mode)
         $ErrorActionPreference = 'Stop'
         $env:TEMP = $PrivateTemp
         $env:TMP = $PrivateTemp
@@ -57,19 +59,19 @@ function Get-UncommittedPayloadPaths {}
         function Remove-Item {
             [CmdletBinding()] param([string]$LiteralPath, [switch]$Force)
             $directory = [IO.Path]::GetDirectoryName($LiteralPath)
-            if ([IO.Path]::GetFileName($LiteralPath) -ceq 'foreign.txt' -and [IO.Path]::GetDirectoryName($directory) -ieq $PrivateTemp) {
+            if ([IO.Path]::GetFileName($LiteralPath) -ceq 'foreign.txt' -and [IO.Path]::GetDirectoryName($directory) -ieq $SuitePath) {
                 if (-not $probe.File) {
                     $probe.File = $LiteralPath
                     if ($Mode -ceq 'refuse') { throw 'synthetic non-sharing cleanup refusal' }
                     $probe.Held = [IO.File]::Open($LiteralPath, 'Open', 'Read', 'None')
                     $probe.Clock = [Diagnostics.Stopwatch]::StartNew()
                 }
-                if ($probe.Clock.ElapsedMilliseconds -gt 10000) { throw 'Persistent lock exceeded the ten-second test limit.' }
+                if ($probe.Clock.ElapsedMilliseconds -gt 15000) { throw 'Persistent lock exceeded the fifteen-second test limit.' }
             }
             Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters
         }
         try {
-            . $CheckerPath -RepoRoot $Publisher 3>&1 | ForEach-Object {
+            . $CheckerPath -RepoRoot $Publisher -SuiteDirectoryName ([IO.Path]::GetFileName($SuitePath)) 3>&1 | ForEach-Object {
                 if ($_ -is [Management.Automation.WarningRecord]) { $result.Warnings += $_.Message }
                 elseif ($_ -cmatch '^SUMMARY:') { $result.Summaries += [string]$_ }
             }
@@ -77,7 +79,7 @@ function Get-UncommittedPayloadPaths {}
                 $result.Elapsed = $probe.Clock.ElapsedMilliseconds
                 # The handle stays open through child exit. Observe the helper's actual Boolean return too.
                 $probe.Clock.Restart()
-                $removed = Remove-ModuleCommitFixture ([IO.Path]::GetDirectoryName($probe.File)) $PrivateTemp
+                $removed = Remove-ModuleCommitFixture ([IO.Path]::GetDirectoryName($probe.File)) $SuitePath
                 $result.ReturnedFalse = $removed -is [bool] -and -not $removed
             }
         } catch {
@@ -98,7 +100,7 @@ function Get-UncommittedPayloadPaths {}
         $previous = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
-            $output = @(& $edition -NoProfile -ExecutionPolicy Bypass -File $worker $checker $publisher $privateTemp $receipt $mode 2>&1)
+            $output = @(& $edition -NoProfile -ExecutionPolicy Bypass -File $worker $checker $publisher $privateTemp $scratch $receipt $mode 2>&1)
             $code = $LASTEXITCODE
         } finally { $ErrorActionPreference = $previous }
         if (-not [IO.File]::Exists($receipt)) { throw ('Cleanup fixture child did not report: ' + ($output -join ' ')) }
@@ -114,7 +116,7 @@ function Get-UncommittedPayloadPaths {}
             $checks++
             continue
         }
-        $reason = if ($mode -ceq 'hold') { 'sharing violation persisted for two seconds' } else { 'synthetic non-sharing cleanup refusal' }
+        $reason = if ($mode -ceq 'hold') { "sharing violation persisted for $script:ModuleCommitRetrySeconds seconds" } else { 'synthetic non-sharing cleanup refusal' }
         $warning = 'MODULE_COMMIT_CLEANUP_FAILED: ' + $reason + '. Retained: ' + $path
         $reported = $result.Warnings.Count -eq 1 -and $result.Warnings[0] -ceq $warning
         $verdict = if ($green) {
@@ -127,7 +129,9 @@ function Get-UncommittedPayloadPaths {}
             if (-not $verdict) {
                 throw ('MODULE_COMMIT_CLEANUP_PERSISTENT_VERDICT: ' + $scenario + ' exit ' + $code + ' ' + [IO.File]::ReadAllText($receipt))
             }
-            if ($result.Elapsed -lt 2000 -or $result.Elapsed -gt 10000) {
+            # Keep this independent of the implementation constant. Allow three seconds for scheduler delay and
+            # the last delete attempt. The worker watchdog is wider so an overlong bound reaches this verdict.
+            if ($result.Elapsed -lt 2000 -or $result.Elapsed -gt 5000) {
                 throw ('MODULE_COMMIT_CLEANUP_PERSISTENT_ELAPSED: ' + $scenario + ' took ' + $result.Elapsed + ' ms.')
             }
             if (-not ($retained -and $reported)) {

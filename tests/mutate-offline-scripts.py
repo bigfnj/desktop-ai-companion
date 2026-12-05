@@ -233,6 +233,8 @@ CASES = (
          b"            Start-Sleep -Milliseconds ([int][Math]::Min([long]100, $remaining))\n",
          b"            Start-Sleep -Milliseconds ([int][Math]::Min([long]100, $remaining))\n            return $true\n",
          MODULE_CHECK, "MODULE_COMMIT_CLEANUP_RETRY:"),
+        # A filesystem supporting POSIX delete semantics unlinks the name while this handle stays open. Where a
+        # delete-pending name prevents removing its directory, the row grades WRONG rather than claiming a witness.
         ("the held file grants delete sharing and no retry occurs", MODULE_CHECK,
          b"(Join-Path $retryFixture 'held'), 'CreateNew', 'Write', 'None')",
          b"(Join-Path $retryFixture 'held'), 'CreateNew', 'Write', 'Delete')",
@@ -241,8 +243,14 @@ CASES = (
          b"            if ($remaining -le 0) { return $false }\n", b"            if ($remaining -le 0) { throw }\n",
          MODULE_CLEANUP, "MODULE_COMMIT_CLEANUP_PERSISTENT_VERDICT"),
         ("cleanup cuts the sharing deadline to a tenth of a second", MODULE_FIXTURE,
-         b"            $remaining = 2000 - $clock.ElapsedMilliseconds\n", b"            $remaining = 100 - $clock.ElapsedMilliseconds\n",
+         b"$script:ModuleCommitRetrySeconds = 2\n", b"$script:ModuleCommitRetrySeconds = 0.1\n",
          MODULE_CLEANUP, "MODULE_COMMIT_CLEANUP_PERSISTENT_ELAPSED"),
+        ("cleanup stretches the sharing deadline to nine seconds", MODULE_FIXTURE,
+         b"$script:ModuleCommitRetrySeconds = 2\n", b"$script:ModuleCommitRetrySeconds = 9\n",
+         MODULE_CLEANUP, "MODULE_COMMIT_CLEANUP_PERSISTENT_ELAPSED"),
+        ("cleanup silently retains a persistently locked fixture", MODULE_FIXTURE,
+         b'            Write-Warning -WarningAction Continue ("MODULE_COMMIT_CLEANUP_FAILED: sharing violation persisted for $script:ModuleCommitRetrySeconds seconds. Retained: " + $Path)\n',
+         b"", MODULE_CLEANUP, "MODULE_COMMIT_CLEANUP_PERSISTENT_EVIDENCE"),
         ("cleanup retries ownership and other non-sharing errors", MODULE_FIXTURE,
          b"            if ($cause -isnot [IO.IOException] -or $cause.HResult -ne -2147024864) { throw }\n", b"",
          MODULE_CHECK, "MODULE_COMMIT_CLEANUP_SCOPE"),
@@ -256,6 +264,14 @@ CASES = (
          b"finally { Complete-ModuleCommitFixture $scratch $parent $failed -Prefix 'dac-commit-cleanup-' }",
          b"finally { Complete-OwnedTestTree $scratch $parent $failed }",
          MODULE_CLEANUP, "MODULE_COMMIT_CLEANUP_SUITE_RETRY"),
+        ("the publisher checker's own finally removes its repository without retry", MODULE_CHECK,
+         b"    Complete-ModuleCommitFixture $fixture $parent $checksFailed\n",
+         b"    Complete-OwnedTestTree $fixture $parent $checksFailed\n",
+         MODULE_CLEANUP, "MODULE_COMMIT_CLEANUP_PERSISTENT_VERDICT"),
+        ("scratch is created in process TEMP instead of the test checkout artifacts", MODULE_FIXTURE,
+         b"    $parent = Assert-OwnedTestPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'artifacts')\n",
+         b"    $parent = Assert-OwnedTestPath ([IO.Path]::GetTempPath())\n",
+         MODULE_CLEANUP, "MODULE_COMMIT_CLEANUP_ARTIFACTS"),
     )
     for edition in ("desktop", "pwsh")
 )

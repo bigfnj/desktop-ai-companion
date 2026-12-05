@@ -1,5 +1,5 @@
 #requires -Version 5
-param([string]$RepoRoot = (Split-Path -Parent $PSScriptRoot))
+param([string]$RepoRoot = (Split-Path -Parent $PSScriptRoot), [string]$SuiteDirectoryName)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'ModuleCommitFixture.ps1')
@@ -13,13 +13,28 @@ foreach ($name in @('Invoke-Git', 'Invoke-ModulePayloadCommit', 'Get-Uncommitted
     if ($functions.Count -ne 1) { throw 'MODULE_COMMIT_SOURCE: expected one publisher function.' }
     . ([scriptblock]::Create($functions[0].Extent.Text))
 }
-$parent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
-$fixture = Join-Path $parent ('dac-module-commit-' + [guid]::NewGuid().ToString('N'))
-[void][IO.Directory]::CreateDirectory((Join-Path $fixture 'modules-dist'))
+$fixture = New-ModuleCommitFixture -SuiteDirectoryName $SuiteDirectoryName
+$parent = [IO.Path]::GetDirectoryName($fixture)
 $checks = 0
 $checksFailed = $false
+$gitEnvironment = @{}
 try {
-    $null = Invoke-Git @('-C', $fixture, 'init', '-q') 'init synthetic repository'
+    [void][IO.Directory]::CreateDirectory((Join-Path $fixture 'modules-dist'))
+    # Git hooks can export a repository or index that overrides -C. Clear Git's own list of local variables
+    # before initialization, and verify repository discovery before configuring, staging or committing.
+    $localGitVariables = @(& git rev-parse --local-env-vars)
+    if ($LASTEXITCODE -ne 0 -or $localGitVariables -cnotcontains 'GIT_DIR') { throw 'MODULE_COMMIT_GIT_ROOT: cannot isolate Git environment.' }
+    foreach ($name in $localGitVariables) {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if ($null -ne $value) {
+            $gitEnvironment[$name] = $value
+            Microsoft.PowerShell.Management\Remove-Item -LiteralPath ('Env:' + $name)
+        }
+    }
+    $null = & git -C $fixture init -q
+    if ($LASTEXITCODE -ne 0 -or -not [IO.Directory]::Exists((Join-Path $fixture '.git'))) { throw 'MODULE_COMMIT_GIT_ROOT: fixture initialization failed.' }
+    $top = & git -C $fixture rev-parse --show-toplevel
+    if ($LASTEXITCODE -ne 0 -or [IO.Path]::GetFullPath([string]$top) -ine $fixture) { throw 'MODULE_COMMIT_GIT_ROOT: Git resolved outside the fixture.' }
     $null = Invoke-Git @('-C', $fixture, 'config', 'user.name', 'bigfnj') 'configure synthetic identity'
     $null = Invoke-Git @('-C', $fixture, 'config', 'user.email', 'bigfnj@users.noreply.github.com') 'configure synthetic identity'
     [IO.File]::WriteAllText((Join-Path $fixture 'modules-dist/broker.zip'), 'synthetic baseline')
@@ -156,5 +171,8 @@ try {
 } catch {
     $checksFailed = $true
     throw
-} finally { Complete-ModuleCommitFixture $fixture $parent $checksFailed }
+} finally {
+    foreach ($entry in $gitEnvironment.GetEnumerator()) { [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value) }
+    Complete-ModuleCommitFixture $fixture $parent $checksFailed
+}
 Write-Output ('SUMMARY: Test-ModulePublishCommit passed ' + $checks + ' checks.')
