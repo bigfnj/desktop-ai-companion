@@ -20238,8 +20238,8 @@ CASES = (
     # The trace while an image-less pose hides a companion (CONTRACT v1 section 3).
     ("shimeji-host: the trace writes a hidden pose's anchor",
      os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityRun.cs"),
-     b'                w.Raw("poseAnchor", m.HasImage ? "[" + c.X + "," + c.Y + "]" : "null");\n',
-     b'                w.Raw("poseAnchor", "[" + c.X + "," + c.Y + "]");\n',
+     b'                w.Raw("poseAnchor", m.HasImage ? Pair(c.X, c.Y) : "null");\n',
+     b'                w.Raw("poseAnchor", Pair(c.X, c.Y));\n',
      HOST_CSPROJ, HOST_DLL,
      '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
      "parity trace: while hidden, poseAnchor is null and origin keeps the window's last bounds"),
@@ -37152,7 +37152,28 @@ CASES += (
      b'    mutation_process.set_isolated_build_environment(child_env)\n',
      b'',
      None, None, MUTATION_UNITTESTS, None, "test_guards_build_completes_with_empty_run_temp"),
+
+    # Three parity trace contracts, each graded by its own assertion in the existing parity run group.
+    ("w2-parity: F-C50 a non-finite script number reaches the JSON writer",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityRun.cs"),
+     b'            if (double.IsNaN(v) || double.IsInfinity(v)) throw new IOException("non-finite-trace-number");\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL, '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
+     "parity run: non-finite script variables are refused as non-finite-trace-number"),
+    ("w2-parity: F-C51 the state anchor uses the current culture",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityRun.cs"),
+     b'            w.Bool("visible", m.Visible).Raw("anchor", Pair(m.Anchor.X, m.Anchor.Y));\n',
+     b'            w.Bool("visible", m.Visible).Raw("anchor", "[" + m.Anchor.X + "," + m.Anchor.Y + "]");\n',
+     HOST_CSPROJ, HOST_DLL, '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
+     "parity run: negative state and event coordinates stay identical under sv-SE and ar-EG"),
+    ("w2-parity: F-C53 trace-off is recognized only in the first optional position",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityRun.cs"),
+     b'            return args.Length > at + 5 && Array.IndexOf(args, TraceOffFlag, at + 5) >= 0;\n',
+     b'            return args.Length > at + 5 && string.Equals(args[at + 5], TraceOffFlag, StringComparison.Ordinal);\n',
+     HOST_CSPROJ, HOST_DLL, '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
+     "parity run: off and sites-off in either order produce a trace-off result"),
 )
+
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every

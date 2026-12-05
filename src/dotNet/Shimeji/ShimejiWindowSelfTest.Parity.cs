@@ -44,6 +44,7 @@ namespace DesktopAICompanion.Shimeji
                 CheckParityInputDiagnostics(check, Path.Combine(scratch, "parity-input"), log);
                 CheckParityRegistryRouting(check, Path.Combine(scratch, "parity-registry"), log);
                 CheckParityRegistryAdmitted(check, Path.Combine(scratch, "parity-admitted"), log);
+                CheckParityTraceContracts(check, Path.Combine(scratch, "parity-trace-contracts"));
             }
             catch (Exception e)
             {
@@ -382,7 +383,7 @@ namespace DesktopAICompanion.Shimeji
         /// log, so it fails the one label whose map it was, not every check after it. The member is
         /// <paramref name="imageSet"/>, started in <paramref name="behaviour"/> (the Mute legs' Mu starts in Go).
         /// </summary>
-        private static Func<string, string, string[]> ParRunner(string root, string imageSet = "Par", string behaviour = "Walk")
+        private static Func<string, string, string[]> ParRunner(string root, string imageSet = "Par", string behaviour = "Walk", int startX = 640)
         {
             Directory.CreateDirectory(root);
             string pack = Path.Combine(root, "pack");
@@ -404,7 +405,8 @@ namespace DesktopAICompanion.Shimeji
                 File.WriteAllText(scenario, "{\"schema\":\"shimeji-parity-scenario/1\",\"id\":\"S-sound-" + run + "\",\"description\":\"generated\","
                     + "\"pack\":\"pack\",\"screens\":[{\"x\":0,\"y\":0,\"w\":1280,\"h\":720}],\"workArea\":{\"x\":0,\"y\":0,\"w\":1280,\"h\":680},"
                     + "\"dpiScale\":1.0,\"ticks\":8,\"rng\":{\"kind\":\"none\"},\"settings\":{},"
-                    + "\"mascots\":[{\"sid\":\"m1\",\"imageSet\":" + JsonLine.Quote(imageSet) + ",\"behavior\":" + JsonLine.Quote(behaviour) + ",\"anchor\":[640,680],\"lookRight\":false}],"
+                    + "\"mascots\":[{\"sid\":\"m1\",\"imageSet\":" + JsonLine.Quote(imageSet) + ",\"behavior\":" + JsonLine.Quote(behaviour)
+                    + ",\"anchor\":[" + startX.ToString(CultureInfo.InvariantCulture) + ",680],\"lookRight\":false}],"
                     + "\"activeWindow\":[{\"tick\":0,\"visible\":false}],\"input\":[{\"tick\":0,\"cursor\":[100,100]}]}", new UTF8Encoding(false));
                 string trace = Path.Combine(root, "trace" + run + ".jsonl");
                 var runLog = new StringWriter();
@@ -1971,7 +1973,7 @@ namespace DesktopAICompanion.Shimeji
             check(freshRunExit == 0 && File.Exists(freshRun) && freshCommandExit == 0 && File.Exists(freshCommand),
                 "parity run: WITNESS the occupied legs' complete input set runs to a new trace at a fresh path (run exit " + freshRunExit
                 + ", command exit " + freshCommandExit + ")");
-            // N-bd-host-policy-1-06: the command's optional fifth argument asks for CONTRACT section 5's trace-off run, whose
+            // N-bd-host-policy-1-06: the command's optional off token asks for CONTRACT section 5's trace-off run, whose
             // footer carries the withheld totals and eventSequenceSha256 and counts no events; the same command without it
             // (freshCommand, just above) writes an ordinary footer with neither.
             string offCommand = Path.Combine(root, "trace-fresh-command-off.jsonl");
@@ -2573,6 +2575,164 @@ namespace DesktopAICompanion.Shimeji
             check(flagless.StartsWith("unverified: the untraced footer carries no tapeExhausted", StringComparison.Ordinal),
                 "parity trace-on/off proof: an untraced footer without tapeExhausted is unverified; false is never inferred ("
                 + flagless + ")");
+        }
+
+        // Each check has its own verdict so a broken writer cannot mask a separate command-line regression.
+        private static void CheckParityTraceContracts(Action<bool, string> check, string root)
+        {
+            Action<string, Action> run = (label, body) =>
+            {
+                try { body(); }
+                catch (Exception e) { check(false, label + " (" + e.GetType().Name + ": " + OneLine(e.Message) + ")"); return; }
+                check(true, label);
+            };
+            run("parity run: non-finite script variables are refused as non-finite-trace-number",
+                () => CheckNonFiniteTraceVariables(Path.Combine(root, "numbers")));
+            run("parity run: negative state and event coordinates stay identical under sv-SE and ar-EG",
+                () => CheckTraceCultures(Path.Combine(root, "coordinates")));
+            run("parity run: off and sites-off in either order produce a trace-off result",
+                () => CheckCombinedTraceFlags(Path.Combine(root, "flags")));
+        }
+
+        private static void CheckNonFiniteTraceVariables(string root)
+        {
+            var run = ParRunner(root);
+            string map = ParMapJson("Par", false, ParPoses("Par", false));
+            foreach (string expression in new[] { "6 / 2", "0 / 0", "1 / 0", "-1 / 0" })
+            {
+                var doc = ParDocument(false);
+                doc.Header.Features += " variables";
+                var duration = doc.Animations.Animation[2].Act.Params[0];
+                duration.Cache = "action";
+                duration.Value = "mascot.variables.put('ratio', " + expression + ") == null ? 3 : 3";
+                string[] result = run(Serialize(doc, Color.Red, Color.Blue), map);
+                bool finite = expression == "6 / 2";
+                string status = finite ? "complete" : "error";
+                if (result[0] != (finite ? "0" : "1") || result[1] == null
+                    || (!finite && !result[2].Contains("run failed: System.IO.IOException: non-finite-trace-number")))
+                    throw new InvalidDataException(expression + " exit " + result[0] + " " + result[2].Trim());
+                bool variableSeen = false;
+                foreach (string line in result[1].Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    using (var row = JsonDocument.Parse(line))
+                    {
+                        JsonElement state, ratio;
+                        if (row.RootElement.TryGetProperty("vars", out state) && state.TryGetProperty("ratio", out ratio))
+                            variableSeen |= ratio.GetDouble() == 3;
+                    }
+                }
+                using (var footer = JsonDocument.Parse(LastFooter(result[1])))
+                    if (footer.RootElement.GetProperty("status").GetString() != status || (finite && !variableSeen))
+                        throw new InvalidDataException(expression + " missing " + status + " footer or finite variable");
+            }
+        }
+
+        private static void CheckTraceCultures(string root)
+        {
+            var doc = ParDocument(false);
+            doc.Image.AnchorX = -7;
+            doc.Image.AnchorY = -5;
+            string xml = Serialize(doc, Color.Red, Color.Blue), mapJson = ParMapJson("Par", false, ParPoses("Par", false));
+            CultureInfo original = CultureInfo.CurrentCulture;
+            string reference = null;
+            try
+            {
+                foreach (string name in new[] { "", "sv-SE", "ar-EG" })
+                {
+                    CultureInfo.CurrentCulture = name == "" ? CultureInfo.InvariantCulture : new CultureInfo(name, false);
+                    string[] scenario = ParRunner(Path.Combine(root, "culture-" + name), startX: -127)(xml, mapJson);
+                    if (scenario[0] != "0" || scenario[1] == null || !scenario[1].Contains("\"anchor\":[-127,680]"))
+                        throw new InvalidDataException(name + " negative-anchor scenario exit " + scenario[0] + " " + scenario[2].Trim());
+                    string records = scenario[1] + DirectedCoordinateRecords(doc, mapJson);
+                    var comparable = new StringBuilder();
+                    foreach (string line in records.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        using (var parsed = JsonDocument.Parse(line))
+                        {
+                            var row = parsed.RootElement;
+                            // Only these header values describe this invocation. Preserve every other byte.
+                            string stable = line;
+                            if (row.GetProperty("type").GetString() == "header")
+                                foreach (string field in new[] { "runId", "startedUtc" })
+                                    stable = stable.Replace(row.GetProperty(field).GetString(), field);
+                            comparable.AppendLine(stable);
+                        }
+                    }
+                    if (reference == null) reference = comparable.ToString();
+                    else if (!string.Equals(comparable.ToString(), reference, StringComparison.Ordinal))
+                        throw new InvalidDataException(name + " trace differs from the invariant run");
+                }
+            }
+            finally { CultureInfo.CurrentCulture = original; }
+        }
+
+        private static string DirectedCoordinateRecords(XmlData.RootNode doc, string mapJson)
+        {
+            TickType type = TickType.Compile("Par", doc);
+            ParityMap map = ParityMap.Parse(mapJson);
+            map.Apply(type, doc);
+            TickWorld world = ParWorld(null);
+            world.AddType(type);
+            world.Start();
+            TickMascot m = world.CreateAtStart("m1", type, new TickPoint(-127, -83), false, "Walk");
+            world.ActivateStartup();
+            m.ApplyPose(type.ActionsById[30].Variants[0].Poses[0], type);
+            var output = new StringWriter();
+            var writer = new ParityTraceWriter(output, new Dictionary<string, ParityMap> { { "Par", map } });
+            writer.States(world);
+            m.Anchor = new TickPoint(-134, -94);
+            writer.Tick = 1;
+            writer.States(world);
+            var child = new TickMascot(world, "m1.b1", type) { Anchor = new TickPoint(-31, -29) };
+            writer.BirthRequested(m, child, 1, 1);
+            writer.WindowMoved(m, new TickRect(-50, -40, 8, 4), new TickRect(-60, -32, 12, 9));
+            string rows = output.ToString();
+            if (CultureInfo.CurrentCulture.Equals(CultureInfo.InvariantCulture))
+                foreach (string witness in new[] { "\"poseAnchor\":[-7,-5]", "\"anchor\":[-134,-94]", "\"origin\":[-127,-89]",
+                    "\"velocity\":[-7,-11]", "\"kind\":\"birth-request\"", "\"anchor\":[-31,-29]",
+                    "\"from\":[-50,-40,-42,-36]", "\"to\":[-60,-32,-48,-23]" })
+                    if (!rows.Contains(witness)) throw new InvalidDataException("coordinate fixture lacks " + witness);
+            return rows;
+        }
+
+        private static void CheckCombinedTraceFlags(string root)
+        {
+            string[] inputs = ScPrepare(root, "flags", "Sk", 2,
+                new[] { "Sk", Serialize(SkDocument(), Color.Red, Color.Blue), SkMap() });
+            string converter = Path.Combine(root, "converter");
+            Directory.CreateDirectory(converter);
+            File.WriteAllBytes(Path.Combine(converter, "stand-in.dll"), new byte[] { 0x4D, 0x5A });
+            string off = ParityRunCommand.TraceOffFlag, sites = ParityRunCommand.SitesOffFlag;
+            string[] operands = { "prefix", ParityRunCommand.Flag, off, sites, "trace", "converter", "OFF", "SITES-OFF" };
+            if (ParityRunCommand.TraceOffAsked(operands, 1) || ParityRunCommand.SitesOffAsked(operands, 1))
+                throw new InvalidDataException("an operand or a differently cased word enabled a flag");
+            string ExecuteFlags(params string[] flags)
+            {
+                string name = flags.Length == 0 ? "plain" : string.Join("-", flags);
+                string trace = Path.Combine(root, name + ".jsonl");
+                var args = new List<string> { ParityRunCommand.Flag, inputs[0], inputs[1], trace, converter };
+                args.AddRange(flags);
+                var log = new StringWriter();
+                int exit = ParityRunCommand.Execute(args.ToArray(), 0, log, typeof(ParityRun).Assembly, true);
+                if (exit != 0) throw new InvalidDataException(name + " exit " + exit + " " + log);
+                return File.ReadAllText(trace);
+            }
+            string plain = ExecuteFlags(), sitesOnly = ExecuteFlags(sites);
+            if (ScDraws(plain).Count == 0 || ScDraws(sitesOnly).Count == 0)
+                throw new InvalidDataException("traced control lacks draws");
+            // Pin each combined run to both individual switches. Match each off proof to a traced
+            // run with the same sites setting because the site details contribute to the event digest.
+            bool expectedOff = JudgeObservationProof(plain, ExecuteFlags(off)) == Proven;
+            bool expectedSites = ScHeader(sitesOnly).Contains("\"scriptSites\"");
+            foreach (string[] flags in new[] { new[] { off, sites }, new[] { sites, off } })
+            {
+                string rows = ExecuteFlags(flags);
+                bool traceOff = JudgeObservationProof(sitesOnly, rows) == Proven;
+                bool declaresSites = ScHeader(rows).Contains("\"scriptSites\"");
+                if (traceOff != expectedOff || declaresSites != expectedSites)
+                    throw new InvalidDataException(string.Join(" ", flags) + " trace-off " + traceOff + " expected " + expectedOff
+                        + ", scriptSites " + declaresSites + " expected " + expectedSites);
+            }
         }
     }
 }

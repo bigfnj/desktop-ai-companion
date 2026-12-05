@@ -1486,18 +1486,18 @@ namespace DesktopAICompanion.Shimeji
                     + ",\"index\":" + (bound ? index.ToString(CultureInfo.InvariantCulture) : "null") + "}");
                 // CONTRACT section 3: the effective anchor while the applied pose has an image, null while it has none.
                 TickPoint c = m.ImageCenter;
-                w.Raw("poseAnchor", m.HasImage ? "[" + c.X + "," + c.Y + "]" : "null");
+                w.Raw("poseAnchor", m.HasImage ? Pair(c.X, c.Y) : "null");
             }
-            w.Bool("visible", m.Visible).Raw("anchor", "[" + m.Anchor.X + "," + m.Anchor.Y + "]");
+            w.Bool("visible", m.Visible).Raw("anchor", Pair(m.Anchor.X, m.Anchor.Y));
             if (m.Pose == null) w.Raw("origin", "null");
             else
             {
                 // Mascot.getBounds (Mascot.java:714-729): the anchor less the image's anchor with an image; without one
                 // the window's last bounds, which do not follow the anchor while the companion is hidden.
                 TickRect b = m.Bounds;
-                w.Raw("origin", "[" + b.X + "," + b.Y + "]");
+                w.Raw("origin", Pair(b.X, b.Y));
             }
-            w.Bool("lookRight", m.LookRight).Raw("velocity", "[" + velocity.X + "," + velocity.Y + "]")
+            w.Bool("lookRight", m.LookRight).Raw("velocity", Pair(velocity.X, velocity.Y))
                 .StrList("affordances", m.Affordances).Str("target", m.Target == null ? null : m.Target.Sid).Bool("dragging", m.Dragging)
                 .Bool("pending", pending).Bool("disposing", m.Disposing).Raw("vars", Vars(m));
             string line = w.End();
@@ -1591,7 +1591,7 @@ namespace DesktopAICompanion.Shimeji
         {
             _out.WriteLine(Event(parent, "birth-request").Str("child", child.Sid).Str("imageSet", child.Type.Name)
                 .Str("behavior", BehaviourName(child.Behaviour))
-                .Raw("anchor", "[" + child.Anchor.X + "," + child.Anchor.Y + "]").Bool("lookRight", child.LookRight)
+                .Raw("anchor", Pair(child.Anchor.X, child.Anchor.Y)).Bool("lookRight", child.LookRight)
                 .Num("ordinal", ordinal).Num("attempt", attempt).End());
         }
 
@@ -1871,10 +1871,15 @@ namespace DesktopAICompanion.Shimeji
                 .Str("behavior", RequestedName(mascot.Behaviour == null ? mascot.Type : mascot.Behaviour.Type, behaviour)).End());
         }
 
+        // JSON coordinates use an ASCII minus even when the current culture uses another sign.
+        private static string Coordinate(int value) { return value.ToString(CultureInfo.InvariantCulture); }
+
+        private static string Pair(int x, int y) { return "[" + Coordinate(x) + "," + Coordinate(y) + "]"; }
+
         /// <summary>A rectangle as the scenario writes a window's: [left, top, right, bottom].</summary>
         private static string Ltrb(TickRect r)
         {
-            return "[" + r.X + "," + r.Y + "," + (r.X + r.Width) + "," + (r.Y + r.Height) + "]";
+            return "[" + Coordinate(r.X) + "," + Coordinate(r.Y) + "," + Coordinate(r.X + r.Width) + "," + Coordinate(r.Y + r.Height) + "]";
         }
 
         public void Footer(int ticks, string status, bool tapeExhausted)
@@ -1929,6 +1934,7 @@ namespace DesktopAICompanion.Shimeji
 
         public static string Number(double v)
         {
+            if (double.IsNaN(v) || double.IsInfinity(v)) throw new IOException("non-finite-trace-number");
             if (v == Math.Floor(v) && Math.Abs(v) < 1e15) return ((long)v).ToString(CultureInfo.InvariantCulture);
             return v.ToString("R", CultureInfo.InvariantCulture);
         }
@@ -1976,7 +1982,8 @@ namespace DesktopAICompanion.Shimeji
         /// StampDesktopAICompanionSourceRevision target). Only this command reads it.</summary>
         internal const string SourceRevisionKey = "DesktopAICompanionSourceRevision";
 
-        /// <summary><c>--shimeji-parity-run &lt;scenario.json&gt; &lt;pets dir&gt; &lt;trace out&gt; &lt;converter exe&gt; [off]</c>.
+        /// <summary><c>--shimeji-parity-run &lt;scenario.json&gt; &lt;pets dir&gt; &lt;trace out&gt; &lt;converter exe&gt; [off] [sites-off]</c>.
+        /// The two optional flags may appear in either order.
         /// Exit 0 = a complete trace, 1 = the run ended in error (the trace says why), 2 = refused.</summary>
         public static int Execute(string[] args, int at, TextWriter log)
         {
@@ -2072,7 +2079,7 @@ namespace DesktopAICompanion.Shimeji
         /// <summary>CONTRACT v1.5 12.5's qualification mode with source-aware observation off: no call table is active, the
         /// header omits scriptSites, every script draw is site "script:draw" with scriptSite null and unresolved "map-absent",
         /// and a supplied map/4 is still validated (a malformed one is refused before the run, exit 2). Any token after the
-        /// five required arguments, so it combines with <see cref="TraceOffFlag"/>, which keeps its fifth place.</summary>
+        /// five required arguments, so it combines with <see cref="TraceOffFlag"/> in either order.</summary>
         public const string SitesOffFlag = "sites-off";
 
         internal static bool SitesOffAsked(string[] args, int at)
@@ -2082,7 +2089,7 @@ namespace DesktopAICompanion.Shimeji
             return false;
         }
 
-        /// <summary>The optional fifth argument, <c>off</c> (N-bd-host-policy-1-06; the spelling lane A's comparer
+        /// <summary>The optional flag <c>off</c> (N-bd-host-policy-1-06; the spelling lane A's comparer
         /// passes): CONTRACT v1.1 section 5's trace-off run, every record formed and folded, only the final states and a
         /// footer with the withheld totals and eventSequenceSha256 written. Without it a trace-off run, and so a trace-on/trace-off pair over a scenario,
         /// could be made only in-process, by a driver kept outside the repository.</summary>
@@ -2090,7 +2097,7 @@ namespace DesktopAICompanion.Shimeji
 
         internal static bool TraceOffAsked(string[] args, int at)
         {
-            return args.Length > at + 5 && string.Equals(args[at + 5], TraceOffFlag, StringComparison.Ordinal);
+            return args.Length > at + 5 && Array.IndexOf(args, TraceOffFlag, at + 5) >= 0;
         }
 
         /// <summary>
