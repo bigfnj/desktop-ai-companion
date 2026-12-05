@@ -26,8 +26,8 @@ namespace DesktopAICompanion.PetStudioModule
             while (end >= 0 && U32(tail, end) != EndSignature) end--;
             // Reject an ambiguous/trailing footer instead of letting the ZIP reader select a different one.
             if (end < 0) throw new InvalidDataException("The skin ZIP has no end-of-central-directory record.");
-            if (tail.Length - end < endSize || U16(tail, end + 20) != tail.Length - end - endSize)
-                throw new InvalidDataException("Studio cannot import a ZIP with trailing data or an ambiguous end marker in its comment.");
+            if (tail.Length - end < endSize) throw BadEndComment();
+            CheckCommentLength(U16(tail, end + 20), tail.Length - end - endSize);
 
             int disk = U16(tail, end + 4), directoryDisk = U16(tail, end + 6);
             int entriesOnDisk = U16(tail, end + 8), entries = U16(tail, end + 10);
@@ -58,11 +58,7 @@ namespace DesktopAICompanion.PetStudioModule
                     throw SplitArchive();
                 entryCount = I64(zip64, 32);
                 long fullSize = I64(zip64, 40), fullStart = I64(zip64, 48);
-                // Non-sentinel fields may also be present. Both representations must describe the same archive.
-                if ((entries != ushort.MaxValue && entries != entryCount) ||
-                    (entriesOnDisk != ushort.MaxValue && entriesOnDisk != entryCount) ||
-                    (directoryBytes != uint.MaxValue && directoryBytes != fullSize) ||
-                    (directoryStart != uint.MaxValue && directoryStart != fullStart)) throw BadDirectory();
+                CheckZip64Fields((entries, entriesOnDisk, directoryBytes, directoryStart), (entryCount, fullSize, fullStart));
                 directoryBytes = fullSize;
                 directoryStart = fullStart;
                 directoryEnd = zip64Start;
@@ -70,11 +66,7 @@ namespace DesktopAICompanion.PetStudioModule
             if ((disk != 0 && !(hasZip64 && disk == ushort.MaxValue)) ||
                 (directoryDisk != 0 && !(hasZip64 && directoryDisk == ushort.MaxValue)) ||
                 (!hasZip64 && entriesOnDisk != entries)) throw SplitArchive();
-            if (!hasZip64 && (directoryStart == uint.MaxValue || directoryBytes == uint.MaxValue))
-                throw new InvalidDataException("The skin ZIP uses ZIP64 directory offsets without a ZIP64 locator.");
-            if (entryCount < 0 || directoryStart < 0 || directoryBytes < 0) throw BadDirectory();
-            if (directoryStart > directoryEnd || directoryBytes != directoryEnd - directoryStart)
-                throw new InvalidDataException("The ZIP directory offsets do not match this file. Save the skin as a standalone ZIP.");
+            CheckDirectoryLayout(hasZip64, entryCount, directoryStart, directoryBytes, directoryEnd);
             if (entryCount > maximumEntries)
                 throw new IOException("This skin archive contains more than " + maximumEntries + " entries.");
             if (directoryBytes > maximumDirectoryBytes) throw MetadataLimit(maximumDirectoryBytes);
@@ -82,6 +74,31 @@ namespace DesktopAICompanion.PetStudioModule
             file.Position = directoryStart;
             CheckRecords(file, directoryEnd, entryCount);
             file.Position = 0;
+        }
+
+        internal static void CheckCommentLength(ushort declaredBytes, int availableBytes)
+        {
+            if (declaredBytes != availableBytes) throw BadEndComment();
+        }
+
+        // ZIP64 permits sentinel values in the classic end record. Every other field must match.
+        internal static void CheckZip64Fields((int Entries, int OnDisk, long Bytes, long Start) classic,
+            (long Entries, long Bytes, long Start) zip64)
+        {
+            if ((classic.Entries != ushort.MaxValue && classic.Entries != zip64.Entries) ||
+                (classic.OnDisk != ushort.MaxValue && classic.OnDisk != zip64.Entries) ||
+                (classic.Bytes != uint.MaxValue && classic.Bytes != zip64.Bytes) ||
+                (classic.Start != uint.MaxValue && classic.Start != zip64.Start)) throw BadDirectory();
+        }
+
+        internal static void CheckDirectoryLayout(bool hasZip64, long entryCount, long directoryStart,
+            long directoryBytes, long directoryEnd)
+        {
+            if (!hasZip64 && (directoryStart == uint.MaxValue || directoryBytes == uint.MaxValue))
+                throw new InvalidDataException("The skin ZIP uses ZIP64 directory offsets without a ZIP64 locator.");
+            if (entryCount < 0 || directoryStart < 0 || directoryBytes < 0) throw BadDirectory();
+            if (directoryStart > directoryEnd || directoryBytes != directoryEnd - directoryStart)
+                throw new InvalidDataException("The ZIP directory offsets do not match this file. Save the skin as a standalone ZIP.");
         }
 
         // Read only the fixed header of each declared entry. The three variable fields must fit
@@ -111,6 +128,7 @@ namespace DesktopAICompanion.PetStudioModule
         private static ushort U16(ReadOnlySpan<byte> data, int offset) => BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(offset));
         private static uint U32(ReadOnlySpan<byte> data, int offset) => BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(offset));
         private static long I64(ReadOnlySpan<byte> data, int offset) => BinaryPrimitives.ReadInt64LittleEndian(data.Slice(offset));
+        private static InvalidDataException BadEndComment() => new InvalidDataException("Studio cannot import a ZIP with trailing data or an ambiguous end marker in its comment.");
         private static InvalidDataException BadDirectory() => new InvalidDataException("The skin ZIP has inconsistent central-directory metadata.");
         private static InvalidDataException SplitArchive() => new InvalidDataException("Studio cannot import a split ZIP archive.");
         private static IOException MetadataLimit(int bytes) => new IOException("The skin ZIP exceeds the central-directory metadata limit of " + bytes + " bytes.");

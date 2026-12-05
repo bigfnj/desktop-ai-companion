@@ -10,6 +10,7 @@ namespace DesktopAICompanion.PetStudioModule
     {
         internal static void Run(SelfTestProbe probe)
         {
+            CheckEndRecordFields(probe);
             string root = Path.Combine(Path.GetTempPath(), "petstudio-archive-budget-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
@@ -112,6 +113,54 @@ namespace DesktopAICompanion.PetStudioModule
                     probe.Note("The archive fixture could not be removed: " + root + " (" + ex.Message + ")");
                 }
             }
+        }
+
+        private static void CheckEndRecordFields(SelfTestProbe probe)
+        {
+            // Exercise the numeric checks before any directory bytes are scanned or extracted.
+            probe.Check("Studio checks the ZIP directory size against the span ending at the footer", () =>
+            {
+                const string mismatch = "The ZIP directory offsets do not match this file. Save the skin as a standalone ZIP.";
+                SkinZipDirectory.CheckDirectoryLayout(false, 1, 8, 12, 20);
+                SkinZipDirectory.CheckDirectoryLayout(false, 0, 20, 0, 20);
+                return RefusesFields(() => SkinZipDirectory.CheckDirectoryLayout(false, 1, 8, 11, 20), mismatch)
+                    && RefusesFields(() => SkinZipDirectory.CheckDirectoryLayout(false, 1, 8, 13, 20), mismatch);
+            });
+            probe.Check("Studio matches the ZIP end-record comment length to the remaining bytes", () =>
+            {
+                const string mismatch = "Studio cannot import a ZIP with trailing data or an ambiguous end marker in its comment.";
+                SkinZipDirectory.CheckCommentLength(0, 0);
+                SkinZipDirectory.CheckCommentLength(2, 2);
+                return RefusesFields(() => SkinZipDirectory.CheckCommentLength(1, 2), mismatch)
+                    && RefusesFields(() => SkinZipDirectory.CheckCommentLength(3, 2), mismatch);
+            });
+            probe.Check("Studio verifies non-sentinel classic fields against the ZIP64 directory", () =>
+            {
+                const string mismatch = "The skin ZIP has inconsistent central-directory metadata.";
+                var zip64 = (Entries: 2L, Bytes: 12L, Start: 8L);
+                SkinZipDirectory.CheckZip64Fields((2, 2, 12, 8), zip64);
+                SkinZipDirectory.CheckZip64Fields((ushort.MaxValue, ushort.MaxValue, uint.MaxValue, uint.MaxValue), zip64);
+                return RefusesFields(() => SkinZipDirectory.CheckZip64Fields((1, 2, 12, 8), zip64), mismatch)
+                    && RefusesFields(() => SkinZipDirectory.CheckZip64Fields((2, 1, 12, 8), zip64), mismatch)
+                    && RefusesFields(() => SkinZipDirectory.CheckZip64Fields((2, 2, 11, 8), zip64), mismatch)
+                    && RefusesFields(() => SkinZipDirectory.CheckZip64Fields((2, 2, 12, 9), zip64), mismatch);
+            });
+            probe.Check("Studio requires a ZIP64 locator for sentinel directory offsets or sizes", () =>
+            {
+                const string missing = "The skin ZIP uses ZIP64 directory offsets without a ZIP64 locator.";
+                const long sentinel = uint.MaxValue;
+                SkinZipDirectory.CheckDirectoryLayout(true, 1, sentinel, 1, sentinel + 1);
+                SkinZipDirectory.CheckDirectoryLayout(true, 1, 0, sentinel, sentinel);
+                return RefusesFields(() => SkinZipDirectory.CheckDirectoryLayout(false, 1, sentinel, 1, sentinel + 1), missing)
+                    && RefusesFields(() => SkinZipDirectory.CheckDirectoryLayout(false, 1, 0, sentinel, sentinel), missing);
+            });
+        }
+
+        private static bool RefusesFields(Action check, string expected)
+        {
+            try { check(); }
+            catch (InvalidDataException ex) { return string.Equals(expected, ex.Message, StringComparison.Ordinal); }
+            return false;
         }
 
         // The same three tiny files, with a valid ZIP64 end record and an ordinary archive comment.

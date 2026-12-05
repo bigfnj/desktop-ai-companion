@@ -612,17 +612,22 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             }
             var header = new byte[24];
             using (var input = File.OpenRead(png)) input.ReadExactly(header);
-            // Only the 2x2 header goes on disk. The larger dimensions below stay in the managed header check.
-            File.WriteAllBytes(Path.Combine(img, "budget-prefix.png"), header);
             if (!RefusedHeaderDimensions(header, 20000))
                 failures.Add("STUDIO_LARGE_PNG_HEADER: the production budget must refuse the declared 20000x20000 dimensions");
             if (!RefusedHeaderDimensions(header, 65536))
                 failures.Add("STUDIO_PIXEL_PRODUCT_WIDTH: a pixel count above Int32.MaxValue must still exceed the limit");
 
             var load = SpriteSheetBuilder.FileLoader(img, 3);
-            if (!RefusedForPixels(load, "/budget-prefix.png"))
-                failures.Add("STUDIO_PNG_PIXEL_BUDGET: the PNG dimensions must be refused before decoding");
-            if (!RefusedForPixels(load, "/budget.bmp"))
+            using (var file = File.OpenRead(png))
+            using (var input = new CountingReadStream(file))
+            {
+                // The PNG is valid. A decoder that reads it after the header rewind adds to BytesRead,
+                // even when it later seeks back and the decoded-dimension check gives the same refusal.
+                if (!RefusedForPixels(() => SpriteSheetBuilder.ReadSourceSprite(input, 3)) ||
+                    input.BytesRead != header.Length)
+                    failures.Add("STUDIO_PNG_PIXEL_BUDGET: the PNG dimensions must be refused before decoding");
+            }
+            if (!RefusedForPixels(() => load("/budget.bmp")))
                 failures.Add("STUDIO_DECODED_PIXEL_BUDGET: the other source format must be refused before copying");
             using (var allowed = SpriteSheetBuilder.FileLoader(img, 4)("/budget.png"))
                 if (allowed.Width != 2 || allowed.Height != 2 || allowed.GetPixel(0, 0).ToArgb() != Color.Red.ToArgb())
@@ -639,17 +644,42 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             return false;
         }
 
-        private static bool RefusedForPixels(Func<string, Bitmap> load, string name)
+        // Wrap the stream so all reads, including the base Stream's span and single-byte reads,
+        // reach the same counter. The caller owns the file.
+        private sealed class CountingReadStream : Stream
+        {
+            private readonly Stream source;
+            internal CountingReadStream(Stream source) { this.source = source; }
+            internal long BytesRead { get; private set; }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                int read = source.Read(buffer, offset, count);
+                BytesRead += read;
+                return read;
+            }
+            public override long Position { get { return source.Position; } set { source.Position = value; } }
+            public override long Seek(long offset, SeekOrigin origin) { return source.Seek(offset, origin); }
+            public override bool CanRead { get { return true; } }
+            public override bool CanSeek { get { return source.CanSeek; } }
+            public override bool CanWrite { get { return false; } }
+            public override long Length { get { return source.Length; } }
+            public override void Flush() { }
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+            public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+        }
+
+        private static bool RefusedForPixels(Func<Bitmap> load)
         {
             try
             {
-                using (load(name)) { }
+                using (load()) { }
                 return false;
             }
             catch (InvalidDataException ex) { return ex.Message.Contains("source image limit"); }
-            catch (ArgumentException) { return false; } // decoder saw the incomplete PNG before the budget check
-            catch (OutOfMemoryException) { return false; } // GDI+ may use this error for an incomplete image.
-            catch (ExternalException) { return false; } // Some GDI+ versions report a native decoder error instead.
+            catch (ArgumentException) { return false; }
+            catch (OutOfMemoryException) { return false; }
+            catch (ExternalException) { return false; }
         }
 
         /// <summary>N-audit-1106-161: FileLoader reads a pose image inside the skin's img folder only. A name that

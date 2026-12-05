@@ -123,7 +123,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             };
         }
 
-        private static Bitmap ReadSourceSprite(Stream input, long maximumPixels)
+        internal static Bitmap ReadSourceSprite(Stream input, long maximumPixels)
         {
             var header = new byte[24];
             int length = input.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);

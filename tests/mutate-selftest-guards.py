@@ -37235,7 +37235,7 @@ CASES += (
      PET_EMITTER,
      b"                if (!string.IsNullOrEmpty(action.Name) && !actionNames.Add(action.Name))",
      b"                if (string.IsNullOrEmpty(action.Name) && !actionNames.Add(action.Name))",
-     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, None,
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "classic-emitter",
      "classic source: duplicate action names were not refused by name"),
     ("w2-studio: F-C48 narrows a combined horizontal extent before checking it",
      SPRITE_SHEET_BUILDER,
@@ -37357,6 +37357,12 @@ CASES += (
      SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
      # An erroneous success exit fails both the prior CLI preflight refusal and the two-verb duplicate-key check.
      ("CLI_PREFLIGHT_REFUSAL:", "CLI_MISSING_DOCUMENT:")),
+    ("w2-studio: r3 L2 a valid empty directory is refused at the end marker",
+     os.path.join(REPO, "modules", "PetStudio", "SkinZipDirectory.cs"),
+     b'if (directoryStart > directoryEnd || directoryBytes != directoryEnd - directoryStart)',
+     b'if (directoryStart >= directoryEnd || directoryBytes != directoryEnd - directoryStart)',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "Studio checks the ZIP directory size against the span ending at the footer"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

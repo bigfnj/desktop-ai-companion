@@ -1205,7 +1205,6 @@ namespace DesktopAICompanion.PetStudioModule
                 if (_closed) return;
                 if (skins == null || skins.Count == 0)
                 {
-                    HideImportLoss();
                     SetStatus("No convertible Shimeji skin found here." + (string.IsNullOrEmpty(note) ? "" : " " + note));
                     return;
                 }
@@ -1221,7 +1220,6 @@ namespace DesktopAICompanion.PetStudioModule
                 _pickedAsPack = false;
                 if (skin == null)
                 {
-                    HideImportLoss();
                     SetStatus(skins.Count == 1
                         ? "Import cancelled: nothing was converted."
                         : "Import cancelled: " + skins.Count + " skins were found and none was chosen.");
