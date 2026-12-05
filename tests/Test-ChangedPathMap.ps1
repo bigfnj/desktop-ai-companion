@@ -20,7 +20,8 @@
     folder, as a content folder, through a followed helper, through a nested Join-Path, a variable plus a leaf,
     Split-Path, [IO.Path]::Combine and an expandable string, through a Python segment chain, a Python import, a
     from-import of a submodule and a module loaded by bare name, and in a sentence; a suite whose entry is not
-    followed; hand rules of every kind, a blanket one with its list, and pinned placements; a fake tests\run-gate.ps1;
+    followed; hand rules of every kind, a blanket one with its list, and pinned placements; a workflow under a folder
+    whose name starts with a dot; a fake tests\run-gate.ps1;
     and copies of the library and runner under test. Each case changes the working tree from a known commit and
     asserts one thing: a selection (scope, the non-always suites, and for a full set the reason), a degraded
     derivation, a problem the check lists, the range a decision reports, or what the runner prints, runs and exits
@@ -394,6 +395,7 @@ $fixtureFiles = [ordered]@{
     'engine-data/table.csv'          = "a,b`n"
     'tests/fixtures/engine-input.txt' = "engine input`n"
     'scripts/listed-probe.ps1'       = "Write-Output 'a probe run by hand'`n"
+    '.github/workflows/ci.yml'       = "name: fixture`n"
     'tests/suite-app.ps1'            = "Write-Output 'SUITE-RAN app'`nWrite-Output ('SUITE-CWD ' + (Get-Location).Path)`n"
     'tests/suite-needer.ps1'         = "Write-Output 'SUITE-RAN needer'`n"
     'tests/suite-offgate.ps1'        = @'
@@ -483,6 +485,7 @@ $fixtureTable = @'
         @{ Name = 'every-script'; Paths = @('**/*.ps1'); Select = @('ALWAYS-ONLY'); Blanket = $true; Reason = 'fixture: every script, as the real every-powershell-script' }
         @{ Name = 'probes'; Paths = @('probe/**'); Select = @('ALWAYS-ONLY'); Reason = 'fixture: a probe no suite builds' }
         @{ Name = 'logs'; Paths = @('reports/*.log'); ReadBy = @('tests/suite-data.ps1'); Reason = 'fixture: read by a glob' }
+        @{ Name = 'workflow'; Paths = @('.github/workflows/*.yml'); Select = @('app'); Reason = 'fixture: a CI workflow, in a folder whose name starts with a dot' }
     )
     BlanketOnly = @('scripts/listed-probe.ps1')
     Expect = @(
@@ -592,6 +595,44 @@ try {
     Test-DegradedCase 'degraded-untracked-entry' $base {
         Set-FixtureFile 'tests/changed-path-suites.psd1' $fixtureTable.Replace("Entries = @('engine/Engine.csproj', 'tests/suite-engine.ps1')", "Entries = @('engine/Engine.csproj', 'tests/suite-engine.ps1', 'tests/missing.ps1')")
     } 'suite engine entry tests/missing\.ps1 matches no tracked file'
+    if (Test-Wanted 'table-refuses-bad-prerequisites') {
+        # The runner runs suites in table order and holds one back only when a prerequisite has already failed, so the
+        # table is refused, naming the suite, when a prerequisite is listed after the suite that needs it, is the suite
+        # itself, or is in a cycle (review D3). The fixture's own order, needer after the app it needs, is accepted.
+        $problems = @()
+        $outcomes = @()
+        $neederLine = "        @{ Id = 'needer'; Needs = @('app'); Entries = @('tests/suite-needer.ps1'); Run = @(@{ Ps1 = 'tests\suite-needer.ps1' }) }`n"
+        $variants = @(
+            @{ Name = 'reordered'; Pattern = '\Asuite needer needs app, which comes after it in the table; '
+               Table = $fixtureTable.Replace($neederLine, '').Replace("    Suites = @(`n", "    Suites = @(`n" + $neederLine) }
+            @{ Name = 'self'; Pattern = '\Asuite needer needs itself\z'
+               Table = $fixtureTable.Replace("Id = 'needer'; Needs = @('app')", "Id = 'needer'; Needs = @('needer')") }
+            @{ Name = 'cycle'; Pattern = '\Asuite app is in a prerequisite cycle: app needs needer needs app\z'
+               Table = $fixtureTable.Replace("@{ Id = 'app'; Entries", "@{ Id = 'app'; Needs = @('needer'); Entries") }
+        )
+        try {
+            Reset-Fixture $base
+            $null = Get-ChangedPathMap $repo
+            $outcomes += 'fixture accepted'
+        }
+        catch { $problems += ('the fixture''s own table was refused: ' + $_.Exception.Message) }
+        foreach ($variant in $variants) {
+            if ($variant.Table -ceq $fixtureTable) { $problems += ($variant.Name + ': the edit matched nothing in the fixture table'); continue }
+            try {
+                Reset-Fixture $base
+                Set-FixtureFile 'tests/changed-path-suites.psd1' $variant.Table
+                $null = Get-ChangedPathMap $repo
+                $outcomes += ($variant.Name + ' accepted')
+                $problems += ($variant.Name + ': the table was accepted')
+            }
+            catch {
+                $message = [string]$_.Exception.Message
+                $outcomes += ($variant.Name + ' refused: ' + $message)
+                if ($message -cnotmatch $variant.Pattern) { $problems += ($variant.Name + ': refused, but not with ' + $variant.Pattern) }
+            }
+        }
+        Write-CaseResult 'table-refuses-bad-prerequisites' $problems ($outcomes -join '; ')
+    }
     if (Test-Wanted 'degraded-still-shows-range') {
         # A full answer for a map reason still carries the range and where each changed path goes (review N1).
         $problems = @()
@@ -764,6 +805,20 @@ try {
         if ($problems.Count -gt 0) { foreach ($line in $run.Lines) { Write-Output ('  child: ' + $line) } }
         Write-CaseResult 'runner-explain' $problems ('exit ' + $run.Exit)
     }
+    if (Test-Wanted 'runner-explain-leading-dot') {
+        # A tracked path whose first name starts with a dot is explained as that path: as written, behind a ./ prefix,
+        # and behind two .\ prefixes. Trimming every leading dot read .github as github and called a tracked workflow
+        # absent (review D1).
+        Reset-Fixture $base
+        $run = Invoke-FixtureChild $fixtureRunner @('-Explain', '.github/workflows/ci.yml,./.github/workflows/ci.yml,.\.\.github\workflows\ci.yml')
+        $problems = @()
+        if ($run.Exit -ne 0) { $problems += ('exit ' + $run.Exit) }
+        $explained = Test-Lines $run '\APATHMAP-EXPLAIN \.github/workflows/ci\.yml tracked=yes status=SUITES suites=app basis=hand:workflow\z'
+        if ($explained -ne 3) { $problems += ('' + $explained + ' of 3 forms explained as the tracked .github/workflows/ci.yml on the app suite') }
+        if ((Test-Lines $run '\APATHMAP-EXPLAIN ') -ne 3) { $problems += 'expected exactly three PATHMAP-EXPLAIN lines' }
+        if ($problems.Count -gt 0) { foreach ($line in $run.Lines) { Write-Output ('  child: ' + $line) } }
+        Write-CaseResult 'runner-explain-leading-dot' $problems ('exit ' + $run.Exit + ', ' + $explained + ' of 3 forms explained')
+    }
     if (Test-Wanted 'runner-red-on-map-problem') {
         # A range that adds a script nothing derives, placed by the blanket rule alone and not listed: the selection is
         # unchanged and still runs, a PATHMAP-PROBLEM line names the path, and the run fails; -ListOnly fails too. The
@@ -875,6 +930,36 @@ try {
         Set-FixtureFile 'tests/changed-path-suites.psd1' $fixtureTable.Replace("ReadBy = @('tests/suite-data.ps1')", "ReadBy = @('tests/helpers/Idle.ps1')")
         $idle = Save-FixtureCommit 'a hand rule reader no suite runs'
         Test-ProblemCase 'check-names-idle-reader' $idle { } 'HAND-RULE-READER-IN-NO-SUITE logs tests/helpers/Idle\.ps1'
+    }
+    if (Test-Wanted 'import-pattern-degrades') {
+        # An Import of a wildcard or a folder names files the derivation does not expand (review D2). Committed in the
+        # engine project, a wildcard Import of ..\build\*.targets reaches build/Common.targets, which the app project
+        # imports by name: a range that changes only that file must take the full set, naming the Import, where it
+        # used to select the app suite alone and drop the engine suite in silence. A folder-valued Import, and a
+        # wildcard into a folder that holds no tracked file, degrade the map the same way.
+        $problems = @()
+        $observed = '(not run)'
+        try {
+            Reset-Fixture $base
+            $withImport = { param([string]$Import) $fixtureFiles['engine/Engine.csproj'].Replace('  <ItemGroup>', '  <Import Project="' + $Import + '" />' + "`n" + '  <ItemGroup>') }
+            Set-FixtureFile 'engine/Engine.csproj' (& $withImport '..\build\*.targets')
+            $wild = Save-FixtureCommit 'the engine imports a wildcard'
+            Set-FixtureFile 'build/Common.targets' "<Project />`n"
+            $decision = Get-PathMapDecision $repo $wild
+            $observed = $decision.Scope + ' [' + (@($decision.Selected | Where-Object { $_ -cne 'always' }) -join ',') + '] reason=' + $decision.Reason
+            if ($decision.Scope -cne 'full') { $problems += 'a range through a wildcard Import did not take the full set' }
+            if ($decision.Reason -cnotmatch 'the map is degraded .*engine/Engine\.csproj: Import \.\.\\build\\\*\.targets names a wildcard or a folder') { $problems += 'the reason does not name the wildcard Import' }
+            foreach ($arm in @(@{ Import = '..\build'; Pattern = 'engine/Engine\.csproj: Import \.\.\\build names a wildcard or a folder' },
+                               @{ Import = '..\nowhere\*.props'; Pattern = 'engine/Engine\.csproj: Import \.\.\\nowhere\\\*\.props names a wildcard or a folder' })) {
+                Reset-Fixture $base
+                Set-FixtureFile 'engine/Engine.csproj' (& $withImport $arm.Import)
+                $degraded = @((Get-ChangedPathMap $repo).Degraded)
+                $observed += '; ' + $arm.Import + ': ' + $degraded.Count + ' degraded'
+                if (@($degraded | Where-Object { $_ -cmatch $arm.Pattern }).Count -ne 1) { $problems += ('Import ' + $arm.Import + ' did not degrade the map') }
+            }
+        }
+        catch { $problems += ('threw: ' + $_.Exception.Message) }
+        Write-CaseResult 'import-pattern-degrades' $problems $observed
     }
     if (Test-Wanted 'base-missing-from-shallow-clone') {
         # A shallow clone holds the fixture commit but not its parent, so a range from the parent cannot be read.

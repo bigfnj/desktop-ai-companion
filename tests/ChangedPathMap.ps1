@@ -207,9 +207,24 @@ function Read-PathMapTable([string]$RepoRoot) {
     foreach ($suite in $suites) {
         foreach ($need in $suite.Needs) {
             if (-not $ids.Contains($need)) { throw ('suite ' + $suite.Id + ' needs ' + $need + ', which is not a suite') }
+            if ($need -ceq $suite.Id) { throw ('suite ' + $suite.Id + ' needs itself') }
         }
         if ($suite.Always -and -not $suite.Reason) { throw ('suite ' + $suite.Id + ' runs on every range but gives no reason') }
         if (-not $suite.FollowEntries -and -not $suite.Reason) { throw ('suite ' + $suite.Id + ' does not follow its entries but gives no reason') }
+    }
+    # The runner runs a partial selection in table order and holds a suite back only when a prerequisite has already
+    # failed, so a prerequisite listed after the suite that needs it, or in a cycle, would let that suite run first
+    # (review D3). A cycle is named before the order is checked, since every cycle also lists one prerequisite late.
+    $cycle = Find-PathMapNeedsCycle $suites
+    if ($cycle.Count -gt 0) { throw ('suite ' + $cycle[0] + ' is in a prerequisite cycle: ' + ($cycle -join ' needs ')) }
+    $position = @{}
+    foreach ($suite in $suites) { $position[$suite.Id] = $suite.Order }
+    foreach ($suite in $suites) {
+        foreach ($need in $suite.Needs) {
+            if ($position[$need] -gt $suite.Order) {
+                throw ('suite ' + $suite.Id + ' needs ' + $need + ', which comes after it in the table; list a prerequisite before the suites that need it, since they run in table order')
+            }
+        }
     }
 
     $rules = New-Object 'Collections.Generic.List[object]'
@@ -297,6 +312,40 @@ function Read-PathMapTable([string]$RepoRoot) {
         Properties  = $properties
         RunTokens   = $tokens
     }
+}
+
+function Find-PathMapNeedsCycle($Suites) {
+    # The first prerequisite cycle, walking the suites in table order: the suites along it with the first one repeated
+    # at the end (app, needer, app), or an empty array. A suite that needs itself is refused before this runs.
+    $needs = @{}
+    foreach ($suite in $Suites) { $needs[$suite.Id] = @($suite.Needs) }
+    # 1: on the path being walked; 2: walked to the end, no cycle through it.
+    $state = @{}
+    foreach ($suite in $Suites) {
+        if ($state.ContainsKey($suite.Id)) { continue }
+        $path = New-Object 'Collections.Generic.List[string]'
+        $cycle = Find-PathMapNeedsCycleFrom $suite.Id $needs $state $path
+        if ($cycle.Count -gt 0) { return , $cycle }
+    }
+    return , @()
+}
+
+function Find-PathMapNeedsCycleFrom([string]$Id, $Needs, $State, $Path) {
+    $State[$Id] = 1
+    $Path.Add($Id)
+    foreach ($need in $Needs[$Id]) {
+        if ($State.ContainsKey($need) -and $State[$need] -eq 1) {
+            $start = $Path.IndexOf($need)
+            return , (@($Path.GetRange($start, $Path.Count - $start)) + @($need))
+        }
+        if (-not $State.ContainsKey($need)) {
+            $found = Find-PathMapNeedsCycleFrom $need $Needs $State $Path
+            if ($found.Count -gt 0) { return , $found }
+        }
+    }
+    $State[$Id] = 2
+    $Path.RemoveAt($Path.Count - 1)
+    return , @()
 }
 
 function Get-PathMapStepPaths($Suite) {
@@ -750,6 +799,12 @@ function Add-PathMapMsbuildFile($Context, $Project, [string]$FileRelative, $Visi
             }
             elseif ($resolved.Status -eq 'degraded') {
                 $Context.Degraded.Add($FileRelative + ': unresolved MSBuild property $(' + $resolved.Name + ') in Import ' + $value)
+            }
+            elseif ($resolved.Status -eq 'dir' -or ($resolved.Status -eq 'untracked' -and $value -match '[\*\?]')) {
+                # A wildcard or a folder names a set of files, and an Import's set is not expanded here: what the project
+                # imports, and so what selects its suite, is unknown. Degraded, so the runner takes the full set rather
+                # than drop the importing project's suite (review D2).
+                $Context.Degraded.Add($FileRelative + ': Import ' + $value + ' names a wildcard or a folder, not one tracked file, so what it imports is unknown')
             }
             elseif ($resolved.Status -eq 'untracked') { [void]$Project.Mentions.Add($resolved.Path) }
             continue

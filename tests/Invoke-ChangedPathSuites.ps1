@@ -13,12 +13,14 @@
 
     The map (tests\ChangedPathMap.ps1, its data in tests\changed-path-suites.psd1) is derived from the working tree on
     every run; nothing about it is committed. FAIL CLOSED: the full set is selected when the map is degraded (a project
-    file that does not parse, an MSBuild property the table does not know, a path that is not plain, a suite entry or
-    run step that is not tracked), when tests\run-gate.ps1 runs a script no suite runs, when -Base is missing or does
-    not name a commit, when git fails, when nothing changed, and when a changed path is untracked, unmerged, unmapped, a
-    deleted or renamed project file, a deleted path no rule places, or a path a hand rule marks FULL. A partial
-    selection adds the suites every range runs and each selected suite's prerequisites (the build, for the suites that
-    read its output).
+    file that does not parse, an MSBuild property the table does not know, an Import of a wildcard or a folder, a path
+    that is not plain, a suite entry or run step that is not tracked), when tests\run-gate.ps1 runs a script no suite
+    runs, when -Base is missing or does not name a commit, when git fails, when nothing changed, and when a changed
+    path is untracked, unmerged, unmapped, a deleted or renamed project file, a deleted path no rule places, or a path a
+    hand rule marks FULL. A partial selection adds the suites every range runs and each selected suite's prerequisites
+    (the build, for the suites that read its output). The table must list a prerequisite before the suite that needs
+    it, since suites run in table order; a table with a later, self or cyclic prerequisite is refused, which is
+    MAP-NOT-DERIVED below.
 
     FAIL LOUD on the map's own problems, whatever the range: a tracked path nothing places, a path placed by blanket
     rules alone that the table's BlanketOnly list leaves out, a pinned (Expect) placement that no longer holds, a
@@ -92,7 +94,10 @@ if ($Explain.Count -gt 0) {
     foreach ($item in $map.Degraded) { Write-Output ('PATHMAP-DEGRADED ' + $item) }
     # Split on commas too: 'powershell -File' passes 'a,b' as one string, not as an array.
     foreach ($path in @($Explain | ForEach-Object { $_.Split(',') } | Where-Object { $_ })) {
-        $normalized = $path.Replace('\', '/').TrimStart('.', '/')
+        $normalized = $path.Replace('\', '/')
+        # Only a relative ./ prefix goes, however often it repeats; a name that starts with a dot, such as
+        # .github/workflows/changed-path-map.yml, keeps it, or the lookup tests another path (review D1).
+        while ($normalized.StartsWith('./')) { $normalized = $normalized.Substring(2) }
         $tracked = $map.Entries.ContainsKey($normalized)
         $entry = if ($tracked) { $map.Entries[$normalized] } else { Resolve-PathMapAbsentPath $map $normalized }
         $status = Get-PathMapEntryStatus $entry

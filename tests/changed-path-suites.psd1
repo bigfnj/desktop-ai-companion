@@ -3,7 +3,8 @@
 @{
     # One suite per section of tests\run-gate.ps1, in its order, plus the two CI and lane checks the gate does not run.
     # Entries: the scripts and projects the suite runs; the derivation follows them. Run: how the runner runs it, the way
-    # run-gate.ps1 does. Needs: suites whose output this one reads. Always: runs on every range, with the reason.
+    # run-gate.ps1 does. Needs: suites whose output this one reads, listed above it, since the runner runs suites in
+    # this order (a later, self or cyclic prerequisite is refused). Always: runs on every range, with the reason.
     # FollowEntries = $false: the entries map to the suite but are not read for names, with the reason.
     Suites = @(
         @{
