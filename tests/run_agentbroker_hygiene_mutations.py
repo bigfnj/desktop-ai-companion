@@ -1021,22 +1021,26 @@ ATTACHMENT_WITNESSES = (
     Witness("attachment-r6-r0-before-pairing", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
             (("                    try { admitted = store.AcceptIfCompleted(message, caller, principal); }", "                    try { admitted = null; }", 1),),
             "ATTACHMENT_PAIRING_RACE_KEEPS_ADMITTED: once one forward admitted a message, another forward of it is answered with the admitted receipt by the store, after the same broker was paired again and after its file was removed, and the files that remain stay"),
-    # attachment-r6-known-admits RETIRED in R4 (an equivalent mutant). The admission condition is now `!known && present &&
-    # !otherText`, and the completed answer is taken first in its own store operation (AcceptIfCompleted). Dropping `!known`
-    # only adds a second store call while a receipt is already held: the store's idempotent path returns the same receipt, and
-    # a changed generation sets `unpaired`, but the held receipt is returned before `unpaired` is read. No input tells the two
-    # apart. attachment-r6-r0-before-pairing still kills the completed answer itself.
+    # attachment-r6-known-admits, RESTORED in R5. R4 retired it as an equivalent mutant; Codex D's review of R4 showed it is
+    # not: dropping `!known` adds a second, generation-aware store call after the in-gate completed decision, and that call can
+    # age a pending receipt or read a newer disposition. ATTACHMENT_KNOWN_ANSWER_ONE_DECISION records Delivered right after the
+    # decision (the AfterCompletedDecision seam), so the mutant answers Delivered where the one decision answered Accepted.
+    Witness("attachment-r6-known-admits", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
+            (("                    if (!known && present && !otherText)", "                    if (present && !otherText)", 1),),
+            "ATTACHMENT_KNOWN_ANSWER_ONE_DECISION: a forward whose message another admission completed while it waited for the admission gate is answered with that one store decision, so a disposition recorded right after the decision (Delivered) is not answered instead, and its file stays"),
     # Lane attach-pairing R4 (Codex D's cold review of R3, FINDINGS-r3.md). Finding 1: the terminal deferral answers only a
     # COMPLETED admission; Abandon keeping the folder of an incomplete publication is retention, not admission. The store
-    # mutant lets AcceptIfCompleted answer an incomplete record, so R0 promotes it without the pull.
+    # mutant lets AcceptIfCompleted answer an incomplete record, so R0 promotes it without the pull. R5: Abandon returns nothing,
+    # so the deferral mutant asks the store whether any record, incomplete included, holds the ID (R3 read that from Abandon).
     Witness("attachment-r4-defer-incomplete", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
             (("        if (Attachments is { } attachments) Abandon(key, attachments);\n"
               "        if (store.AcceptIfCompleted(message, caller, principal) is { } admitted) return Results.Json(admitted, Json);\n",
-              "        if (Attachments is { } attachments && Abandon(key, attachments)) return Results.Json(store.Accept(message, caller, principal), Json);\n", 1),),
+              "        if (Attachments is { } attachments) Abandon(key, attachments);\n"
+              "        if (store.FindReceipt(message.Id) is not null) return Results.Json(store.Accept(message, caller, principal), Json);\n", 1),),
             "ATTACHMENT_INCOMPLETE_KEPT_PRIVATE_AT_BOUND: a record whose publication is incomplete is refused attachment_fetch_failed at the deferral bound and stays incomplete and private with its folder, in the broker that recorded it and after that broker reopened from disk"),
     Witness("attachment-r4-store-completed-only", STORE_SOURCE_R3, "network", ATTACHMENT_GROUP,
-            (("            if (message is null || Stored(message.Id, null, out _) is not { IncompletePublication: false }) return null;",
-              "            if (message is null || Stored(message.Id, null, out _) is null) return null;", 1),),
+            (("            if (existing is not { IncompletePublication: false }) return null;",
+              "            if (existing is null) return null;", 1),),
             "ATTACHMENT_INCOMPLETE_PUBLICATION_RECHECKED: a received envelope whose publication is incomplete is promoted only after its files are pulled again and only under the pairing that authenticated the retry"),
     # Finding 2: fresh plain text, from the messages, mailbox-only and amendment routes alike (one AcceptOrdinary), is committed
     # under the pairing generation that authenticated it.
@@ -1060,6 +1064,19 @@ ATTACHMENT_WITNESSES = (
             (("        using var client = Client(Advert(current), wrap: AttachmentHandler);",
               "        using var client = Client(Advert(current with { Endpoint = peer.Endpoint }), wrap: AttachmentHandler);", 1),),
             "ATTACHMENT_PULL_FOLLOWS_REFRESHED_ENDPOINT: a location-only refresh after the attachment gate keeps the pull, which fetches from the refreshed endpoint of the pairing that authenticated the forward, so the message is admitted with its file"),
+    # Lane attach-pairing R5 (Codex D's cold review of R4, FINDINGS-r4.md). HIGH: AcceptIfCompleted looks the ID up once and
+    # answers from that record (AnswerStored), which never looks it up again and never admits. The first mutant restores R4's
+    # shape, the full Accept after the lookup, whose second lookup misses a compacted record whose retention ended in between
+    # and admits the forward fresh. The second routes the null answer for an absent or incomplete record into Accept (a fresh
+    # admission, or the promotion of the incomplete record).
+    Witness("attachment-r5-store-second-lookup", STORE_SOURCE_R3, "core", ATTACHMENT_GROUP,
+            (("            return AnswerStored(existing, sameText, message, principal);\n",
+              "            return Accept(message, authenticatedBroker, principal);\n", 1),),
+            "STORE_COMPLETED_ANSWER_ONE_LOOKUP: a completed-only answer looks the message ID up once, so a compacted record whose retention ends during the call is answered as found (message_id_collision), and nothing is admitted under the ID"),
+    Witness("attachment-r5-store-null-admits", STORE_SOURCE_R3, "core", ATTACHMENT_GROUP,
+            (("            if (existing is not { IncompletePublication: false }) return null;",
+              "            if (existing is not { IncompletePublication: false }) return Accept(message, authenticatedBroker, principal);", 1),),
+            "STORE_COMPLETED_ANSWER_NEVER_ADMITS: with no record under the ID, or only an incomplete one, a completed-only answer is null and changes nothing: no record is created and an incomplete publication is not promoted"),
     # Finding 8: the gate's unpaired half (reached through the BeforeAttachmentGate seam) and the view's off half.
     Witness("attachment-gate-unpaired", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
             ((GATE_LINE, "        if (attachments is not { Enabled: true })\n", 1),),
@@ -2329,13 +2346,15 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 127, ("worker", ("--waiti
                    # Review round: Core 65 (ATTACHMENT_SENDERS_BOUNDED_BY_PAIRING_CAP) and Network 85
                    # (ATTACHMENT_REPAIRED_BEFORE_ADMISSION, ATTACHMENT_RECERTIFIED_BEFORE_ADMISSION, ATTACHMENT_UNPAIRED_AT_GATE_REFUSED,
                    # ATTACHMENT_PAIRING_RACE_KEEPS_ADMITTED).
-                   ("core", ("--attachments-only",)): 65, ("worker", ("--attachments-only",)): 90,
+                   # R5 (Codex D's cold review of R4): Core 67 (STORE_COMPLETED_ANSWER_ONE_LOOKUP, STORE_COMPLETED_ANSWER_NEVER_ADMITS).
+                   ("core", ("--attachments-only",)): 67, ("worker", ("--attachments-only",)): 90,
                    # R3 (Codex D): Network 90 (ATTACHMENT_REPAIRED_AFTER_AUTHENTICATION_REFUSED, ATTACHMENT_REPAIRED_DURING_UPLOAD_REFUSED,
                    # ATTACHMENT_REFRESH_KEEPS_PAIRING, ATTACHMENT_SERVE_START_RECHECKED, ATTACHMENT_INCOMPLETE_PUBLICATION_RECHECKED).
                    # R4 (Codex D's cold review of R3): Network 94 (ATTACHMENT_INCOMPLETE_KEPT_PRIVATE_AT_BOUND,
                    # ATTACHMENT_PLAIN_ADMITTED_UNDER_AUTHENTICATED_PAIRING, ATTACHMENT_SERVE_DECISION_ONE_STORE_OPERATION,
                    # ATTACHMENT_PULL_FOLLOWS_REFRESHED_ENDPOINT).
-                   ("network", ("--attachments-only",)): 94,
+                   # R5: Network 95 (ATTACHMENT_KNOWN_ANSWER_ONE_DECISION).
+                   ("network", ("--attachments-only",)): 95,
                    ("network", ATTACHMENT_LIFECYCLE_GROUP): 22, ("network", ATTACHMENT_FINISH_GROUP): 17}
 # 1.10.6 lane N round 2 (028 :1416-1419), derived from the frozen test source, to be measured by the window's healthy
 # baselines: 18 check( calls in RuntimeLifecycleChecks.DiscoveryTrace.cs, 9 in NativeStageEventChecks.cs, SendAdvisoryChecks'

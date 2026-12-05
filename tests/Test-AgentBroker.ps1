@@ -366,8 +366,10 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # during the upload, a location-only refresh, the serve-start recheck and an incomplete publication; Network 421. Its
 # fourth round (Codex D's cold review of the third) adds four Network checks: an incomplete publication at the deferral
 # bound, plain text under the authenticating pairing, the serve decision in one store operation and a pull that follows
-# a refreshed endpoint; Network 425.
-$assertionFloors = @{ Core = 837; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 425; Worker = 2845 }
+# a refreshed endpoint; Network 425. Its fifth round (Codex D's cold review of the fourth) adds two Core checks (the
+# completed-only store answer looks the ID up once, and never admits) and one Network check (a known forward is answered
+# by its one store decision); Core 839, Network 426.
+$assertionFloors = @{ Core = 839; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 426; Worker = 2845 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')

@@ -78,6 +78,10 @@ public sealed partial class PeerFederation
     // Test seam (round 2b), null in production: runs inside the admission gate after the F-1 recheck and before the pairing
     // check and store.Accept, so a check can put a sweep, a revoke or a new pairing exactly there.
     internal Action? BeforeAdmission { get; set; }
+    // Test seam (lane attach-pairing R5), null in production: runs inside the admission gate right after the in-gate completed
+    // decision (AcceptIfCompleted), with its answer, so a check can change the receipt's state between that decision and
+    // anything after it (ATTACHMENT_KNOWN_ANSWER_ONE_DECISION).
+    internal Action<MessageReceipt?>? AfterCompletedDecision { get; set; }
     // Test seam (lane attach-pairing), null in production: runs once right before the attachment gate looks the caller's
     // pairing up, after the route authenticated the forward, so a check can revoke the pairing in that window
     // (ATTACHMENT_UNPAIRED_AT_GATE_REFUSED).
@@ -240,13 +244,16 @@ public sealed partial class PeerFederation
                     // the gate. The R0 test again: a known message goes to the store's idempotent path whatever the pairing
                     // says (its receipt while paired, unpaired_peer after a revoke), and the admitted folder stays
                     // (ATTACHMENT_PAIRING_RACE_KEEPS_ADMITTED). R3 (finding 2): known means a completed admission only. R4
-                    // (finding 1): decided and answered in one store operation, as R0 is.
+                    // (finding 1): decided and answered in one store operation, as R0 is. R5 (Codex D's review of R4): a known
+                    // message's answer is that one decision; no second store call follows it, so a disposition recorded after
+                    // the decision is not answered instead (ATTACHMENT_KNOWN_ANSWER_ONE_DECISION).
                     try { admitted = store.AcceptIfCompleted(message, caller, principal); }
                     catch (BrokerException)
                     {
                         Abandon(key, attachments);
                         throw;
                     }
+                    AfterCompletedDecision?.Invoke(admitted);
                     bool known = admitted is not null;
                     // Round 7 (S-019 residue, DECISIONS 127): the admitted text is the envelope the folder's manifest records. A
                     // text that passed RequireOneText before the first text's pull or manifest existed, and got here after that
@@ -492,11 +499,11 @@ public sealed partial class PeerFederation
         }
     }
 
-    // A definite refusal retires the current reservation, cancels the pull and requests deletion. True when
-    // the folder was kept instead because the store holds a record of the message from that broker (AttachmentStore.DeleteInbox).
-    // R4 (finding 1): that is a retention answer only. The record may be an incomplete publication, so nothing reads it as an
-    // admission; a completed one is asked of the store (AcceptIfCompleted).
-    internal bool Abandon((Guid Peer, Guid Message) key, AttachmentStore attachments)
+    // A definite refusal retires the current reservation, cancels the pull and requests deletion. The folder is kept instead
+    // when the store holds a record of the message from that broker (AttachmentStore.DeleteInbox). R4 (finding 1): that is
+    // retention only. The record may be an incomplete publication, so nothing reads it as an admission; a completed one is
+    // asked of the store (AcceptIfCompleted). R5: no caller read the kept answer, so Abandon returns nothing.
+    internal void Abandon((Guid Peer, Guid Message) key, AttachmentStore attachments)
     {
         PullState? state;
         lock (attachmentGate)
@@ -505,7 +512,7 @@ public sealed partial class PeerFederation
             firstPull.Remove(key);
         }
         if (state is not null) { state.RequestCancellation(); DisposeWhenDone(state); }
-        return attachments.DeleteInbox(key.Peer, key.Message);
+        attachments.DeleteInbox(key.Peer, key.Message);
     }
 
     // Each shared pull owns one linked source, even when several forwards retire it.

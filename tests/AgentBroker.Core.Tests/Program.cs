@@ -133,6 +133,7 @@ try
     if (args.SequenceEqual(["--attachments-only"]))
     {
         passed += AttachmentEnvelopeChecks.Run(root);
+        passed += CompletedAnswerChecks.Run(root);
         Console.WriteLine($"AgentBroker attachment envelope smoke: {passed} assertions passed.");
         return 0;
     }
@@ -255,6 +256,7 @@ try
     passed += AvailabilityDiagnosticChecks.Run(root);
     passed += TombstoneSharingChecks.Run(root);
     passed += AttachmentEnvelopeChecks.Run(root);
+    passed += CompletedAnswerChecks.Run(root);
     using (var receipts = new BrokerStore(Path.Combine(root, "explicit-receipts"), clock: clock))
     {
         var from = Session(receipts, "from"); var to = Session(receipts, "to");

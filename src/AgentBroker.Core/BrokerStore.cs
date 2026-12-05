@@ -495,18 +495,64 @@ public sealed partial class BrokerStore : IDisposable
     // COMPLETED admission, answered under one store lock, so the completion state, the sender and the text are decided
     // together. Null, with nothing changed, when no record holds the ID or its publication is incomplete, including a record
     // reopened from disk as incomplete: that record stays private until the generation-aware Accept promotes it. Otherwise the
-    // store's idempotent path answers: the receipt for the identical message from that broker (an expired pending record is
-    // marked Expired, as Accept always does), or its refusal (sender_mismatch, message_id_collision, unpaired_peer after a
-    // revoke). It never admits a new record and never promotes an incomplete one: the completed record is present, and stays
-    // completed, while the lock is held.
+    // store's idempotent answer: the receipt for the identical message from that broker (an expired pending record is marked
+    // Expired, as Accept always does), or its refusal (sender_mismatch, message_id_collision, unpaired_peer after a revoke).
+    // R5 (Codex D's review of R4, HIGH): the ID is looked up ONCE, with the caller's text, and that captured record and its text
+    // comparison go to AnswerStored, which never looks the ID up again and never admits. A second lookup could miss a compacted
+    // record whose retention ended between the two reads (PruneTombstones reads the clock each time) and fall through to fresh
+    // admission. So this call never admits a new record and never promotes an incomplete one (STORE_COMPLETED_ANSWER_ONE_LOOKUP,
+    // STORE_COMPLETED_ANSWER_NEVER_ADMITS).
     public MessageReceipt? AcceptIfCompleted(BrokerMessage message, Guid authenticatedBroker, SenderPrincipal principal)
     {
         lock (gate)
         {
             EnsureOpen();
-            if (message is null || Stored(message.Id, null, out _) is not { IncompletePublication: false }) return null;
-            return Accept(message, authenticatedBroker, principal);
+            if (message is null) return null;
+            var existing = Stored(message.Id, message.Text, out bool sameText);
+            if (existing is not { IncompletePublication: false }) return null;
+            CheckSubmission(message, authenticatedBroker, principal);
+            return AnswerStored(existing, sameText, message, principal);
         }
+    }
+
+    // The checks every submission meets before its stored record is consulted, shared by Accept and AcceptIfCompleted, so an
+    // answer from a stored record keeps the message shape, reserved-ID, sender, principal, pairing and identity-conflict rules.
+    private void CheckSubmission(BrokerMessage message, Guid authenticatedBroker, SenderPrincipal principal)
+    {
+        if (message is null || message.Sender is null || message.Recipient is null) Fail("invalid_message");
+        message!.Sender.Validate(); message.Recipient.Validate();
+        // Notices never pass through here, so nothing a caller or a peer submits can claim to be one.
+        if (message.Sender.SessionId == NoticeSessionId || message.Recipient.SessionId == NoticeSessionId) Fail("reserved_session");
+        // A submitted message holding a notice's ID could suppress that notice (see NoticeId).
+        if (IsNoticeId(message.Id)) Fail("reserved_message_id");
+        if (authenticatedBroker != message.Sender.BrokerId) Fail("sender_mismatch");
+        if (!Enum.IsDefined(principal) || principal == SenderPrincipal.Legacy ||
+            (principal is SenderPrincipal.PairedBroker or SenderPrincipal.PairedMailboxOnly) != (authenticatedBroker != state.BrokerId)) Fail("invalid_sender_principal");
+        if (authenticatedBroker != state.BrokerId && !state.Peers.Any(p => p.BrokerId == authenticatedBroker))
+            Fail("unpaired_peer");
+        if (IsConflicted(message.Id) || message.ReplyTo is Guid parentKeyConflict && IsConflicted(parentKeyConflict)) Fail(IdentityConflict);
+    }
+
+    // The answer for a message ID that already holds a record, from the record and the text comparison the caller's ONE lookup
+    // returned (Stored with the caller's text). An authenticated retry can recover its receipt after a recipient
+    // disconnect/restart or message expiry; it must not create a new delivery or require a live old incarnation. An
+    // acknowledged original is a tombstone: its text is compared by SHA-256, and a match returns the original receipt carrying
+    // the caller's (identical) text, so a peer's receipt check still passes. It returns a receipt or refuses; it never looks the
+    // ID up again and never reaches fresh admission (R5).
+    private MessageReceipt AnswerStored(MessageReceipt existing, bool sameText, BrokerMessage message, SenderPrincipal principal)
+    {
+        if (!sameText || existing.Message != message ||
+            principal == SenderPrincipal.PairedMailboxOnly && (!existing.InPrivateMailbox || existing.IncompletePublication))
+            Fail("message_id_collision");
+        if (IsPending(existing.Status) && existing.Message.ExpiresAt <= Now)
+        {
+            var expired = existing with { Status = MessageStatus.Expired, UpdatedAt = Now, Reason = "expired" };
+            Commit(state with { Messages = state.Messages.Select(r => r == existing ? expired : r).ToList() });
+            return expired;
+        }
+        if (existing.IncompletePublication && existing.Principal == principal && existing.Status == MessageStatus.Accepted)
+            return RetryPublication(existing);
+        return WithAdmissionHealth(existing);
     }
 
     public MessageReceipt Accept(BrokerMessage message, Guid authenticatedBroker, LocalSenderAssessment assessment) =>
@@ -522,38 +568,10 @@ public sealed partial class BrokerStore : IDisposable
             EnsureOpen();
             if (requiredAuthorization is not null && !(peerAuthorizations.TryGetValue(requiredAuthorization.BrokerId, out var generation) &&
                 generation == requiredAuthorization.Stamp)) Fail(PeerAuthorizationChanged);
-            if (message is null || message.Sender is null || message.Recipient is null) Fail("invalid_message");
-            message!.Sender.Validate(); message.Recipient.Validate();
-            // Notices never pass through here, so nothing a caller or a peer submits can claim to be one.
-            if (message.Sender.SessionId == NoticeSessionId || message.Recipient.SessionId == NoticeSessionId) Fail("reserved_session");
-            // A submitted message holding a notice's ID could suppress that notice (see NoticeId).
-            if (IsNoticeId(message.Id)) Fail("reserved_message_id");
-            if (authenticatedBroker != message.Sender.BrokerId) Fail("sender_mismatch");
-            if (!Enum.IsDefined(principal) || principal == SenderPrincipal.Legacy ||
-                (principal is SenderPrincipal.PairedBroker or SenderPrincipal.PairedMailboxOnly) != (authenticatedBroker != state.BrokerId)) Fail("invalid_sender_principal");
-            if (authenticatedBroker != state.BrokerId && !state.Peers.Any(p => p.BrokerId == authenticatedBroker))
-                Fail("unpaired_peer");
-            if (IsConflicted(message.Id) || message.ReplyTo is Guid parentKeyConflict && IsConflicted(parentKeyConflict)) Fail(IdentityConflict);
-            // An authenticated retry can recover its receipt after a recipient disconnect/restart
-            // or message expiry. It must not create a new delivery or require a live old incarnation.
-            // An acknowledged original is a tombstone: its text is compared by SHA-256, and a match returns the
-            // original receipt carrying the caller's (identical) text, so a peer's receipt check still passes.
+            CheckSubmission(message, authenticatedBroker, principal);
+            // One lookup, with the caller's text; a stored record is answered from it alone (AnswerStored).
             var existing = Stored(message.Id, message.Text, out bool sameText);
-            if (existing is not null)
-            {
-                if (!sameText || existing.Message != message ||
-                    principal == SenderPrincipal.PairedMailboxOnly && (!existing.InPrivateMailbox || existing.IncompletePublication))
-                    Fail("message_id_collision");
-                if (IsPending(existing.Status) && existing.Message.ExpiresAt <= Now)
-                {
-                    var expired = existing with { Status = MessageStatus.Expired, UpdatedAt = Now, Reason = "expired" };
-                    Commit(state with { Messages = state.Messages.Select(r => r == existing ? expired : r).ToList() });
-                    return expired;
-                }
-                if (existing.IncompletePublication && existing.Principal == principal && existing.Status == MessageStatus.Accepted)
-                    return RetryPublication(existing);
-                return WithAdmissionHealth(existing);
-            }
+            if (existing is not null) return AnswerStored(existing, sameText, message, principal);
             // A delayed terminal notice can outlive its source. Keep its UUID reserved until that notice's ordinary
             // retention ends, without extending source retention or changing the legacy notice ID. Stable source retries
             // above still return their original receipt. New messages should always choose a fresh UUID.
