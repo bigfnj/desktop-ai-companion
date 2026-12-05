@@ -86,10 +86,32 @@ $localWarning = Write-SharingNotice
 $ShowTokens = $false
 $screenedWarning = Write-SharingNotice
 $notice = $localWarning.StartsWith($expectedMarker, [StringComparison]::Ordinal) -and
+    $localWarning.Contains('A manual Start-Transcript copies this console output.') -and
     $screenedWarning.Contains('Name lengths and counts can describe meeting size and speakers') -and
     -not $screenedWarning.StartsWith($expectedMarker, [StringComparison]::Ordinal)
+
+# Inspect executable syntax so a warning can name Start-Transcript without registering as a writer.
+$writerType = '^(?:System\.)?IO\.(?:File|StreamWriter)$'
+$writers = $ast.FindAll({
+    param($node)
+    if ($node -is [Management.Automation.Language.FileRedirectionAst]) { return $true }
+    if ($node -is [Management.Automation.Language.TypeExpressionAst] -or $node -is [Management.Automation.Language.TypeConstraintAst]) {
+        return $node.TypeName.FullName -match $writerType
+    }
+    if ($node -is [Management.Automation.Language.CommandAst]) {
+        $cmd = ($node.GetCommandName() -split '\\')[-1]
+        if ($cmd -match '^(?:Out-File|Set-Content|Add-Content|New-Item|Export-.+|Tee-Object|tee|Start-Transcript)$') { return $true }
+        if ($cmd -eq 'New-Object') {
+            foreach ($arg in $node.CommandElements) {
+                if ($arg -is [Management.Automation.Language.StringConstantExpressionAst] -and $arg.Value -match $writerType) { return $true }
+            }
+        }
+    }
+    return $false
+}, $true)
 
 [pscustomobject]@{
     Screening=$screening; Classes=$classes; Framework=$framework; Lengths=$lengths
     RawOptIn=((-not $defaultTokens) -and $explicitTokens); RawSafe=$rawSafe; RawMarked=$rawMarked; Notice=$notice
+    NoFileWriters=($writers.Count -eq 0)
 }

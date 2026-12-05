@@ -4,7 +4,8 @@
 # captions from another panel with the same shape, such as meeting chat. Run this probe when identifying a layout.
 #
 # WHAT IT READS. The probe takes two UI Automation property and child-element snapshots of the top-level windows
-# owned by the selected process. It uses no control patterns, focus changes, keyboard or mouse input, or window messages.
+# owned by the selected process. It uses no control patterns, focus changes, keyboard or mouse input. It sends no
+# window messages itself. UI Automation makes the requests that retrieve the tree.
 # The root request excludes Name. Descendant Names are read into memory and may include a meeting or page title.
 # No Name, Value or HelpText is printed.
 #
@@ -16,7 +17,8 @@
 # only known tokens and complete Fluent v9 or Northstar class spellings pass. A structural-looking token may contain a
 # name: ui-boxavery passes the Northstar rule. Unknowns print as <withheld>, once per consecutive class-token run.
 # Read output locally before sharing. Use -ShowTokens only for local selector discovery. It shows unscreened ids and
-# classes, marks the output, and escapes non-printing characters. Share only the selectors you derive from it.
+# classes, marks the output, and escapes non-printing characters. A manual Start-Transcript copies console output.
+# Policy-enabled transcription blocks -ShowTokens. Share only the selectors you derive from local inspection.
 #   1. Join a meeting in the Teams desktop app (new Teams) and turn on live captions; let people talk.
 #   2. In a PowerShell window:
 #        powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\remembrance\Describe-TeamsCaptions.ps1
@@ -24,7 +26,8 @@
 #   3. Repeat with captions in each placement you use. Use -ShowTokens locally if a needed selector was withheld.
 #   4. Check the output on this computer. With -ShowTokens, share only the derived selectors.
 #
-# Exit 0 = described at least one Teams window. 2 = no ms-teams window was found. 4 = UI Automation failed.
+# Exit 0 = described at least one Teams window. 2 = no window for the selected process. 3 = raw output refused
+# because transcription policy is enabled or could not be checked. 4 = UI Automation failed.
 
 param(
     # Seconds between the two reads. Long enough for a caption line to grow while someone talks.
@@ -45,6 +48,33 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Test-TranscriptionPolicy {
+    foreach ($hive in @('HKCU:', 'HKLM:')) {
+        foreach ($edition in @('Windows\PowerShell', 'PowerShellCore')) {
+            $path = "$hive\SOFTWARE\Policies\Microsoft\$edition\Transcription"
+            try { $key = Get-Item -LiteralPath $path -ErrorAction Stop }
+            catch [System.Management.Automation.ItemNotFoundException] { continue }
+            try {
+                if (1 -eq $key.GetValue('EnableTranscripting', 0)) { return $true }
+            } finally { $key.Close() }
+        }
+    }
+    return $false
+}
+
+if ($ShowTokens) {
+    try { $policyEnabled = Test-TranscriptionPolicy }
+    catch {
+        Write-Host 'Raw tokens could be recorded in a transcript. Transcription policy could not be checked. Run without -ShowTokens for the default screened output.'
+        exit 3
+    }
+    if ($policyEnabled) {
+        Write-Host 'PowerShell transcription policy records console output. Raw tokens may contain names. Run without -ShowTokens for the default screened output.'
+        exit 3
+    }
+}
+
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 
@@ -110,7 +140,7 @@ function Get-KnownFramework([string] $Text) {
 }
 
 function Write-SharingNotice {
-    if ($ShowTokens) { Write-Host ($RawMarker + $ShareWarning) } else { Write-Host $ShareWarning }
+    if ($ShowTokens) { Write-Host ($RawMarker + $ShareWarning + ' A manual Start-Transcript copies this console output.') } else { Write-Host $ShareWarning }
 }
 
 function Test-MentionsCaption([string] $Text) {

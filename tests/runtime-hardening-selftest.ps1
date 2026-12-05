@@ -8876,23 +8876,42 @@ Assert-True ($blfCache -is [bool] -and $blfCache -and
     [regex]::Matches($blfProbe, '\.\s*TreeScope\s*=', 'IgnoreCase').Count -eq 2 -and
     $blfProbe -notmatch '\.\s*Current\b(?!\s*\.\s*ProcessId\b)|\bGetCurrentPropertyValue\b|\.\s*Clone\s*\(|-bor\b') (
     'F-L03 P1: only the descendants request caches Name' + $blfCacheDetail)
-$blfOutput = & (Join-Path $repoRoot 'tests\Test-CaptionsProbeOutput.ps1') -ProbePath $blfProbePath
-Assert-True ($blfOutput.Screening -and $blfProbe -cmatch 'Id = \(Format-ProbeToken \$id\)') (
-    'F-L03 P2: complete screened identifiers alone are displayed')
-Assert-True ($blfOutput.Classes -and $blfProbe -cmatch 'Class = \(Format-ProbeToken \$class -Class\)') (
-    'F-L03 P3: each class token is screened in its original order')
-Assert-True ($blfOutput.Framework -and $blfProbe -cmatch 'Framework = \(Get-KnownFramework ') (
-    'F-L03 framework: framework identifiers use ordinal matching')
-Assert-True $blfOutput.RawOptIn 'F-L03 opt-in: unscreened tokens require ShowTokens'
-Assert-True $blfOutput.RawSafe 'F-L03 local output: printable selectors stay literal and controls cannot create a line'
-Assert-True $blfOutput.RawMarked 'F-L03 marker: every unscreened row is marked for local reading'
-Assert-True $blfOutput.Lengths 'F-L03 lengths: only eligible nodes expose lengths in every output mode'
-$blfNotices = [regex]::Matches($blfProbe, '(?m)^Write-SharingNotice\r?$')
-$blfOutputCall = $blfProbe.IndexOf('Format-ProbeRows $second | ForEach-Object { Write-Host $_ }', [StringComparison]::Ordinal)
-Assert-True ($blfOutput.Notice -and $blfNotices.Count -eq 2 -and $blfNotices[0].Index -lt $blfOutputCall -and
-    $blfNotices[1].Index -gt $blfOutputCall -and
-    $blfProbe -notmatch '\b(Out-File|Set-Content|Add-Content|New-Item|Export-\w+)\b|\[(System\.)?IO\.File\]') (
-    'F-L03 notices: warnings bracket console-only output and describe the sharing limits')
+$blfOutput = $null
+$blfOutputDetail = ''
+try {
+    $blfOutput = & (Join-Path $repoRoot 'tests\Test-CaptionsProbeOutput.ps1') -ProbePath $blfProbePath
+} catch { $blfOutputDetail = ' -- ' + $_.Exception.Message }
+Assert-True ($null -ne $blfOutput) ('F-L03 R3 output fixture: the probe formatting checks could be evaluated' + $blfOutputDetail)
+if ($null -ne $blfOutput) {
+    Assert-True ($blfOutput.Screening -and $blfProbe -cmatch 'Id = \(Format-ProbeToken \$id\)') (
+        'F-L03 P2: complete screened identifiers alone are displayed')
+    Assert-True ($blfOutput.Classes -and $blfProbe -cmatch 'Class = \(Format-ProbeToken \$class -Class\)') (
+        'F-L03 P3: each class token is screened in its original order')
+    Assert-True ($blfOutput.Framework -and $blfProbe -cmatch 'Framework = \(Get-KnownFramework ') (
+        'F-L03 framework: framework identifiers use ordinal matching')
+    Assert-True $blfOutput.RawOptIn 'F-L03 opt-in: unscreened tokens require ShowTokens'
+    Assert-True $blfOutput.RawSafe 'F-L03 local output: printable selectors stay literal and controls cannot create a line'
+    Assert-True $blfOutput.RawMarked 'F-L03 marker: every unscreened row is marked for local reading'
+    Assert-True $blfOutput.Lengths 'F-L03 lengths: only eligible nodes expose lengths in every output mode'
+    $blfNotices = [regex]::Matches($blfProbe, '(?m)^Write-SharingNotice\r?$')
+    $blfOutputCall = $blfProbe.IndexOf('Format-ProbeRows $second | ForEach-Object { Write-Host $_ }', [StringComparison]::Ordinal)
+    Assert-True ($blfOutput.Notice -and $blfNotices.Count -eq 2 -and $blfNotices[0].Index -lt $blfOutputCall -and
+        $blfNotices[1].Index -gt $blfOutputCall) (
+        'F-L03 notices: warnings bracket console-only output and describe the sharing limits')
+    Assert-True $blfOutput.NoFileWriters 'F-L03 R3 sinks: the probe has no file-writing command, writer type or file redirection'
+}
+$blfPolicyDetail = ''
+try {
+    $blfPolicy = & (Join-Path $repoRoot 'tests\Test-CaptionsProbeTranscription.ps1') -ProbePath $blfProbePath
+} catch { $blfPolicy = $false; $blfPolicyDetail = ' -- ' + $_.Exception.Message }
+Assert-True ($blfPolicy -is [bool] -and $blfPolicy) (
+    'F-L03 R3 policy: transcription blocks raw output before discovery and screened output remains available' + $blfPolicyDetail)
+$blfPipelineDetail = ''
+try {
+    $blfPipeline = & (Join-Path $repoRoot 'tests\Test-CaptionsProbePrivacy.ps1') -ProbePath $blfProbePath -CheckOutput
+} catch { $blfPipeline = $false; $blfPipelineDetail = ' -- ' + $_.Exception.Message }
+Assert-True ($blfPipeline -is [bool] -and $blfPipeline) (
+    'F-L03 R3 pipeline: invented Names stay private in every output mode' + $blfPipelineDetail)
 
 # BOTH STOP PATHS FINISH THE CAPTIONS WITH THE TRIM, BEFORE THE AUDIO SAVE (lane bl/f). StopRecording freezes the captions
 # session before it branches, and each branch writes the captions file, cut where the meeting-end trim cuts the audio

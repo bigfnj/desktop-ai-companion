@@ -1,5 +1,5 @@
 #requires -Version 5.1
-param([Parameter(Mandatory)][string]$ProbePath)
+param([Parameter(Mandatory)][string]$ProbePath, [switch]$CheckOutput)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -18,7 +18,7 @@ foreach ($statement in $ast.EndBlock.Statements) {
     } elseif ($statement -is [Management.Automation.Language.AssignmentStatementAst] -and
         $statement.Left -is [Management.Automation.Language.VariableExpressionAst]) {
         $name = $statement.Left.VariablePath.UserPath
-        if ($name -in @('KnownIdentifiers', 'KnownFrameworks', 'IdentifierBound', 'liveProperty', 'FluentTokenPattern')) {
+        if ($name -in @('KnownIdentifiers', 'KnownFrameworks', 'IdentifierBound', 'liveProperty', 'FluentTokenPattern', 'RawMarker')) {
             . ([scriptblock]::Create($statement.Extent.Text))
         }
     }
@@ -42,14 +42,16 @@ function New-Object([string]$TypeName) {
     return $request
 }
 
-function New-ProbeNode([int]$Number, [string]$Label, [object[]]$Children) {
+function New-ProbeNode([int]$Number, [string]$Label, [object[]]$Children, [string]$Id = '', [string]$Class = '') {
     $node = [pscustomobject]@{
-        Number = $Number; Label = $Label; CachedChildren = $Children; NameReads = 0
+        Number = $Number; Label = $Label; CachedChildren = $Children; NameReads = 0; Id = $Id; Class = $Class
     }
     $node | Add-Member ScriptMethod GetCachedPropertyValue {
         param($Property)
         if ($Property -eq $AE::RuntimeIdProperty) { return ,@($this.Number) }
         if ($Property -eq $AE::NameProperty) { $this.NameReads++; return $this.Label }
+        if ($Property -eq $AE::AutomationIdProperty) { return $this.Id }
+        if ($Property -eq $AE::ClassNameProperty) { return $this.Class }
         if ($Property -eq $AE::ControlTypeProperty) { return [System.Windows.Automation.ControlType]::Text }
         if ($Property -eq $AE::FrameworkIdProperty) { return 'WPF' }
         if ($Property -eq $AE::IsOffscreenProperty) { return $false }
@@ -59,6 +61,50 @@ function New-ProbeNode([int]$Number, [string]$Label, [object[]]$Children) {
 }
 
 $MaxNodes = 100
+if ($CheckOutput) {
+    # The default mode below checks the actual cache requests. Supply the two resulting cache objects here so
+    # the separate output check exercises Read-Window and Format-ProbeRows even if a request builder regresses.
+    function Get-CachedWindow($Window) { return $Window }
+    $rawId = 'invented-caption-id-raw'
+    $rawClass = 'UnlistedMarkerClass'
+    $leafName = 'Avery Example'
+    foreach ($Full in @($false, $true)) {
+        foreach ($ShowTokens in @($false, $true)) {
+            # The id makes the leaf eligible in every mode. Its ancestor is context, and its aunt is full-view only.
+            $leaf = New-ProbeNode 3 $leafName @() $rawId $rawClass
+            $context = New-ProbeNode 2 'Fixture Context Name' @($leaf)
+            $sibling = New-ProbeNode 4 'Fixture Sidebar Name' @()
+            $root = New-ProbeNode 1 'Fixture Window Title' @()
+            $window = [pscustomobject]@{ Root = $root; Subtree = [pscustomobject]@{ CachedChildren = @($context, $sibling) } }
+            $records = Read-Window $window
+            foreach ($record in $records) {
+                $record | Add-Member -NotePropertyName Changed -NotePropertyValue $false
+                $record | Add-Member -NotePropertyName New -NotePropertyValue $false
+            }
+            $rows = @(Format-ProbeRows $records)
+            $expectedCount = if ($Full) { 4 } else { 3 }
+            if ($rows.Count -ne $expectedCount -or $leaf.NameReads -ne 1) {
+                throw "The invented caption tree did not reach the formatter (Full=$Full, ShowTokens=$ShowTokens)."
+            }
+            $rendered = $rows -join [Environment]::NewLine
+            foreach ($privateName in @($root.Label, $context.Label, $leafName, $sibling.Label)) {
+                if ($rendered.Contains($privateName)) { throw "A UI Automation Name reached a rendered row (Full=$Full, ShowTokens=$ShowTokens)." }
+            }
+            $captionRows = @($rows | Where-Object { $_.Contains('MENTIONS-CAPTION') -and $_.Contains(" name=$($leafName.Length)ch") })
+            if ($captionRows.Count -ne 1) { throw 'The rendered output lacked the single eligible caption leaf.' }
+            if ($ShowTokens) {
+                if (-not ($captionRows[0].Contains(" id='$rawId'") -and $captionRows[0].Contains(" class='$rawClass'"))) {
+                    throw 'The local selector view did not show both invented tokens on the caption leaf.'
+                }
+            } elseif ($rendered.Contains($rawId) -or $rendered.Contains($rawClass) -or
+                      -not $captionRows[0].Contains(" id='<withheld>' class='<withheld>'")) {
+                throw 'The default view did not withhold both invented tokens on the caption leaf.'
+            }
+        }
+    }
+    return $true
+}
+
 $ShowTokens = $false
 foreach ($RawView in @($false, $true)) {
     $leaf = New-ProbeNode 3 'invented caption' @()

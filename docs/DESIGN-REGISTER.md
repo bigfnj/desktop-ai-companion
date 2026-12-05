@@ -8715,6 +8715,9 @@ Added in the review round (Codex REWORK on cd19c17c, 2026-11-25; the coordinator
 - Use `-ShowTokens` only for local inspection when the default hides a possible selector. This switch is off by default.
   It displays raw AutomationIds and class tokens on element rows marked for local reading and escapes nonprinting
   characters. Warnings appear at the start and end of the report. Share only the selectors derived from the inspection.
+  A manual `Start-Transcript` copies raw console output. Before window discovery, raw mode checks user and machine
+  transcription policy for Windows PowerShell and PowerShell Core. If any policy enables transcription or a policy
+  lookup fails, the probe explains the risk and exits with code 3. Default screened output remains available.
 - The probe omits the window root's Name from its cache request. Descendant Names enter memory and can contain the page
   or meeting title. Even with `-Full` or `-ShowTokens`, a name length is printed only for a descendant that mentions
   captions, changed, appeared, or sits below a node that mentions captions. Window, TitleBar and Document never show a
