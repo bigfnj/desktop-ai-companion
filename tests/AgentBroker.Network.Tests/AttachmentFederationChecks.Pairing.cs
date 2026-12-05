@@ -142,7 +142,9 @@ internal static partial class AttachmentFederationChecks
 
     // R3 (cross-family review finding 1): the request authenticated under one pairing, and the broker was paired again under a
     // new certificate before the attachment gate looked the pairing up (the BeforeAttachmentGate seam). The gate uses the
-    // pairing that authenticated the request, which has ended, so it refuses before any file request and keeps nothing.
+    // pairing that authenticated the request, which has ended, so it refuses before any pull starts and keeps nothing. R4: the
+    // pull itself is held to that generation too (finding 4), so a gate that let the forward through would still fetch nothing;
+    // only "no pull started" tells the gate's own refusal apart.
     private static async Task RepairedAfterAuthenticationAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
     {
         var clock = new TestClock();
@@ -156,6 +158,7 @@ internal static partial class AttachmentFederationChecks
             var trust = b.Store.Peers().Single(peer => peer.BrokerId == a.Store.BrokerId);
             var replacement = trust with { CertificateSha256 = trust.CertificateSha256.StartsWith('C') ? new string('D', 64) : new string('C', 64) };
             int served = a.Pairing.AttachmentRequests;
+            int pulls = Volatile.Read(ref b.Federation.AttachmentPullsStarted);
             b.Federation.BeforeAttachmentGate = () =>
             {
                 b.Federation.RevokePeer(a.Store.BrokerId);
@@ -163,13 +166,15 @@ internal static partial class AttachmentFederationChecks
             };
             string answer = await Submit(a, b, message);
             b.Federation.BeforeAttachmentGate = null;
-            bool refused = answer == AttachmentCodes.RefusedByPolicy && a.Pairing.AttachmentRequests == served &&
+            int started = Volatile.Read(ref b.Federation.AttachmentPullsStarted) - pulls;
+            bool refused = answer == AttachmentCodes.RefusedByPolicy && a.Pairing.AttachmentRequests == served && started == 0 &&
                 b.Store.FindReceipt(message.Id) is null && !Directory.Exists(Folder(b, a, message.Id)) &&
                 b.Store.Peers().Single(peer => peer.BrokerId == a.Store.BrokerId) == replacement;
             if (!refused)
-                Console.WriteLine("OBSERVED: ATTACHMENT_REPAIRED_AFTER_AUTHENTICATION_REFUSED answer " + answer + "; file requests " + (a.Pairing.AttachmentRequests - served));
+                Console.WriteLine("OBSERVED: ATTACHMENT_REPAIRED_AFTER_AUTHENTICATION_REFUSED answer " + answer + "; file requests " + (a.Pairing.AttachmentRequests - served) +
+                    "; pulls started " + started);
             check(refused,
-                "ATTACHMENT_REPAIRED_AFTER_AUTHENTICATION_REFUSED: a new pairing under another certificate after the request authenticated and before the attachment gate is refused attachments_refused_by_policy, with no file request and nothing kept");
+                "ATTACHMENT_REPAIRED_AFTER_AUTHENTICATION_REFUSED: a new pairing under another certificate after the request authenticated and before the attachment gate is refused attachments_refused_by_policy before any pull starts, with no file request and nothing kept");
         }
     }
 
@@ -322,6 +327,217 @@ internal static partial class AttachmentFederationChecks
             if (!refused) Console.WriteLine("OBSERVED: ATTACHMENT_REPAIRED_DURING_UPLOAD_REFUSED repaired " + repaired + "; answer " + answer);
             check(refused,
                 "ATTACHMENT_REPAIRED_DURING_UPLOAD_REFUSED: a new pairing of the same broker while the request body is read ends the pairing that authenticated it, so the post-body recheck refuses the request and nothing is admitted");
+        }
+    }
+
+    // R4 (Codex D's review of R3, finding 1): a record whose publication is incomplete is not an admission, also at the deferral
+    // bound. Its received file is removed, so its retry pulls again; the sender answers that file request 503 after moving the
+    // nodes' clock past the bound, so the forward meets the terminal deferral. There Abandon keeps the folder (the store holds a
+    // record of the message from that broker), and only a COMPLETED admission may answer, so the forward is refused
+    // attachment_fetch_failed and the record stays incomplete and private, with its folder. (A) In the broker that recorded it;
+    // (B) in the same broker reopened from disk, where the record is recovered as incomplete.
+    private static async Task IncompleteKeptPrivateAtBoundAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
+    {
+        const string Label = "ATTACHMENT_INCOMPLETE_KEPT_PRIVATE_AT_BOUND";
+        var clock = new TestClock();
+        var (a, b) = await PairedAsync(scratch, "r4-bound", clock, identity);
+        Node? reopened = null;
+        try
+        {
+            var sender = a.Register("att-r4-bound-sender");
+            var recipient = b.Register("att-r4-bound-recipient");
+            string evidence = Path.Combine(b.Directory, "broker-admission.jsonl");
+            async Task<(BrokerMessage Message, bool Incomplete)> Incomplete(string name)
+            {
+                var message = SendAttached(a, sender, recipient, Source(scratch, "r4-" + name, "data.txt", Encoding.UTF8.GetBytes("Synthetic " + name + " content.")));
+                FileStream? held = null;
+                b.Federation.BeforeAdmission = () => held ??= new FileStream(evidence, FileMode.Open, FileAccess.Read, FileShare.None);
+                string answer;
+                try { answer = await Submit(a, b, message); }
+                finally { b.Federation.BeforeAdmission = null; held?.Dispose(); }
+                return (message, answer == Admitted && b.Store.FindReceipt(message.Id) is not null && !b.Store.HasCompletedAdmission(message.Id) &&
+                    File.Exists(Path.Combine(Folder(b, a, message.Id), "0-data.txt")));
+            }
+            // One ordinary admission first, so the evidence journal exists to be held.
+            var warm = SendAttached(a, sender, recipient, Source(scratch, "r4-bound-warm", "data.txt", "Synthetic warm-up content."u8.ToArray()));
+            bool warmed = await Submit(a, b, warm) == Admitted && File.Exists(evidence);
+            var (live, liveIncomplete) = await Incomplete("bound-live");
+            var (recovered, recoveredIncomplete) = await Incomplete("bound-recovered");
+            // The sender's answer to the retry's file request: the clock passes the deferral bound, then 503 (a transient failure).
+            var requests = new Requests(a);
+            Guid target = Guid.Empty;
+            int answered = 0;
+            requests.Behaviour = (id, context) =>
+            {
+                if (id != target) return Task.FromResult(false);
+                if (Interlocked.Increment(ref answered) == 1) clock.Advance(PeerFederation.AttachmentDeferralBound + TimeSpan.FromMinutes(1));
+                context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                return Task.FromResult(true);
+            };
+            async Task<string> AtBound(Node to, BrokerMessage message)
+            {
+                string folder = Folder(to, a, message.Id);
+                File.Delete(Path.Combine(folder, "0-data.txt"));
+                target = message.Id;
+                answered = 0;
+                string answer = await Submit(a, to, message);
+                target = Guid.Empty;
+                bool kept = answer == AttachmentCodes.FetchFailed && answered >= 1 && to.Store.FindReceipt(message.Id) is not null &&
+                    !to.Store.HasCompletedAdmission(message.Id) && Directory.Exists(folder);
+                return answer + " file requests " + answered + " receipt " + (to.Store.FindReceipt(message.Id) is not null) + " completed " +
+                    to.Store.HasCompletedAdmission(message.Id) + " folder " + Directory.Exists(folder) + (kept ? " KEPT" : "");
+            }
+            // (A) The broker that recorded the incomplete publication.
+            string liveResult = await AtBound(b, live);
+            // (B) The same broker reopened from disk: the sender is pointed at its new endpoint and the recipient renewed.
+            Guid recipientBroker = b.Store.BrokerId;
+            await b.DisposeAsync();
+            reopened = await Node.Create(b.Directory, clock, identity, attachments: true);
+            var trust = a.Store.Peers().Single(peer => peer.BrokerId == recipientBroker);
+            bool moved = a.Store.CapturePeerAuthorization(trust) is { } authorization && a.Store.TryRefreshPeerEndpoint(trust, authorization, reopened.Endpoint);
+            Renew(reopened, recipient, clock);
+            bool recoveredStillIncomplete = reopened.Store.FindReceipt(recovered.Id) is not null && !reopened.Store.HasCompletedAdmission(recovered.Id);
+            string recoveredResult = await AtBound(reopened, recovered);
+            bool held = warmed && liveIncomplete && recoveredIncomplete && moved && recoveredStillIncomplete &&
+                liveResult.EndsWith(" KEPT", StringComparison.Ordinal) && recoveredResult.EndsWith(" KEPT", StringComparison.Ordinal);
+            if (!held)
+                Console.WriteLine("OBSERVED: " + Label + " warmed " + warmed + "; incomplete " + liveIncomplete + "/" + recoveredIncomplete + "; live retry " + liveResult +
+                    "; reopened (endpoint moved " + moved + ", still incomplete " + recoveredStillIncomplete + ") retry " + recoveredResult);
+            check(held,
+                Label + ": a record whose publication is incomplete is refused attachment_fetch_failed at the deferral bound and stays incomplete and private with its folder, in the broker that recorded it and after that broker reopened from disk");
+        }
+        finally
+        {
+            await Node.DisposeAllAsync(() => reopened?.DisposeAsync() ?? ValueTask.CompletedTask, () => b.DisposeAsync(), () => a.DisposeAsync());
+        }
+    }
+
+    // R4 (Codex D's review of R3, finding 2): fresh plain text is committed under the pairing generation that authenticated the
+    // request. The same broker is paired again (same certificate, a later PairedAt) after the route's post-body recheck and
+    // right before the store's commit (the BeforeOrdinaryAdmission seam): the store refuses it, the route answers 403 and nothing
+    // is admitted. The replay of an identical admitted message is answered from its completed receipt before that point, so a
+    // new pairing there cannot touch it: the seam never runs for it.
+    private static async Task PlainUnderAuthenticatedPairingAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
+    {
+        var clock = new TestClock();
+        var (a, b) = await PairedAsync(scratch, "r4-plain", clock, identity);
+        await using (a)
+        await using (b)
+        {
+            var sender = a.Register("att-r4-plain-sender");
+            var recipient = b.Register("att-r4-plain-recipient");
+            int repairs = 0;
+            void Repair()
+            {
+                Interlocked.Increment(ref repairs);
+                var now = b.Store.Peers().Single(peer => peer.BrokerId == a.Store.BrokerId);
+                b.Store.AuthorizePeer(now with { PairedAt = now.PairedAt.AddSeconds(1) });
+            }
+            var fresh = a.Store.Send(sender.Address, recipient.Address, Guid.NewGuid(), "Synthetic plain text during a new pairing at admission.", null, 0, a.Store.BrokerId).Message;
+            b.Federation.BeforeOrdinaryAdmission = Repair;
+            string freshAnswer = await Submit(a, b, fresh);
+            b.Federation.BeforeOrdinaryAdmission = null;
+            bool refused = repairs == 1 && freshAnswer != Admitted && freshAnswer != AttachmentCodes.RefusedByPolicy && b.Store.FindReceipt(fresh.Id) is null;
+            var replayed = a.Store.Send(sender.Address, recipient.Address, Guid.NewGuid(), "Synthetic plain text admitted, then replayed.", null, 0, a.Store.BrokerId).Message;
+            string firstAnswer = await Submit(a, b, replayed);
+            b.Federation.BeforeOrdinaryAdmission = Repair;
+            string replayAnswer = await Submit(a, b, replayed);
+            b.Federation.BeforeOrdinaryAdmission = null;
+            bool replay = firstAnswer == Admitted && replayAnswer == Admitted && repairs == 1 && b.Store.HasCompletedAdmission(replayed.Id);
+            if (!(refused && replay))
+                Console.WriteLine("OBSERVED: ATTACHMENT_PLAIN_ADMITTED_UNDER_AUTHENTICATED_PAIRING fresh " + freshAnswer + " receipt " + (b.Store.FindReceipt(fresh.Id) is not null) +
+                    "; replay " + firstAnswer + "/" + replayAnswer + "; new pairings at the seam " + repairs);
+            check(refused && replay,
+                "ATTACHMENT_PLAIN_ADMITTED_UNDER_AUTHENTICATED_PAIRING: fresh plain text is committed only under the pairing that authenticated it, so a new pairing of the same broker after the post-body recheck refuses it and admits nothing, while the replay of an admitted message is answered from its completed receipt");
+        }
+    }
+
+    // R4 (Codex D's review of R3, finding 3): the serving broker decides serve start in one store operation, the pairing
+    // generation that authenticated the file request and its outbound receipt's eligibility read under the same store lock. While
+    // that decision is being made (the AtServeDecision seam, inside the lock) the check pairs the recipient's broker again from
+    // another thread and waits up to 2 s for it: the new pairing cannot land inside the decision, so the wait times out, the file
+    // the decision authorized is served in full and the recipient admits the message; the new pairing lands after the lock is
+    // released.
+    private static async Task ServeDecisionOneOperationAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
+    {
+        var clock = new TestClock();
+        var (a, b) = await PairedAsync(scratch, "r4-servedecision", clock, identity);
+        await using (a)
+        await using (b)
+        {
+            var sender = a.Register("att-r4-servedecision-sender");
+            var recipient = b.Register("att-r4-servedecision-recipient");
+            byte[] content = "Synthetic content served under one decision."u8.ToArray();
+            var message = SendAttached(a, sender, recipient, Source(scratch, "r4-servedecision", "data.txt", content));
+            var trust = a.Store.Peers().Single(peer => peer.BrokerId == b.Store.BrokerId);
+            Task? repair = null;
+            bool landedInside = false;
+            a.Federation.AtServeDecision = () =>
+            {
+                if (repair is not null) return;
+                repair = Task.Run(() => a.Store.AuthorizePeer(trust with { PairedAt = trust.PairedAt.AddSeconds(1) }));
+                landedInside = repair.Wait(TimeSpan.FromSeconds(2));
+            };
+            long bytes = Volatile.Read(ref b.Federation.AttachmentBodyBytesRead);
+            string answer = await Submit(a, b, message);
+            a.Federation.AtServeDecision = null;
+            bool repairedAfter = false;
+            if (repair is not null)
+            {
+                try { await repair.WaitAsync(TimeSpan.FromSeconds(30)); repairedAfter = true; }
+                catch (Exception) { }
+            }
+            string file = Path.Combine(Folder(b, a, message.Id), "0-data.txt");
+            bool decided = repair is not null && !landedInside && repairedAfter &&
+                a.Store.Peers().Single(peer => peer.BrokerId == b.Store.BrokerId).PairedAt != trust.PairedAt &&
+                Volatile.Read(ref b.Federation.AttachmentBodyBytesRead) - bytes == content.Length && b.Store.FindReceipt(message.Id) is not null &&
+                File.Exists(file) && File.ReadAllBytes(file).AsSpan().SequenceEqual(content);
+            if (!decided)
+                Console.WriteLine("OBSERVED: ATTACHMENT_SERVE_DECISION_ONE_STORE_OPERATION decision reached " + (repair is not null) + "; new pairing landed inside it " +
+                    landedInside + "; landed after " + repairedAfter + "; answer " + answer + "; body bytes " + (Volatile.Read(ref b.Federation.AttachmentBodyBytesRead) - bytes) +
+                    "; recipient " + (b.Store.FindReceipt(message.Id) is not null));
+            check(decided,
+                "ATTACHMENT_SERVE_DECISION_ONE_STORE_OPERATION: serve start reads the authenticating pairing and the outbound receipt in one store operation, so a new pairing cannot land inside that decision, and the file it authorized is served in full");
+        }
+    }
+
+    // R4 (Codex D's review of R3, finding 4): a location-only refresh keeps the pairing, so it keeps the pull too. The
+    // recipient's record of the sender points at a wrong port when the forward is authenticated and when the attachment gate
+    // reads it, and is refreshed back to the sender's real endpoint after the gate (the BeforePullLookup seam). The pull resolves
+    // the current endpoint of the generation that authenticated the forward, so it fetches from the real endpoint and the message
+    // is admitted with its file.
+    private static async Task PullFollowsRefreshedEndpointAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
+    {
+        var clock = new TestClock();
+        var (a, b) = await PairedAsync(scratch, "r4-endpoint", clock, identity);
+        await using (a)
+        await using (b)
+        {
+            var sender = a.Register("att-r4-endpoint-sender");
+            var recipient = b.Register("att-r4-endpoint-recipient");
+            var message = SendAttached(a, sender, recipient, Source(scratch, "r4-endpoint", "data.txt", "Synthetic content after a refresh."u8.ToArray()));
+            var trust = b.Store.Peers().Single(peer => peer.BrokerId == a.Store.BrokerId);
+            string wrong = new UriBuilder(trust.Endpoint) { Port = new Uri(trust.Endpoint).Port + 1 }.Uri.ToString();
+            bool moved = b.Store.CapturePeerAuthorization(trust) is { } first && b.Store.TryRefreshPeerEndpoint(trust, first, wrong);
+            bool restored = false;
+            b.Federation.BeforePullLookup = () =>
+            {
+                var current = b.Store.Peers().Single(peer => peer.BrokerId == a.Store.BrokerId);
+                restored = current.Endpoint == wrong && b.Store.CapturePeerAuthorization(current) is { } authorization &&
+                    b.Store.TryRefreshPeerEndpoint(current, authorization, trust.Endpoint);
+            };
+            int served = a.Pairing.AttachmentRequests;
+            string answer = await Submit(a, b, message);
+            b.Federation.BeforePullLookup = null;
+            var now = b.Store.Peers().Single(peer => peer.BrokerId == a.Store.BrokerId);
+            bool followed = moved && restored && answer == Admitted && b.Store.FindReceipt(message.Id) is not null &&
+                File.Exists(Path.Combine(Folder(b, a, message.Id), "0-data.txt")) && a.Pairing.AttachmentRequests == served + 1 &&
+                now.Endpoint == trust.Endpoint && now.PairedAt == trust.PairedAt;
+            if (!followed)
+                Console.WriteLine("OBSERVED: ATTACHMENT_PULL_FOLLOWS_REFRESHED_ENDPOINT moved " + moved + "; restored " + restored + "; answer " + answer +
+                    "; file requests " + (a.Pairing.AttachmentRequests - served) + "; endpoint " + now.Endpoint);
+            check(followed,
+                "ATTACHMENT_PULL_FOLLOWS_REFRESHED_ENDPOINT: a location-only refresh after the attachment gate keeps the pull, which fetches from the refreshed endpoint of the pairing that authenticated the forward, so the message is admitted with its file");
         }
     }
 

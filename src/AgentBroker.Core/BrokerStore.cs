@@ -369,6 +369,32 @@ public sealed partial class BrokerStore : IDisposable
         }
     }
 
+    // Lane attach-pairing R4 (Codex D's review of R3, finding 4): the current trust record of the pairing a generation names,
+    // read under one store lock, or null once that pairing was revoked or replaced by a new pairing. A location-only refresh
+    // keeps the generation, so the refreshed record, with its current endpoint, is returned.
+    public PeerTrust? AuthorizedPeer(PeerAuthorization authorization)
+    {
+        lock (gate)
+        {
+            EnsureOpen();
+            return IsPeerAuthorized(authorization) ? state.Peers.Find(p => p.BrokerId == authorization.BrokerId) : null;
+        }
+    }
+
+    // Lane attach-pairing R4 (finding 3): one store decision for a peer's request. Null once the pairing generation that
+    // authenticated it has ended (eligible does not run); otherwise what eligible says about the stored record that still
+    // carries its text for messageId, read at that same instant. eligible runs under the store lock, so it must be short and
+    // must not wait; it may read this store (the lock is re-entrant). The caller acts on the answer after the lock is released.
+    public bool? DecideForAuthorizedPeer(PeerAuthorization authorization, Guid messageId, Func<MessageReceipt?, bool> eligible)
+    {
+        lock (gate)
+        {
+            EnsureOpen();
+            if (!IsPeerAuthorized(authorization)) return null;
+            return eligible(state.Messages.Find(r => r.Message.Id == messageId));
+        }
+    }
+
     // The transport supplies a pinned, verified address. Discovery itself cannot authorize a peer.
     public bool TryRefreshPeerEndpoint(PeerTrust expected, PeerAuthorization authorization, string endpoint)
     {
@@ -462,6 +488,24 @@ public sealed partial class BrokerStore : IDisposable
         {
             EnsureOpen();
             return Stored(messageId, null, out _) is { IncompletePublication: false };
+        }
+    }
+
+    // Lane attach-pairing R4 (Codex D's review of R3, finding 1): a peer's forward of a message ID that already holds a
+    // COMPLETED admission, answered under one store lock, so the completion state, the sender and the text are decided
+    // together. Null, with nothing changed, when no record holds the ID or its publication is incomplete, including a record
+    // reopened from disk as incomplete: that record stays private until the generation-aware Accept promotes it. Otherwise the
+    // store's idempotent path answers: the receipt for the identical message from that broker (an expired pending record is
+    // marked Expired, as Accept always does), or its refusal (sender_mismatch, message_id_collision, unpaired_peer after a
+    // revoke). It never admits a new record and never promotes an incomplete one: the completed record is present, and stays
+    // completed, while the lock is held.
+    public MessageReceipt? AcceptIfCompleted(BrokerMessage message, Guid authenticatedBroker, SenderPrincipal principal)
+    {
+        lock (gate)
+        {
+            EnsureOpen();
+            if (message is null || Stored(message.Id, null, out _) is not { IncompletePublication: false }) return null;
+            return Accept(message, authenticatedBroker, principal);
         }
     }
 

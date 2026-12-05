@@ -85,6 +85,14 @@ public sealed partial class PeerFederation
     // Test seam (lane attach-pairing R3), null in production: runs once on the serving side after the staged file is open and
     // before the serve-start recheck, so a check can change the pairing or the outbound receipt in that window.
     internal Action? BeforeServe { get; set; }
+    // Test seam (lane attach-pairing R4), null in production: runs inside the serve-start decision, under the store lock that
+    // decides it (BrokerStore.DecideForAuthorizedPeer), so a check can try to change the pairing from another thread while the
+    // decision is being made (ATTACHMENT_SERVE_DECISION_ONE_STORE_OPERATION).
+    internal Action? AtServeDecision { get; set; }
+    // Test seam (lane attach-pairing R4), null in production: runs once right before ordinary text goes to the store, after
+    // the route's post-body recheck, so a check can change the pairing in that window
+    // (ATTACHMENT_PLAIN_ADMITTED_UNDER_AUTHENTICATED_PAIRING).
+    internal Action? BeforeOrdinaryAdmission { get; set; }
     // Test seam (round 6, DECISIONS 119), null in production: runs once right before GetOrStartPull, after RequireOneText, so a
     // check can hold one forward there while a forward of the same message ID with another text passes RequireOneText too
     // (S-019, item 17). Nothing else can pause a forward in that window.
@@ -120,10 +128,15 @@ public sealed partial class PeerFederation
                     // Recheck after the open, as the message route does after its body read: a revocation in between serves nothing.
                     // Lane attach-pairing R3 (cross-family review finding 3): at serve start, the same pairing generation that
                     // authenticated this request and the outbound receipt's current eligibility, together. Streaming an
-                    // already authorized response keeps its own checkpoint (ATTACHMENT_SERVE_START_RECHECKED).
+                    // already authorized response keeps its own checkpoint (ATTACHMENT_SERVE_START_RECHECKED). R4 (Codex D's review
+                    // of R3, finding 3): both in ONE store operation, so no pairing change or receipt change lands between them;
+                    // the store lock is released before the first byte is sent (ATTACHMENT_SERVE_DECISION_ONE_STORE_OPERATION).
                     if (RequirePeer(c) != caller) throw new UnauthorizedAccessException();
-                    Current(authenticated.Authorization);
-                    if (!Servable(store.FindReceiptWithText(id), caller)) return Results.NotFound();
+                    switch (store.DecideForAuthorizedPeer(authenticated.Authorization, id, ServeDecision(caller)))
+                    {
+                        case null: throw new UnauthorizedAccessException("Peer is not currently authorized.");
+                        case false: return Results.NotFound();
+                    }
                     c.Response.StatusCode = StatusCodes.Status200OK;
                     c.Response.ContentType = "application/octet-stream";
                     c.Response.ContentLength = entry.Bytes;
@@ -141,6 +154,13 @@ public sealed partial class PeerFederation
         receipt is not null && receipt.Message.Sender.BrokerId == store.BrokerId && receipt.Message.Recipient.BrokerId == caller &&
         store.MayServePeerAttachment(receipt, AttachmentCodes.FetchPending) &&
         receipt.Status is MessageStatus.Accepted or MessageStatus.Submitting && receipt.Message.ExpiresAt > Now;
+
+    // R4 (finding 3): the serve-start eligibility, evaluated by the store under the lock that also checks the generation.
+    private Func<MessageReceipt?, bool> ServeDecision(Guid caller) => receipt =>
+    {
+        AtServeDecision?.Invoke();
+        return Servable(receipt, caller);
+    };
 
     private bool TryEnterServing(Guid caller, int maximum)
     {
@@ -171,8 +191,9 @@ public sealed partial class PeerFederation
         // R0: a retry of an admitted message never pulls again; the store's idempotent path answers it. Lane attach-pairing R3
         // (cross-family review finding 2): only a completed admission. A record whose publication is incomplete goes on to the
         // attachment prerequisites below, and the store may promote it only under the admission gate
-        // (ATTACHMENT_INCOMPLETE_PUBLICATION_RECHECKED).
-        if (store.HasCompletedAdmission(message.Id)) return Results.Json(store.Accept(message, caller, principal), Json);
+        // (ATTACHMENT_INCOMPLETE_PUBLICATION_RECHECKED). R4 (Codex D's review of R3, finding 1): the completion state, the
+        // sender and the text are decided with the store's answer in one store operation (BrokerStore.AcceptIfCompleted).
+        if (store.AcceptIfCompleted(message, caller, principal) is { } completed) return Results.Json(completed, Json);
         var parse = AttachmentEnvelope.TryParse(message.Text, out var envelope);
         var attachments = Attachments;
         string textSha256 = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(message.Text)));
@@ -180,7 +201,7 @@ public sealed partial class PeerFederation
         // F-15 and round 2b (M2, M3): one message ID, one text. While a pull for this ID runs, or a received folder holds files
         // for it, any other text under the ID from the same broker, another envelope or plain text, is refused.
         if (attachments is not null) RequireOneText(key, textSha256, attachments);
-        if (parse == AttachmentParse.NotEnvelope) return Results.Json(store.Accept(message, caller, principal), Json);
+        if (parse == AttachmentParse.NotEnvelope) return AcceptOrdinary(authenticated, message, principal);
         BeforeAttachmentGate?.Invoke();
         // Lane attach-pairing R3 (finding 1): the trust record of the pairing that authenticated this request, not whatever
         // pairing holds the broker ID now; null once that pairing was revoked or replaced (ATTACHMENT_REPAIRED_AFTER_AUTHENTICATION).
@@ -197,7 +218,7 @@ public sealed partial class PeerFederation
         // the deferral's re-forwards cannot refuse a message whose recipient is back by the time its files are ready.
         if (!PullStarted(key)) RequireAdmissible(caller, message);
         BeforePullLookup?.Invoke();
-        var state = GetOrStartPull(peer!, message, envelope!, textSha256, attachments);
+        var state = GetOrStartPull(peer!, authenticated.Authorization, message, envelope!, textSha256, attachments);
         if (state is null) return Defer(key, message, caller, principal);
         try { await state.Task.WaitAsync(AttachmentInlineWait, TimeProvider.System, c.RequestAborted); }
         catch (TimeoutException) { return Defer(key, message, caller, principal); }
@@ -218,18 +239,25 @@ public sealed partial class PeerFederation
                     // Round 6 (S-018, item 10): another forward of this message may have admitted it while this one waited for
                     // the gate. The R0 test again: a known message goes to the store's idempotent path whatever the pairing
                     // says (its receipt while paired, unpaired_peer after a revoke), and the admitted folder stays
-                    // (ATTACHMENT_PAIRING_RACE_KEEPS_ADMITTED). R3 (finding 2): known means a completed admission only.
-                    bool known = store.HasCompletedAdmission(message.Id);
+                    // (ATTACHMENT_PAIRING_RACE_KEEPS_ADMITTED). R3 (finding 2): known means a completed admission only. R4
+                    // (finding 1): decided and answered in one store operation, as R0 is.
+                    try { admitted = store.AcceptIfCompleted(message, caller, principal); }
+                    catch (BrokerException)
+                    {
+                        Abandon(key, attachments);
+                        throw;
+                    }
+                    bool known = admitted is not null;
                     // Round 7 (S-019 residue, DECISIONS 127): the admitted text is the envelope the folder's manifest records. A
                     // text that passed RequireOneText before the first text's pull or manifest existed, and got here after that
                     // pull's state was dropped or cleaned up, meets the first text's manifest now and is refused.
                     otherText = !known && attachments.ReceivedEnvelopeSha256(caller, message.Id) is { } recorded && recorded != textSha256;
-                    if (known || present && !otherText)
+                    if (!known && present && !otherText)
                     {
                         // R3 (finding 1): anything but a completed admission is admitted under the pairing generation that
                         // authenticated this request, which the store checks under its own lock at the commit. A revoke or a
                         // new pairing since refuses it; a location-only refresh does not (ATTACHMENT_REFRESH_KEEPS_PAIRING).
-                        try { admitted = known ? store.Accept(message, caller, principal) : store.Accept(message, authenticated.Authorization, principal); }
+                        try { admitted = store.Accept(message, authenticated.Authorization, principal); }
                         catch (BrokerException error) when (error.Code == BrokerStore.PeerAuthorizationChanged) { unpaired = true; }
                         catch (BrokerException)
                         {
@@ -278,10 +306,22 @@ public sealed partial class PeerFederation
 
     // Lane attach-pairing R3 (cross-family review finding 1): the current trust record only while it is still the pairing that
     // authenticated the request. The store's generation rotates on a new pairing (a later PairedAt or another certificate) and
-    // is removed on a revoke, and a location-only refresh keeps it, so the refreshed record is returned.
-    private PeerTrust? AuthenticatedPairing(AuthenticatedPeer authenticated) =>
-        store.Peers().SingleOrDefault(candidate => candidate.BrokerId == authenticated.BrokerId) is { } current &&
-        store.IsPeerAuthorized(authenticated.Authorization) ? current : null;
+    // is removed on a revoke, and a location-only refresh keeps it, so the refreshed record is returned. R4 (finding 4): read
+    // in one store operation.
+    private PeerTrust? AuthenticatedPairing(AuthenticatedPeer authenticated) => store.AuthorizedPeer(authenticated.Authorization);
+
+    // Lane attach-pairing R4 (Codex D's review of R3, finding 2): fresh ordinary text, from the messages, mailbox-only and
+    // amendment routes alike, is committed under the pairing generation that authenticated the request, which the store
+    // checks under its own lock at the commit. A revoke or a new pairing since the route's post-body recheck refuses it with
+    // the same 403 that recheck gives (ATTACHMENT_PLAIN_ADMITTED_UNDER_AUTHENTICATED_PAIRING). The replay of an identical
+    // completed receipt is not this path: R0 (AcceptIfCompleted) answers it first.
+    private IResult AcceptOrdinary(AuthenticatedPeer authenticated, BrokerMessage message, SenderPrincipal principal)
+    {
+        BeforeOrdinaryAdmission?.Invoke();
+        try { return Results.Json(store.Accept(message, authenticated.Authorization, principal), Json); }
+        catch (BrokerException error) when (error.Code == BrokerStore.PeerAuthorizationChanged)
+        { throw new UnauthorizedAccessException("The pairing that authenticated this request has ended."); }
+    }
 
     // F-15 / round 2b: the text this broker already holds for a message ID (a running pull's, or the received folder's manifest).
     private void RequireOneText((Guid Peer, Guid Message) key, string textSha256, AttachmentStore attachments)
@@ -315,19 +355,23 @@ public sealed partial class PeerFederation
     // A deferral; or once the bound has passed since this message's first ACTUAL pull, the final refusal (D-3, F-21). Round 6
     // (S-017, item 5): unless another forward of this message admitted it while this one waited for the admission gate in
     // Abandon; then its folder stays and the store's idempotent path answers this forward too (the R0 test; after a revoke
-    // the store answers unpaired_peer instead, and the folder still stays).
+    // the store answers unpaired_peer instead, and the folder still stays). R4 (Codex D's review of R3, finding 1): that
+    // answer comes only from a COMPLETED admission (AcceptIfCompleted, after Abandon has waited for the admission gate). Abandon
+    // also keeps the folder of a record whose publication is incomplete, which is retention, not admission: such a record is
+    // refused attachment_fetch_failed here and stays private (ATTACHMENT_INCOMPLETE_KEPT_PRIVATE_AT_BOUND).
     private IResult Defer((Guid Peer, Guid Message) key, BrokerMessage message, Guid caller, SenderPrincipal principal)
     {
         long? first;
         lock (attachmentGate) first = firstPull.TryGetValue(key, out long started) ? started : null;
         if (first is null || clock.GetElapsedTime(first.Value) < AttachmentDeferralBound)
             throw new BrokerException(AttachmentCodes.FetchPending, "The attachments are still being fetched; retry later.");
-        if (Attachments is { } attachments && Abandon(key, attachments)) return Results.Json(store.Accept(message, caller, principal), Json);
+        if (Attachments is { } attachments) Abandon(key, attachments);
+        if (store.AcceptIfCompleted(message, caller, principal) is { } admitted) return Results.Json(admitted, Json);
         throw new BrokerException(AttachmentCodes.FetchFailed, "The attachments could not be fetched in time.");
     }
 
-    private PullState? GetOrStartPull(PeerTrust peer, BrokerMessage message, AttachmentEnvelopeData envelope, string textSha256,
-        AttachmentStore attachments)
+    private PullState? GetOrStartPull(PeerTrust peer, BrokerStore.PeerAuthorization authorization, BrokerMessage message,
+        AttachmentEnvelopeData envelope, string textSha256, AttachmentStore attachments)
     {
         var key = (peer.BrokerId, message.Id);
         var limits = attachments.Limits;
@@ -367,7 +411,7 @@ public sealed partial class PeerFederation
             var state = TrackNewPull(key, textSha256, cancel);
             state.Task = Task.Run(async () =>
             {
-                var outcome = await PullAsync(peer, message.Id, envelope, message.Text, attachments, cancel.Token);
+                var outcome = await PullAsync(peer, authorization, message.Id, envelope, message.Text, attachments, cancel.Token);
                 RecordPullCompletion(key, state, attachments);
                 return outcome;
             });
@@ -449,7 +493,9 @@ public sealed partial class PeerFederation
     }
 
     // A definite refusal retires the current reservation, cancels the pull and requests deletion. True when
-    // the folder was kept instead because another forward of the message admitted it (AttachmentStore.DeleteInbox).
+    // the folder was kept instead because the store holds a record of the message from that broker (AttachmentStore.DeleteInbox).
+    // R4 (finding 1): that is a retention answer only. The record may be an incomplete publication, so nothing reads it as an
+    // admission; a completed one is asked of the store (AcceptIfCompleted).
     internal bool Abandon((Guid Peer, Guid Message) key, AttachmentStore attachments)
     {
         PullState? state;
@@ -466,12 +512,15 @@ public sealed partial class PeerFederation
     private void DisposeWhenDone(PullState state) =>
         state.DisposeWhenDone(() => Interlocked.Decrement(ref AttachmentLinkedSourcesLive));
 
-    private async Task<PullOutcome> PullAsync(PeerTrust peer, Guid messageId, AttachmentEnvelopeData envelope, string envelopeText,
-        AttachmentStore attachments, CancellationToken stop)
+    // Lane attach-pairing R4 (Codex D's review of R3, finding 4): the pull is held to the pairing generation that authenticated
+    // the forward which started it, not to the trust record the gate read: a location-only refresh since then keeps that
+    // generation, so it neither refuses the pull nor leaves it on the old endpoint (ATTACHMENT_PULL_FOLLOWS_REFRESHED_ENDPOINT);
+    // a revoke or a new pairing ends it (Revoked).
+    private async Task<PullOutcome> PullAsync(PeerTrust peer, BrokerStore.PeerAuthorization authorization, Guid messageId,
+        AttachmentEnvelopeData envelope, string envelopeText, AttachmentStore attachments, CancellationToken stop)
     {
         try
         {
-            var authorization = Current(peer);
             foreach (var entry in envelope.Attachments)
             {
                 if (attachments.HasVerified(peer.BrokerId, messageId, entry)) continue;
@@ -488,7 +537,9 @@ public sealed partial class PeerFederation
     private async Task<PullOutcome> PullFileAsync(PeerTrust peer, BrokerStore.PeerAuthorization authorization, Guid messageId,
         AttachmentEntry entry, string envelopeText, AttachmentStore attachments, CancellationToken stop)
     {
-        using var client = Client(Advert(peer), wrap: AttachmentHandler);
+        // R4 (finding 4): the current endpoint of that generation's pairing, resolved in one store operation for each file.
+        var current = store.AuthorizedPeer(authorization) ?? throw new UnauthorizedAccessException("Peer is not currently authorized.");
+        using var client = Client(Advert(current), wrap: AttachmentHandler);
         client.Timeout = AttachmentFileTimeout;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
         timeout.CancelAfter(AttachmentFileTimeout);

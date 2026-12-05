@@ -15,6 +15,7 @@ internal static partial class AttachmentFederationChecks
         await AbandonWaitsForAdmissionAsync(scratch, identity, check);
         await PairingRaceKeepsAdmittedAsync(scratch, identity, check);
         await IncompletePublicationRecheckedAsync(scratch, identity, check);
+        await IncompleteKeptPrivateAtBoundAsync(scratch, identity, check);
         await OneTextRaceAsync(scratch, identity, check);
         await DropKeepsNewerReservationAsync(scratch, identity, check);
     }
