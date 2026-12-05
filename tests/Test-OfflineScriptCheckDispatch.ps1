@@ -2,23 +2,14 @@
 <#
 .SYNOPSIS
     Run the real offline runner against disposable script fixtures and prove each new dispatch can fail.
+.EXAMPLE
+    ./tests/Test-OfflineScriptCheckDispatch.ps1 -CheckTableOnly
+    Compare the checked-child registrations and fixture names without starting a child process.
 #>
 [CmdletBinding()]
-param([string]$PythonExecutable = '', [switch]$HealthyOnly)
+param([string]$PythonExecutable = '', [switch]$HealthyOnly, [switch]$CheckTableOnly)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$pwsh = @(Get-Command -Name 'pwsh' -CommandType Application -ErrorAction SilentlyContinue) | Select-Object -First 1
-if ($null -eq $pwsh) { throw 'Dispatch fixtures require PowerShell 7.' }
-$runnerShell = if ($PSVersionTable.PSEdition -eq 'Desktop') { Join-Path $PSHOME 'powershell.exe' } else { $pwsh.Source }
-if ([string]::IsNullOrWhiteSpace($PythonExecutable)) {
-    $PythonExecutable = [Environment]::GetEnvironmentVariable('TOOLBOX_PYTHON', 'Process')
-    if ([string]::IsNullOrWhiteSpace($PythonExecutable)) {
-        $python = @(Get-Command -Name 'python' -CommandType Application -ErrorAction SilentlyContinue) | Select-Object -First 1
-        if ($null -eq $python) { throw 'Dispatch fixtures require Python 3.10 or newer.' }
-        $PythonExecutable = $python.Source
-    }
-}
-
 # This expected contract is independent of the runner's registry. Removing a route from that registry
 # must fail the healthy fixture too, even though the remaining children all succeed.
 $checks = @(
@@ -65,6 +56,7 @@ $checks = @(
     @{ Name = 'mutate-selftest-guards.py --check-patterns'; Relative = 'tests/mutate-selftest-guards.py'; Summary = '1 cases, 0 not matching exactly once.'; Args = @('--check-patterns'); New = $true },
     @{ Name = 'mutate-hardening-guards.py --check-patterns'; Relative = 'tests/mutate-hardening-guards.py'; Summary = '1 cases, 0 not matching exactly once.'; Args = @('--check-patterns'); New = $true },
     @{ Name = 'mutate-offline-scripts.py --check-patterns'; Relative = 'tests/mutate-offline-scripts.py'; Summary = '1 cases, 0 not matching exactly once.'; Args = @('--check-patterns'); New = $true },
+    @{ Name = 'run_agentbroker_fixture_key_mutations.py --check'; Relative = 'tests/run_agentbroker_fixture_key_mutations.py'; Summary = '1 witnesses, 0 stale'; Args = @('--check'); New = $true },
     @{ Name = 'run_agentbroker_hygiene_mutations.py --check'; Relative = 'tests/run_agentbroker_hygiene_mutations.py'; Summary = '1 witnesses, 0 stale'; Args = @('--check'); New = $true },
     @{ Name = 'run_codex_tolerant_note_mutations.py --check-anchors'; Relative = 'tests/run_codex_tolerant_note_mutations.py'; Summary = '1 witnesses, 0 stale'; Args = @('--check-anchors'); New = $true },
     @{ Name = 'run_agentbroker_pin_diagnostic_mutations.py --check'; Relative = 'tests/run_agentbroker_pin_diagnostic_mutations.py'; Summary = '1 witnesses, 0 stale'; Args = @('--check'); New = $true },
@@ -81,6 +73,63 @@ $checks = @(
     @{ Name = 'Test-IsolatedMsiApiLogging.ps1'; Relative = 'tests/Test-IsolatedMsiApiLogging.ps1'; Summary = 'PASS: 1 in-memory MSI API logging checks; no MSI, registry, process, GUI, configuration or protected fixture access.'; New = $true },
     @{ Name = 'Test-IsolatedMsiApiLoggingCase.ps1'; Relative = 'tests/Test-IsolatedMsiApiLoggingCase.ps1'; Summary = 'PASS: 1 in-memory orchestration checks; no install, process, MSI, registry, GUI, configuration or protected fixtures accessed.'; New = $true }
 )
+# Compare the checked-child registrations with their independent fixture rows before starting
+# children. The full test also exercises the older checks that launch without Invoke-CheckedChild.
+$parseErrors = $null
+$runnerAst = [Management.Automation.Language.Parser]::ParseFile(
+    (Join-Path $PSScriptRoot 'Invoke-OfflineScriptChecks.ps1'), [ref]$null, [ref]$parseErrors)
+if ($parseErrors.Count) { throw $parseErrors[0].Message }
+$registered = @(foreach ($call in $runnerAst.FindAll({
+    param($node)
+    $node -is [Management.Automation.Language.CommandAst] -and $node.GetCommandName() -ceq 'Invoke-CheckedChild'
+}, $true)) {
+    $name = $call.CommandElements[1]
+    if ($name -is [Management.Automation.Language.StringConstantExpressionAst]) { $name.Value; continue }
+    # Expand the table consumed by this call's foreach, including each Python script's mode.
+    $loop = $call.Parent
+    while ($null -ne $loop -and $loop -isnot [Management.Automation.Language.ForEachStatementAst]) { $loop = $loop.Parent }
+    if ($null -eq $loop) { throw ('Unknown checked-child registration: ' + $call.Extent.Text) }
+    $tableName = $loop.Condition.Extent.Text
+    $table = @($runnerAst.FindAll({
+        param($node)
+        $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -ceq $tableName
+    }, $true))
+    if ($table.Count -ne 1) { throw ('Expected one checked-child registration table: ' + $tableName) }
+    if ($tableName -ceq '$powerShellChecks' -and $name.Extent.Text -ceq '$check.Name') {
+        foreach ($row in $table[0].Right.FindAll({ param($node) $node -is [Management.Automation.Language.HashtableAst] }, $true)) {
+            foreach ($pair in $row.KeyValuePairs) {
+                if ($pair.Item1.Value -ceq 'Name') { $pair.Item2.PipelineElements[0].Expression.SafeGetValue() }
+            }
+        }
+    } elseif ($tableName -ceq '$mutationPython' -and $name.Extent.Text -ceq '$label') {
+        foreach ($row in $table[0].Right.Expression.SafeGetValue()) { $row[0] + ' ' + $row[1] }
+    } else { throw ('Unknown checked-child registration: ' + $call.Extent.Text) }
+})
+$expected = @($checks | Where-Object { $_.New } | ForEach-Object { $_.Name })
+$differences = @(Compare-Object -ReferenceObject $registered -DifferenceObject $expected -CaseSensitive)
+if ($differences.Count) {
+    $details = foreach ($difference in $differences) {
+        if ($difference.SideIndicator -eq '<=') { 'missing fixture: ' + $difference.InputObject }
+        else { 'unregistered fixture: ' + $difference.InputObject }
+    }
+    throw ('Offline dispatch table mismatch: ' + ($details -join ', '))
+}
+if ($CheckTableOnly) {
+    Write-Output "OfflineDispatchTableRoutes=$($registered.Count)"
+    return
+}
+$pwsh = @(Get-Command -Name 'pwsh' -CommandType Application -ErrorAction SilentlyContinue) | Select-Object -First 1
+if ($null -eq $pwsh) { throw 'Dispatch fixtures require PowerShell 7.' }
+$runnerShell = if ($PSVersionTable.PSEdition -eq 'Desktop') { Join-Path $PSHOME 'powershell.exe' } else { $pwsh.Source }
+if ([string]::IsNullOrWhiteSpace($PythonExecutable)) {
+    $PythonExecutable = [Environment]::GetEnvironmentVariable('TOOLBOX_PYTHON', 'Process')
+    if ([string]::IsNullOrWhiteSpace($PythonExecutable)) {
+        $python = @(Get-Command -Name 'python' -CommandType Application -ErrorAction SilentlyContinue) | Select-Object -First 1
+        if ($null -eq $python) { throw 'Dispatch fixtures require Python 3.10 or newer.' }
+        $PythonExecutable = $python.Source
+    }
+}
+
 $scratchBase = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $scratch = Join-Path $scratchBase ('offline-dispatch-' + [guid]::NewGuid().ToString('N'))
 $utf8 = New-Object Text.UTF8Encoding($false)

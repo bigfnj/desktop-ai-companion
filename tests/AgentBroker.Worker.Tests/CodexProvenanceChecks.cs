@@ -24,9 +24,7 @@ internal static class CodexProvenanceChecks
         string? home = Environment.GetEnvironmentVariable("CODEX_HOME");
         // Admit only this harness's invocation-owned synthetic root. A malformed fixture run
         // never opens a broker, vendor executable, state database or real conversation directory.
-        if (home is null || !Path.GetFileName(home).StartsWith("codex-provenance-", StringComparison.Ordinal) ||
-            !OwnedScratch.IsDirectChild(home) ||
-            !File.Exists(Path.Combine(home, "fixture"))) return 65;
+        if (home is null || !IsFixtureHome(home)) return 65;
         if (args is not ["queue", "--thread", var id, "--message", var notice] || !Guid.TryParseExact(id, "D", out var thread))
             return 64;
         // Cancellation may stop this process as soon as "ran" exists. Publish only a complete PID.
@@ -43,6 +41,37 @@ internal static class CodexProvenanceChecks
             stdin = Console.OpenStandardInput().ReadByte(), inherited,
             sqlite = Environment.GetEnvironmentVariable("CODEX_SQLITE_HOME"), endpoint = Environment.GetEnvironmentVariable("CODEX_EXEC_SERVER_URL") }));
         return 0;
+    }
+
+    private static bool IsFixtureHome(string home)
+    {
+        // The queue child receives CODEX_HOME and TEMP, but never inherits the test-only key manifest.
+        // A supervised child's TEMP belongs to its own run. Other invocations' directories stay out of scope.
+        string shared = OwnedScratch.SharedRoot;
+        string temp = Path.TrimEndingDirectorySeparator(Path.GetTempPath());
+        string? run = Path.GetDirectoryName(Path.GetDirectoryName(temp));
+        string expected = shared;
+        if (run is not null && string.Equals(Path.GetDirectoryName(run), shared, StringComparison.OrdinalIgnoreCase) &&
+            HasFixtureId(Path.GetFileName(run), "run-") &&
+            string.Equals(temp, Path.Combine(run, "process", "temp"), StringComparison.OrdinalIgnoreCase))
+            expected = run;
+        if (!string.Equals(Path.GetDirectoryName(home), expected, StringComparison.OrdinalIgnoreCase) ||
+            !HasFixtureId(Path.GetFileName(home), "codex-provenance-")) return false;
+
+        try
+        {
+            return IsPlain(shared, FileAttributes.Directory) && (expected == shared || IsPlain(expected, FileAttributes.Directory)) &&
+                IsPlain(home, FileAttributes.Directory) && IsPlain(Path.Combine(home, "fixture"), 0);
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+
+        static bool HasFixtureId(string name, string prefix) =>
+            name.StartsWith(prefix, StringComparison.Ordinal) && name.Length == prefix.Length + 32 &&
+            Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out var id) && id != Guid.Empty;
+
+        static bool IsPlain(string path, FileAttributes kind) =>
+            (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == kind;
     }
 
     internal static async Task RunAsync(Action<bool, string> check)
