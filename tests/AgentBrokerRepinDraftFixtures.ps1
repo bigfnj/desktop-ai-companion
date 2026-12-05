@@ -409,10 +409,15 @@ function Test-RepinDraftSupersession {
             $fixture.NoticeOnApi = if ($read -ceq 'VIEWER') { 'graphql' } else { "repos/$repository/pulls/531" }
             $fixture.NoticeCount = 0
             $failure = ''
-            $diagnostic = Join-Path $scratch ("stderr-$read.txt")
-            try { $null = Open-PlannedPullRequests $scratch @($plan) 2> $diagnostic } catch { $failure = $_.Exception.Message }
-            Assert (-not $failure -and $fixture.NoticeCount -gt 0 -and
-                [IO.File]::ReadAllText($diagnostic).Contains('synthetic diagnostic on the error stream') -and
+            $diagnostics = @()
+            try {
+                # Discard success output before collecting errors so only stream 2 can satisfy the assertion.
+                $diagnostics = @(& { Open-PlannedPullRequests $scratch @($plan) | Out-Null } 2>&1 | Where-Object {
+                    $_ -is [System.Management.Automation.ErrorRecord] -and
+                        $_.Exception.Message -ceq 'synthetic diagnostic on the error stream'
+                })
+            } catch { $failure = $_.Exception.Message }
+            Assert (-not $failure -and $fixture.NoticeCount -gt 0 -and $diagnostics.Count -eq $fixture.NoticeCount -and
                 ($fixture.Events -join ',') -ceq 'comment 532,close 532') ("REPIN_STDERR_$read" + ': a diagnostic reaches stderr while the machine-readable response stays valid')
         }
         $fixture.NoticeOnApi = ''
