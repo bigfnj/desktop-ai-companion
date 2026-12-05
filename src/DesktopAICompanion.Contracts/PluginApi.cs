@@ -819,7 +819,11 @@ namespace DesktopAICompanion.Modules
     }
 
     /// <summary>Optional companion authoring capability. An editor inspects the id before asking to replace it.
-    /// The host checks ownership again during the write, under its companion library lease.</summary>
+    /// The host checks ownership again during the write, under its companion library lease.
+    /// Added after host 1.15.0. A module supporting older hosts should keep this type out of its fields,
+    /// signatures and implemented interfaces. Cast the manager inside a non-inlined method. At its caller,
+    /// handle TypeLoadException or MissingMethodException and offer an update if the capability is absent.
+    /// The current host supplies this interface on its refusing manager too, with a permission diagnostic.</summary>
     public interface ICompanionAuthoringInstall
     {
         // Success with a null hash means a new id. An existing writable companion returns its animations.xml SHA-256.

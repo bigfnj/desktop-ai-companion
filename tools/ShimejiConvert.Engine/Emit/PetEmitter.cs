@@ -12,6 +12,16 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
     /// reachability verdict the acceptance check reads.</summary>
     public sealed class ConversionResult
     {
+        /// <summary>The reason conversion stopped before it produced an XML document, or null when
+        /// the document is available to publish or inspect, including after a validation failure.</summary>
+        public static string MissingDocumentReason(ConversionResult result, string error)
+        {
+            if (result != null && result.Root != null && !string.IsNullOrEmpty(result.EmittedXml)) return null;
+            if (!string.IsNullOrEmpty(error)) return error;
+            if (result != null && !string.IsNullOrEmpty(result.Error)) return result.Error;
+            return "Conversion produced no XML document.";
+        }
+
         public RootNode Root;
         public string EmittedXml;
         public ResidueReport Residue;

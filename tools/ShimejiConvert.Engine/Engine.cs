@@ -349,11 +349,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
             ConversionResult result = PetEmitter.Emit(config, sheet, SpriteSheetBuilder.FileLoader(imgDir), skinName, loadSound);
             // A preflight refusal, such as duplicate action names, has no document to preview.
             // Return its reason to Studio and the CLI before either publishes an empty document.
-            if (result != null && result.Root == null && !string.IsNullOrEmpty(result.Error))
-            {
-                error = result.Error;
-                return null;
-            }
+            error = ConversionResult.MissingDocumentReason(result, null);
+            if (error != null) return null;
             if (bundled && result != null && result.Residue != null)
                 result.Residue.Notes.Insert(0, "This skin shipped no behaviour config, so the bundled Shimeji base behaviour was used (Shimeji-EE, BSD-licensed -- see THIRD_PARTY_NOTICES).");
             // Said, not left to be inferred from a flat hub. A conf directory that holds an actions file but no

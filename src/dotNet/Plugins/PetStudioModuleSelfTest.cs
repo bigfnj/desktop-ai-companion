@@ -33,6 +33,7 @@ namespace DesktopAICompanion.Plugins
                 scratch = Path.Combine(Path.GetTempPath(), SelfTestScratch.NameFor("petstudio-files"));
                 Directory.CreateDirectory(scratch);
                 ok = CheckStudioInstallFile(sb, Path.Combine(scratch, "editor-install"));
+                ok &= CheckDeniedAuthoringInstall(sb);
                 ok &= RunModuleFileChecks(sb, scratch);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("FAIL: Studio file checks threw " + ex.GetBaseException()); }
@@ -52,6 +53,19 @@ namespace DesktopAICompanion.Plugins
             }
             Console.Out.Write(report);
             return ok;
+        }
+
+        private static bool CheckDeniedAuthoringInstall(StringBuilder sb)
+        {
+            ICompanionManager manager = new DenyingCompanionManager();
+            var authoring = manager as ICompanionAuthoringInstall;
+            string hash, keptFile, inspectError, installError;
+            bool denied = authoring != null
+                && !authoring.InspectInstallTarget("draft", out hash, out inspectError)
+                && hash == null && inspectError != null && inspectError.Contains("Companions permission")
+                && !authoring.InstallInspectedType("draft", "<xml/>", null, out keptFile, out installError)
+                && keptFile == null && installError != null && installError.Contains("Companions permission");
+            return Check(sb, "Studio authoring inspection and install both return the permission refusal", denied);
         }
 
         private static bool RunModuleFileChecks(StringBuilder sb, string scratch)

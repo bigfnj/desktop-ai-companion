@@ -578,6 +578,30 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             }
         }
 
+        private static void CheckCombinedSpriteBudget(List<string> failures)
+        {
+            var poses = new List<ShimejiPose>
+            {
+                new ShimejiPose { Image = "first" },
+                new ShimejiPose { Image = "first", AnchorX = 1 },
+                new ShimejiPose { Image = "second" },
+                new ShimejiPose { Image = "third" }
+            };
+            int loads = 0;
+            Func<string, Bitmap> load = name => { loads++; return Solid(2, 2, Color.Red); };
+            SpriteSheet sheet;
+            string error;
+            bool built = SpriteSheetBuilder.Build(poses, load, true, 7, out sheet, out error);
+            if (built || sheet != null || error == null || !error.Contains("'second'") ||
+                !error.Contains("combined decoded sprite limit of 7 pixels") || loads != 2)
+                failures.Add("STUDIO_COMBINED_SPRITE_PIXELS: refuse the named next distinct image before loading any later one");
+
+            poses.RemoveAt(poses.Count - 1);
+            loads = 0;
+            if (!SpriteSheetBuilder.Build(poses, load, true, 8, out sheet, out error) || sheet == null || loads != 2)
+                failures.Add("STUDIO_COMBINED_SPRITE_BOUNDARY: two distinct images at the limit fit even when a pose reuses an image");
+        }
+
         private static void CheckSourceSpriteBudget(string img, List<string> failures)
         {
             string png = Path.Combine(img, "budget.png");
@@ -625,6 +649,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             catch (InvalidDataException ex) { return ex.Message.Contains("source image limit"); }
             catch (ArgumentException) { return false; } // decoder saw the incomplete PNG before the budget check
             catch (OutOfMemoryException) { return false; } // GDI+ may use this error for an incomplete image.
+            catch (ExternalException) { return false; } // Some GDI+ versions report a native decoder error instead.
         }
 
         /// <summary>N-audit-1106-161: FileLoader reads a pose image inside the skin's img folder only. A name that
@@ -639,6 +664,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             {
                 Directory.CreateDirectory(Path.Combine(img, "sub"));
                 CheckSourceSpriteBudget(img, failures);
+                CheckCombinedSpriteBudget(failures);
                 using (Bitmap b = Solid(4, 6, Color.FromArgb(255, 10, 200, 30))) b.Save(Path.Combine(img, "inside.png"), ImageFormat.Png);
                 using (Bitmap b = Solid(5, 7, Color.FromArgb(255, 200, 10, 30))) b.Save(outside, ImageFormat.Png);
                 // A sibling whose name starts with the img folder's: contained by text prefix alone, it would pass.

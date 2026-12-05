@@ -26,7 +26,20 @@ namespace DesktopAICompanion.PetStudioModule
         {
             Id = "petstudio",
             Name = "Companion Studio",
-            Version = "1.6.3",   // 1.6.3: A converted member that keeps a Java hexadecimal number spelling now declares
+            Version = "1.6.4",   // 1.6.4: Editor Install asks before replacing a writable library companion and keeps
+                                 //        its previous XML. It names built-in, bundled and catalog-owned ids that
+                                 //        need a different install id. On older hosts, save the draft to a file or
+                                 //        update the app to install it. ZIP imports allow up to 4,096 entries,
+                                 //        8 MiB of central-directory metadata and 128 MiB of expanded content.
+                                 //        Classic source sprites have a 16,777,216-pixel limit. Sheet building
+                                 //        stops when distinct decoded source images would total over 301,989,888
+                                 //        pixels. Classic conversion reads numbers consistently across locales,
+                                 //        reports malformed pose fields and omitted ImageRight art, and refuses
+                                 //        duplicate action names and unsupported anchor extents. Android bundle
+                                 //        conversion reports the reason when duplicate animation keys prevent XML
+                                 //        output. Tick import identifies numeric Mute sound prefixes and WAV files
+                                 //        whose first data chunk precedes the format chunk.
+                                 // 1.6.3: A converted member that keeps a Java hexadecimal number spelling now declares
                                  //        the hex-literals feature, so app versions before 1.15.0 refuse that member by
                                  //        name instead of reading the number differently, and Studio loads again on app
                                  //        1.10.0 and later. On apps 1.13.0 through 1.14.x, Studio 1.6.2 could convert

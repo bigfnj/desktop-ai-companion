@@ -1187,7 +1187,8 @@ namespace DesktopAICompanion.PetStudioModule
                         bundleError = e;
                         return r;
                     });
-                    if (bundleResult == null) { HideImportLoss(); SetStatus("Bundle conversion failed: " + bundleError); return; }
+                    bundleError = ConversionResult.MissingDocumentReason(bundleResult, bundleError);
+                    if (bundleError != null) { SetStatus("Bundle conversion failed: " + bundleError); return; }
                     LoadConvertedIntoEditor(bundleResult, string.IsNullOrWhiteSpace(bundleName) ? "Shimeji" : bundleName.Trim(), "");
                     return;
                 }
@@ -1250,9 +1251,9 @@ namespace DesktopAICompanion.PetStudioModule
                     error = e;
                     return r;
                 });
-                if (result == null)
+                error = ConversionResult.MissingDocumentReason(result, error);
+                if (error != null)
                 {
-                    HideImportLoss();
                     SetStatus("Conversion failed: " + error);
                     return;
                 }

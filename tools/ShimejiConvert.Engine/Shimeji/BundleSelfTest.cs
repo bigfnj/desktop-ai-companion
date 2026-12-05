@@ -153,6 +153,12 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                     if (r.Residue != null && r.Residue.Notes.Exists(s => s.IndexOf("anchored to their own pixels", StringComparison.Ordinal) >= 0))
                         failures.Add("WITNESS: the uniform bundle's residue reports re-anchored sprites although every sprite matches the manifest");
                 }
+
+                string duplicateDir = Path.Combine(tempDir, "duplicate");
+                WriteDuplicateKeyFixture(duplicateDir);
+                ConversionResult duplicate = BundleConverter.ConvertBundle(duplicateDir, "Duplicate", out error);
+                if (duplicate != null || error != "Duplicate action name 'stand'. Give each top-level action its own name.")
+                    failures.Add("BUNDLE_DUPLICATE_KEY: duplicate animation keys must return no document and name the repeated key (" + error + ")");
             }
             catch (Exception ex)
             {
@@ -579,12 +585,12 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
 
         /// <summary>Write the synthetic bundle. <paramref name="heights"/>, when given, overrides each sprite's
         /// pixel height while the manifest keeps declaring <see cref="SpriteH"/>: the mixed-size case.</summary>
-        private static void WriteSyntheticBundle(string dir, int[] heights = null)
+        private static void WriteSyntheticBundle(string dir, int[] heights = null, string animation = AnimationJson)
         {
             string spritesDir = Path.Combine(dir, "sprites");
             Directory.CreateDirectory(spritesDir);
             File.WriteAllText(Path.Combine(dir, "manifest.json"), ManifestJson, new UTF8Encoding(false));
-            File.WriteAllText(Path.Combine(dir, "animation.json"), AnimationJson, new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(dir, "animation.json"), animation, new UTF8Encoding(false));
 
             Color[] colours =
             {
@@ -595,6 +601,12 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             for (int i = 0; i < colours.Length; i++)
                 WritePng(Path.Combine(spritesDir, string.Format("{0:D4}.png", i)), colours[i],
                     heights != null && i < heights.Length ? heights[i] : SpriteH);
+        }
+
+        /// <summary>The otherwise valid bundle used by the engine and executable refusal checks.</summary>
+        public static void WriteDuplicateKeyFixture(string dir)
+        {
+            WriteSyntheticBundle(dir, null, AnimationJson.Replace("\"key\":\"walk_left\"", "\"key\":\"stand\""));
         }
 
         private static void WritePng(string path, Color colour, int height)

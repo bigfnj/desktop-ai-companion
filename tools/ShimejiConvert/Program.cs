@@ -546,6 +546,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
                 }
                 CheckCliPreflight(directory, failures);
                 CheckPairPublication(directory, failures);
+                CheckMissingDocumentVerbs(directory, failures);
                 symbols = CheckSymbolsNameNoBuildFolder(failures);
             }
             catch (Exception ex) { failures.Add("CLI_ROUNDTRIP_EXCEPTION: " + ex.GetType().Name + ": " + ex.Message); }
@@ -806,6 +807,65 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
                         + SpriteSheetBuilder.MaxTiles.ToString(CultureInfo.InvariantCulture) + "-tile limit"))
                     failures.Add("CLI_PREFLIGHT_REFUSAL: a conversion refused before it had a document wrote an empty document or lost its reason");
             }
+        }
+
+        // Start the built CLI for each input format. Both output files already exist, so a refusal
+        // has to preserve the last published pair as well as return the engine's diagnostic.
+        private static void CheckMissingDocumentVerbs(string parent, List<string> failures)
+        {
+            string folder = Path.Combine(parent, "missing-document");
+            string bundle = Path.Combine(folder, "bundle"), conf = Path.Combine(folder, "conf");
+            BundleSelfTest.WriteDuplicateKeyFixture(bundle);
+            Directory.CreateDirectory(conf);
+            const string action = "<Action Name='stand' Type='Stay' BorderType='Floor'><Animation>" +
+                "<Pose Image='/0000.png' ImageAnchor='16,40' Duration='1'/></Animation></Action>";
+            File.WriteAllText(Path.Combine(conf, "actions.xml"), "<Mascot xmlns='http://www.group-finity.com/Mascot'><ActionList>" +
+                action + action + "</ActionList></Mascot>", new UTF8Encoding(false));
+
+            var problems = new List<string>();
+            foreach (string verb in new[] { "convertbundle", "convert" })
+            {
+                string xml = Path.Combine(folder, verb + ".xml"), residue = xml + ".residue.txt";
+                byte[] oldXml = Encoding.UTF8.GetBytes("earlier XML"), oldResidue = Encoding.UTF8.GetBytes("earlier residue");
+                File.WriteAllBytes(xml, oldXml);
+                File.WriteAllBytes(residue, oldResidue);
+                var start = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath)
+                {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8,
+                };
+                if (string.Equals(Path.GetFileNameWithoutExtension(start.FileName), "dotnet", StringComparison.OrdinalIgnoreCase))
+                    start.ArgumentList.Add(typeof(Program).Assembly.Location);
+                start.ArgumentList.Add(verb);
+                if (verb == "convertbundle") start.ArgumentList.Add(bundle);
+                else
+                {
+                    start.ArgumentList.Add(conf);
+                    start.ArgumentList.Add(Path.Combine(bundle, "sprites"));
+                    start.ArgumentList.Add("Duplicate");
+                }
+                start.ArgumentList.Add(xml);
+                using (var child = System.Diagnostics.Process.Start(start))
+                {
+                    if (child == null) { problems.Add(verb + " did not start"); continue; }
+                    var stdout = child.StandardOutput.ReadToEndAsync();
+                    var stderr = child.StandardError.ReadToEndAsync();
+                    if (!child.WaitForExit(60000))
+                    {
+                        child.Kill(); child.WaitForExit();
+                        problems.Add(verb + " timed out");
+                        continue;
+                    }
+                    string message = stderr.GetAwaiter().GetResult().TrimEnd('\r', '\n');
+                    bool unchanged = File.Exists(xml) && File.ReadAllBytes(xml).SequenceEqual(oldXml) &&
+                        File.Exists(residue) && File.ReadAllBytes(residue).SequenceEqual(oldResidue);
+                    if (child.ExitCode != 1 || message != "Convert failed: Duplicate action name 'stand'. Give each top-level action its own name." ||
+                        stdout.GetAwaiter().GetResult().Trim().Length != 0 || !unchanged)
+                        problems.Add(verb + " exit " + child.ExitCode + ", preserved pair " + unchanged + ", stderr " + message);
+                }
+            }
+            if (problems.Count != 0) failures.Add("CLI_MISSING_DOCUMENT: " + string.Join(" | ", problems));
         }
 
         /// <summary>
@@ -1153,7 +1213,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
 
             string error;
             ConversionResult r = BundleConverter.ConvertBundle(bundleDir, skinName, out error);
-            if (r == null) { Console.Error.WriteLine("Convert failed: " + error); return 1; }
+            error = ConversionResult.MissingDocumentReason(r, error);
+            if (error != null) return ReportMissingDocument(error);
 
             string residuePath = outXml + ".residue.txt";
             string unpublished = PublishPair(outXml, r.EmittedXml, residuePath, r.Residue.ToText(skinName));
@@ -1186,6 +1247,12 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
             Console.Error.WriteLine((r.Valid && !r.RoundTrips ? "roundtrip: " : "validator: ") + r.Error);
         }
 
+        private static int ReportMissingDocument(string reason)
+        {
+            Console.Error.WriteLine("Convert failed: " + reason);
+            return 1;
+        }
+
         private static int ConvertVerb(string confDirectory, string imgDirectory, string skinName, string outXml)
         {
             bool bundled = confDirectory == "-";
@@ -1194,7 +1261,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
 
             string error;
             ConversionResult r = ShimejiEngine.ConvertSkin(bundled ? "" : confDirectory, imgDirectory, skinName, out error);
-            if (r == null) { Console.Error.WriteLine("Convert failed: " + error); return 1; }
+            error = ConversionResult.MissingDocumentReason(r, error);
+            if (error != null) return ReportMissingDocument(error);
 
             string residuePath = outXml + ".residue.txt";
             string unpublished = PublishPair(outXml, r.EmittedXml, residuePath, r.Residue.ToText(skinName));

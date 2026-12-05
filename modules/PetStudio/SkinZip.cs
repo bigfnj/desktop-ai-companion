@@ -15,7 +15,7 @@ namespace DesktopAICompanion.PetStudioModule
     /// Every other rule ExtractToDirectory applies still holds:
     /// <list type="bullet">
     /// <item>An entry that would land outside the destination (../x, /x) refuses the archive. Every entry is
-    /// checked BEFORE anything is written, so a refused archive leaves the destination empty. ExtractToDirectory
+    /// checked BEFORE anything is written, so a path refusal leaves the destination untouched. ExtractToDirectory
     /// writes the entries ahead of the bad one first.</item>
     /// <item>Names are sanitised as .NET sanitises them on Windows: control characters and " * : &lt; &gt; ? |
     /// become '_'.</item>
@@ -26,25 +26,30 @@ namespace DesktopAICompanion.PetStudioModule
     {
         internal const int MaximumEntries = 4096;
         internal const long MaximumExpandedBytes = 128L * 1024 * 1024;
+        // Largest directory among 2,979 source ZIPs was 269,642 bytes. This allows about 31 times that.
+        internal const int MaximumDirectoryBytes = 8 * 1024 * 1024;
 
         /// <summary>Extract <paramref name="zipPath"/> into <paramref name="destination"/>. Returns how many
-        /// archive-root entries were skipped. Throws IOException for an entry that would land outside the
-        /// destination, and writes nothing in that case.</summary>
+        /// archive-root entries were skipped. A path or budget violation throws IOException before any file
+        /// is created. Invalid ZIP metadata or inconsistent expanded lengths throw InvalidDataException.
+        /// A streaming or file-system failure can leave earlier files and part of the current file in
+        /// the destination. Studio owns this extraction directory and cleans it up with the import.</summary>
         internal static int ExtractToDirectory(string zipPath, string destination)
         {
             return ExtractToDirectory(zipPath, destination, MaximumEntries, MaximumExpandedBytes);
         }
 
-        internal static int ExtractToDirectory(string zipPath, string destination, int maximumEntries, long maximumBytes)
+        internal static int ExtractToDirectory(string zipPath, string destination, int maximumEntries, long maximumBytes,
+            int maximumDirectoryBytes = MaximumDirectoryBytes)
         {
             string root = Path.GetFullPath(destination);
             if (!root.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
                 root += Path.DirectorySeparatorChar;
 
-            using (ZipArchive archive = ZipFile.OpenRead(zipPath))
+            using (var file = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                if (archive.Entries.Count > maximumEntries)
-                    throw new IOException("This skin archive contains more than " + maximumEntries + " entries.");
+                SkinZipDirectory.Check(file, maximumEntries, maximumDirectoryBytes);
+                using var archive = new ZipArchive(file, ZipArchiveMode.Read);
                 long available = maximumBytes;
                 foreach (ZipArchiveEntry entry in archive.Entries)
                 {
@@ -75,7 +80,9 @@ namespace DesktopAICompanion.PetStudioModule
                     using (Stream input = item.Key.Open())
                     using (var output = new FileStream(item.Value, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                         CopyEntry(input, output, item.Key.Length, buffer);
-                    File.SetLastWriteTime(item.Value, item.Key.LastWriteTime.LocalDateTime);
+                    // The extracted content is usable even if the destination cannot apply the ZIP timestamp.
+                    try { File.SetLastWriteTime(item.Value, item.Key.LastWriteTime.LocalDateTime); }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentOutOfRangeException) { }
                 }
                 return skipped;
             }

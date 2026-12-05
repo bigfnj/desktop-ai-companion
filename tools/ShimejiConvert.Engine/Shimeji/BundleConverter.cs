@@ -59,6 +59,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 return null;
 
             ConversionResult result = PetEmitter.Emit(config, sheet, load, name);
+            error = ConversionResult.MissingDocumentReason(result, null);
+            if (error != null) return null;
 
             // Sprites the compositor re-anchored to their own pixels because they disagree with the manifest's
             // declared size (ShimejiPose.AnchorFollowsSprite). Named in the residue: a bundle that lies about

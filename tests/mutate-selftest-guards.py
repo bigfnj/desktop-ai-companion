@@ -33797,12 +33797,14 @@ CASES += (
     ("pfshim F-A22: convert writes out.xml and then the residue again, as shipped",
      os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
      b'            ConversionResult r = ShimejiEngine.ConvertSkin(bundled ? "" : confDirectory, imgDirectory, skinName, out error);\n'
-     b'            if (r == null) { Console.Error.WriteLine("Convert failed: " + error); return 1; }\n\n'
+     b'            error = ConversionResult.MissingDocumentReason(r, error);\n'
+     b'            if (error != null) return ReportMissingDocument(error);\n\n'
      b'            string residuePath = outXml + ".residue.txt";\n'
      b'            string unpublished = PublishPair(outXml, r.EmittedXml, residuePath, r.Residue.ToText(skinName));\n'
      b'            if (unpublished != null) { Console.Error.WriteLine("Write failed: " + unpublished); return 1; }\n',
      b'            ConversionResult r = ShimejiEngine.ConvertSkin(bundled ? "" : confDirectory, imgDirectory, skinName, out error);\n'
-     b'            if (r == null) { Console.Error.WriteLine("Convert failed: " + error); return 1; }\n\n'
+     b'            error = ConversionResult.MissingDocumentReason(r, error);\n'
+     b'            if (error != null) return ReportMissingDocument(error);\n\n'
      b'            File.WriteAllText(outXml, r.EmittedXml, new UTF8Encoding(false));\n'
      b'            string residuePath = outXml + ".residue.txt";\n'
      b'            File.WriteAllText(residuePath, r.Residue.ToText(skinName), new UTF8Encoding(false));\n',
@@ -37279,9 +37281,9 @@ CASES += (
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
      "the extraction sweep preserves an old folder with a 32-character nonhex suffix"),
     ("w2-studio: F-C47 Studio skips the archive entry-count budget",
-     PETSTUDIO_SKINZIP,
-     b'if (archive.Entries.Count > maximumEntries)',
-     b'if (archive.Entries.Count < 0)',
+     os.path.join(REPO, "modules", "PetStudio", "SkinZipDirectory.cs"),
+     b'if (entryCount > maximumEntries)',
+     b'if (entryCount < 0)',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
      "Studio refuses an over-count skin archive before extracting any entry"),
     ("w2-studio: F-C47 Studio skips the total expanded byte budget",
@@ -37318,6 +37320,43 @@ CASES += (
      os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Shimeji", "SpriteSheetBuilder.cs"),
      b"(long)width * height > maximumPixels", b"width * height > maximumPixels",
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, None, "STUDIO_PIXEL_PRODUCT_WIDTH"),
+    ("w2-studio: r2 N2 the refused editor install loses its permission reason",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
+     b'{ keptFile = null; error = Denied; return false; }',
+     b'{ keptFile = null; error = null; return false; }',
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "Studio authoring inspection and install both return the permission refusal"),
+    ("w2-studio: r2 M2 the compositor budgets each sprite independently",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Shimeji", "SpriteSheetBuilder.cs"),
+     b'if (pixels > maximumDecodedFramePixels - retainedPixels)',
+     b'if (pixels > maximumDecodedFramePixels)',
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "compositor",
+     "STUDIO_COMBINED_SPRITE_PIXELS"),
+    ("w2-studio: r2 L1 the preflight skips its directory-byte limit",
+     os.path.join(REPO, "modules", "PetStudio", "SkinZipDirectory.cs"),
+     b'if (directoryBytes > maximumDirectoryBytes) throw MetadataLimit(maximumDirectoryBytes);',
+     b'if (directoryBytes < 0) throw MetadataLimit(maximumDirectoryBytes);',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "Studio refuses oversized ZIP directory metadata before extraction"),
+    ("w2-studio: r2 L1 the preflight ignores extra central records",
+     os.path.join(REPO, "modules", "PetStudio", "SkinZipDirectory.cs"),
+     b'if (file.Position != directoryEnd)',
+     b'if (file.Position > directoryEnd)',
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "Studio verifies the ZIP record count against the actual directory"),
+    ("w2-studio: r2 M1 a bundle returns a conversion without an XML document",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Shimeji", "BundleConverter.cs"),
+     b'            error = ConversionResult.MissingDocumentReason(result, null);\n            if (error != null) return null;\n',
+     b'            error = ConversionResult.MissingDocumentReason(result, null);\n',
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle",
+     "BUNDLE_DUPLICATE_KEY:"),
+    ("w2-studio: r2 M1 a CLI publication refusal exits successfully",
+     os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
+     b'            Console.Error.WriteLine("Convert failed: " + reason);\n            return 1;',
+     b'            Console.Error.WriteLine("Convert failed: " + reason);\n            return 0;',
+     SHIMEJI_CSPROJ, os.path.join(os.path.dirname(SHIMEJI_ENGINE_DLL), "ShimejiConvert.dll"), SHIMEJI, "cli-roundtrip",
+     # An erroneous success exit fails both the prior CLI preflight refusal and the two-verb duplicate-key check.
+     ("CLI_PREFLIGHT_REFUSAL:", "CLI_MISSING_DOCUMENT:")),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

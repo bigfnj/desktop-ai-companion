@@ -75,6 +75,9 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         // times the cap: high enough that no real skin is refused by it, low enough that a malformed one
         // cannot make the converter decode unbounded bitmaps looking for a number it already exceeded.
         public const int MaxTilesBeforeDedup = MaxTiles * 4;
+        // Count each distinct source image name once per Build, before collapsing byte-identical frames.
+        // The largest skin in the measured corpus used 263,375,696 pixels on that basis. This cap leaves 14.7% headroom.
+        internal const long MaximumDecodedFramePixels = 288L * 1024 * 1024;
         // 4096 x 4096 is exactly the validator's MaximumImagePixels (16 Mi), so a host that ever moves
         // MaximumImageDimension has to look at the pixel cap in the same change, or a square sheet at the new
         // side would pass this clamp and fail the validator on pixels (R-073's one remaining note). Build fits the two
@@ -172,6 +175,12 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         public static bool Build(IList<ShimejiPose> poses, Func<string, Bitmap> load, bool alpha,
             out SpriteSheet sheet, out string error)
         {
+            return Build(poses, load, alpha, MaximumDecodedFramePixels, out sheet, out error);
+        }
+
+        internal static bool Build(IList<ShimejiPose> poses, Func<string, Bitmap> load, bool alpha,
+            long maximumDecodedFramePixels, out SpriteSheet sheet, out string error)
+        {
             sheet = null;
             error = null;
 
@@ -210,6 +219,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
 
             // 2. load images once, keyed by name.
             var images = new Dictionary<string, Bitmap>(StringComparer.Ordinal);
+            long retainedPixels = 0;
             try
             {
                 foreach (ShimejiPose f in frames)
@@ -219,7 +229,15 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                     try { bmp = load(f.Image); }
                     catch (Exception ex) { error = "could not load sprite '" + f.Image + "': " + ex.Message; return false; }
                     if (bmp == null) { error = "sprite loader returned null for '" + f.Image + "'."; return false; }
-                    images[f.Image] = bmp;
+                    images[f.Image] = bmp; // owned by the finally below, including on a budget refusal
+                    long pixels = (long)bmp.Width * bmp.Height;
+                    if (pixels > maximumDecodedFramePixels - retainedPixels)
+                    {
+                        error = "sprite '" + f.Image + "' would exceed the combined decoded sprite limit of " +
+                            maximumDecodedFramePixels + " pixels (" + retainedPixels + " already loaded, " + pixels + " in this sprite).";
+                        return false;
+                    }
+                    retainedPixels += pixels;
                 }
 
                 // 2a. RE-ANCHOR the poses whose anchor was derived, not authored, from the bitmaps just decoded.
