@@ -2,6 +2,30 @@
 param([string]$RepoRoot = (Split-Path -Parent $PSScriptRoot))
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'OwnedTestTree.ps1')
+
+function Remove-ModuleCommitFixture([string]$Path, [string]$Parent) {
+    if ([IO.Path]::GetFileName($Path) -cnotmatch '^dac-module-commit-[0-9a-f]{32}\z') {
+        throw 'Synthetic cleanup scope mismatch.'
+    }
+    $clock = $null
+    while ($true) {
+        try {
+            Remove-OwnedTestTree $Path $Parent
+            return $true
+        } catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($cause -isnot [IO.IOException] -or $cause.HResult -ne -2147024864) { throw }
+            # Give a just-finished Git process or file scanner two seconds to release its handle.
+            # Recheck ownership and links on every attempt, including after a partial removal.
+            if ($null -eq $clock) { $clock = [Diagnostics.Stopwatch]::StartNew() }
+            $remaining = 2000 - $clock.ElapsedMilliseconds
+            if ($remaining -le 0) { return $false }
+            Start-Sleep -Milliseconds ([int][Math]::Min([long]100, $remaining))
+        }
+    }
+}
+
 $source = Join-Path $RepoRoot 'packaging\New-ModulePublish.ps1'
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$tokens, [ref]$errors)
@@ -115,11 +139,28 @@ try {
     $checks++
     if (@(Get-UncommittedPayloadPaths $fixture 'modules-dist/broker.zip').Count -ne 0) { throw 'MODULE_COMMIT_CALLER_RESTORED: the caller check left the payload uncommitted.' }
     $checks++
+
+    # Release a real non-shareable handle only once cleanup has encountered the sharing violation.
+    # This avoids guessing how long a child needs to keep the file open on a loaded machine.
+    $retryFixture = Join-Path $fixture ('dac-module-commit-' + [guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($retryFixture)
+    $held = [IO.File]::Open((Join-Path $retryFixture 'held'), 'CreateNew', 'Write', 'None')
+    try {
+        $removed = & {
+            function Start-Sleep([int]$Milliseconds) {
+                $held.Dispose()
+                Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds
+            }
+            Remove-ModuleCommitFixture $retryFixture $fixture
+        }
+        if (-not $removed -or (Test-Path -LiteralPath $retryFixture)) {
+            throw 'MODULE_COMMIT_CLEANUP_RETRY: the fixture remained after the held file could be released.'
+        }
+        $checks++
+    } finally { $held.Dispose() }
 } finally {
-    $resolved = [IO.Path]::GetFullPath($fixture)
-    if ([IO.Path]::GetDirectoryName($resolved) -cne $parent -or -not [IO.Path]::GetFileName($resolved).StartsWith('dac-module-commit-')) { throw 'Synthetic cleanup scope mismatch.' }
-    if (@(Get-ChildItem -LiteralPath $resolved -Force -Recurse | Where-Object { ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 }).Count -ne 0) { throw 'Synthetic cleanup refused a link.' }
-    Remove-Item -LiteralPath $resolved -Recurse -Force
-    if (Test-Path -LiteralPath $resolved) { throw 'Synthetic repository remains after cleanup.' }
+    if (-not (Remove-ModuleCommitFixture $fixture $parent)) {
+        Write-Warning -WarningAction Continue ("MODULE_COMMIT_CLEANUP_FAILED: sharing violation persisted for two seconds. Retained: " + $fixture)
+    }
 }
-Write-Output ('SUMMARY: Test-ModulePublishCommit passed ' + $checks + ' checks; synthetic repository removed.')
+Write-Output ('SUMMARY: Test-ModulePublishCommit passed ' + $checks + ' checks.')

@@ -133,6 +133,14 @@ CASES = (
         os.path.join(TESTS, "Test-ModulePublishCommit.ps1"), "desktop",
         "MODULE_COMMIT_GUARD_MANIFEST",
     ),
+    (
+        "1201-fl06: module publish fixture cleanup gives up on its first sharing violation",
+        os.path.join(TESTS, "Test-ModulePublishCommit.ps1"),
+        b"            if ($remaining -le 0) { return $false }\n",
+        b"            return $false\n",
+        os.path.join(TESTS, "Test-ModulePublishCommit.ps1"), "desktop",
+        "MODULE_COMMIT_CLEANUP_RETRY",
+    ),
     # F-A5 rework (Codex A's review of 1e8527b1): the publisher's guard assignment loses its @(...) again, so none or one
     # uncommitted path reaches $status.Count as $null or a lone string and throws under StrictMode Latest. Both editions.
     (

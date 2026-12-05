@@ -270,7 +270,7 @@ $powerShellChecks = @(
     @{ Name = 'Test-AgentBrokerReleaseProvenanceRules.ps1'; Path = (Join-Path $PSScriptRoot 'Test-AgentBrokerReleaseProvenanceRules.ps1'); Args = @(); Summary = '^PROVENANCE_RULES=55 checks passed; no SDK build; owned fixture removed$' },
     @{ Name = 'Test-AgentBrokerReleaseTestRules.ps1'; Path = (Join-Path $PSScriptRoot 'Test-AgentBrokerReleaseTestRules.ps1'); Args = @(); Summary = '^AgentBroker release test rules: 3 passed\.$' },
     @{ Name = 'Test-AgentBrokerFixtureReadiness.ps1'; Path = (Join-Path $PSScriptRoot 'Test-AgentBrokerFixtureReadiness.ps1'); Args = @(); Summary = '^PASS: 3 fixture readiness checks; owned children and fixture files cleaned\.$' },
-    @{ Name = 'Test-ModulePublishCommit.ps1'; Path = (Join-Path $PSScriptRoot 'Test-ModulePublishCommit.ps1'); Args = @(); Summary = '^SUMMARY: Test-ModulePublishCommit passed [1-9][0-9]* checks; synthetic repository removed\.$' },
+    @{ Name = 'Test-ModulePublishCommit.ps1'; Path = (Join-Path $PSScriptRoot 'Test-ModulePublishCommit.ps1'); Args = @(); Summary = '^SUMMARY: Test-ModulePublishCommit passed [1-9][0-9]* checks\.$' },
     @{ Name = 'Test-BuildSdkPin.ps1'; Path = (Join-Path $PSScriptRoot 'Test-BuildSdkPin.ps1'); Args = @(); Summary = '^BuildSdkPinChecks=[1-9][0-9]*$' },
     @{ Name = 'Test-ReleaseNotesRefresh.ps1'; Path = (Join-Path $PSScriptRoot 'Test-ReleaseNotesRefresh.ps1'); Args = @(); Summary = '^ReleaseNotesChecks=[1-9][0-9]*$' },
     @{ Name = 'Test-CatalogDeadChild.ps1'; Path = (Join-Path $PSScriptRoot 'Test-CatalogDeadChild.ps1'); Args = @(); Summary = '^SUMMARY: Test-CatalogDeadChild passed [1-9][0-9]* checks; owned children disposed\.$' },
