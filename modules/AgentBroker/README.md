@@ -25,10 +25,11 @@ broker's short ID and name as the other workstation's Brokers list shows them.
 
 File attachments (1.10.5) are another opt-in, off by default: "Allow file attachments with paired brokers" under
 Connections. While it is on, every paired broker that has attachments on too may send files here; pairing is the
-permission, and revoking sharing ends it. After an update from a version between 1.10.5 and 1.10.17 that includes a
-paired broker never allowed, or stopped, under the old per-broker list, which is no longer read. The worker gets `--attachments true` only when the switch is on. Received files are verified, quarantined
-under the DataDirectory's `attachments\inbox` and marked as downloaded from the internet; "Show attachments folder"
-reveals its README. Details: `docs/agentbroker.md`, File attachments.
+permission, and revoking sharing ends it. Since 2.0.0, that includes a paired broker never allowed, or stopped,
+under the per-broker list of 1.10.5 to 1.10.17, which is no longer read. The worker gets `--attachments true` only
+when the switch is on. Received files are verified, quarantined under the DataDirectory's `attachments\inbox` and
+marked as downloaded from the internet; "Show attachments folder" reveals its README. Details:
+`docs/agentbroker.md`, File attachments.
 
 The worker executable lives at worker/AgentBroker.Worker.exe beneath the module. All persisted identity,
 pairing and delivery state uses the host-provisioned module DataDirectory. The supervisor passes parent
