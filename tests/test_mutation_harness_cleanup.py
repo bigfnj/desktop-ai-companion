@@ -22,7 +22,7 @@ class RunCleanupCases:
         self.stdout = io.StringIO()
         self.stderr = io.StringIO()
 
-    def run_harness(self, verdict, *, marker=False, sibling=False, refuse_removal=False):
+    def run_harness(self, verdict, *, marker=False, sibling=False, refuse_removal=False, populate=None):
         harness = self.harness
 
         def score(_):
@@ -36,11 +36,13 @@ class RunCleanupCases:
                 child = self.run_root / "dp-md-synthetic"
                 child.mkdir()
                 (child / "evidence.txt").write_bytes(b"child evidence")
+            if populate is not None:
+                populate(self.marker, self.run_root)
             if isinstance(verdict, Exception):
                 raise verdict
             return verdict
 
-        def locked(path, *, ignore_errors=False):
+        def locked(path, *, ignore_errors=False, onerror=None):
             self.assertEqual(Path(path), self.run_root)
             if not ignore_errors:
                 raise PermissionError("synthetic sharing violation")
@@ -92,6 +94,42 @@ class RunCleanupCases:
         self.assertIs(raised.exception, failure)
         self.assert_run_reported()
         self.assertEqual((self.run_root / "dp-md-synthetic" / "evidence.txt").read_bytes(), b"child evidence")
+
+    def test_cleanup_passes_held_files_reports_each_and_preserves_verdict(self):
+        candidates = {}
+        held = {}
+        unlink = os.unlink
+
+        def populate(marker, root):
+            child = root / "dp-md-synthetic"
+            child.mkdir()
+            for directory in (marker, child):
+                for suffix in ("one", "two"):
+                    file = directory / (directory.name + "-" + suffix)
+                    file.write_text(file.name, encoding="utf-8")
+                    candidates[file.name] = file
+            disposable = root / "disposable"
+            disposable.mkdir()
+            (disposable / "ordinary.txt").write_bytes(b"free to remove")
+
+        def block_first_in_each_directory(path, *args, **kwargs):
+            # rmtree can use a basename and dir_fd, or a full path. All fixture names are unique.
+            file = candidates.get(Path(path).name)
+            if file is not None and held.setdefault(file.parent, file) == file:
+                raise PermissionError("synthetic sharing violation")
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(os, "unlink", side_effect=block_first_in_each_directory):
+            self.assertEqual(self.run_harness(0, populate=populate), 0, "cleanup changed the primary verdict")
+        self.assertEqual(len(held), 2, "cleanup stopped before visiting both directories")
+        self.assertEqual(set(self.run_root.rglob("*")), set(held) | set(held.values()),
+                         "only held files and their directories should remain")
+        warnings = self.stderr.getvalue().splitlines()
+        for file in held.values():
+            self.assertEqual(file.read_text(encoding="utf-8"), file.name)
+            entry_warnings = [line for line in warnings if line.startswith(f"SCRATCH CLEANUP FAILED: {file}: ")]
+            self.assertEqual(len(entry_warnings), 1, warnings)
+            self.assertIn("synthetic sharing violation", entry_warnings[0])
 
     def test_failed_clean_removal_reports_exact_run(self):
         self.assertEqual(self.run_harness(0, marker=True, refuse_removal=True), 0)

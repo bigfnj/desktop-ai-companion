@@ -14,6 +14,7 @@ import ctypes
 import io
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -97,6 +98,27 @@ def _terminate_and_reap(process):
             process.wait(timeout=_REAP_TIMEOUT)
         except BaseException as error:
             raise CaptureError("mutation capture could not reap its direct child") from error
+
+
+def scratch_removal_error(operation, path, exc_info):
+    """Continue the owned tree walk after a held entry and retry private read-only entries."""
+    error = exc_info[1]
+    if isinstance(error, FileNotFoundError):
+        return
+    if isinstance(error, PermissionError) and operation in (os.unlink, os.rmdir):
+        try:
+            info = os.lstat(path)
+            reparse_point = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            private_node = stat.S_ISDIR(info.st_mode) or info.st_nlink == 1
+            if private_node and not (stat.S_ISLNK(info.st_mode) or reparse_point or info.st_mode & stat.S_IWRITE):
+                os.chmod(path, info.st_mode | stat.S_IWRITE)
+                operation(path)
+                return
+        except FileNotFoundError:
+            return
+        except OSError as retry_error:
+            error = retry_error
+    print("SCRATCH CLEANUP FAILED: %s: %s (left for the aged sweep)" % (path, error), file=sys.stderr)
 
 
 def private_child_environment(base_env, marker_temp, data_root):

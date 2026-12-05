@@ -38698,24 +38698,7 @@ def check_patterns(cases):
     return 1 if bad else 0
 
 
-def scratch_removal_error(operation, path, exc_info):
-    error = exc_info[1]
-    if isinstance(error, FileNotFoundError):
-        return
-    if isinstance(error, PermissionError) and operation in (os.unlink, os.rmdir):
-        try:
-            info = os.lstat(path)
-            reparse_point = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-            private_node = stat.S_ISDIR(info.st_mode) or info.st_nlink == 1
-            if private_node and not (stat.S_ISLNK(info.st_mode) or reparse_point or info.st_mode & stat.S_IWRITE):
-                os.chmod(path, info.st_mode | stat.S_IWRITE)
-                operation(path)
-                return
-        except FileNotFoundError:
-            return
-        except OSError as retry_error:
-            error = retry_error
-    print("SCRATCH CLEANUP FAILED: %s: %s (left for the aged sweep)" % (path, error), file=sys.stderr)
+scratch_removal_error = mutation_process.scratch_removal_error
 
 
 def finish_run_directory(directory, keep, description):
@@ -38769,9 +38752,8 @@ def main():
     if stopped is not None:
         return stopped
 
-    # Short on purpose: the fortunes VectorCache replace-fallback probe fails once TEMP itself reaches
-    # ~107 characters (its temp path hits MAX_PATH in a MoveFileEx P/Invoke), and a runner must not
-    # fail a self-test on a path length it never sees in production. Measured 2026-09-29.
+    # The 19-character marker name leaves room for nested test paths. The September 2026 Fortunes probe failed with
+    # a 107-character TEMP before ModuleKit started passing extended-length paths to MoveFileEx.
     RUN_TEMP = os.path.join(TEMP, "dp-msg-" + uuid.uuid4().hex[:12])
     os.makedirs(RUN_TEMP)
     RUN_DATA = None

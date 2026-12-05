@@ -3713,7 +3713,8 @@ def main():
     stopped = repair_stranded_mutant()
     if stopped is not None:
         return stopped
-    # The short run name and one-letter marker directory leave room for nested self-test paths.
+    # Measured 2026-12-05 with a 100-character caller TEMP: the marker directory <run>/t was 122 characters
+    # and the deepest measured child data root <run>/dp-md-<8 characters> was 135. Nested files add to these lengths.
     run_root = os.path.abspath(os.path.join(os.environ.get("TEMP", "."), "dp-maf-" + uuid.uuid4().hex[:12]))
     RUN_TEMP = os.path.join(run_root, "t")
     MARKER = os.path.join(RUN_TEMP, "dp-module-agentflow-selftest.txt")
@@ -3721,9 +3722,8 @@ def main():
     keep = True
     try:
         os.mkdir(RUN_TEMP)
-        # These are fallback pins. The launch wrapper replaces the data path with a fresh sibling of marker TEMP.
-        CHILD_ENV = mutation_process.private_child_environment(os.environ, RUN_TEMP, os.path.join(run_root, "data"))
-        CHILD_ENV["DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT"] = "1"
+        # The launch wrapper applies TEMP, TMP, the fresh data root and the no-real-input pin to every child.
+        CHILD_ENV = dict(os.environ)
         code = score(plan)
         keep = code != 0
         return code
@@ -3734,7 +3734,7 @@ def main():
             print("markers kept for inspection: " + run_root)
         else:
             try:
-                shutil.rmtree(run_root)
+                shutil.rmtree(run_root, onerror=mutation_process.scratch_removal_error)
             except OSError as error:
                 print(f"SCRATCH CLEANUP FAILED: {run_root}: {error}", file=sys.stderr)
 
