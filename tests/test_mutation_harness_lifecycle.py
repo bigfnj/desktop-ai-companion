@@ -311,10 +311,10 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
             self.assertEqual(caller, original_caller)
 
     def test_guards_legacy_getter_delegates_to_process_anchors(self):
+        # Reuse the tolerant-note runner's C# token pattern so both checks ignore the same comments and literals.
         from run_codex_tolerant_note_mutations import CSHARP_LITERALS_AND_COMMENTS
 
         source = Path(self.harness.APPPATHS).read_text(encoding="utf-8-sig")
-        # Ignore comments and quoted examples when locating the live declaration.
         code = CSHARP_LITERALS_AND_COMMENTS.sub(" ", source)
         declaration = r"\bpublic\s+static\s+IList\s*<\s*string\s*>\s*LegacySettingsFiles\b"
         starts = list(re.finditer(declaration, code))

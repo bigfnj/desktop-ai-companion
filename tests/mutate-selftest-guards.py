@@ -777,13 +777,15 @@ CASES = (
      CORETESTS_CSPROJ, CORETESTS_DLL,
      CORETESTS, None, "AppPaths current-directory independence"),
 
-    ("F-A86: the live legacy settings getter takes its executable anchor from the current directory",
+    # Isolated CoreTests exercises this overload. Only default-layout CI runs the enabled public getter.
+    ("F-A86: the legacy settings process-anchor overload takes its executable anchor from the current directory",
      APPPATHS,
      b'            return ResolveLegacySettingsFiles(migrationEnabled, ExecutableDirectory, LocalAppData);',
      b'            return ResolveLegacySettingsFiles(migrationEnabled, Environment.CurrentDirectory, LocalAppData);',
      CORETESTS_CSPROJ, CORETESTS_DLL,
      CORETESTS, None, "AppPaths current-directory independence"),
 
+    # The lifecycle source check grades the public getter's delegation to the tested overload.
     ("F-A86: the public legacy settings getter chooses its own anchors",
      APPPATHS,
      b'            get { return ResolveLegacySettingsFiles(LegacyMigrationEnabled); }',
