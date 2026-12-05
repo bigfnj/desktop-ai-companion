@@ -36,8 +36,8 @@ internal static class McpActivityChecks
             "MCP_CONNECTION_ONE_ENTRY: a reused connection keeps one bounded entry and only the oldest goes past the bound");
         try
         {
+            keyName = FixtureKeyAudit.ReserveWorker(scratch);
             worker = await WorkerApplication.CreateAsync(options, []);
-            keyName = BrokerIdentity.KeyNameFor(scratch, worker.Runtime.Store.BrokerId);
             check(!worker.McpStatus.EndpointReady && Empty(worker.McpStatus), "MCP status is unready before endpoint startup with exactly three empty family rows");
             await worker.StartAsync();
             worker.Runtime.RegisterPollingAgent(Guid.NewGuid(), Guid.NewGuid(), "Synthetic directory agent", false);

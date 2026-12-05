@@ -561,8 +561,8 @@ internal static class TombstoneChecks
     {
         var options = new WorkerOptions(directory, "Synthetic tombstone broker", LoopbackPort: 0, LanPort: 0, EnableLan: true,
             AllowUnauthenticatedLoopback: true) { LanListenAddress = IPAddress.Loopback, EnableBrokerDiscovery = false };
+        keys.Add(FixtureKeyAudit.ReserveWorker(directory));
         var worker = await WorkerApplication.CreateAsync(options, []);
-        keys.Add(BrokerIdentity.KeyNameFor(directory, worker.Runtime.Store.BrokerId));
         await worker.StartAsync();
         return worker;
     }

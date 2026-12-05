@@ -251,6 +251,18 @@ if ($repinCheckExit -ne 0 -or $repinCheckSummary.Count -ne 1 -or @($repinCheckOu
     throw "AgentBroker scheduled re-pin check self-test failed: tools/agentbroker/Invoke-AgentBrokerRepinCheck.ps1 -SelfTest (exit $repinCheckExit)."
 }
 $repinCheckChecks = [int]([regex]::Match([string]$repinCheckSummary[0], '^PASS: ([0-9]+)').Groups[1].Value)
+# The coordination launcher runs under either PowerShell edition.
+$retentionTest = Join-Path $PSScriptRoot 'Test-AgentBrokerLauncherRecoveryRetention.ps1'
+foreach ($shell in 'powershell.exe', 'pwsh') {
+    $retentionOutput = @(& $shell -NoProfile -NonInteractive -File $retentionTest)
+    $retentionExit = $LASTEXITCODE
+    foreach ($line in $retentionOutput) { Write-Host $line }
+    foreach ($label in 'FIXTURE_LAUNCHER_REMOVES_COMPLETED_DIRECTORY', 'FIXTURE_LAUNCHER_RETAINS_UNREGISTERED_INTENT') {
+        if ($retentionExit -ne 0 -or @($retentionOutput -ceq "PASS $label").Count -ne 1) {
+            throw "$shell launcher recovery test failed at $label (exit $retentionExit)."
+        }
+    }
+}
 # BEGIN AgentBroker LAN certificate self-test
 Write-Host '=== AgentBroker public LAN certificate self-test'
 $lanPublicOutput = @(& pwsh -NoProfile -File (Join-Path $repoRoot 'tools\agentbroker\Test-AgentBrokerLan.ps1') -SelfTest)
@@ -346,13 +358,14 @@ foreach ($harness in $harnesses) {
         if ($LASTEXITCODE -ne 0) { throw "Build failed (exit $LASTEXITCODE)." }
         $executable = Join-Path $repoRoot $harness.Executable
         if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) { throw "Built executable missing: $executable" }
-        $output = @(& $executable)
+        $fixtureArguments = @(if ($harness.Name -in 'Worker','Network') { '--fixture-key-run' })
+        $output = @(& $executable @fixtureArguments)
         $harnessExit = $LASTEXITCODE
         foreach ($line in $output) { Write-Host $line }
         if ($harnessExit -ne 0) { throw "Harness failed (exit $harnessExit)." }
         $assertions += Assert-HarnessSummary $output $harness.Name $harness.Summary $assertionFloors[$harness.Name]
         if ($CheckPayload -and $harness.Name -ceq 'Network') {
-            $rollbackOutput = @(& $executable --amendment-rollback-only)
+            $rollbackOutput = @(& $executable --fixture-key-run --amendment-rollback-only)
             $rollbackExit = $LASTEXITCODE
             foreach ($line in $rollbackOutput) { Write-Host $line }
             if ($rollbackExit -ne 0) { throw "Released Worker rollback check failed (exit $rollbackExit)." }

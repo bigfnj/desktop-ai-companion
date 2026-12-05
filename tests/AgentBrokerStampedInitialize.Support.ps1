@@ -52,7 +52,11 @@ function Close-StampedInitializeResources($Children, $Ready, [string]$Owned, [st
 
     if ($allExited) {
         try { Remove-OwnedIdentity $Ready }
-        catch { $failures.Add("Private identity cleanup failed: $($_.Exception.Message)") }
+        catch {
+            # The private store may hold the only public broker ID available for recovery.
+            $failures.Add("Private identity cleanup failed: $($_.Exception.Message). Retained $Owned")
+            throw [IO.IOException]::new(($failures -join [Environment]::NewLine))
+        }
         try {
             $path = (Resolve-Path -LiteralPath $Owned -ErrorAction Stop).Path
             if ([IO.Path]::GetDirectoryName($path) -cne $TempRoot -or [IO.Path]::GetFileName($path) -cnotmatch '^agentbroker-stamped-init-[a-f0-9]{32}$') {

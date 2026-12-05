@@ -13,7 +13,7 @@ internal static class ReplyToolChecks
         var clock = new ToolFixture.ManualClock();
         Guid brokerId;
         using (var seed = new BrokerStore(Path.Combine(scratch, "store"), clock: clock)) brokerId = seed.BrokerId;
-        string keyName = AgentBroker.Worker.Security.BrokerIdentity.KeyNameFor(scratch, brokerId);
+        string keyName = FixtureKeyAudit.Reserve(scratch, brokerId);
         try
         {
             await using var worker = await WorkerApplication.CreateAsync(new(scratch, "Synthetic reply HTTP test", LoopbackPort: 0,
@@ -46,7 +46,7 @@ internal static class ReplyToolChecks
         string scratch = scratchOwner.Root;
         Guid brokerId;
         using (var seed = new BrokerStore(Path.Combine(scratch, "store"))) brokerId = seed.BrokerId;
-        string keyName = AgentBroker.Worker.Security.BrokerIdentity.KeyNameFor(scratch, brokerId);
+        string keyName = FixtureKeyAudit.Reserve(scratch, brokerId);
         var adapter = new RuntimeReplyAdapter();
         try
         {

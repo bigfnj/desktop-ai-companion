@@ -28,7 +28,7 @@ internal static class ChannelBridgeChecks
         string scratch = scratchOwner.Root;
         Guid brokerId;
         using (var seed = new BrokerStore(Path.Combine(scratch, "store"))) brokerId = seed.BrokerId;
-        string keyName = AgentBroker.Worker.Security.BrokerIdentity.KeyNameFor(scratch, brokerId);
+        string keyName = FixtureKeyAudit.Reserve(scratch, brokerId);
         try
         {
             // The token-required loopback: the bridge must fetch the bearer token over the control pipe, as installed.

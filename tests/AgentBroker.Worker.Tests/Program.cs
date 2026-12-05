@@ -10,6 +10,10 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
+if (args is ["--fixture-key-run", .. var suiteArgs]) return await FixtureKeyAudit.RunSuiteAsync(suiteArgs);
+if (args is ["--fixture-key-supervisor", var supervisorMode]) return FixtureKeyAudit.Supervisor(supervisorMode);
+if (args is ["--fixture-key-proof-reserve"]) return FixtureKeyChecks.ReserveHolder();
+if (args is ["--fixture-key-proof-hold"]) return await FixtureKeyChecks.HoldAsync();
 if (args.Length == 3 && args[0] == "--durable-failure-child")
     return await DurableFailureChecks.RunChildAsync(args[1], args[2]);
 
@@ -42,7 +46,7 @@ if (args.Contains("--worker-image-construction-child", StringComparer.Ordinal))
     return ElevatedCodexWakeChecks.WorkerImageConstructionChild();
 }
 
-using var scratchAudit = new ScratchAudit();
+using var scratchAudit = new ScratchAudit(auditKeys: true);
 Console.WriteLine("WITNESS: POSTPUSH_WORKER_EXECUTED");
 Console.WriteLine("WORKER_PRODUCT_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(BrokerRuntime).Assembly.Location))));
 Console.WriteLine("WORKER_CODEX_DESKTOP_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(AgentBroker.CodexDesktopAdapter.VsCodeCompatibilityProfile).Assembly.Location))));
@@ -53,6 +57,11 @@ Console.WriteLine("WORKER_HARNESS_SHA256=" + Convert.ToHexString(SHA256.HashData
 int assertions = 0;
 void Check(bool value, string name)
 { if (!value) { scratchAudit.PrimaryFailureReported = true; throw new InvalidOperationException(name); } assertions++; Console.WriteLine("PASS: " + name); }
+if (args is ["--fixture-key-cleanup-only"])
+{
+    try { FixtureKeyChecks.Run(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
 if (args.SequenceEqual(["--codex-provenance-only"]))
 {
     try { await CodexProvenanceChecks.RunAsync(Check); Console.WriteLine($"RESULT=PASS assertions={assertions}"); return 0; }
@@ -723,9 +732,9 @@ try
         EnableLan: true, AllowUnauthenticatedLoopback: false)
     { LanListenAddress = IPAddress.Loopback, EnableBrokerDiscovery = false };
     var adapter = new FakeAdapter();
+    keys.Add(FixtureKeyAudit.ReserveWorker(scratch));
     await using (var worker = await WorkerApplication.CreateAsync(options, [adapter]))
     {
-        keys.Add(BrokerIdentity.KeyNameFor(scratch, worker.Runtime.Store.BrokerId));
         await worker.StartAsync();
         var status = await Control(options, new("status"));
         Check(status.Success && status.Snapshot?.BrokerId == worker.Runtime.Store.BrokerId, "current-user control discovers the exact running broker");

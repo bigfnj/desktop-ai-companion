@@ -80,7 +80,7 @@ internal static class DirectoryStopChecks
         try
         {
             using (var initial = new BrokerStore(Path.Combine(owned.Root, "store")))
-                keyName = BrokerIdentity.KeyNameFor(owned.Root, initial.BrokerId);
+                keyName = FixtureKeyAudit.Reserve(owned.Root, initial.BrokerId);
             await using var worker = await WorkerApplication.CreateAsync(new(owned.Root, "Synthetic directory host stop", LoopbackPort: 0,
                 EnableLan: false, AllowUnauthenticatedLoopback: false) { EnableBrokerDiscovery = false }, []);
             await worker.StartAsync();

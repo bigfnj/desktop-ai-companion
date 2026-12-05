@@ -38,6 +38,7 @@ if __name__ == "__main__":
             "test_mutation_harness_lifecycle",
             "test_mutation_powershell_desktop_lock",
             "test_pin_diagnostic_harness",
+            "test_fixture_key_supervisor",
             "test_installer_witness_grading",
             "test_mutation_pattern_checks",
         ]

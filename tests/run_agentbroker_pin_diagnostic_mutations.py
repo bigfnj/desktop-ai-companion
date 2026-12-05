@@ -1544,22 +1544,9 @@ class Runner:
         self.owned_current = dict(self.original)
 
     @staticmethod
-    def stop_owned_tree(process: subprocess.Popen) -> None:
-        if process.poll() is not None:
-            return
-        # The Popen handle remains owned/open, so this is only our exact child
-        # lifetime. Never target a pre-existing application or regression PID.
-        if os.name == "nt":
-            stopped = subprocess.run(
-                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                timeout=20, check=False,
-            )
-            if stopped.returncode != 0 and process.poll() is None:
-                raise RuntimeError("Could not stop the timed-out owned build/test tree.")
-        else:
-            process.kill()
-        process.wait(timeout=20)
+    def stop_owned_tree(process: subprocess.Popen) -> bool:
+        from fixture_key_supervisor import stop_owned_tree
+        return stop_owned_tree(process)
 
     def invoke(self, label: str, args: list[str], timeout: int) -> dict:
         self.serial += 1
@@ -1570,13 +1557,15 @@ class Runner:
                  "stderr": stderr_path.name, "startedUtc": utc_now()}
         start = time.monotonic()
         print("RUN " + label, flush=True)
-        with stdout_path.open("xb") as out, stderr_path.open("xb") as err:
-            process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+        from fixture_key_supervisor import FixtureKeyRun
+        launcher = ["pwsh", "-NoProfile", "-File", str(WRAPPER), "dotnet"]
+        with FixtureKeyRun(ROOT, args, report=self.evidence / (stem + ".fixture-keys.log"), launcher=launcher) as keys, \
+                stdout_path.open("xb") as out, stderr_path.open("xb") as err:
+            process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=keys.env)
             entry["ownedPid"] = process.pid
             try:
-                entry["exitCode"] = process.wait(timeout=timeout)
+                entry["exitCode"] = keys.wait(process, timeout, self.stop_owned_tree)
             except BaseException:
-                self.stop_owned_tree(process)
                 entry["interrupted"] = True
                 raise
             finally:

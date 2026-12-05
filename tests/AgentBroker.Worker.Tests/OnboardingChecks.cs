@@ -31,8 +31,8 @@ internal static class OnboardingChecks
         WorkerApplication? worker = null;
         try
         {
+            keyName = FixtureKeyAudit.ReserveWorker(scratch);
             worker = await WorkerApplication.CreateAsync(options, []);
-            keyName = BrokerIdentity.KeyNameFor(scratch, worker.Runtime.Store.BrokerId);
             await worker.StartAsync();
             var connection = (await Control(options, new("connection"))).Connection!;
             using var handler = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false };
@@ -178,8 +178,8 @@ internal static class OnboardingChecks
         WorkerApplication? worker = null;
         try
         {
+            keyName = FixtureKeyAudit.ReserveWorker(scratch);
             worker = await WorkerApplication.CreateAsync(options, []);
-            keyName = BrokerIdentity.KeyNameFor(scratch, worker.Runtime.Store.BrokerId);
             await worker.StartAsync();
             var initial = (await Status(options)).Lan;
             await worker.LanProfile.WhenRefreshed();

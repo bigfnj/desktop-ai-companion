@@ -11,7 +11,7 @@ internal static class CertificateRenewalNetworkChecks
         DateTimeOffset now = DateTimeOffset.UtcNow;
         BrokerIdentity Renewed(string directory, Guid brokerId)
         {
-            ownedKeys.Add(BrokerIdentity.KeyNameFor(directory, brokerId));
+            ownedKeys.Add(FixtureKeyAudit.Reserve(directory, brokerId));
             string originalPin;
             using (var original = BrokerIdentity.LoadOrCreate(directory, brokerId, now.AddYears(-6)))
                 originalPin = original.Fingerprint;

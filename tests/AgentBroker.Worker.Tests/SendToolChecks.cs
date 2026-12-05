@@ -79,7 +79,7 @@ internal static class SendToolChecks
         string scratch = scratchOwner.Root;
         Guid brokerId;
         using (var seed = new BrokerStore(Path.Combine(scratch, "store"))) brokerId = seed.BrokerId;
-        string keyName = AgentBroker.Worker.Security.BrokerIdentity.KeyNameFor(scratch, brokerId);
+        string keyName = FixtureKeyAudit.Reserve(scratch, brokerId);
         try
         {
             await using var worker = await WorkerApplication.CreateAsync(new(scratch, "Synthetic send HTTP test", LoopbackPort: 0,

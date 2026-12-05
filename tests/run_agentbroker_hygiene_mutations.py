@@ -3941,8 +3941,10 @@ class Runner:
         err = self.evidence / (prefix + ".stderr.txt")
         env = dict(os.environ, DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT="1", DOTNET_CLI_TELEMETRY_OPTOUT="1")
         started = time.time()
-        with out.open("wb") as stdout, err.open("wb") as stderr:
-            proc = subprocess.run(argv, cwd=ROOT, stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL, env=env, timeout=timeout, check=False)
+        from fixture_key_supervisor import FixtureKeyRun
+        with FixtureKeyRun(ROOT, argv, env, report=self.evidence / (prefix + ".fixture-keys.log")) as keys, \
+                out.open("wb") as stdout, err.open("wb") as stderr:
+            proc = keys.run(argv, timeout, cwd=ROOT, stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL)
         step = {"label": label, "argv": argv, "exitCode": proc.returncode, "seconds": round(time.time() - started, 1), "stdoutFile": out.name, "stderrFile": err.name}
         self.steps.append(step)
         print(f"EXIT {label}: {proc.returncode}", flush=True)

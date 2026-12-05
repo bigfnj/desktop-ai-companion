@@ -19,7 +19,7 @@ internal static class WaitHostShutdownChecks
         try
         {
             using (var initial = new BrokerStore(Path.Combine(owned.Root, "store")))
-                keyName = BrokerIdentity.KeyNameFor(owned.Root, initial.BrokerId);
+                keyName = FixtureKeyAudit.Reserve(owned.Root, initial.BrokerId);
             await using var worker = await WorkerApplication.CreateAsync(new(owned.Root, "Synthetic wait host shutdown", LoopbackPort: 0,
                 EnableLan: false, AllowUnauthenticatedLoopback: false) { EnableBrokerDiscovery = false }, []);
             await worker.StartAsync();

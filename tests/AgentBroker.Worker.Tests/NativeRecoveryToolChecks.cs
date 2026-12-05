@@ -21,9 +21,9 @@ internal static class NativeRecoveryToolChecks
         try
         {
             var adapter = new NativeAdapter();
+            keyName = FixtureKeyAudit.ReserveWorker(scratch);
             await using var worker = await WorkerApplication.CreateAsync(new(scratch, "Synthetic native recovery", LoopbackPort: 0,
                 EnableLan: false, AllowUnauthenticatedLoopback: false) { EnableBrokerDiscovery = false }, [adapter]);
-            keyName = BrokerIdentity.KeyNameFor(scratch, worker.Runtime.Store.BrokerId);
             var httpSeed = Seed(worker, adapter); var stdioSeed = Seed(worker, adapter);
             var impostor = Native(worker.Runtime.Store.BrokerId, Guid.NewGuid(), Guid.NewGuid()); worker.Runtime.Store.Register(impostor);
             await worker.StartAsync();

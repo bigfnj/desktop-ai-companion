@@ -349,8 +349,8 @@ internal static partial class CoordinationBenchmark
         }
         finally
         {
-            if (worker is not null) await worker.DisposeAsync();
-            DeleteKeys(keys); DeleteTree(root);
+            try { if (worker is not null) await worker.DisposeAsync(); }
+            finally { try { DeleteKeys(keys); } finally { DeleteTree(root); } }
         }
     }
 
@@ -414,8 +414,8 @@ internal static partial class CoordinationBenchmark
         }
         finally
         {
-            foreach (var worker in workers) await worker.DisposeAsync();
-            DeleteKeys(keys); DeleteTree(root);
+            try { await Task.WhenAll(workers.Select(worker => worker.DisposeAsync().AsTask())); }
+            finally { try { DeleteKeys(keys); } finally { DeleteTree(root); } }
         }
     }
 
@@ -423,10 +423,50 @@ internal static partial class CoordinationBenchmark
     {
         var options = new WorkerOptions(directory, "Benchmark broker", LoopbackPort: 0, LanPort: 0, EnableLan: lan,
             AllowUnauthenticatedLoopback: true) { LanListenAddress = IPAddress.Loopback, EnableBrokerDiscovery = false };
+        // A validation fixture lives below OwnedScratch. Standalone measurements instead
+        // use the benchmark's own freshly allocated root on the caller-selected volume.
+        using (var seed = new BrokerStore(Path.Combine(directory, "store")))
+        {
+            string name = BrokerIdentity.KeyNameFor(directory, seed.BrokerId);
+            if (OwnedScratch.Owns(directory)) name = FixtureKeyAudit.Reserve(directory, seed.BrokerId);
+            else
+            {
+                if (CngKey.Exists(name, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.Silent))
+                    throw new IOException("Benchmark identity existed before fixture startup.");
+                WriteLauncherIntent(directory, seed.BrokerId, name);
+            }
+            keys.Add(name);
+        }
         var worker = await WorkerApplication.CreateAsync(options, []);
-        keys.Add(BrokerIdentity.KeyNameFor(directory, worker.Runtime.Store.BrokerId));
-        await worker.StartAsync();
-        return worker;
+        try { await worker.StartAsync(); return worker; }
+        catch
+        {
+            await worker.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static void WriteLauncherIntent(string directory, Guid brokerId, string name)
+    {
+        string? registry = Environment.GetEnvironmentVariable("AGENTBROKER_TEST_COORDINATION_REGISTRY");
+        if (registry is null)
+        {
+            Console.Error.WriteLine("FIXTURE_KEY_REGISTRATION_GAP: standalone benchmark has no surviving external key supervisor.");
+            return;
+        }
+        string data = Path.GetFullPath(directory);
+        string leaf = Path.GetFileName(data);
+        string run = leaf == "local" || leaf.StartsWith("peer-", StringComparison.Ordinal) ? Path.GetDirectoryName(data)! : data;
+        if (!string.Equals(registry, run + ".fixture-keys.jsonl.process", StringComparison.OrdinalIgnoreCase) ||
+            !Directory.Exists(registry) || (File.GetAttributes(registry) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Invalid coordination fixture registry.");
+        string receipt = Path.Combine(registry, name.Split('.')[3] + ".intent.json");
+        using (var file = new FileStream(receipt + ".tmp", FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            file.Write(JsonSerializer.SerializeToUtf8Bytes(new { directory = data, brokerId, name }));
+            file.Flush(flushToDisk: true);
+        }
+        File.Move(receipt + ".tmp", receipt);
     }
 
     private static string LanEndpoint(WorkerApplication worker) =>

@@ -15,6 +15,9 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\AgentBroker.TestSupport\OwnedScratch.cs" Link="TestSupport\OwnedScratch.cs" />
+    <Compile Include="..\AgentBroker.TestSupport\FixtureKeyAudit.cs" Link="TestSupport\FixtureKeyAudit.cs" />
+    <Compile Include="..\AgentBroker.TestSupport\FixtureProviderNames.cs" Link="TestSupport\FixtureProviderNames.cs" />
+    <Compile Include="..\AgentBroker.TestSupport\FixtureKeyChecks.cs" Link="TestSupport\FixtureKeyChecks.cs" />
     <Using Include="AgentBroker.TestSupport" />
     <Compile Include="../AgentBroker.TestSupport/ScratchStorageDiagnostics.cs" Link="TestSupport/ScratchStorageDiagnostics.cs" />
     <Compile Include="../AgentBroker.TestSupport/SyntheticSenderAdmission.cs" Link="TestSupport/SyntheticSenderAdmission.cs" />

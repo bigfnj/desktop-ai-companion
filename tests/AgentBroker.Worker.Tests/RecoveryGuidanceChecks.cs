@@ -117,9 +117,9 @@ internal static class RecoveryGuidanceChecks
         try
         {
             var adapter = new UncertainAdapter();
+            keyName = FixtureKeyAudit.ReserveWorker(scratch);
             await using var worker = await WorkerApplication.CreateAsync(new(scratch, "Synthetic guidance", LoopbackPort: 0,
                 EnableLan: false, AllowUnauthenticatedLoopback: false) { EnableBrokerDiscovery = false }, [adapter]);
-            keyName = BrokerIdentity.KeyNameFor(scratch, worker.Runtime.Store.BrokerId);
             await worker.StartAsync();
             var owner = worker.Runtime.RegisterPollingAgent(Guid.NewGuid(), Guid.NewGuid(), "Synthetic guidance owner", false);
             string request = Path.Combine(scratch, "request.json");
@@ -222,10 +222,10 @@ internal static class RecoveryGuidanceChecks
         var clock = new GuidanceClock();
         try
         {
+            keyName = FixtureKeyAudit.ReserveWorker(scratch, clock);
             await using var worker = await WorkerApplication.CreateAsync(new(scratch, "Synthetic recorded refusal guidance", LoopbackPort: 0,
                 EnableLan: false, AllowUnauthenticatedLoopback: false) { EnableBrokerDiscovery = false }, [], clock);
             var store = worker.Runtime.Store;
-            keyName = BrokerIdentity.KeyNameFor(scratch, store.BrokerId);
 
             BrokerSession Session(string name, bool native = false) => new(
                 new(store.BrokerId, (native ? "claude:" : "mcp:") + Guid.NewGuid().ToString("D"), Guid.NewGuid()), name,

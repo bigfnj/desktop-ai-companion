@@ -15,10 +15,10 @@ internal static class LocalSnapshotMappingChecks
         try
         {
             var adapter = new MappingAdapter();
+            keyName = FixtureKeyAudit.ReserveWorker(root);
             await using var worker = await WorkerApplication.CreateAsync(new WorkerOptions(root, "Synthetic mapping", LoopbackPort: 0,
                 LanPort: 0, EnableLan: true) { LanListenAddress = System.Net.IPAddress.Loopback,
                 EnableCodexNativeDiscovery = false, EnableClaudeNativeDiscovery = false }, [adapter]);
-            keyName = BrokerIdentity.KeyNameFor(root, worker.Runtime.Store.BrokerId);
             var federation = (AgentBroker.Worker.Federation.PeerFederation)worker.Runtime.Federation;
             int interfaceFailure = 1;
             federation.ReadPrivateAddresses = () => Volatile.Read(ref interfaceFailure) == 1

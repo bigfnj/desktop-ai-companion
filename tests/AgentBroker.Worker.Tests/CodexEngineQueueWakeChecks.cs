@@ -761,7 +761,7 @@ internal static class CodexEngineQueueWakeChecks
         using var scratch = OwnedScratch.Create("codex-engine-queue-e2e");
         Guid brokerId;
         using (var seed = new BrokerStore(Path.Combine(scratch.Root, "store"))) brokerId = seed.BrokerId;
-        string keyName = AgentBroker.Worker.Security.BrokerIdentity.KeyNameFor(scratch.Root, brokerId);
+        string keyName = FixtureKeyAudit.Reserve(scratch.Root, brokerId);
         var t = Guid.NewGuid();
         var e = Engine(950, 9500);
         var locks = new Locks();

@@ -9,6 +9,7 @@ using System.Text.Json;
 
 internal static class DurableFailureChecks
 {
+    private const string ReservedKeyVariable = "AGENTBROKER_TEST_DURABLE_KEY";
     internal static async Task RunAsync(Action<bool, string> check)
     {
         Console.WriteLine("WITNESS: DURABLE_FAILURE_PRODUCT_EXECUTED");
@@ -33,10 +34,12 @@ internal static class DurableFailureChecks
             {
                 bool fault = mode != "normal";
                 string directory = Path.Combine(root, mode);
+                string reservedKey = FixtureKeyAudit.ReserveWorker(directory);
                 var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true,
                     RedirectStandardOutput = true, RedirectStandardError = true,
                     StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
                 foreach (string argument in new[] { Assembly.GetExecutingAssembly().Location, "--durable-failure-child", directory, mode }) start.ArgumentList.Add(argument);
+                start.Environment[ReservedKeyVariable] = reservedKey;
                 using var child = Process.Start(start) ?? throw new IOException("Synthetic durable child did not start.");
                 var output = child.StandardOutput.ReadToEndAsync(); var error = child.StandardError.ReadToEndAsync();
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -60,6 +63,8 @@ internal static class DurableFailureChecks
 
     internal static async Task<int> RunChildAsync(string directory, string mode)
     {
+        string reservedKey = Environment.GetEnvironmentVariable(ReservedKeyVariable)
+            ?? throw new IOException("The durable fixture requires its parent's exact key reservation.");
         bool fault = mode != "normal";
         WorkerApplication? worker = null;
         Guid brokerId = Guid.Empty;
@@ -119,13 +124,17 @@ internal static class DurableFailureChecks
         finally
         {
             adapter.Release.TrySetResult();
-            if (worker is not null) await worker.DisposeAsync();
-            if (brokerId != Guid.Empty)
+            try { if (worker is not null) await worker.DisposeAsync(); }
+            finally
             {
-                string key = BrokerIdentity.KeyNameFor(directory, brokerId);
-                if (CngKey.Exists(key, CngProvider.MicrosoftSoftwareKeyStorageProvider))
-                { using var owned = CngKey.Open(key, CngProvider.MicrosoftSoftwareKeyStorageProvider); owned.Delete(); }
-                if (CngKey.Exists(key, CngProvider.MicrosoftSoftwareKeyStorageProvider)) throw new IOException("Synthetic durable identity was not removed.");
+                if (brokerId != Guid.Empty)
+                {
+                    string key = BrokerIdentity.KeyNameFor(directory, brokerId);
+                    if (key != reservedKey) throw new IOException("The durable child received a different identity.");
+                    if (CngKey.Exists(key, CngProvider.MicrosoftSoftwareKeyStorageProvider))
+                    { using var owned = CngKey.Open(key, CngProvider.MicrosoftSoftwareKeyStorageProvider); owned.Delete(); }
+                    if (CngKey.Exists(key, CngProvider.MicrosoftSoftwareKeyStorageProvider)) throw new IOException("Synthetic durable identity was not removed.");
+                }
             }
         }
         if (fault)

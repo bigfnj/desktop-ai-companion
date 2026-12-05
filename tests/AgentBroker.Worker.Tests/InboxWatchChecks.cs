@@ -511,9 +511,9 @@ internal static class InboxWatchChecks
         string key = "";
         try
         {
+            key = FixtureKeyAudit.ReserveWorker(owner.Root);
             await using var worker = await WorkerApplication.CreateAsync(new(owner.Root, "Synthetic inbox watcher", LoopbackPort: 0,
                 EnableLan: false, AllowUnauthenticatedLoopback: false) { EnableBrokerDiscovery = false }, []);
-            key = AgentBroker.Worker.Security.BrokerIdentity.KeyNameFor(owner.Root, worker.Runtime.Store.BrokerId);
             int holdRead = 0;
             var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var readAborted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

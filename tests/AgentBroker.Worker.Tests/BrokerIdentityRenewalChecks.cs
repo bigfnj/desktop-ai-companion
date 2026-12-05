@@ -305,7 +305,7 @@ internal static class BrokerIdentityRenewalChecks
         string Own(string name, Guid brokerId)
         {
             string directory = Path.Combine(root, name);
-            keys.Add(BrokerIdentity.KeyNameFor(directory, brokerId));
+            keys.Add(FixtureKeyAudit.Reserve(directory, brokerId));
             return directory;
         }
         void PreservedFailure(string directory, Guid brokerId, DateTimeOffset at, string label)

@@ -14,6 +14,7 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
 }
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'AgentBrokerStampedInitialize.Support.ps1')
+. (Join-Path $PSScriptRoot 'AgentBrokerLauncherFixtureKeys.ps1')
 $repo = Split-Path $PSScriptRoot -Parent
 . (Join-Path $repo 'packaging\AgentBrokerReleaseProvenance.ps1') -Mode Library
 $receiptPath = (Resolve-Path -LiteralPath $AgentBrokerOutputReceipt).Path
@@ -43,6 +44,7 @@ function Start-OwnedWorker([string[]]$Arguments) {
     $start.RedirectStandardError = $true
     $start.Environment['DESKTOP_AI_COMPANION_DATA_ROOT'] = $data
     $start.Environment['DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT'] = '1'
+    $start.Environment['MSBUILDDISABLENODEREUSE'] = '1'
     $start.Environment['TEMP'] = $owned
     $start.Environment['TMP'] = $owned
     foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
@@ -83,28 +85,18 @@ function Read-HttpInitialize([string]$Uri) {
 }
 
 function Remove-OwnedIdentity($Ready) {
-    $state = Join-Path $data 'store\broker-state.json'
-    if (!$Ready -and (Test-Path -LiteralPath $state -PathType Leaf)) {
-        $Ready = Get-Content -Raw -LiteralPath $state | ConvertFrom-Json -AsHashtable
-    }
-    if (!$Ready -or !$Ready['brokerId']) { return }
-    $brokerId = [guid]$Ready['brokerId']
-    # BrokerIdentity.KeyNameFor binds the CNG name to this broker ID and full private data directory.
-    $pathBytes = [Text.Encoding]::UTF8.GetBytes($data.ToUpperInvariant())
-    $directoryId = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($pathBytes)).Substring(0,16)
-    $name = 'AgentBroker.v1.' + $brokerId.ToString('N') + '.' + $directoryId
-    $provider = [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider
-    if ([Security.Cryptography.CngKey]::Exists($name, $provider)) {
-        $key = [Security.Cryptography.CngKey]::Open($name, $provider)
-        try { $key.Delete() } finally { $key.Dispose() }
-    }
-    if ([Security.Cryptography.CngKey]::Exists($name, $provider)) { throw 'Private worker identity cleanup failed.' }
+    if ($null -eq $fixtureKeyAudit) { return }
+    if ($Ready -and $Ready['brokerId']) { Register-LauncherFixtureKey $fixtureKeyAudit $data ([guid]$Ready['brokerId']) }
+    Register-AvailableLauncherFixtureKeys $fixtureKeyAudit
+    Complete-LauncherFixtureKeyAudit $fixtureKeyAudit
 }
 
 $null = New-Item -ItemType Directory -Path $owned
 $ready = $null
+$fixtureKeyAudit = $null
 $primaryFailure = $null
 try {
+    $fixtureKeyAudit = New-LauncherFixtureKeyAudit $owned @($data)
     $null = New-Item -ItemType Directory -Path $data
     $archive = Join-Path $owned 'candidate.zip'
     Copy-Item -LiteralPath $sourceZip -Destination $archive
@@ -114,6 +106,7 @@ try {
     Write-Host "STAMPED_INITIALIZE_PACKAGE zip=$ExpectedZipSha256 worker=$dllHash digest=$($receipt.sourceContentSha256) parent=$($receipt.parentCommit)"
     $service = Start-OwnedWorker @('--data', $data, '--name', 'Stamped initialization test', '--loopback-port', '0', '--lan', 'false', '--codex-discovery', 'false', '--claude-discovery', 'false')
     $ready = Read-WorkerReady $service
+    Register-LauncherFixtureKey $fixtureKeyAudit $data ([guid]$ready['brokerId'])
     $null = $service.StandardOutput.ReadToEndAsync()
     $urls = @($ready['endpoints'] | Where-Object { $_ -cmatch '^http://127\.0\.0\.1:[0-9]+$' })
     if ($urls.Count -ne 1) { throw 'Expected one private loopback endpoint.' }

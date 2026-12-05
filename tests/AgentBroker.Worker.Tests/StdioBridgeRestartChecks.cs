@@ -50,7 +50,7 @@ internal static class StdioBridgeRestartChecks
         string scratch = scratchOwner.Root;
         Guid brokerId;
         using (var seed = new BrokerStore(Path.Combine(scratch, "store"))) brokerId = seed.BrokerId;
-        string keyName = BrokerIdentity.KeyNameFor(scratch, brokerId);
+        string keyName = FixtureKeyAudit.Reserve(scratch, brokerId);
         var options = new WorkerOptions(scratch, "Synthetic stdio restart", LoopbackPort: 0, EnableLan: false,
             AllowUnauthenticatedLoopback: false) { EnableBrokerDiscovery = false };
         var input = new Pipe();

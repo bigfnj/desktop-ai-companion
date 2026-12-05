@@ -11,6 +11,10 @@ using AgentBroker.Worker.Federation;
 using AgentBroker.Worker.Security;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 
+if (args is ["--fixture-key-run", .. var suiteArgs]) return await FixtureKeyAudit.RunSuiteAsync(suiteArgs);
+if (args is ["--fixture-key-supervisor", var mode]) return FixtureKeyAudit.Supervisor(mode);
+if (args is ["--fixture-key-proof-reserve"]) return FixtureKeyChecks.ReserveHolder();
+if (args is ["--fixture-key-proof-hold"]) return await FixtureKeyChecks.HoldAsync();
 int assertions = 0;
 var failures = new List<Exception>();
 var ownedKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -18,17 +22,22 @@ ScratchAudit? scratchAudit = null;
 OwnedScratch? scratchOwner = null;
 try
 {
-    scratchAudit = new ScratchAudit();
+    scratchAudit = new ScratchAudit(auditKeys: true);
     scratchOwner = OwnedScratch.Create("network");
     await RunChecksAsync(scratchOwner.Root);
 }
 catch (Exception error) { failures.Add(error); }
 
-// Only exact keys returned by this invocation's new scratch identities. Never enumerate the key store.
+// Normal teardown deletes the exact identities reserved by this invocation.
 var keyFailures = new List<Exception>();
 foreach (string name in ownedKeys)
 {
-    try { using var key = CngKey.Open(name, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.Silent); key.Delete(); }
+    try
+    {
+        if (!CngKey.Exists(name, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.Silent)) continue;
+        using var key = CngKey.Open(name, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.Silent);
+        key.Delete();
+    }
     catch (Exception error) { keyFailures.Add(error); }
 }
 if (keyFailures.Count != 0) failures.Add(new AggregateException("Owned test key cleanup failed.", keyFailures));
@@ -39,7 +48,11 @@ foreach (Exception error in failures) ScratchAudit.WriteFailure(error);
 Console.WriteLine(failures.Count == 0 ? $"RESULT=PASS assertions={assertions}" : "RESULT=FAIL");
 return failures.Count == 0 ? 0 : 1;
 
-BrokerIdentity Identity(string directory, Guid id) { var identity = BrokerIdentity.LoadOrCreate(directory, id); ownedKeys.Add(identity.KeyName); return identity; }
+BrokerIdentity Identity(string directory, Guid id)
+{
+    ownedKeys.Add(FixtureKeyAudit.Reserve(directory, id));
+    return BrokerIdentity.LoadOrCreate(directory, id);
+}
 void Check(bool value, string name) {
     if (!value) throw new InvalidOperationException(name);
     assertions++;
@@ -58,6 +71,11 @@ async Task RunChecksAsync(string scratch)
     Console.WriteLine("NETWORK_CORE_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(BrokerStore).Assembly.Location))));
     Console.WriteLine("NETWORK_HARNESS_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(System.Reflection.Assembly.GetExecutingAssembly().Location))));
 
+    if (args is ["--fixture-key-cleanup-only"])
+    {
+        FixtureKeyChecks.Run(Check);
+        return;
+    }
     if (args.SequenceEqual(["--certificate-renewal-only"]))
     {
         await CertificateRenewalNetworkChecks.RunAsync(scratch, ownedKeys, Check);

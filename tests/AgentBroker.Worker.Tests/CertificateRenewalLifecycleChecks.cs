@@ -53,10 +53,10 @@ internal static class CertificateRenewalLifecycleChecks
         string keyName = "";
         try
         {
+            keyName = FixtureKeyAudit.ReserveWorker(owned.Root);
             await using var worker = await WorkerApplication.CreateAsync(new(owned.Root, "Synthetic renewal lifecycle", 0, 0, false)
                 { EnableBrokerDiscovery = false }, mode == "cleanup" ? [new FailingCleanupAdapter()] : []);
             Guid broker = worker.Runtime.Store.BrokerId;
-            keyName = BrokerIdentity.KeyNameFor(owned.Root, broker);
             await worker.StartAsync();
             DateTimeOffset due = worker.CertificateRenewalDueAt;
             string identityPath = Path.Combine(owned.Root, "tls-identity.dat");

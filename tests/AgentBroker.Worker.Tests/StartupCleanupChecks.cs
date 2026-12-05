@@ -9,7 +9,7 @@ internal static class StartupCleanupChecks
         string directory = Path.Combine(scratch, "startup-failure");
         Guid brokerId;
         using (var seed = new BrokerStore(Path.Combine(directory, "store"))) brokerId = seed.BrokerId;
-        keys.Add(BrokerIdentity.KeyNameFor(directory, brokerId));
+        keys.Add(FixtureKeyAudit.Reserve(directory, brokerId));
         string preferences = Path.Combine(directory, "session-preferences.json");
         await File.WriteAllTextAsync(preferences, "not-json");
         var first = new StartupAdapter(true);

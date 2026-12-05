@@ -40,9 +40,9 @@ internal static class PendingInboxToolChecks
         string? keyName = null;
         try
         {
+            keyName = FixtureKeyAudit.ReserveWorker(scratch);
             await using var worker = await WorkerApplication.CreateAsync(new(scratch, "Synthetic pending inbox", LoopbackPort: 0,
                 EnableLan: false, AllowUnauthenticatedLoopback: false) { EnableBrokerDiscovery = false }, []);
-            keyName = BrokerIdentity.KeyNameFor(scratch, worker.Runtime.Store.BrokerId);
             await worker.StartAsync();
             using var handler = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false };
             using var http = new HttpClient(handler)

@@ -4,14 +4,16 @@ namespace AgentBroker.TestSupport;
 internal sealed class OwnedScratch : IDisposable
 {
     private static readonly string parent = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scratch"));
+    internal static string SharedRoot => parent;
+    private static readonly string runRoot = FixtureKeyAudit.RunRoot(parent);
     private static readonly HashSet<string> allocated = new(StringComparer.OrdinalIgnoreCase);
     private bool disposed;
     internal string Root { get; }
 
     private OwnedScratch(string prefix)
     {
-        Directory.CreateDirectory(parent);
-        Plain(parent);
+        Directory.CreateDirectory(runRoot);
+        Plain(runRoot);
         Root = AllocatePath(prefix);
         if (Path.Exists(Root)) throw new IOException("The owned scratch path already exists.");
         Directory.CreateDirectory(Root);
@@ -20,15 +22,24 @@ internal sealed class OwnedScratch : IDisposable
     internal static OwnedScratch Create(string prefix) => new(prefix);
 
     internal static bool IsDirectChild(string path) =>
-        string.Equals(Path.GetDirectoryName(path), parent, StringComparison.OrdinalIgnoreCase);
+        string.Equals(Path.GetDirectoryName(path), runRoot, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool Owns(string path)
+    {
+        lock (allocated)
+            return allocated.Any(root => string.Equals(root, path, StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+    }
 
     // Some fixtures manage their own cleanup or require the path to start absent.
     internal static string AllocatePath(string prefix)
     {
         if (prefix.Length == 0 || prefix.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_'))
             throw new ArgumentException("A plain scratch prefix is required.");
-        string path = Path.Combine(parent, prefix + "-" + Guid.NewGuid().ToString("N"));
+        string path = Path.Combine(runRoot, prefix + "-" + Guid.NewGuid().ToString("N"));
+        if (Path.Exists(path)) throw new IOException("The allocated scratch path already exists.");
         lock (allocated) allocated.Add(path);
+        FixtureKeyAudit.Watch(path);
         return path;
     }
 
@@ -47,13 +58,27 @@ internal sealed class OwnedScratch : IDisposable
     public void Dispose()
     {
         if (disposed) return;
-        string resolved = Path.GetFullPath(Root);
-        if (!resolved.StartsWith(parent + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            throw new IOException("Owned scratch cleanup escaped its parent.");
-        Plain(parent);
+        RemoveDirectTree(Root, runRoot);
+        disposed = true;
+    }
+
+    internal static void RemoveProcessEnvironment()
+    {
+        if (Environment.GetEnvironmentVariable(FixtureKeyAudit.RunVariable) is null)
+            throw new IOException("A supervised run is required to remove its process directory.");
+        string supervised = FixtureKeyAudit.RunRoot();
+        RemoveDirectTree(Path.Combine(supervised, "process"), supervised);
+    }
+
+    private static void RemoveDirectTree(string path, string parentDirectory)
+    {
+        string resolved = Path.GetFullPath(path);
+        if (!string.Equals(Path.GetDirectoryName(resolved), parentDirectory, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Owned scratch cleanup requires a direct child of its parent.");
+        Plain(parentDirectory);
         try { Plain(resolved); }
-        catch (FileNotFoundException) { disposed = true; return; }
-        catch (DirectoryNotFoundException) { disposed = true; return; }
+        catch (FileNotFoundException) { return; }
+        catch (DirectoryNotFoundException) { return; }
         var files = new List<string>(); var directories = new List<string>();
         Collect(resolved);
         // Preflight the complete tree before deleting anything. Recheck every path before its own mutation.
@@ -61,7 +86,6 @@ internal sealed class OwnedScratch : IDisposable
         foreach (string directory in directories.AsEnumerable().Reverse())
         { CheckParents(directory); Plain(directory); Directory.Delete(directory); }
         if (Path.Exists(resolved)) throw new IOException("Owned scratch cleanup left its root behind.");
-        disposed = true;
 
         void Collect(string directory)
         {
@@ -108,9 +132,19 @@ internal sealed class ScratchAudit : IDisposable
     }
 
     private readonly HashSet<string> before;
-    internal ScratchAudit() => before = OwnedScratch.ExistingRoots();
+    private readonly bool auditKeys;
+    internal ScratchAudit(bool auditKeys = false)
+    {
+        before = OwnedScratch.ExistingRoots();
+        this.auditKeys = auditKeys;
+    }
     public void Dispose()
     {
+        if (auditKeys)
+        {
+            try { FixtureKeyAudit.Finish(); }
+            catch (Exception error) when (PrimaryFailureReported) { Console.Error.WriteLine(error); }
+        }
         var remaining = OwnedScratch.ExistingRoots().Except(before, StringComparer.OrdinalIgnoreCase).ToArray();
         if (remaining.Length != 0)
         {

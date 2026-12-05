@@ -37,7 +37,7 @@ internal static class PaginationChecks
         // Worker startup still exercises the production store's complete persisted-state validation.
         File.WriteAllBytes(Path.Combine(storeDirectory, "broker-state.json"), JsonSerializer.SerializeToUtf8Bytes(new
         { Version = 1, BrokerId = brokerId, Peers = Array.Empty<PeerTrust>(), Messages = receipts }));
-        string keyName = BrokerIdentity.KeyNameFor(scratch, brokerId);
+        string keyName = FixtureKeyAudit.Reserve(scratch, brokerId);
         try
         {
             await using var worker = await WorkerApplication.CreateAsync(new(scratch, "Synthetic pagination test", LoopbackPort: 0,

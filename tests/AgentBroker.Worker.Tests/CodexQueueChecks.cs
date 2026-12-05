@@ -21,7 +21,7 @@ internal static class CodexQueueChecks
         string scratch = OwnedScratch.AllocatePath("codex-queue");
         string keyName;
         using (var seed = new BrokerStore(Path.Combine(scratch, "store")))
-            keyName = BrokerIdentity.KeyNameFor(scratch, seed.BrokerId);
+            keyName = FixtureKeyAudit.Reserve(scratch, seed.BrokerId);
         var engine = new QueueNativeOwner();
         try
         {

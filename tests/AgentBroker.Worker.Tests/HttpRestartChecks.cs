@@ -31,8 +31,8 @@ internal static class HttpRestartChecks
         {
             using var handler = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false };
             using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
+            keyName = FixtureKeyAudit.ReserveWorker(scratch);
             worker = await WorkerApplication.CreateAsync(options, []);
-            keyName = BrokerIdentity.KeyNameFor(scratch, worker.Runtime.Store.BrokerId);
             await worker.StartAsync();
             Uri first = McpEndpoint(worker);
             var (initialized, session) = await PostAsync(client, first, null, new

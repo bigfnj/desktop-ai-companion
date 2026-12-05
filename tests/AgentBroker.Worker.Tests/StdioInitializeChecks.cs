@@ -24,7 +24,7 @@ internal static class StdioInitializeChecks
         using var scratch = OwnedScratch.Create("stdio-initialize");
         Guid brokerId;
         using (var store = new BrokerStore(Path.Combine(scratch.Root, "store"))) brokerId = store.BrokerId;
-        string keyName = BrokerIdentity.KeyNameFor(scratch.Root, brokerId);
+        string keyName = FixtureKeyAudit.Reserve(scratch.Root, brokerId);
         var options = new WorkerOptions(scratch.Root, "Synthetic startup", LoopbackPort: 0, EnableLan: false,
             AllowUnauthenticatedLoopback: false) { EnableBrokerDiscovery = false };
         var input = new Pipe();

@@ -29,7 +29,7 @@
 
     The state directories go under -WorkRoot. Put it on the volume the installed module's data uses (the user's
     LocalAppData volume) when the numbers are meant to describe the product: a commit flushes to disk, so the volume is
-    part of the measurement. Every run directory and CNG key the benchmark creates is deleted by the benchmark.
+    part of the measurement. Key-producing samples also audit the calling user's provider using their fresh data folders.
     Writes results.jsonl (one line per sample) and summary.json to -OutputDirectory and prints the summary.
 .EXAMPLE
     pwsh -NoProfile -File tests/Measure-AgentBrokerCoordination.ps1 -WorkRoot $env:LOCALAPPDATA\Temp\agentbroker-bench -OutputDirectory .\artifacts\coordination-benchmark
@@ -47,6 +47,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'AgentBrokerLauncherFixtureKeys.ps1')
 $repoRoot = [IO.Path]::GetFullPath((Split-Path $PSScriptRoot -Parent))
 $project = Join-Path $repoRoot 'tests\AgentBroker.Worker.Tests\AgentBroker.Worker.Tests.csproj'
 $executable = Join-Path $repoRoot 'tests\AgentBroker.Worker.Tests\bin\Release\net10.0-windows\AgentBroker.Worker.Tests.exe'
@@ -142,7 +143,23 @@ function Invoke-Sample([object]$Sample, [int]$Repetition, [int]$Order) {
     # Windows PowerShell 5.1 turns a native command's stderr line into a terminating error under Stop.
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { $output = @(& $executables[$Sample.Build] @arguments 2>&1); $exit = $LASTEXITCODE }
+    try {
+        if ($Configuration[0] -in 'wake','directory') {
+            $ErrorActionPreference = 'Stop'
+            $folders = @($runDirectory)
+            if ($Configuration[0] -eq 'directory') {
+                $folders = @(Join-Path $runDirectory 'local')
+                for ($index = 0; $index -lt [int]$Configuration[1]; $index++) { $folders += Join-Path $runDirectory ("peer-" + $index) }
+            }
+            $audit = New-LauncherFixtureKeyAudit $runDirectory $folders
+            $sampleOutput = Invoke-LauncherKeySample $audit $executables[$Sample.Build] $arguments $watch
+            $output = $sampleOutput.Output
+            $exit = $sampleOutput.ExitCode
+        } else {
+            $output = @(& $executables[$Sample.Build] @arguments 2>&1)
+            $exit = $LASTEXITCODE
+        }
+    }
     finally { $ErrorActionPreference = $previous }
     $line = @($output | Where-Object { "$_" -like 'BENCHMARK *' } | Select-Object -Last 1)
     $record = [ordered]@{ repetition = $Repetition; order = $Order; build = $Sample.Build; configuration = ($Configuration -join ' '); exitCode = $exit

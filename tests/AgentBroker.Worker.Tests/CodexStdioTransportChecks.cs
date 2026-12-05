@@ -19,7 +19,7 @@ internal static class CodexStdioTransportChecks
         string root = scratch.Root;
         Guid id;
         using (var store = new BrokerStore(Path.Combine(root, "store"))) id = store.BrokerId;
-        string keyName = BrokerIdentity.KeyNameFor(root, id);
+        string keyName = FixtureKeyAudit.Reserve(root, id);
         var headers = new ConcurrentQueue<string>();
         try
         {

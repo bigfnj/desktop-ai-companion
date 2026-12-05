@@ -20,8 +20,8 @@ internal static class LoopbackHostChecks
         WorkerApplication? worker = null;
         try
         {
+            keyName = FixtureKeyAudit.ReserveWorker(scratch);
             worker = await WorkerApplication.CreateAsync(options, []);
-            keyName = BrokerIdentity.KeyNameFor(scratch, worker.Runtime.Store.BrokerId);
             await worker.StartAsync();
             var endpoint = new Uri(worker.Application.Urls.Single(url => url.StartsWith("http://", StringComparison.Ordinal)));
             int port = endpoint.Port;

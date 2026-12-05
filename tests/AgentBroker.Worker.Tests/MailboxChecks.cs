@@ -195,13 +195,13 @@ internal static class MailboxChecks
         var options = new WorkerOptions(scratch, "Synthetic mailbox federation", LoopbackPort: 0, LanPort: 0,
             EnableLan: true, AllowUnauthenticatedLoopback: false)
         { LanListenAddress = IPAddress.Loopback, EnableBrokerDiscovery = false };
-        var keys = new List<string> { BrokerIdentity.KeyNameFor(peerData, peerId) };
+        var keys = new List<string> { FixtureKeyAudit.Reserve(peerData, peerId) };
         WorkerApplication? worker = null;
         BrokerIdentity? peer = null;
         try
         {
+            keys.Add(FixtureKeyAudit.ReserveWorker(scratch));
             worker = await WorkerApplication.CreateAsync(options, []);
-            keys.Add(BrokerIdentity.KeyNameFor(scratch, worker.Runtime.Store.BrokerId));
             await worker.StartAsync();
             var store = worker.Runtime.Store;
             peer = BrokerIdentity.LoadOrCreate(peerData, peerId);

@@ -37,6 +37,8 @@ function Test-Cleanup {
         $identityFails = $case -eq 'identity-failure'
         $children = @((New-ChildDouble 'service' $false), (New-ChildDouble 'stdio' $stalled), (New-ChildDouble 'channel' $false ($case -eq 'multiple-failures')))
         $owned = [IO.Directory]::CreateDirectory((Join-Path $tempRoot ('agentbroker-stamped-init-' + [guid]::NewGuid().ToString('N')))).FullName
+        $state = Join-Path $owned 'broker-state.json'
+        if ($identityFails) { [IO.File]::WriteAllText($state, '{"BrokerId":"synthetic-fixture"}') }
         $ready = $null; $primaryFailure = $null; $errorText = ''; $warnings = @()
         $fixtureBody = { if ($case -eq 'double-failure') { throw 'original failure' } }
         try {
@@ -44,15 +46,22 @@ function Test-Cleanup {
             catch { $errorText = $_.Exception.Message }
             $expect = 'stop/channel,wait/channel,dispose/channel,stop/stdio,wait/stdio,dispose/stdio,stop/service,wait/service,dispose/service'
             if (!$stalled) { $expect += ',identity' }
-            if (($events -join ',') -cne $expect -or [IO.Directory]::Exists($owned) -ne $stalled) { throw "Wrong cleanup in $case ($events)." }
+            if ($identityFails -and (![IO.File]::Exists($state) -or
+                [IO.File]::ReadAllText($state) -cne '{"BrokerId":"synthetic-fixture"}')) {
+                throw 'STAMPED_RECOVERY_STATE_RETAINED: identity finalization lost the private store.'
+            }
+            if (($events -join ',') -cne $expect -or [IO.Directory]::Exists($owned) -ne ($stalled -or $identityFails)) { throw "Wrong cleanup in $case ($events)." }
             switch ($case) {
                 healthy { if ($errorText) { throw $errorText } }
                 stalled { if ($errorText -notmatch 'Child 1 exit was unconfirmed') { throw 'Missing child failure.' } }
                 'double-failure' { if ($errorText -cne 'original failure' -or ($warnings -join ' ') -notmatch 'Child 1 exit was unconfirmed') { throw 'Primary error or cleanup detail was lost.' } }
-                'identity-failure' { if ($errorText -notmatch 'identity fixture failed') { throw 'Missing identity failure.' } }
+                'identity-failure' { if ($errorText -notmatch 'identity fixture failed' -or !$errorText.Contains($owned)) { throw 'Missing identity failure or recovery directory.' } }
                 'multiple-failures' { if ($errorText -notmatch 'Child 2 stop failed' -or $errorText -notmatch 'Child 1 exit was unconfirmed') { throw 'Independent failures were not reported together.' } }
             }
-        } finally { if ([IO.Directory]::Exists($owned)) { [IO.Directory]::Delete($owned, $false) } }
+        } finally {
+            if ([IO.File]::Exists($state)) { [IO.File]::Delete($state) }
+            if ([IO.Directory]::Exists($owned)) { [IO.Directory]::Delete($owned, $false) }
+        }
     }
 }
 
@@ -122,6 +131,7 @@ if ($failures.Count) { throw ('Release test rules failed: ' + ($failures -join '
 if ($Mutate) {
     foreach ($m in @(
         @('STAMPED_CLEANUP_CONTINUES', '$allExited = $false', '$allExited = $false; break'),
+        @('STAMPED_CLEANUP_CONTINUES', 'throw [IO.IOException]::new(($failures -join [Environment]::NewLine))', '# discard recovery state'),
         @('STAMPED_HTTP_EVENT_RESPONSE', "StartsWith('data:',", "StartsWith('data: ',")
     )) {
         if ([regex]::Matches($support, [regex]::Escape($m[1])).Count -ne 1) { throw ('Mutation anchor count changed for ' + $m[0]) }

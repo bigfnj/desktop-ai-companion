@@ -93,8 +93,8 @@ internal static class McpCallClientChecks
         try
         {
             Directory.CreateDirectory(scratch);
+            keyName = FixtureKeyAudit.ReserveWorker(scratch);
             worker = await WorkerApplication.CreateAsync(options, []);
-            keyName = BrokerIdentity.KeyNameFor(scratch, worker.Runtime.Store.BrokerId);
             await worker.StartAsync();
             async Task<(int Code, JsonElement Value)> Child(params string[] arguments)
             {
