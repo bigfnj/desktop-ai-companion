@@ -1205,7 +1205,7 @@ namespace DesktopAICompanion.Shimeji
             _kind = rng.GetProperty("kind").GetString();
             JsonElement e;
             if (_kind == "tape" && rng.TryGetProperty("values", out e))
-                foreach (JsonElement v in e.EnumerateArray()) _tape.Add(v.GetDouble());
+                foreach (JsonElement v in e.EnumerateArray()) _tape.Add(JsonLine.RequireFinite(v.GetDouble()));
             if (_kind == "splitmix64" && rng.TryGetProperty("seed", out e))
             {
                 string seed = e.GetString();
@@ -1897,6 +1897,11 @@ namespace DesktopAICompanion.Shimeji
         }
     }
 
+    internal sealed class NonFiniteTraceNumberException : FormatException
+    {
+        public NonFiniteTraceNumberException() : base("non-finite-trace-number") { }
+    }
+
     /// <summary>A compact, ordered JSON object writer (key order is part of a readable trace; the comparer does not
     /// depend on it).</summary>
     internal sealed class JsonLine
@@ -1932,9 +1937,17 @@ namespace DesktopAICompanion.Shimeji
 
         public string End() { return _b.Append('}').ToString(); }
 
+        // A numeric tape literal can overflow a double on read. Reject it during scenario admission;
+        // a non-finite number calculated by a script is encountered later, while writing a run.
+        public static double RequireFinite(double value)
+        {
+            if (!double.IsFinite(value)) throw new NonFiniteTraceNumberException();
+            return value;
+        }
+
         public static string Number(double v)
         {
-            if (double.IsNaN(v) || double.IsInfinity(v)) throw new IOException("non-finite-trace-number");
+            RequireFinite(v);
             if (v == Math.Floor(v) && Math.Abs(v) < 1e15) return ((long)v).ToString(CultureInfo.InvariantCulture);
             return v.ToString("R", CultureInfo.InvariantCulture);
         }

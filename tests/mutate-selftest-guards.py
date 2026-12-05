@@ -37153,10 +37153,10 @@ CASES += (
      b'',
      None, None, MUTATION_UNITTESTS, None, "test_guards_build_completes_with_empty_run_temp"),
 
-    # Three parity trace contracts, each graded by its own assertion in the existing parity run group.
+    # Each parity trace contract has its own assertion in the existing parity run group.
     ("w2-parity: F-C50 a non-finite script number reaches the JSON writer",
      os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityRun.cs"),
-     b'            if (double.IsNaN(v) || double.IsInfinity(v)) throw new IOException("non-finite-trace-number");\n',
+     b'            RequireFinite(v);\n',
      b'',
      HOST_CSPROJ, HOST_DLL, '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
      "parity run: non-finite script variables are refused as non-finite-trace-number"),
@@ -37172,6 +37172,12 @@ CASES += (
      b'            return args.Length > at + 5 && string.Equals(args[at + 5], TraceOffFlag, StringComparison.Ordinal);\n',
      HOST_CSPROJ, HOST_DLL, '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
      "parity run: off and sites-off in either order produce a trace-off result"),
+    ("w2-parity: F-C50 an overflowing tape draw enters the running scenario",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityRun.cs"),
+     b'_tape.Add(JsonLine.RequireFinite(v.GetDouble()));',
+     b'_tape.Add(v.GetDouble());',
+     HOST_CSPROJ, HOST_DLL, '--shimeji-window-selftest', 'dp-shimeji-window-selftest.txt',
+     "parity run: non-finite tape observations are refused before a tick"),
 )
 
 

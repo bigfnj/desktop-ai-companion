@@ -378,12 +378,13 @@ namespace DesktopAICompanion.Shimeji
         /// burndown/host-mute-1, C13's run leg: a parity run of one map beside one animations.xml text (the arguments, in
         /// that order), through ParityRun.Run in this process with a generated scenario and pack, as CheckParityRunRefusals'
         /// go does, one pets folder and scenario per run so no run reads another's leftovers. Gives the exit code, the
-        /// trace text (null when no trace file was left), the run's log and the map's path, which a refusal names. A run
+        /// trace text (null when no trace file was left), the run's log and the map and scenario paths a refusal names. A run
         /// that throws (an exception no refusal catches, as a mutant can cause) gives exit "threw" and the exception in the
         /// log, so it fails the one label whose map it was, not every check after it. The member is
         /// <paramref name="imageSet"/>, started in <paramref name="behaviour"/> (the Mute legs' Mu starts in Go).
         /// </summary>
-        private static Func<string, string, string[]> ParRunner(string root, string imageSet = "Par", string behaviour = "Walk", int startX = 640)
+        private static Func<string, string, string[]> ParRunner(string root, string imageSet = "Par", string behaviour = "Walk", int startX = 640,
+            string rngJson = "{\"kind\":\"none\"}")
         {
             Directory.CreateDirectory(root);
             string pack = Path.Combine(root, "pack");
@@ -404,7 +405,7 @@ namespace DesktopAICompanion.Shimeji
                 string scenario = Path.Combine(root, "S-sound-" + run + ".json");
                 File.WriteAllText(scenario, "{\"schema\":\"shimeji-parity-scenario/1\",\"id\":\"S-sound-" + run + "\",\"description\":\"generated\","
                     + "\"pack\":\"pack\",\"screens\":[{\"x\":0,\"y\":0,\"w\":1280,\"h\":720}],\"workArea\":{\"x\":0,\"y\":0,\"w\":1280,\"h\":680},"
-                    + "\"dpiScale\":1.0,\"ticks\":8,\"rng\":{\"kind\":\"none\"},\"settings\":{},"
+                    + "\"dpiScale\":1.0,\"ticks\":8,\"rng\":" + rngJson + ",\"settings\":{},"
                     + "\"mascots\":[{\"sid\":\"m1\",\"imageSet\":" + JsonLine.Quote(imageSet) + ",\"behavior\":" + JsonLine.Quote(behaviour)
                     + ",\"anchor\":[" + startX.ToString(CultureInfo.InvariantCulture) + ",680],\"lookRight\":false}],"
                     + "\"activeWindow\":[{\"tick\":0,\"visible\":false}],\"input\":[{\"tick\":0,\"cursor\":[100,100]}]}", new UTF8Encoding(false));
@@ -420,7 +421,7 @@ namespace DesktopAICompanion.Shimeji
                     exit = "threw";
                     runLog.Write(e.GetType().Name + ": " + e.Message);
                 }
-                return new[] { exit, File.Exists(trace) ? File.ReadAllText(trace) : null, runLog.ToString(), mapPath };
+                return new[] { exit, File.Exists(trace) ? File.ReadAllText(trace) : null, runLog.ToString(), mapPath, scenario };
             };
         }
 
@@ -2588,6 +2589,8 @@ namespace DesktopAICompanion.Shimeji
             };
             run("parity run: non-finite script variables are refused as non-finite-trace-number",
                 () => CheckNonFiniteTraceVariables(Path.Combine(root, "numbers")));
+            run("parity run: non-finite tape observations are refused before a tick",
+                () => CheckNonFiniteTape(Path.Combine(root, "tapes")));
             run("parity run: negative state and event coordinates stay identical under sv-SE and ar-EG",
                 () => CheckTraceCultures(Path.Combine(root, "coordinates")));
             run("parity run: off and sites-off in either order produce a trace-off result",
@@ -2609,7 +2612,7 @@ namespace DesktopAICompanion.Shimeji
                 bool finite = expression == "6 / 2";
                 string status = finite ? "complete" : "error";
                 if (result[0] != (finite ? "0" : "1") || result[1] == null
-                    || (!finite && !result[2].Contains("run failed: System.IO.IOException: non-finite-trace-number")))
+                    || (!finite && !result[2].Contains("run failed: DesktopAICompanion.Shimeji.NonFiniteTraceNumberException: non-finite-trace-number")))
                     throw new InvalidDataException(expression + " exit " + result[0] + " " + result[2].Trim());
                 bool variableSeen = false;
                 foreach (string line in result[1].Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries))
@@ -2627,6 +2630,37 @@ namespace DesktopAICompanion.Shimeji
             }
         }
 
+        private static void CheckNonFiniteTape(string root)
+        {
+            string xml = Serialize(ParDocument(false), Color.Red, Color.Blue);
+            string map = ParMapJson("Par", false, ParPoses("Par", false));
+            string[] RunTape(string name, string values)
+            {
+                return ParRunner(Path.Combine(root, name), rngJson: "{\"kind\":\"tape\",\"values\":[" + values + "]}")(xml, map);
+            }
+            // Two draws establish both ordered values and leave the third entry unconsumed.
+            string[] finite = RunTape("finite", "0.25,0.75,0.125");
+            if (finite[0] != "0" || finite[1] == null) throw new InvalidDataException("finite tape exit " + finite[0] + " " + finite[2]);
+            var draws = new List<double>();
+            foreach (string line in Lines(finite[1], "\"kind\":\"rng-draw\""))
+                using (var record = JsonDocument.Parse(line)) draws.Add(record.RootElement.GetProperty("value").GetDouble());
+            if (draws.Count != 2 || draws[0] != 0.25 || draws[1] != 0.75)
+                throw new InvalidDataException("finite tape did not produce its first two draws and leave the third unused");
+
+            var failures = new List<string>();
+            foreach (string overflow in new[] { "1e400", "-1e400" })
+                foreach (bool tail in new[] { false, true })
+                {
+                    string name = (overflow[0] == '-' ? "negative" : "positive") + (tail ? "-unused" : "-first");
+                    string[] result = RunTape(name, tail ? "0.25,0.75," + overflow : overflow + ",0.75,0.125");
+                    string reason = "refused " + result[4] + ": scenario-invalid: rng cannot be read: non-finite-trace-number";
+                    if (result[0] != "2" || result[1] != null || result[2].Contains("parity build-witness synthetic:")
+                        || !result[2].TrimEnd().EndsWith(reason, StringComparison.Ordinal))
+                        failures.Add(name + " exit " + result[0] + ", trace " + (result[1] != null) + ", log " + OneLine(result[2]));
+                }
+            if (failures.Count != 0) throw new InvalidDataException(string.Join(" | ", failures));
+        }
+
         private static void CheckTraceCultures(string root)
         {
             var doc = ParDocument(false);
@@ -2640,6 +2674,8 @@ namespace DesktopAICompanion.Shimeji
                 foreach (string name in new[] { "", "sv-SE", "ar-EG" })
                 {
                     CultureInfo.CurrentCulture = name == "" ? CultureInfo.InvariantCulture : new CultureInfo(name, false);
+                    if (name != "" && (-1).ToString() == "-1")
+                        throw new InvalidDataException(name + " formats -1 with an ASCII minus; the negative-coordinate case needs a non-JSON sign");
                     string[] scenario = ParRunner(Path.Combine(root, "culture-" + name), startX: -127)(xml, mapJson);
                     if (scenario[0] != "0" || scenario[1] == null || !scenario[1].Contains("\"anchor\":[-127,680]"))
                         throw new InvalidDataException(name + " negative-anchor scenario exit " + scenario[0] + " " + scenario[2].Trim());
@@ -2685,13 +2721,21 @@ namespace DesktopAICompanion.Shimeji
             writer.States(world);
             var child = new TickMascot(world, "m1.b1", type) { Anchor = new TickPoint(-31, -29) };
             writer.BirthRequested(m, child, 1, 1);
+            int windowStart = output.GetStringBuilder().Length;
             writer.WindowMoved(m, new TickRect(-50, -40, 8, 4), new TickRect(-60, -32, 12, 9));
             string rows = output.ToString();
             if (CultureInfo.CurrentCulture.Equals(CultureInfo.InvariantCulture))
+            {
                 foreach (string witness in new[] { "\"poseAnchor\":[-7,-5]", "\"anchor\":[-134,-94]", "\"origin\":[-127,-89]",
-                    "\"velocity\":[-7,-11]", "\"kind\":\"birth-request\"", "\"anchor\":[-31,-29]",
-                    "\"from\":[-50,-40,-42,-36]", "\"to\":[-60,-32,-48,-23]" })
+                    "\"velocity\":[-7,-11]", "\"kind\":\"birth-request\"", "\"anchor\":[-31,-29]" })
                     if (!rows.Contains(witness)) throw new InvalidDataException("coordinate fixture lacks " + witness);
+                // The window proof checks delivery. Validate the rectangle coordinates of the record the writer emits.
+                foreach (string line in rows.Substring(windowStart).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    using (var move = JsonDocument.Parse(line))
+                        if (move.RootElement.GetProperty("from").GetRawText() != "[-50,-40,-42,-36]" ||
+                            move.RootElement.GetProperty("to").GetRawText() != "[-60,-32,-48,-23]")
+                            throw new InvalidDataException("window-move rectangle coordinates differ from their endpoints");
+            }
             return rows;
         }
 
@@ -2720,14 +2764,25 @@ namespace DesktopAICompanion.Shimeji
             string plain = ExecuteFlags(), sitesOnly = ExecuteFlags(sites);
             if (ScDraws(plain).Count == 0 || ScDraws(sitesOnly).Count == 0)
                 throw new InvalidDataException("traced control lacks draws");
-            // Pin each combined run to both individual switches. Match each off proof to a traced
-            // run with the same sites setting because the site details contribute to the event digest.
-            bool expectedOff = JudgeObservationProof(plain, ExecuteFlags(off)) == Proven;
+            // Use the trace-off wire shape for each invocation. Draw accounting has its own observation proof.
+            bool IsTraceOff(string trace)
+            {
+                using (var last = JsonDocument.Parse(LastFooter(trace)))
+                {
+                    var footer = last.RootElement;
+                    int events, withheldDraws, withheldEvents;
+                    return FooterInt(footer, "events", out events) && events == 0 && Lines(trace, "{\"type\":\"event\"").Count == 0
+                        && FooterInt(footer, "unobservedDraws", out withheldDraws)
+                        && FooterInt(footer, "unobservedEvents", out withheldEvents)
+                        && FooterText(footer, "eventSequenceSha256") != null;
+                }
+            }
+            bool expectedOff = IsTraceOff(ExecuteFlags(off));
             bool expectedSites = ScHeader(sitesOnly).Contains("\"scriptSites\"");
             foreach (string[] flags in new[] { new[] { off, sites }, new[] { sites, off } })
             {
                 string rows = ExecuteFlags(flags);
-                bool traceOff = JudgeObservationProof(sitesOnly, rows) == Proven;
+                bool traceOff = IsTraceOff(rows);
                 bool declaresSites = ScHeader(rows).Contains("\"scriptSites\"");
                 if (traceOff != expectedOff || declaresSites != expectedSites)
                     throw new InvalidDataException(string.Join(" ", flags) + " trace-off " + traceOff + " expected " + expectedOff
