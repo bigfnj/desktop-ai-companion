@@ -1387,11 +1387,14 @@ sealed class BrokenWriter : StringWriter
     }
     $record = [ordered]@{ Id='boundary-sample'; Image=$Sample.Image } | ConvertTo-Json -Compress
     $malformed = New-ReaderInputFile 'malformed.bin' @($record, '{')
-    $baseline = Invoke-ProtectedReader 'Reader' $malformed
-    Invoke-Case 'MODULE_READER_MANAGED_FAILURE' 'one valid version precedes a single typed diagnostic and an exit of one for malformed JSON' { Test-ReaderFailureResult $baseline }
-    $wrong = Invoke-ProtectedReader 'ChangedReader' $malformed
+    $results = @{}
+    Invoke-Case 'MODULE_READER_MANAGED_FAILURE' 'one valid version precedes a single typed diagnostic and an exit of one for malformed JSON' {
+        $results.Baseline = Invoke-ProtectedReader 'Reader' $malformed
+        Test-ReaderFailureResult $results.Baseline
+    }
     Invoke-Case 'MODULE_READER_MANAGED_FAILURE_CONTROL' 'changing only the protected diagnostic fails the same check and preserves the valid record' {
-        [regex]::Matches($source, [regex]::Escape($literal)).Count -eq 1 -and $wrong.Exit -eq 1 -and $wrong.Data.Stdout -ceq $baseline.Data.Stdout -and
+        $wrong = Invoke-ProtectedReader 'ChangedReader' $malformed
+        [regex]::Matches($source, [regex]::Escape($literal)).Count -eq 1 -and $wrong.Exit -eq 1 -and $wrong.Data.Stdout -ceq $results.Baseline.Data.Stdout -and
             $wrong.Data.Stderr -ceq ('CONTROL_WRONG_DIAGNOSTIC JsonException' + [Environment]::NewLine) -and -not (Test-ReaderFailureResult $wrong)
     }
     $empty = New-ReaderInputFile 'empty.bin' @()
@@ -1437,7 +1440,7 @@ sealed class BrokenWriter : StringWriter
     if ($native.Count -ne 1 -or $native[0].GetCommandName() -cne 'dotnet') {
         throw 'Review the test transport for the changed native reader dispatch.'
     }
-    $facts = & {
+    Invoke-Case 'MODULE_READER_PER_ID_ERRORS' 'invalid Base64 and unsupported metadata each name their ID and keep the following valid result' {
         function dotnet {
             if ($args.Count -ne 6 -or $args[0] -cne 'run' -or $args[1] -cne '--file' -or
                 [IO.Path]::GetFullPath($args[2]) -cne [IO.Path]::GetFullPath($ReaderPath) -or
@@ -1448,15 +1451,14 @@ sealed class BrokenWriter : StringWriter
             if ($read.Exit -ne 0 -or $read.Data.Stderr -cne '') { throw 'Guarded per-item batch failed' }
             $read.Data.Stdout -split '\r?\n' | Where-Object { $_ }
         }
-        Read-ModulePayloadVersions @($Sample, $bad, $Unsupported, $after)
-    }
-    Invoke-Case 'MODULE_READER_PER_ID_ERRORS' 'invalid Base64 and unsupported metadata each name their ID and keep the following valid result' {
+        $facts = Read-ModulePayloadVersions @($Sample, $bad, $Unsupported, $after)
+        $results.Facts = $facts
         $dispatch.Calls -eq 1 -and $facts.Count -eq 4 -and $facts[$Sample.Id].Version -ceq $ExpectedVersion -and
             $null -eq $facts[$bad.Id].Version -and $facts[$bad.Id].Error -ceq 'Unrecognized module version metadata (FormatException).' -and
             $null -eq $facts[$Unsupported.Id].Version -and $facts[$Unsupported.Id].Error -ceq 'Unrecognized module version metadata (InvalidDataException).' -and
             $facts[$after.Id].Version -ceq $ExpectedVersion -and $null -eq $facts[$after.Id].Error
     }
-    return $facts
+    return $results.Facts
 }
 
 # A real compiled initializer supplies two different literals for Version and MinHostVersion.

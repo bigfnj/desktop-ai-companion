@@ -160,7 +160,7 @@ $SelfTestFlags = [ordered]@{
     # folder, because the flags that remain load modules too.
 }
 
-# Archived lane evidence for each source lower bound is in round2/floors/RECEIPT.md.
+# See F-C17 in BACKLOG.md for the host assertion-floor requirement.
 # Pairs give wrapper and engine floors in that order. The OK line reports actual/minimum before marker cleanup.
 function Get-HostSelfTestFloorFailure([string]$Flag, [string]$MarkerPath, [ref]$Census) {
     $floors = @{
