@@ -17,7 +17,7 @@ try
         var item = JsonSerializer.Deserialize<Input>(line)!;
         string? version = null, error = null;
         try { version = ModuleVersion.Read(Convert.FromBase64String(item.Image)); }
-        catch (Exception e) when (e is BadImageFormatException or InvalidDataException or ArgumentException or OverflowException)
+        catch (Exception e)
         { error = "Unrecognized module version metadata (" + e.GetType().Name + ")."; }
         Console.WriteLine("MODULE_VERSION " + JsonSerializer.Serialize(new { item.Id, Version = version, Error = error }));
     }
@@ -34,7 +34,8 @@ static IEnumerable<string> ReadLines()
 {
     // PowerShell can send a UTF-8 preamble even when the native process has an OEM console code page.
     using var input = new StreamReader(Console.OpenStandardInput(), System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-    while (input.ReadLine() is { } line) yield return line;
+    // Windows PowerShell and its native pipe can each add a preamble to the same JSON record.
+    while (input.ReadLine() is { } line) yield return line.TrimStart('\uFEFF');
 }
 
 record Input(string Id, string Image);

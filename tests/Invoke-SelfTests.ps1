@@ -160,24 +160,24 @@ $SelfTestFlags = [ordered]@{
     # folder, because the flags that remain load modules too.
 }
 
-# Lower bounds from checks reached on a successful run. A pair sets separate wrapper and engine floors.
-# The OK line reports actual/minimum before cleanup removes the marker.
+# Archived lane evidence for each source lower bound is in round2/floors/RECEIPT.md.
+# Pairs give wrapper and engine floors in that order. The OK line reports actual/minimum before marker cleanup.
 function Get-HostSelfTestFloorFailure([string]$Flag, [string]$MarkerPath, [ref]$Census) {
     $floors = @{
-        '--catalog-selftest' = 200
-        '--fullscreen-selftest' = 33
-        '--pettyperegistry-selftest' = 59
-        '--hardening-selftest' = 300
-        '--audio-selftest' = 90
-        '--module-host-selftest' = 200
-        '--fortunes-selftest' = 16
-        '--fortunes-engine-selftest' = 9, 70
-        '--aibrain-selftest' = 8, 60
-        '--petstudio-selftest' = 40
-        '--wpf-options-selftest' = 325
-        '--fortunes-smart-progress-selftest' = 9, 1
-        '--trayquestions-selftest' = 48
-        '--shimeji-window-selftest' = 300
+        '--catalog-selftest' = 200                # Source lower bound from catalog and library checks.
+        '--fullscreen-selftest' = 33              # Source lower bound from FullscreenScan.Expect calls.
+        '--pettyperegistry-selftest' = 59         # Source lower bound from CompanionTypeRegistrySelfTest.
+        '--hardening-selftest' = 300              # Source lower bound from RuntimeHardeningSelfTest.
+        '--audio-selftest' = 90                   # Source lower bound from AudioOutputSelfTest and its fixed input tables.
+        '--module-host-selftest' = 200            # Source lower bound from ModuleHostSelfTest and its required helpers.
+        '--fortunes-selftest' = 16                # Source lower bound from FortunesModuleSelfTest.
+        '--fortunes-engine-selftest' = 9, 70      # Source lower bounds from FortunesEngineSelfTest and FortuneEngineProbe.Run.
+        '--aibrain-selftest' = 8, 60              # Source lower bounds from AiBrainModuleSelfTest and AiEngineProbe.Run.
+        '--petstudio-selftest' = 40               # Source lower bound from PetStudioModuleSelfTest and its required helpers.
+        '--wpf-options-selftest' = 325            # Source lower bound from WpfOptionsSelfTest and its required helpers.
+        '--fortunes-smart-progress-selftest' = 9, 1 # Source lower bounds from FortunesEngineSelfTest and FortuneEngineProbe.RunProgressive.
+        '--trayquestions-selftest' = 48           # Source lower bound from TrayQuestionsSelfTest.Rules and Arbiter.
+        '--shimeji-window-selftest' = 300         # Source lower bound from the window and sound self-tests.
     }
     if (-not $floors.ContainsKey($Flag)) { return "$Flag (marker has no recorded assertion floor)" }
     $lines = [IO.File]::ReadAllLines($MarkerPath)

@@ -1259,38 +1259,88 @@ finally {
     if ([IO.Directory]::Exists($script:rvFakeRoot)) { [IO.Directory]::Delete($script:rvFakeRoot, $true) }
 }
 
-function Test-ModuleReaderManagedFailure([string]$Directory, [string]$ReaderPath, [byte[]]$Dll, [string]$ExpectedVersion) {
+function Test-ModuleReaderManagedFailure([string]$Directory, [string]$ReaderPath, $Sample, [string]$ExpectedVersion, $Unsupported) {
     # Malformed input goes ONLY to this host. Even a reader with its production catch removed is
     # invoked as a managed method inside an independent catch, never as the process entry point.
     $hostSource = @'
+using System.Diagnostics;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
-var output = Console.Out;
-var error = Console.Error;
-using var capturedOutput = new StringWriter();
-using var capturedError = new StringWriter();
-int exitCode;
-try
+// The final catch never writes to a potentially closed stream, including on capture/forwarding failures.
+try { return Run(args); }
+catch (Exception) { return 95; }
+
+static int Run(string[] args)
 {
-    Console.SetOut(capturedOutput);
-    Console.SetError(capturedError);
-    var entry = Assembly.LoadFrom(args[0]).EntryPoint ?? throw new MissingMethodException();
-    var result = entry.Invoke(null, entry.GetParameters().Length == 0 ? null : new object[] { Array.Empty<string>() });
-    exitCode = result is int code ? code : Environment.ExitCode;
+    if (args[0] == "send")
+    {
+        var start = new ProcessStartInfo(Environment.ProcessPath!) {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+            RedirectStandardOutput = true, RedirectStandardError = true, StandardInputEncoding = new UTF8Encoding(false)
+        };
+        start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location); // The child is always this guarded host.
+        start.ArgumentList.Add(args[1]);
+        start.ArgumentList.Add(args[2]);
+        byte[] bytes = File.ReadAllBytes(args[3]);
+        using var child = Process.Start(start) ?? throw new InvalidOperationException();
+        var stdout = child.StandardOutput.ReadToEndAsync();
+        var stderr = child.StandardError.ReadToEndAsync();
+        var input = Task.Run(async () => {
+            try { await child.StandardInput.BaseStream.WriteAsync(bytes); }
+            finally { child.StandardInput.Close(); }
+        });
+        if (!child.WaitForExit(60000))
+        {
+            child.Kill(entireProcessTree: true);
+            child.WaitForExit(5000);
+            return 95;
+        }
+        if (!Task.WaitAll(new Task[] { stdout, stderr, input }, 5000)) return 95;
+        Console.WriteLine(JsonSerializer.Serialize(new { Exit = child.ExitCode, Output = stdout.Result, Error = stderr.Result }));
+        return 0;
+    }
+    if (args[0] == "capture")
+    {
+        using var bytes = new MemoryStream();
+        Console.OpenStandardInput().CopyTo(bytes);
+        byte[] data = bytes.ToArray();
+        var starts = new List<string>();
+        for (int i = 0; i < data.Length; i++)
+            if (i == 0 || data[i - 1] == 10)
+                starts.Add(Convert.ToHexString(data.AsSpan(i, Math.Min(7, data.Length - i))));
+        Console.WriteLine(JsonSerializer.Serialize(new { Starts = starts, Sha256 = Convert.ToHexString(SHA256.HashData(data)) }));
+        return 0;
+    }
+    if (args[0] != "read" && args[0] != "broken-output") return 95;
+    TextWriter output = args[0] == "broken-output" ? new BrokenWriter() : Console.Out;
+    var capturedOutput = new StringWriter();
+    var capturedError = new StringWriter();
+    int exitCode;
+    try
+    {
+        Console.SetOut(capturedOutput);
+        Console.SetError(capturedError);
+        var entry = Assembly.LoadFrom(args[1]).EntryPoint ?? throw new MissingMethodException();
+        var result = entry.Invoke(null, entry.GetParameters().Length == 0 ? null : new object[] { Array.Empty<string>() });
+        exitCode = result is int code ? code : Environment.ExitCode;
+    }
+    catch (Exception ex)
+    {
+        capturedError.WriteLine("TEST_HOST_CAUGHT " + ex.GetBaseException().GetType().Name);
+        exitCode = 93;
+    }
+    try { output.WriteLine(JsonSerializer.Serialize(new { Stdout = capturedOutput.ToString(), Stderr = capturedError.ToString() })); }
+    catch (Exception) { return 94; }
+    return exitCode;
 }
-catch (Exception ex)
+
+sealed class BrokenWriter : StringWriter
 {
-    capturedError.WriteLine("TEST_HOST_CAUGHT " + ex.GetBaseException().GetType().Name);
-    exitCode = 93;
+    public override void WriteLine(string? value) => throw new IOException("synthetic closed output");
 }
-finally
-{
-    Console.SetOut(output);
-    Console.SetError(error);
-}
-output.WriteLine(JsonSerializer.Serialize(new { Stdout = capturedOutput.ToString(), Stderr = capturedError.ToString() }));
-return exitCode;
 '@
     # Normal SDK projects supply the file app's implicit usings. Only its file-app build directives
     # are stripped. The second assembly changes one diagnostic literal and retains its real handler.
@@ -1312,30 +1362,101 @@ return exitCode;
     if ($LASTEXITCODE -ne 0) { throw ('FRESHNESS_RULES_MODULE_READER_BOUNDARY_BUILD: ' + ($build -join ' ')) }
 
     $hostDll = Join-Path $Directory 'BoundaryHost/bin/Release/net10.0/BoundaryHost.dll'
-    $requests = @(([pscustomobject]@{ Id='boundary-sample'; Image=[Convert]::ToBase64String($Dll) } | ConvertTo-Json -Compress), '{')
-    function Invoke-ProtectedReader([string]$AssemblyName) {
+    $dotnetExe = (Get-Command dotnet -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    function New-ReaderInputFile([string]$Name, [string[]]$Lines) {
+        $path = Join-Path $Directory $Name
+        $text = if ($Lines.Count) { ($Lines -join "`n") + "`n" } else { '' }
+        [IO.File]::WriteAllBytes($path, ([Text.UTF8Encoding]::new($false)).GetBytes($text))
+        return $path
+    }
+    function Invoke-ProtectedReader([string]$AssemblyName, [string]$InputPath, [string]$Mode = 'read') {
         $assembly = Join-Path $Directory "$AssemblyName/bin/Release/net10.0/$AssemblyName.dll"
-        $PSNativeCommandUseErrorActionPreference = $false
-        $output = @($requests | & dotnet $hostDll $assembly)
-        $exit = $LASTEXITCODE
-        if ($output.Count -ne 1) { throw 'The protected reader host did not return exactly one result.' }
-        $streams = $output[0] | ConvertFrom-Json
-        [pscustomobject]@{ Exit=$exit; Stdout=$streams.Stdout; Stderr=$streams.Stderr }
+        $output = @(& $dotnetExe $hostDll send $Mode $assembly $InputPath)
+        if ($LASTEXITCODE -ne 0 -or $output.Count -ne 1) { throw 'The binary sender did not return its result.' }
+        $transfer = $output[0] | ConvertFrom-Json
+        if ($transfer.Error -cne '') { throw 'The guarded child wrote outside its captured streams.' }
+        $data = if ($transfer.Output.Length) { $transfer.Output | ConvertFrom-Json } else { $null }
+        [pscustomobject]@{ Exit=$transfer.Exit; Data=$data }
     }
     function Test-ReaderFailureResult($Result) {
-        if ($Result.Exit -ne 1 -or $Result.Stderr -cne ("MODULE_VERSION_READER_FAILED JsonException" + [Environment]::NewLine)) { return $false }
-        $lines = @($Result.Stdout -split '\r?\n')
+        if ($Result.Exit -ne 1 -or $Result.Data.Stderr -cne ("MODULE_VERSION_READER_FAILED JsonException" + [Environment]::NewLine)) { return $false }
+        $lines = @($Result.Data.Stdout -split '\r?\n')
         if ($lines.Count -ne 2 -or $lines[1] -ne '' -or -not $lines[0].StartsWith('MODULE_VERSION ', [StringComparison]::Ordinal)) { return $false }
         $row = $lines[0].Substring(15) | ConvertFrom-Json
         return $row.Id -ceq 'boundary-sample' -and $row.Version -ceq $ExpectedVersion -and $null -eq $row.Error
     }
-    $baseline = Invoke-ProtectedReader 'Reader'
+    $record = [ordered]@{ Id='boundary-sample'; Image=$Sample.Image } | ConvertTo-Json -Compress
+    $malformed = New-ReaderInputFile 'malformed.bin' @($record, '{')
+    $baseline = Invoke-ProtectedReader 'Reader' $malformed
     Invoke-Case 'MODULE_READER_MANAGED_FAILURE' 'one valid version precedes a single typed diagnostic and an exit of one for malformed JSON' { Test-ReaderFailureResult $baseline }
-    $wrong = Invoke-ProtectedReader 'ChangedReader'
+    $wrong = Invoke-ProtectedReader 'ChangedReader' $malformed
     Invoke-Case 'MODULE_READER_MANAGED_FAILURE_CONTROL' 'changing only the protected diagnostic fails the same check and preserves the valid record' {
-        [regex]::Matches($source, [regex]::Escape($literal)).Count -eq 1 -and $wrong.Exit -eq 1 -and $wrong.Stdout -ceq $baseline.Stdout -and
-            $wrong.Stderr -ceq ('CONTROL_WRONG_DIAGNOSTIC JsonException' + [Environment]::NewLine) -and -not (Test-ReaderFailureResult $wrong)
+        [regex]::Matches($source, [regex]::Escape($literal)).Count -eq 1 -and $wrong.Exit -eq 1 -and $wrong.Data.Stdout -ceq $baseline.Data.Stdout -and
+            $wrong.Data.Stderr -ceq ('CONTROL_WRONG_DIAGNOSTIC JsonException' + [Environment]::NewLine) -and -not (Test-ReaderFailureResult $wrong)
     }
+    $empty = New-ReaderInputFile 'empty.bin' @()
+    Invoke-Case 'MODULE_READER_HOST_ESCAPE' 'the independent guard contains a missing assembly and marks the unexpected exception' {
+        $missing = Invoke-ProtectedReader 'MissingReader' $empty
+        $missing.Exit -eq 93 -and $missing.Data.Stdout -ceq '' -and $missing.Data.Stderr -ceq ('TEST_HOST_CAUGHT FileNotFoundException' + [Environment]::NewLine)
+    }
+    Invoke-Case 'MODULE_READER_HOST_OUTPUT_FAILURE' 'a failed envelope write returns a distinct status with no further output' {
+        $broken = Invoke-ProtectedReader 'Reader' $empty 'broken-output'
+        $broken.Exit -eq 94 -and $null -eq $broken.Data
+    }
+
+    $doubleBom = ([string][char]0xFEFF) * 2
+    $plain = [ordered]@{ Id='plain'; Image=$Sample.Image } | ConvertTo-Json -Compress
+    $later = [ordered]@{ Id='later'; Image=$Sample.Image } | ConvertTo-Json -Compress
+    $wire = New-ReaderInputFile 'double-bom.bin' @(($doubleBom + $record), $plain, ($doubleBom + $later))
+    Invoke-Case 'MODULE_ZIP_UTF8_BOM' 'the binary receiver sees two UTF-8 BOMs on the first and third records, and all three versions survive' {
+        $capture = Invoke-ProtectedReader 'Reader' $wire 'capture'
+        $starts = @($capture.Data.Starts)
+        if ($capture.Exit -ne 0 -or $capture.Data.Sha256 -cne (Get-FileHash -LiteralPath $wire -Algorithm SHA256).Hash -or
+            $starts.Count -ne 3 -or $starts[0] -cne 'EFBBBFEFBBBF7B' -or $starts[1] -cne '7B224964223A22' -or $starts[2] -cne 'EFBBBFEFBBBF7B') { return $false }
+        Write-Host ('WITNESS MODULE_ZIP_UTF8_BOM received=' + ($starts -join ',') + ' sha256=' + $capture.Data.Sha256)
+        $read = Invoke-ProtectedReader 'Reader' $wire
+        if ($read.Exit -ne 0 -or $read.Data.Stderr -cne '') { return $false }
+        $rows = @($read.Data.Stdout -split '\r?\n' | Where-Object { $_ } | ForEach-Object {
+            if (-not $_.StartsWith('MODULE_VERSION ', [StringComparison]::Ordinal)) { throw 'Unexpected module output' }
+            $_.Substring(15) | ConvertFrom-Json
+        })
+        ($rows.Id -join ',') -ceq 'boundary-sample,plain,later' -and @($rows | Where-Object { $_.Version -cne $ExpectedVersion -or $null -ne $_.Error }).Count -eq 0
+    }
+
+    # Exercise the real request serialization, output parser and completeness checks. Only the native
+    # dispatch is redirected. No fixture request (including an ordinary one) can launch the raw reader.
+    $bad = [pscustomobject]@{ Id='bad-base64'; Image='not-valid-base64!' }
+    $after = [pscustomobject]@{ Id='after-errors'; Image=$Sample.Image }
+    $dispatch = @{ Calls=0 }
+    # Refuse an unreviewed alternate launch command before giving the production batch helper any input.
+    $helper = (Get-Command Read-ModulePayloadVersions -CommandType Function).ScriptBlock.Ast
+    $native = @($helper.FindAll({ param($n)
+        $n -is [Management.Automation.Language.CommandAst] -and
+            ($n.GetCommandName() -match '(?:^|[\\/])dotnet(?:\.exe)?$' -or $n.CommandElements.Extent.Text -ccontains '--file')
+    }, $true))
+    if ($native.Count -ne 1 -or $native[0].GetCommandName() -cne 'dotnet') {
+        throw 'Review the test transport for the changed native reader dispatch.'
+    }
+    $facts = & {
+        function dotnet {
+            if ($args.Count -ne 6 -or $args[0] -cne 'run' -or $args[1] -cne '--file' -or
+                [IO.Path]::GetFullPath($args[2]) -cne [IO.Path]::GetFullPath($ReaderPath) -or
+                ($args[3..5] -join ' ') -cne '--no-launch-profile --disable-build-servers -p:UseSharedCompilation=false') { throw 'Unexpected module reader dispatch' }
+            $dispatch.Calls++
+            $path = New-ReaderInputFile 'normal-batch.bin' @($input)
+            $read = Invoke-ProtectedReader 'Reader' $path
+            if ($read.Exit -ne 0 -or $read.Data.Stderr -cne '') { throw 'Guarded per-item batch failed' }
+            $read.Data.Stdout -split '\r?\n' | Where-Object { $_ }
+        }
+        Read-ModulePayloadVersions @($Sample, $bad, $Unsupported, $after)
+    }
+    Invoke-Case 'MODULE_READER_PER_ID_ERRORS' 'invalid Base64 and unsupported metadata each name their ID and keep the following valid result' {
+        $dispatch.Calls -eq 1 -and $facts.Count -eq 4 -and $facts[$Sample.Id].Version -ceq $ExpectedVersion -and
+            $null -eq $facts[$bad.Id].Version -and $facts[$bad.Id].Error -ceq 'Unrecognized module version metadata (FormatException).' -and
+            $null -eq $facts[$Unsupported.Id].Version -and $facts[$Unsupported.Id].Error -ceq 'Unrecognized module version metadata (InvalidDataException).' -and
+            $facts[$after.Id].Version -ceq $ExpectedVersion -and $null -eq $facts[$after.Id].Error
+    }
+    return $facts
 }
 
 # A real compiled initializer supplies two different literals for Version and MinHostVersion.
@@ -1418,17 +1539,12 @@ public sealed class Cached : IModule {
     $buildLog = @(& dotnet build $csproj -c Release --disable-build-servers -p:UseSharedCompilation=false -p:NuGetAudit=false --nologo)
     if ($LASTEXITCODE -ne 0) { throw ('FRESHNESS_MODULE_FIXTURE_BUILD: ' + ($buildLog -join ' ')) }
     $moduleDll = [IO.File]::ReadAllBytes((Join-Path $module 'bin/Release/net10.0/sample.dll'))
-    Test-ModuleReaderManagedFailure (Join-Path $contractRoot 'reader-boundary') (Join-Path $RepoRoot 'packaging/ModulePayloadVersion.cs') $moduleDll '1.1.9'
     $sampleZip = New-SyntheticZip @{ 'sample.dll' = $moduleDll }
     $cachedDll = [IO.File]::ReadAllBytes((Join-Path $cached 'bin/Release/net10.0/cached.dll'))
     $cachedZip = New-SyntheticZip @{ 'cached.dll' = $cachedDll }
-    $decoded = @{}
-    Invoke-Case 'MODULE_ZIP_UTF8_BOM' 'a UTF-8 preamble on the native stdin pipe preserves both module requests' {
-        $OutputEncoding = [Text.UTF8Encoding]::new($true)
-        $decoded.Facts = Read-ModulePayloadVersions @((Get-ModuleZipVersionInput 'sample' $sampleZip), (Get-ModuleZipVersionInput 'cached' $cachedZip))
-        $decoded.Facts.Count -eq 2 -and $decoded.Facts['sample'].Version -ceq '1.1.9' -and $decoded.Facts.ContainsKey('cached')
-    }
-    $facts = $decoded.Facts
+    $sampleInput = Get-ModuleZipVersionInput 'sample' $sampleZip
+    $unsupportedInput = Get-ModuleZipVersionInput 'cached' $cachedZip
+    $facts = Test-ModuleReaderManagedFailure (Join-Path $contractRoot 'reader-boundary') (Join-Path $RepoRoot 'packaging/ModulePayloadVersion.cs') $sampleInput '1.1.9' $unsupportedInput
     $fact = $facts['sample']
     $zipHealthy = { $fact.Version -ceq '1.1.9' -and -not (Get-ModuleZipVersionProblem 'sample' $fact '1.1.9' '1.1.9' '1.1.9') }
     $zipStale = { (Get-ModuleZipVersionProblem 'sample' $fact '1.2.0' '1.2.0' '1.2.0') -clike "modules-dist/sample.zip DLL declares '1.1.9'*" }
