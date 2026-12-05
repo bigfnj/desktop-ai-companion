@@ -2212,13 +2212,14 @@ CASES = (
         b"                        // The folder AND the id the loader ADMITTED its module under, in one write (N-audit-1106-241; Codex\n"
         b"                        // ff5c1ae9, point 3b: never a fresh read of Info, which a module can change): data and the sign-in\n"
         b"                        // grant go only under that id; a module that was not loaded proves none, and keeps both.\n"
+        # Re-pointed by marathon-1201 lane w2-hostmods (N-audit-1201-F-C04): the write goes through the MarkForRemoval seam.
         b"                        string admitted = _seams.AdmittedIdOf != null ? _seams.AdmittedIdOf(id) : null;\n"
-        b"                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemovalWithIdentity(id, admitted ?? \"\");\n"
+        b"                        _seams.MarkForRemoval(id, admitted ?? \"\");\n"
         b"                        return true;\n"
         b"                    },\n"
         b"                    RestartToApply);\n",
         b"                string admitted = _seams.AdmittedIdOf != null ? _seams.AdmittedIdOf(id) : null;\n"
-        b"                DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemovalWithIdentity(id, admitted ?? \"\");\n"
+        b"                _seams.MarkForRemoval(id, admitted ?? \"\");\n"
         b"                RestartToApply();\n",
         # Re-pointed 2026-10-02 by lane feature/modules-update-all: Update all added the fifth restart site, and
         # the fragment is the label's opening words, ahead of where powershell.exe wraps a thrown message.
@@ -3324,12 +3325,13 @@ CASES = (
     (
         "feature/modules-update-all: the consent question goes straight to a MessageBox again",
         PETSPANE_MODULES,
+        # Re-pointed by marathon-1201 lane w2-hostmods: the question counts the names this app cannot name (F-C09).
         b"            return _seams.AskYesNo(\n"
-        b"                DesktopAICompanion.Plugins.ModulePermissionConsent.PromptText(module.Name, module.Version, added),\n"
+        b"                DesktopAICompanion.Plugins.ModulePermissionConsent.PromptText(module.Name, module.Version, added, unknownAdded),\n"
         b"                \"Update \" + (module.Name ?? module.Id) + \"?\",\n"
         b"                MessageBoxImage.Warning);\n",
         b"            return MessageBox.Show(\n"
-        b"                DesktopAICompanion.Plugins.ModulePermissionConsent.PromptText(module.Name, module.Version, added),\n"
+        b"                DesktopAICompanion.Plugins.ModulePermissionConsent.PromptText(module.Name, module.Version, added, unknownAdded),\n"
         b"                \"Update \" + (module.Name ?? module.Id) + \"?\",\n"
         b"                MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;\n",
         "update path asks and downloads only through its seams",
@@ -4855,8 +4857,9 @@ CASES = (
         "host-runtime: the weekly module check asks FindUpdates with a fixed host version",
         STARTUP,
         # Re-pointed by lane 1201-pfhost (F-A38 rework): the call also counts unreadable modules.
-        b"                    catalog, modules, Application.ProductVersion, needsNewerApp, out unreadableModules);\n",
-        b"                    catalog, modules, \"999.0.0\", needsNewerApp, out unreadableModules);\n",
+        # Re-pointed by marathon-1201 lane w2-hostmods: the call also hands in the staged filter (F-C08).
+        b"                    catalog, modules, Application.ProductVersion, needsNewerApp, out unreadableModules,\n",
+        b"                    catalog, modules, \"999.0.0\", needsNewerApp, out unreadableModules,\n",
         "host-runtime: the weekly module check asks FindUpdates with the running host version",
     ),
     (
@@ -7826,7 +7829,8 @@ CASES = (
     # N-audit-1106-241 (revised): the pane marks the removal without the identity its loaded module declared.
     ('lane bl/d rw2 point 3: the pane marks an uninstall without its identity (N-audit-1106-241)',
      os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs"),
-     b'                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemovalWithIdentity(id, admitted ?? "");\n',
+     # Re-pointed by marathon-1201 lane w2-hostmods (N-audit-1201-F-C04): the write goes through the MarkForRemoval seam.
+     b'                        _seams.MarkForRemoval(id, admitted ?? "");\n',
      b'                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval(id);\n',
      'lane bl/d r2: the Modules pane marks an uninstall with the identity its loaded module declared'),
     # Round 3 (Codex ff5c1ae9, point 3b): the pane reads the module's Info afresh instead of the admission snapshot.
@@ -8297,6 +8301,28 @@ CASES = (
         b'',
         "bl/c: the module API's UninstallType refuses a catalog install before its recursive delete",
     ),
+    # ---- marathon-1201 lane w2-hostmods ---- "w2-hostmods:" for one --only.
+    # N-audit-1201-F-C11: AdmittedIdOf carries AdmitForSelfTest's summary as a first block again.
+    ("w2-hostmods: AdmittedIdOf carries a second summary again (N-audit-1201-F-C11)",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleHost.cs"),
+     b"        /// <summary>The id the module loaded from <paramref name=\"folder\"/> was ADMITTED under, captured by the loader at\n",
+     b"        /// <summary>--module-host-selftest: admit <paramref name=\"module\"/> as if it had loaded from <paramref name=\"folder\"/>\n"
+     b"        /// declaring <paramref name=\"id\"/>, so the uniqueness check can be asked about a module whose getter has since failed.</summary>\n"
+     b"        /// <summary>The id the module loaded from <paramref name=\"folder\"/> was ADMITTED under, captured by the loader at\n",
+     "lane w2-hostmods: no member of the module host carries two summary elements"),
+    # N-audit-1201-F-C08: the weekly check hands FindUpdates no staged filter, so it announces a staged update again.
+    ("w2-hostmods: the weekly module check hands FindUpdates no staged filter (N-audit-1201-F-C08)",
+     STARTUP,
+     b"                    DesktopAICompanion.Plugins.PendingModuleUpdates.IsStaged, DesktopAICompanion.Wpf.ModulesPaneControl.LoadedFolderOf);\n",
+     b"                    null, null);\n",
+     "host-runtime: the weekly module check leaves out an update already staged, asked by the folder"),
+    # N-audit-1201-F-C29: the launch's pending module changes run with steps other than the shipped ones (no wait).
+    ("w2-hostmods: the launch applies its pending module changes with steps of its own (N-audit-1201-F-C29)",
+     STARTUP,
+     b"                    PendingModuleSteps.Live());\n",
+     b"                    new PendingModuleSteps { WaitForReplacedProcess = delegate { }, ProcessRemovals = DesktopAICompanion.Plugins.PendingModuleRemovals.ProcessPending, ProcessUpdates = DesktopAICompanion.Plugins.PendingModuleUpdates.ProcessPending });\n",
+     "the launch hands the loader the removals that could not finish"),
+
     # ---- lane bl/c r4 ----
     # H4 (N-shipped-shimeji-tick-01, design 4.3): the catalog install looks at a file only by opening it and removes one only
     # through the handle that proved its bytes. Each mutant puts back one of the three shapes H4 refuses, in either file; the

@@ -2657,8 +2657,14 @@ Assert-True (
 
 # A removal that could not finish is handed to the loader (F352): the ids ProcessPending reports back are what
 # LoadFrom is told to skip, so this launch does not lock again the folder the next launch must delete.
+# Re-pointed by marathon-1201 lane w2-hostmods (N-audit-1201-F-C29): the removals run inside ApplyPendingModuleChanges,
+# after the wait for the process this launch replaces, with the shipped steps; --module-host-selftest asserts that
+# method's order and that PendingModuleSteps.Live is the real wait, removals and swaps. Here: the constructor takes
+# the shipped steps and hands the removals' answer to LoadFrom.
 Assert-True (
-    $startUpCodeHost -cmatch 'IReadOnlyList<string> stillRemoving = DesktopAICompanion\.Plugins\.PendingModuleRemovals\.ProcessPending\(' -and
+    $startUpCodeHost -cmatch 'IReadOnlyList<string> stillRemoving = ApplyPendingModuleChanges\(' -and
+    $startUpCodeHost -cmatch 'ApplyPendingModuleChanges\([^;]*PendingModuleSteps\.Live\(\)\);' -and
+    $startUpCodeHost -cmatch 'ProcessRemovals = DesktopAICompanion\.Plugins\.PendingModuleRemovals\.ProcessPending,' -and
     $startUpCodeHost -cmatch 'moduleHost\.LoadFrom\(modulesDir, Host, [^;]*, stillRemoving\);'
 ) 'the launch hands the loader the removals that could not finish, so it skips rather than re-locks them'
 
@@ -5829,8 +5835,13 @@ $hrtSpeaker = Get-MethodBody $hrtStartUp 'internal FormCompanion DefaultSpeaker(
 $hrtDrop = Get-MethodBody $hrtStartUp 'private FormCompanion PickDropSubject()' $hrtStops
 Assert-True ($hrtModuleCheck.Length -gt 0 -and $hrtScan.Length -gt 0 -and $hrtSpeaker.Length -gt 0 -and $hrtDrop.Length -gt 0) (
     'host-runtime: EvaluateModuleUpdateCheck, BlockedMonitors, DefaultSpeaker and PickDropSubject were all found')
-Assert-True ($hrtModuleCheck -cmatch 'ModuleUpdateScan\.FindUpdates\(\s*catalog, modules, Application\.ProductVersion, needsNewerApp, out unreadableModules\);') (
+Assert-True ($hrtModuleCheck -cmatch 'ModuleUpdateScan\.FindUpdates\(\s*catalog, modules, Application\.ProductVersion, needsNewerApp, out unreadableModules[,)]') (
     'host-runtime: the weekly module check asks FindUpdates with the running host version, so it announces only what this host can run')
+# N-audit-1201-F-C08 (marathon-1201 lane w2-hostmods): and it leaves out an update already staged, asked by the FOLDER the
+# module loaded from, as the pane marks and asks. --module-host-selftest pins the filter; this pins the call handing it the
+# real IsStaged and the pane's folder lookup (a null there would make the filter inert).
+Assert-True ($hrtModuleCheck -cmatch 'out unreadableModules,\s*DesktopAICompanion\.Plugins\.PendingModuleUpdates\.IsStaged, DesktopAICompanion\.Wpf\.ModulesPaneControl\.LoadedFolderOf\);') (
+    'host-runtime: the weekly module check leaves out an update already staged, asked by the folder (N-audit-1201-F-C08)')
 Assert-True ($hrtScan -cmatch 'decider\.Offer\(hWnd, Rectangle\.FromLTRB\(r\.Left, r\.Top, r\.Right, r\.Bottom\), ExtendedStyle\(hWnd\), IsFramedMaximised\(hWnd\)\);') (
     "host-runtime: the fullscreen enumeration offers each window's extended style and whether it is a framed maximized window, so a click-through overlay passes to the window beneath and a maximized window is never fullscreen")
 $hrtBusyAt = $hrtDrop.IndexOf('if (!pet.IsBusy) eligible.Add(pet);')
@@ -8778,7 +8789,10 @@ Assert-True ($bld2Move -gt $bld2Admit -and $bld2Init -gt $bld2Move -and [regex]:
 # id the loader ADMITTED its module under (Codex ff5c1ae9, point 3b: never a reread of Info; "" when none was loaded), and
 # that the shipped seam is the loader's snapshot. Comment-stripped ModulesPaneControl.cs.
 $bld2Pane = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\Portable\Wpf\ModulesPaneControl.cs') -Raw)
-Assert-True ($bld2Pane -cmatch 'string admitted = _seams\.AdmittedIdOf != null \? _seams\.AdmittedIdOf\(id\) : null;\s*DesktopAICompanion\.Plugins\.PendingModuleRemovals\.MarkForRemovalWithIdentity\(id, admitted \?\? ""\);' -and
+# Re-pointed by marathon-1201 lane w2-hostmods (N-audit-1201-F-C04): the write goes through the MarkForRemoval seam, so
+# --wpf-options-selftest can press Uninstall; its shipped wiring is the very call this asserted before.
+Assert-True ($bld2Pane -cmatch 'string admitted = _seams\.AdmittedIdOf != null \? _seams\.AdmittedIdOf\(id\) : null;\s*_seams\.MarkForRemoval\(id, admitted \?\? ""\);' -and
+             $bld2Pane -cmatch 'MarkForRemoval = DesktopAICompanion\.Plugins\.PendingModuleRemovals\.MarkForRemovalWithIdentity,' -and
              $bld2Pane -cmatch 'AdmittedIdOf = ModulesPaneControl\.LiveAdmittedId,' -and
              $bld2Pane -cnotmatch 'PendingModuleRemovals\.MarkForRemoval\(id\)') (
     'lane bl/d r2: the Modules pane marks an uninstall with the identity its loaded module declared, in one write (N-audit-1106-241)')
@@ -9653,6 +9667,40 @@ Assert-True ($traySpeechSave -cmatch 'if \(data != null && save\(data\)\) return
 ) 'w2-hostrt-a: a refused tray speech save reports the existing diagnostic'
 Assert-True ($traySpeechReset -cmatch 'SavePetSpeech\(data =>\s*\{\s*using \(LocalData\.Batch batch = data\.BeginBatch\(reapplyUnchanged: true\)\)\s*\{\s*foreach \(string key in data\.TriggerSpeechPetIds\(\)\)\s*if \(!data\.SetTriggerSpeechModule\(key, ""\)\) return false;\s*return data\.SetTriggerSpeechModule\("", ""\) && batch\.Commit\(\);'
 ) 'w2-hostrt-a: resetting tray speech reports any refused setting or commit'
+
+# ---- marathon-1201 lane w2-hostmods ----
+# ONE SUMMARY PER MEMBER in the module host's sources (N-audit-1201-F-C11). AdmittedIdOf carried AdmitForSelfTest's summary
+# as a first block above its own, so its documentation said it admits a module, and AdmitForSelfTest had none; the Modules
+# pane had the same shape (StageUpdateAsync's summary sat above RuntimeReplacedText's). A doc comment is a run of `///`
+# lines; one holding two <summary> elements documents its member twice, and the compiler keeps only one. Scoped to the
+# files that make up the module host, its update and removal machinery and the Modules pane: 23 more such blocks
+# elsewhere in the tree (2026-12-04) are not this lane's to rewrite. WITNESS first: each file was read and holds doc
+# comments, so a path that moved fails here rather than passing on nothing.
+$w2hmFiles = @('src\dotNet\Plugins\ModuleHost.cs', 'src\dotNet\Plugins\PendingModuleUpdates.cs', 'src\dotNet\Plugins\PendingModuleRemovals.cs',
+    'src\dotNet\Plugins\ModuleUpdateScan.cs', 'src\dotNet\Plugins\ModulePermissionConsent.cs', 'src\dotNet\Plugins\ModuleUpdateDirectories.cs',
+    'src\dotNet\Plugins\ModuleRemovalTarget.cs', 'src\Portable\Wpf\ModulesPaneControl.cs')
+$w2hmDouble = New-Object System.Collections.Generic.List[string]
+$w2hmBlocks = 0
+foreach ($w2hmFile in $w2hmFiles) {
+    $w2hmLines = @(Get-Content -LiteralPath (Join-Path $repoRoot $w2hmFile))
+    $w2hmStart = -1
+    $w2hmSummaries = 0
+    for ($w2hmAt = 0; $w2hmAt -le $w2hmLines.Count; $w2hmAt++) {
+        $w2hmLine = if ($w2hmAt -lt $w2hmLines.Count) { $w2hmLines[$w2hmAt] } else { '' }
+        if ($w2hmLine.TrimStart().StartsWith('///')) {
+            if ($w2hmStart -lt 0) { $w2hmStart = $w2hmAt; $w2hmSummaries = 0 }
+            $w2hmSummaries += ([regex]::Matches($w2hmLine, '<summary>')).Count
+        } elseif ($w2hmStart -ge 0) {
+            $w2hmBlocks++
+            if ($w2hmSummaries -gt 1) { $w2hmDouble.Add("${w2hmFile}:$($w2hmStart + 1)") }
+            $w2hmStart = -1
+        }
+    }
+}
+Assert-True ($w2hmBlocks -gt 100) "lane w2-hostmods: WITNESS the module host's sources were read and hold doc comments ($w2hmBlocks blocks in $($w2hmFiles.Count) files)"
+Assert-True ($w2hmDouble.Count -eq 0) (
+    'lane w2-hostmods: no member of the module host carries two summary elements (N-audit-1201-F-C11)' +
+    $(if ($w2hmDouble.Count -gt 0) { ' -- ' + ($w2hmDouble -join ', ') } else { '' }))
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that

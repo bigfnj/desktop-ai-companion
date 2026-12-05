@@ -1242,8 +1242,8 @@ CASES = [
      "wpf", "reinstall-newer: Reinstall of a build this host cannot run is held and downloads nothing"),
     # The held button keeps its handler, so a press still downloads.
     ("bd-w7-options-ui-1: a held Reinstall keeps its Click handler (N-audit-1106-259)", MODULESPANE,
-     "                if (offersReinstall)\n                    repair.Click += async delegate { await InstallModuleAsync(offered, repair); };\n",
-     "                if (offered != null)\n                    repair.Click += async delegate { await InstallModuleAsync(offered, repair); };\n",
+     "                if (offersReinstall)\n                    repair.Click += async delegate { await ReinstallModuleAsync(offered, repair); };\n",
+     "                if (offered != null)\n                    repair.Click += async delegate { await ReinstallModuleAsync(offered, repair); };\n",
      "wpf", "reinstall-newer: Reinstall of a build this host cannot run is held and downloads nothing"),
     # The row says nothing about the build it holds back.
     ("bd-w7-options-ui-1: a held Reinstall says nothing about what the build needs (N-audit-1106-259)", MODULESPANE,

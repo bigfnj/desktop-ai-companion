@@ -43,12 +43,11 @@ namespace DesktopAICompanion.Plugins
         /// An empty directory to unpack a verified module payload into, replacing any earlier abandoned
         /// staging for the same id. Throws if it cannot be created: staging nothing and then marking the id
         /// would turn the next launch into a no-op the user reads as a silent failure.
+        ///
+        /// The staging root is always the caller's (N-audit-1201-F-C10): a one-argument overload that defaulted to
+        /// <see cref="DefaultStagingRoot"/> had no caller, and a new one, a self-test above all, could have picked it and
+        /// staged under the real install's staging folder rather than the root it was given.
         /// </summary>
-        internal static string PrepareStagingDirectory(string moduleId)
-        {
-            return PrepareStagingDirectory(moduleId, DefaultStagingRoot);
-        }
-
         internal static string PrepareStagingDirectory(string moduleId, string stagingRoot)
         {
             string staged = StagedDirectory(moduleId, stagingRoot);
@@ -263,7 +262,16 @@ namespace DesktopAICompanion.Plugins
         /// pending.</summary>
         internal static void ProcessPending(string modulesRoot, Action<string> log)
         {
-            ProcessPending(modulesRoot, DefaultStagingRoot, FilePath, log);
+            ProcessPending(modulesRoot, DefaultStagingRoot, FilePath, log, null);
+        }
+
+        /// <summary>As above, with <paramref name="reportFailure"/> told (folder, message) for every update this start did not
+        /// apply (N-audit-1201-F-V02), as removals tell theirs: a swap that failed and stays staged for the next start, and a
+        /// payload refused for holding no module DLL (F-C03). The Modules pane shows the message on the row in place of
+        /// "applies at the next restart", which it said on every launch while the reason went to the log only.</summary>
+        internal static void ProcessPending(string modulesRoot, Action<string> log, Action<string, string> reportFailure)
+        {
+            ProcessPending(modulesRoot, DefaultStagingRoot, FilePath, log, reportFailure);
         }
 
         /// <summary>How old an UNMARKED staging folder must be before the sweep takes it: an unpack that
@@ -276,6 +284,16 @@ namespace DesktopAICompanion.Plugins
             string stagingRoot,
             string markerPath,
             Action<string> log)
+        {
+            ProcessPending(modulesRoot, stagingRoot, markerPath, log, null);
+        }
+
+        internal static void ProcessPending(
+            string modulesRoot,
+            string stagingRoot,
+            string markerPath,
+            Action<string> log,
+            Action<string, string> reportFailure)
         {
             // Under the marker's lock from the snapshot to the final rewrite (F-A33), so a sibling's update queued meanwhile
             // waits and lands after the rewrite, for the next launch, instead of being erased by it.
@@ -300,14 +318,15 @@ namespace DesktopAICompanion.Plugins
                 if (log != null) log("the update marker's lock could not be taken (" + reason + "); nothing is swapped or swept this launch");
                 return;
             }
-            using (held) ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log);
+            using (held) ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log, reportFailure);
         }
 
         private static void ProcessPendingLocked(
             string modulesRoot,
             string stagingRoot,
             string markerPath,
-            Action<string> log)
+            Action<string> log,
+            Action<string, string> reportFailure)
         {
             List<string> ids = ReadIds(markerPath);
             if (ids == null)
@@ -328,7 +347,7 @@ namespace DesktopAICompanion.Plugins
                 try
                 {
                     using (var directories = new ModuleUpdateDirectories())
-                        ApplyUpdate(directories, modulesRoot, stagingRoot, id, log);
+                        ApplyUpdate(directories, modulesRoot, stagingRoot, id, log, reportFailure);
                 }
                 catch (Exception ex)
                 {
@@ -336,6 +355,9 @@ namespace DesktopAICompanion.Plugins
                     if (log != null)
                         log("could not update '" + id + "': " + ex.Message +
                             " -- keeping the staged copy so the next launch can retry");
+                    // Said on the row too (N-audit-1201-F-V02).
+                    Report(reportFailure, id, "The update staged for " + id + " could not be applied at this start: " +
+                        SwapFailureReason(ex) + " It stays staged, and the next start tries again.");
                 }
             }
             if (ids.Count > 0)
@@ -370,7 +392,8 @@ namespace DesktopAICompanion.Plugins
             catch { }
         }
 
-        private static void ApplyUpdate(ModuleUpdateDirectories directories, string modulesRoot, string stagingRoot, string id, Action<string> log)
+        private static void ApplyUpdate(ModuleUpdateDirectories directories, string modulesRoot, string stagingRoot, string id, Action<string> log,
+            Action<string, string> reportFailure)
         {
             string install = ModuleUpdateDirectories.Child(modulesRoot, id, "");
             string staged = StagedDirectory(id, stagingRoot);
@@ -401,6 +424,19 @@ namespace DesktopAICompanion.Plugins
                 directories.DeleteIfPresent(staged);
                 log?.Invoke(!installed ? "module '" + id + "' is no longer installed; discarded its update"
                     : "staged update for '" + id + "' was empty; kept the installed copy");
+                return;
+            }
+            // THE PAYLOAD MUST HOLD A MODULE THE LOADER WOULD FIND (N-audit-1201-F-C03), asked as the loader will ask it once
+            // the folder is named after the id. "Holds a file" was the only test, and the swap deletes the copy it replaces as
+            // soon as the new one is in place, so a payload with no module DLL (a hand-made modules-dist commit, a -SkipBuild
+            // publish over a partial build folder) left a module that could not load and nothing to roll back to. Such a
+            // payload is discarded and the installed copy kept, as an empty one is, and the row says so.
+            if (ModuleHost.FindModuleDll(staged, id) == null)
+            {
+                directories.DeleteIfPresent(staged);   // refused whole, as an empty payload is above
+                log?.Invoke("staged update for '" + id + "' holds no module DLL; kept the installed copy");
+                Report(reportFailure, id, "The update downloaded for " + id + " holds no module the app could load, so it was " +
+                    "discarded and the installed copy kept. Download it again; if the same happens, its published build is broken.");
                 return;
             }
             directories.DeleteIfPresent(replaced);
@@ -458,6 +494,26 @@ namespace DesktopAICompanion.Plugins
                 }
             }
             catch (Exception ex) { log?.Invoke("could not inspect the staging folder: " + ex.Message); }
+        }
+
+        /// <summary>Why a swap failed, for the row. A folder rename that meets a file held open inside it answers "access denied"
+        /// (measured on this repository's self-test, a file held with FileShare.None), which is what a second copy of the app
+        /// with the module loaded does, so a denial or a sharing violation names that cause; the rest are a removal's words.</summary>
+        private static string SwapFailureReason(Exception ex)
+        {
+            int code = PendingModuleRemovals.ErrorCodeOf(ex);
+            if (code == 5 || code == 32 || code == 33)
+                return "its folder could not be replaced, because a file in it is in use or access to it was denied (a second copy of " +
+                       "the app with this module loaded does that). Close other copies of the app and any program using its files, then restart.";
+            return PendingModuleRemovals.FailureReason(ex);
+        }
+
+        /// <summary>Tell <paramref name="reportFailure"/> about one update, never letting the reporter fail the launch.</summary>
+        private static void Report(Action<string, string> reportFailure, string id, string message)
+        {
+            if (reportFailure == null) return;
+            try { reportFailure(id, message); }
+            catch { }
         }
 
         private static bool HasAnyFile(string directory)

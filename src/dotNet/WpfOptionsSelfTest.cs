@@ -1799,6 +1799,8 @@ namespace DesktopAICompanion
                 ok &= SharedCardNames(sb);
                 // ---- marathon-1201 tick lane (N-shipped-shimeji-tick-01) ----
                 ok &= CatalogUninstallLegs(sb);
+                // ---- marathon-1201 lane w2-hostmods ----
+                ok &= ModulesPaneHostModsFixes(sb);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
 
@@ -4310,6 +4312,8 @@ namespace DesktopAICompanion
             internal readonly string Marker;
             internal readonly string RemovalMarker;
             internal readonly Dictionary<string, string> RemovalNotices = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            /// <summary>Why a staged update was not applied at "this start", by folder: the UpdateNotices seam (N-audit-1201-F-V02).</summary>
+            internal readonly Dictionary<string, string> UpdateNotices = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             internal readonly Dictionary<string, ModuleInfo> Loaded = new Dictionary<string, ModuleInfo>(StringComparer.OrdinalIgnoreCase);
             internal readonly RemoteCatalog Catalog = new RemoteCatalog();
             /// <summary>Module ids, in the order their downloads began.</summary>
@@ -4403,6 +4407,12 @@ namespace DesktopAICompanion
                     ModulesRoot = ModulesRoot,
                     StagingRoot = StagingRoot,
                     MarkForUpdate = delegate (string id) { DesktopAICompanion.Plugins.PendingModuleUpdates.MarkForUpdate(id, Marker); },
+                    // The uninstall's marker (N-audit-1201-F-C04): the probe's own, never the data folder's.
+                    MarkForRemoval = delegate (string folder, string admitted)
+                    {
+                        DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval(folder, admitted, RemovalMarker);
+                    },
+                    UpdateNotices = () => UpdateNotices,
                     IsStaged = delegate (string id) { return DesktopAICompanion.Plugins.PendingModuleUpdates.IsStaged(id, Marker, StagingRoot); },
                     IsBeingRemoved = delegate (string id) { return DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked(id, RemovalMarker); },
                     RemovalNotices = () => RemovalNotices,

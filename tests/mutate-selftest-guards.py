@@ -640,7 +640,8 @@ CASES = (
     # changed is still a silent widening from the reader's side.
     ("the consent prompt stops naming the added permissions",
      CONSENT,
-     b'                          + "    " + Describe(added)',
+     # Re-pointed by marathon-1201 lane w2-hostmods: the line lists the flags and the names this app cannot name (F-C09).
+     b'                          + "    " + Listed(added, unknownAdded)',
      b'                          + "    " + ""',
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
@@ -18385,8 +18386,10 @@ CASES = (
      os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
      # Re-pointed by the start question's commit: the condition reads a recorded no as well, and the call is ForgetGrant.
      # Re-pointed again by A-host-01 (2026-10-29 audit): the loop walks only the ids actually removed, so no `left` test.
-     b'                if (HostCredentialStore.IsGranted(HostCredentialStore.DefaultDirectory, id) ||\n',
-     b'                if (id == null && HostCredentialStore.IsGranted(HostCredentialStore.DefaultDirectory, id) ||\n',
+     # Re-pointed by marathon-1201 lane w2-hostmods (F-C07): the forget runs inside the removals' lease, given the grants
+     # directory; the shipped launch path handing it none keeps the grant, and only that path is mutated here.
+     b'                reportFailure, HostCredentialStore.DefaultDirectory);\n',
+     b'                reportFailure, null);\n',
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "abi180: store: an applied uninstall drops that module's grant alone"),
@@ -18750,8 +18753,13 @@ CASES = (
     # merge 4b9f0c2 left it, so an unreadable marker throws out of the foreach and the launch loads no module.
     ("coordinator-1029: host: the launch path reads the removal marker again for the grant loop",
      PENDING_REMOVALS,
-     b"            foreach (string id in removed)\n",
-     b"            foreach (string id in ReadIds(FilePath))\n",
+     # Re-pointed by marathon-1201 lane w2-hostmods (F-C07): the grant loop (ForgetGrants) takes the ids the one read under
+     # the lease removed; the mutant reads the marker again for it on the branch where the marker cannot be read.
+     b"                if (log != null) log(UnreadableMarkerLine);\n"
+     b"                return new List<string>();\n",
+     b"                if (log != null) log(UnreadableMarkerLine);\n"
+     b"                if (grantsDirectory != null) ForgetGrants(grantsDirectory, markerPath, ReadIds(markerPath), log);\n"
+     b"                return new List<string>();\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "abi180: store: a launch whose removal marker cannot be read answers, removes nothing and keeps the module's grant"),
@@ -36881,8 +36889,9 @@ CASES += (
     # label set (the lead's F-A36 precedent); the Unmark writer's lock is the cancel case's alone.
     ("pfhost: F-A33 the update consumer lets the marker lock go before its snapshot again",
      PENDING_UPDATES,
-     b"            using (held) ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log);\n",
-     b"            held.Dispose(); ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log);\n",
+     # Re-pointed by marathon-1201 lane w2-hostmods: the consumer reports what it did not apply (F-V02).
+     b"            using (held) ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log, reportFailure);\n",
+     b"            held.Dispose(); ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log, reportFailure);\n",
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      ("module updates: the same module queued again while its first swap finishes is applied at the next launch",
@@ -36904,8 +36913,13 @@ CASES += (
       "module markers: an update mark with no lease to be had refuses and leaves the queue as it was")),
     ("pfhost: F-A33 the removal consumer lets the marker lock go before its snapshot again",
      PENDING_REMOVALS,
-     b"            using (held) return ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure);\n",
-     b"            held.Dispose(); return ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure);\n",
+     # Re-pointed by marathon-1201 lane w2-hostmods: the lease now also covers the grant forgets (F-C07).
+     b"            using (held)\n"
+     b"            {\n"
+     b"                var removedNow = new List<string>();\n",
+     b"            held.Dispose();\n"
+     b"            {\n"
+     b"                var removedNow = new List<string>();\n",
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      ("module removals: an uninstall queued while another completes runs at the next launch",
@@ -37503,6 +37517,144 @@ CASES += (
      b'            for (int visited = 0; visited < MaximumSurfaceWalkHandles; visited++)\n',
      b'            for (int visited = 0; visited <= MaximumSurfaceWalkHandles; visited++)\n',
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "DesktopWindows surface occlusion stops at its z-order bound"),
+)
+
+# ---- marathon-1201 lane w2-hostmods ---- audit slice 2 (the module host, catalog and Modules pane) and F-C29. Named
+# "w2-hostmods: F-<id> ..." so one --only=w2-hostmods runs the lane and --only="w2-hostmods: F-<id> " runs one finding.
+# Each mutant puts the shipped defect back.
+W2_PANE = os.path.join(REPO, "src", "Portable", "Wpf", "ModulesPaneControl.cs")
+W2_SCAN = os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleUpdateScan.cs")
+W2_PROGRAM = os.path.join(REPO, "src", "dotNet", "Program.cs")
+W2_STARTUP = os.path.join(REPO, "src", "dotNet", "StartUp.cs")
+CASES += (
+    # F-C01: the gate reads each module's live Info again. Both cases of the gate fail: the throwing getter and the getter
+    # that answers another module's id with a wider set (one fixture, two questions).
+    ("w2-hostmods: F-C01 the permission gate reads each module's live Info again",
+     COMPANION_HOST,
+     b"                if (a != null && !string.IsNullOrEmpty(a.Id) && string.Equals(a.Id, wanted, StringComparison.OrdinalIgnoreCase))\n"
+     b"                    return (a.Permissions & required) == required;\n",
+     b"                if (a != null && a.Module != null && a.Module.Info != null && string.Equals(a.Module.Info.Id, wanted, StringComparison.OrdinalIgnoreCase))\n"
+     b"                    return (a.Module.Info.Permissions & required) == required;\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("gate-admitted: a module declaring Voice keeps Voice when an earlier module's Info getter throws",
+      "gate-admitted: a getter that later answers another module's id and a wider set is not believed")),
+    ("w2-hostmods: F-C01 the loader admits every module with no permissions",
+     MODULE_HOST,
+     b"                        Permissions = info != null ? info.Permissions : ModulePermissions.None,\n",
+     b"                        Permissions = ModulePermissions.None,\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "gate-admitted: the loader keeps the permissions a module declared at admission"),
+    # F-C05: the old sentence for every flag that is not ClaudeCodeSignIn.
+    ("w2-hostmods: F-C05 the update question says nothing enforces the enforced flags again",
+     CONSENT,
+     b"            ModulePermissions enforcedOnVerbs = flags & DesktopAICompanion.Wpf.ModulesPaneControl.EnforcedPermissions & ~ModulePermissions.ClaudeCodeSignIn;\n"
+     b"            ModulePermissions declarative = flags & ~DesktopAICompanion.Wpf.ModulesPaneControl.EnforcedPermissions;\n",
+     b"            ModulePermissions enforcedOnVerbs = ModulePermissions.None;\n"
+     b"            ModulePermissions declarative = flags & ~ModulePermissions.ClaudeCodeSignIn;\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("consent-enforced: an update adding an enforced flag is told the app enforces it",
+      "consent-enforced: WITNESS a disclosure-only flag keeps its words, and beside an enforced one")),
+    # F-C03: "holds a file" is the swap's only test again.
+    ("w2-hostmods: F-C03 the launch swap takes a staged payload with no module DLL again",
+     PENDING_UPDATES,
+     b"            if (ModuleHost.FindModuleDll(staged, id) == null)\n",
+     b"            if (ModuleHost.FindModuleDll(staged, id) == null && id == null)\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "update-dll: a staged payload with no module DLL leaves the installed module in place"),
+    # F-V02: the launch's failed swap goes to the log only again; graded in both self-tests that read the report.
+    ("w2-hostmods: F-V02 a swap that fails at launch is not reported again",
+     PENDING_UPDATES,
+     b"                    Report(reportFailure, id, \"The update staged for \" + id + \" could not be applied at this start: \" +\n",
+     b"                    if (id == null) Report(reportFailure, id, \"The update staged for \" + id + \" could not be applied at this start: \" +\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "update-report: a swap that fails at launch is reported for its folder"),
+    ("w2-hostmods: F-V02 a swap that fails at launch is not reported again, as the pane sees it",
+     PENDING_UPDATES,
+     b"                    Report(reportFailure, id, \"The update staged for \" + id + \" could not be applied at this start: \" +\n",
+     b"                    if (id == null) Report(reportFailure, id, \"The update staged for \" + id + \" could not be applied at this start: \" +\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("update-swap-failed: the launch reports the failed swap of demo",
+      "update-swap-failed: the staged row says why instead of")),
+    ("w2-hostmods: F-V02 the staged row ignores why its swap failed",
+     W2_PANE,
+     b"                    Text = updateNotice ?? \"An update is staged and applies at the next restart.\",\n",
+     b"                    Text = \"An update is staged and applies at the next restart.\",\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "update-swap-failed: the staged row says why instead of"),
+    # F-C07: a forget that did not happen is not kept for a later start again.
+    ("w2-hostmods: F-C07 a grant the uninstall could not forget is not kept for a later start",
+     PENDING_REMOVALS,
+     b"                kept.Add(id);\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "uninstall-grant: a grant the uninstall could not forget is forgotten at a later start"),
+    # F-C08: the weekly scan leaves nothing staged out again.
+    ("w2-hostmods: F-C08 the weekly scan announces an update already staged again",
+     W2_SCAN,
+     b"                if (isStaged != null && StagedFolder(module, info, isStaged, folderOf)) continue;\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "scan-staged: the weekly check leaves out a module whose folder has an update staged"),
+    # F-C29: the wait is dropped (the ordering assertion), the id is not passed, and the replacement refuses the switch.
+    ("w2-hostmods: F-C29 the launch moves module folders without waiting for the process it replaces",
+     W2_STARTUP,
+     b"            steps.WaitForReplacedProcess(log);\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "restart-wait: the launch waits for the process it replaces before any removal or update swap"),
+    ("w2-hostmods: F-C29 Restart to apply passes no process id",
+     W2_PROGRAM,
+     b"            info.ArgumentList.Add(ReplacesProcessPrefix + processId.ToString(",
+     b"            if (processId == 0) info.ArgumentList.Add(ReplacesProcessPrefix + processId.ToString(",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "restart-wait: Restart to apply hands the replacement this process's id and start time"),
+    ("w2-hostmods: F-C29 the replacement refuses the switch Restart to apply passes",
+     W2_PROGRAM,
+     b"                    arg.StartsWith(ReplacesProcessPrefix, StringComparison.OrdinalIgnoreCase)) continue;\n",
+     b"                    arg.StartsWith(ReplacesProcessPrefix + \"never\", StringComparison.OrdinalIgnoreCase)) continue;\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "restart-wait: Restart to apply hands the replacement this process's id and start time"),
+    # F-C02: Reinstall downloads without its question again.
+    ("w2-hostmods: F-C02 Reinstall downloads without asking about the build's permissions",
+     W2_PANE,
+     b"            if (!ConfirmReinstallPermissions(module))\n",
+     b"            if (module == null && !ConfirmReinstallPermissions(module))\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "reinstall-consent: Reinstall of a failed module asks about the flags its catalog build declares before any download"),
+    # F-C04: no redraw after a declined uninstall; and an update landing after an uninstall confirmed mid-download marks again.
+    ("w2-hostmods: F-C04 a declined uninstall leaves the row as it was",
+     W2_PANE,
+     b"undid the uninstall without a word.\n                if (IsUp) Reload();\n",
+     b"undid the uninstall without a word.\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "uninstall-declined: a declined restart after Uninstall redraws the row with its uninstall line"),
+    ("w2-hostmods: F-C04 an update landing after an uninstall confirmed during its download unmarks it again",
+     W2_PANE,
+     b"                if (UninstalledMeanwhile(folder, removalPendingAtPress, module, stagedHere)) { stagedHere = null; return; }\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "uninstall-during-download: an uninstall confirmed while that row's update downloads is kept"),
+    # F-V01: the failed row never asks IsStaged again. Its held button then carries a handler, so the WITNESS press downloads.
+    ("w2-hostmods: F-V01 the failed row offers a staged reinstall again",
+     W2_PANE,
+     b"                bool reinstallStaged = _seams.IsStaged(id);\n",
+     b"                bool reinstallStaged = false;\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("reinstall-staged: after a declined restart the failed row holds Reinstall and says the reinstall is staged",
+      "reinstall-staged: WITNESS pressing the held Reinstall downloads nothing more")),
+    # F-C09: the names this app cannot name are not asked about, and not counted.
+    ("w2-hostmods: F-C09 an update asking only for names this app cannot name is not asked about",
+     W2_PANE,
+     b"            if (added == ModulePermissions.None && unknownAdded == 0) return true;\n",
+     b"            if (added == ModulePermissions.None) return true;\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "consent-unknown: an update whose catalog entry declares a name this app cannot name asks"),
+    ("w2-hostmods: F-C09 the catalog stops counting the permission names it drops",
+     REMOTE_CATALOG,
+     b"            unknown = unknownNames.Count;\n",
+     b"            unknown = 0;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "an unknown permission name is counted on the entry"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

@@ -114,6 +114,12 @@ namespace DesktopAICompanion
         public int Bytes;
         public ModulePermissions Permissions;
 
+        /// <summary>How many names in the entry's permissions this host does not know, dropped from <see cref="Permissions"/>
+        /// (N-audit-1201-F-C09). The floor policy lets a module declaring a flag newer than this host leave its MinHostVersion
+        /// below it (docs/VERSIONING.md section 3), so the module loads here; the pane says it asks for this many more
+        /// permissions than it can name, on the install row and in the update and reinstall questions.</summary>
+        public int UnknownPermissions;
+
         /// <summary>The host version this module refuses to run below, straight from its own
         /// <c>ModuleInfo.MinHostVersion</c>. Empty when the catalog predates the field, which is a
         /// supported state: an empty requirement is satisfied by every host, so an old catalog behaves
@@ -1165,7 +1171,8 @@ namespace DesktopAICompanion
                         {
                             string permissionText = JsonRead.Str(token["permissions"]).Trim();
                             ModulePermissions permissions;
-                            bool permissionsValid = TryParsePermissions(permissionText, out permissions);
+                            int unknownPermissions;
+                            bool permissionsValid = TryParsePermissions(permissionText, out permissions, out unknownPermissions);
                             module = new CatalogModule
                             {
                                 Id = JsonRead.Str(token["id"]).Trim(),
@@ -1176,6 +1183,7 @@ namespace DesktopAICompanion
                                 Sha256 = JsonRead.Str(token["sha256"]).Trim().ToLowerInvariant(),
                                 Bytes = JsonRead.IntOrNull(token["bytes"]) ?? 0,
                                 Permissions = permissions,
+                                UnknownPermissions = unknownPermissions,
                                 MinHostVersion = JsonRead.Str(token["minHostVersion"]).Trim()
                             };
                             rule = IdRule(module.Id, moduleIds, out category);
@@ -1464,16 +1472,29 @@ namespace DesktopAICompanion
         /// Pets shipped in 1.4.4, so a v1.4.2 host cannot parse today's catalog at all.
         ///
         /// An unrecognised flag means "a capability this build does not know about", which is a normal
-        /// consequence of a newer host existing -- not corruption. The module's own MinHostVersion is what
-        /// correctly refuses it. An empty or malformed list is still rejected.
+        /// consequence of a newer host existing -- not corruption. An empty or malformed list is still rejected.
+        ///
+        /// COUNTED, NOT ONLY DROPPED (N-audit-1201-F-C09). This said the module's own MinHostVersion is what refuses such a
+        /// module, but the floor policy (docs/VERSIONING.md section 3, docs/module-authoring.md) tells authors NOT to raise
+        /// the floor for a new flag, so a host one release behind loads it, and dropped the name from the row's "wants:" line
+        /// and from the widening question without a word. <paramref name="unknown"/> counts the names dropped, and the pane
+        /// says the module asks for that many permissions this app cannot name.
         /// </summary>
         internal static bool TryParsePermissions(string text, out ModulePermissions permissions)
         {
+            int unknown;
+            return TryParsePermissions(text, out permissions, out unknown);
+        }
+
+        internal static bool TryParsePermissions(string text, out ModulePermissions permissions, out int unknown)
+        {
             permissions = ModulePermissions.None;
+            unknown = 0;
             if (text == null) return false;
             string trimmed = text.Trim();
             if (trimmed.Length == 0) return false;
 
+            var unknownNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string part in trimmed.Split(','))
             {
                 string name = part.Trim();
@@ -1481,8 +1502,10 @@ namespace DesktopAICompanion
                 ModulePermissions one;
                 if (Enum.TryParse(name, true, out one) && Enum.IsDefined(typeof(ModulePermissions), one))
                     permissions |= one;
-                // else: a flag from a newer host. Ignore it and keep the entry.
+                else
+                    unknownNames.Add(name);   // a flag from a newer host: kept out of the flags, and counted once per name
             }
+            unknown = unknownNames.Count;
             return true;
         }
 
@@ -1853,8 +1876,9 @@ namespace DesktopAICompanion
             // A permission name this build does not know must NOT fail the catalog. It used to, and because
             // every catalog feature shares one fetch, the first release to add a flag silently took the
             // Modules pane, the weekly update check, pack browsing and the Pets gallery away from every
-            // older host. The unknown flag is dropped; the known ones survive; MinHostVersion is what
-            // actually refuses the module.
+            // older host. The unknown flag is dropped from the flags and counted; the known ones survive. The
+            // module's MinHostVersion does NOT refuse it: the floor policy keeps a new flag from raising the floor,
+            // so the module loads here, and the pane says it asks for permissions this app cannot name (F-C09).
             try
             {
                 string forwardCompatible =
@@ -1866,6 +1890,15 @@ namespace DesktopAICompanion
                 Check("an unknown permission name is dropped and the module kept with its known flags",
                       forward.Modules.Count == 1 && forward.Rejected.Count == 0 &&
                       forward.Modules[0].Permissions == (ModulePermissions.Speech | ModulePermissions.Storage));
+                // ...and COUNTED (N-audit-1201-F-C09): the floor policy lets such a module load here, so the pane says it asks
+                // for a permission this app cannot name. A name given twice is one permission; a known one is not counted.
+                ModulePermissions twice;
+                int twiceUnknown;
+                bool twiceRead = TryParsePermissions("Speech, FromAFutureHost, fromafuturehost, AlsoNew", out twice, out twiceUnknown);
+                Check("an unknown permission name is counted on the entry, so the pane can say the module asks for it (F-C09; " +
+                      (forward.Modules.Count == 1 ? forward.Modules[0].UnknownPermissions.ToString() : "no entry") + ", " + twiceUnknown + ")",
+                      forward.Modules.Count == 1 && forward.Modules[0].UnknownPermissions == 1 && twiceRead && twiceUnknown == 2 &&
+                      twice == ModulePermissions.Speech);
             }
             catch (Exception ex)
             {

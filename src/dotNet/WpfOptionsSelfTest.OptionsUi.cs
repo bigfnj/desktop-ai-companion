@@ -483,5 +483,136 @@ namespace DesktopAICompanion
             }
             return ok;
         }
+
+        /// <summary>
+        /// Marathon-1201 lane w2-hostmods: the Modules pane's halves of audit slice 2, each pressed on its own probe.
+        /// F-C02: a failed module's Reinstall asks about every flag its catalog build declares before any download.
+        /// F-C04: a declined restart after Uninstall redraws the row with its uninstall line; an uninstall confirmed while that
+        /// row's update downloads is kept and the update is not marked. F-V01: a reinstall staged with the restart declined
+        /// holds the row's Reinstall and says so. F-V02: a swap that failed at launch (a file under the module held open) is
+        /// reported, and the row says why instead of "applies at the next restart". F-C09: an update whose catalog entry
+        /// declares a name this app cannot name asks and says so, and the install row counts such names.
+        /// </summary>
+        private static bool ModulesPaneHostModsFixes(StringBuilder sb)
+        {
+            bool ok = true;
+            string root = DesktopAICompanion.Plugins.SelfTestScratch.Create("hostmods");
+            SynchronizationContext previousContext = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(
+                new System.Windows.Threading.DispatcherSynchronizationContext(System.Windows.Threading.Dispatcher.CurrentDispatcher));
+            try
+            {
+                // ---- F-C02: Reinstall asks first ----
+                var consent = new ModulesPaneProbe(root, "reinstall-consent");
+                consent.FailedToLoad("foo", "Foo", "2.0.0", "Could not load file or assembly.");
+                consent.Catalog.Modules[consent.Catalog.Modules.Count - 1].Permissions = ModulePermissions.Speech | ModulePermissions.AgentTranscripts;
+                consent.Build();
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(consent.Buttons(), "Reinstall v2.0.0"));
+                PumpUntil(delegate { return !consent.Pane.IsBusy; }, 20000);
+                string firstQuestion = consent.Asked.Count > 0 ? consent.Asked[0] : "(none)";
+                ok &= Check(sb, "reinstall-consent: Reinstall of a failed module asks about the flags its catalog build declares before any download, and a no fetches nothing (F-C02; " +
+                    consent.Describe() + ")",
+                    firstQuestion.StartsWith("Reinstall Foo? | ", StringComparison.Ordinal) && firstQuestion.Contains("AgentTranscripts") &&
+                    consent.DownloadsWhenAsked.Count > 0 && consent.DownloadsWhenAsked[0] == 0 && consent.Downloads.Count == 0 &&
+                    consent.MarkedIds().Length == 0);
+                consent.Answer = delegate (string caption, string text) { return caption == "Reinstall Foo?"; };
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(consent.Buttons(), "Reinstall v2.0.0"));
+                bool consented = PumpUntil(delegate { return consent.Downloads.Count == 1 && !consent.Pane.IsBusy; }, 20000);
+                ok &= Check(sb, "reinstall-consent: WITNESS a yes reinstalls, asked once more and then the restart (" + consent.Describe() + ")",
+                    consented && consent.MarkedAre("foo") && consent.RestartQuestions() == 1);
+
+                // ---- F-V01: a staged reinstall is not offered again ----
+                var staged = new ModulesPaneProbe(root, "reinstall-staged");
+                staged.FailedToLoad("bar", "Bar", "2.0.0", "Could not load file or assembly.");
+                staged.Build();
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(staged.Buttons(), "Reinstall v2.0.0"));
+                bool stagedOnce = PumpUntil(delegate { return staged.Pane.StatusText.StartsWith("Bar ", StringComparison.Ordinal) && !staged.Pane.IsBusy; }, 20000);
+                System.Windows.Controls.Button again = ModulesPaneProbe.Find(staged.Buttons(), "Reinstall v2.0.0");
+                ok &= Check(sb, "reinstall-staged: after a declined restart the failed row holds Reinstall and says the reinstall is staged (F-V01; " +
+                    (again == null ? "no Reinstall button" : "enabled " + again.IsEnabled) + "; " + staged.Describe() + ")",
+                    stagedOnce && staged.MarkedAre("bar") && again != null && !again.IsEnabled &&
+                    staged.CountText(DesktopAICompanion.Wpf.ModulesPaneControl.ReinstallStagedNote) == 1);
+                ModulesPaneProbe.Press(again);
+                PumpUntil(delegate { return !staged.Pane.IsBusy; }, 20000);
+                ok &= Check(sb, "reinstall-staged: WITNESS pressing the held Reinstall downloads nothing more (" + staged.Describe() + ")",
+                    staged.Downloads.Count == 1 && staged.StagedHolds("bar", "Bar", "2.0.0"));
+
+                // ---- F-C04 (a): the declined restart after Uninstall redraws the row ----
+                var declined = new ModulesPaneProbe(root, "uninstall-declined");
+                declined.Offer("alpha", "Alpha", "1.0.0", "1.1.0");
+                declined.Build();
+                declined.Answer = delegate (string caption, string text) { return caption == "Uninstall module"; };
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(declined.Buttons(), "Uninstall"));
+                ok &= Check(sb, "uninstall-declined: a declined restart after Uninstall redraws the row with its uninstall line (F-C04; marked " +
+                    DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked("alpha", declined.RemovalMarker) + ")",
+                    DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked("alpha", declined.RemovalMarker) &&
+                    declined.CountText(PendingRemovalNote + " Updating it cancels the uninstall.") == 1 && declined.RestartQuestions() == 1);
+
+                // ---- F-C04 (b): an uninstall confirmed during the row's own download wins ----
+                var racing = new ModulesPaneProbe(root, "uninstall-during-download");
+                racing.Offer("beta", "Beta", "1.0.0", "1.1.0");
+                racing.Held["beta"] = new TaskCompletionSource<byte[]>();
+                racing.Build();
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(racing.Buttons(), "Update to v1.1.0"));
+                bool racingBegan = PumpUntil(delegate { return racing.Downloads.Count == 1; }, 20000);
+                racing.Answer = delegate (string caption, string text) { return caption == "Uninstall module"; };
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(racing.Buttons(), "Uninstall"));
+                racing.Held["beta"].SetResult(ModulesPaneProbe.Payload(racing.Catalog.Modules[0]));
+                bool racingDone = PumpUntil(delegate { return !racing.Pane.IsBusy; }, 20000);
+                ok &= Check(sb, "uninstall-during-download: an uninstall confirmed while that row's update downloads is kept, and the update is not marked (F-C04; " +
+                    racing.Describe() + "; " + racing.Pane.StatusText + ")",
+                    racingBegan && racingDone && DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked("beta", racing.RemovalMarker) &&
+                    racing.MarkedIds().Length == 0 && !Directory.Exists(Path.Combine(racing.StagingRoot, "beta.staged")) &&
+                    racing.Pane.StatusText.Contains("you chose to uninstall it while it downloaded"));
+
+                // ---- F-V02: a swap that failed at launch says why on the row ----
+                var failedSwap = new ModulesPaneProbe(root, "update-swap-failed");
+                failedSwap.Offer("demo", "Demo", "1.0.0", "1.1.0");
+                failedSwap.StageBeforeBuild("demo", "Demo", "1.1.0");
+                var reported = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                using (new FileStream(Path.Combine(failedSwap.ModulesRoot, "demo", "Demo.dll"), FileMode.Open, FileAccess.Read, FileShare.None))
+                    DesktopAICompanion.Plugins.PendingModuleUpdates.ProcessPending(failedSwap.ModulesRoot, failedSwap.StagingRoot, failedSwap.Marker,
+                        null, (folder, message) => reported[folder] = message);
+                string swapReason;
+                reported.TryGetValue("demo", out swapReason);
+                ok &= Check(sb, "update-swap-failed: the launch reports the failed swap of demo with its reason (F-V02; " + (swapReason ?? "no report") + ")",
+                    swapReason != null && swapReason.Contains("could not be applied at this start"));
+                foreach (KeyValuePair<string, string> notice in reported) failedSwap.UpdateNotices[notice.Key] = notice.Value;
+                failedSwap.Build();
+                ok &= Check(sb, "update-swap-failed: the staged row says why instead of \"applies at the next restart\" (F-V02)",
+                    swapReason != null && failedSwap.CountText(swapReason) == 1 && failedSwap.CountText(ModulesPaneProbe.StagedNote) == 0 &&
+                    ModulesPaneProbe.Find(failedSwap.Buttons(), "Update to v1.1.0") == null);
+
+                // ---- F-C09: names this app cannot name ----
+                var unknown = new ModulesPaneProbe(root, "consent-unknown");
+                unknown.Offer("gizmo", "Gizmo", "1.0.0", "1.1.0", ModulePermissions.Speech, ModulePermissions.Speech);
+                unknown.Catalog.Modules[unknown.Catalog.Modules.Count - 1].UnknownPermissions = 1;
+                unknown.Available("widget", "Widget", "1.0.0");
+                unknown.Catalog.Modules[unknown.Catalog.Modules.Count - 1].UnknownPermissions = 2;
+                unknown.Build();
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(unknown.Buttons(), "Update to v1.1.0"));
+                PumpUntil(delegate { return !unknown.Pane.IsBusy; }, 20000);
+                string unknownQuestion = unknown.Asked.Count > 0 ? unknown.Asked[0] : "(none)";
+                ok &= Check(sb, "consent-unknown: an update whose catalog entry declares a name this app cannot name asks, and says so (F-C09; " +
+                    unknown.Describe() + ")",
+                    unknownQuestion.StartsWith("Update Gizmo? | ", StringComparison.Ordinal) &&
+                    unknownQuestion.Contains("1 permission this version of the app cannot name") && unknown.Downloads.Count == 0);
+                ok &= Check(sb, "consent-unknown: the install row counts the names this app cannot name",
+                    unknown.CountText("wants: 2 permissions this version of the app cannot name") == 1);
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("FAIL: the hostmods probe threw " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(previousContext);
+                string releaseDetail;
+                if (!DesktopAICompanion.Plugins.SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: hostmods scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
     }
 }

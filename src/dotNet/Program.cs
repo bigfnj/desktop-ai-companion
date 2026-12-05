@@ -33,6 +33,13 @@ namespace DesktopAICompanion
         /// the tray/host are up, to reopen Settings on the same pane the user was just on.</summary>
         internal static string ReopenOptionsPane;
 
+        /// <summary>Parsed from <c>--replaces-process=&lt;pid&gt;:&lt;start ticks&gt;</c> on this launch (N-audit-1201-F-C29): the
+        /// process whose Restart to apply started this one, which may still hold module DLLs the launch's swap must move.
+        /// Null on any other launch, and once <see cref="WaitForReplacedProcess"/> has waited for it.</summary>
+        internal static string ReplacesProcessArgument;
+
+        internal const string ReplacesProcessPrefix = "--replaces-process=";
+
         /// <summary>
         /// The main entry point for the application.
         /// </summary>
@@ -194,6 +201,9 @@ namespace DesktopAICompanion
                 foreach (string arg in args)
                     if (arg != null && arg.StartsWith(reopenPrefix, StringComparison.OrdinalIgnoreCase))
                     { ReopenOptionsPane = arg.Substring(reopenPrefix.Length); break; }
+                foreach (string arg in args)
+                    if (arg != null && arg.StartsWith(ReplacesProcessPrefix, StringComparison.OrdinalIgnoreCase))
+                    { ReplacesProcessArgument = arg.Substring(ReplacesProcessPrefix.Length); break; }
             }
             if (args != null)
             {
@@ -538,7 +548,8 @@ namespace DesktopAICompanion
                     continue;
                 }
                 if (arg.StartsWith("--catalog-parse-file=", StringComparison.OrdinalIgnoreCase) ||
-                    arg.StartsWith("--reopen-options=", StringComparison.OrdinalIgnoreCase)) continue;
+                    arg.StartsWith("--reopen-options=", StringComparison.OrdinalIgnoreCase) ||
+                    arg.StartsWith(ReplacesProcessPrefix, StringComparison.OrdinalIgnoreCase)) continue;
                 return arg;
             }
             return null;
@@ -620,9 +631,9 @@ namespace DesktopAICompanion
         {
             try
             {
-                var info = new ProcessStartInfo(Application.ExecutablePath);
-                if (!string.IsNullOrEmpty(restartReopenPane))
-                    info.ArgumentList.Add("--reopen-options=" + restartReopenPane);
+                ProcessStartInfo info;
+                using (Process self = Process.GetCurrentProcess())
+                    info = ReplacementStartInfo(Application.ExecutablePath, restartReopenPane, self.Id, StartTicksOf(self));
                 using (Process replacement = Process.Start(info))
                 {
                     // Release only our process handle. The replacement keeps running.
@@ -636,6 +647,80 @@ namespace DesktopAICompanion
                     "Restart failed",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
+            }
+        }
+
+        /// <summary>
+        /// The replacement's start (N-audit-1201-F-C29): <c>--reopen-options=</c> as before, and
+        /// <c>--replaces-process=&lt;pid&gt;:&lt;start ticks&gt;</c>, this process's id and its start time (UTC ticks, 0 when it
+        /// could not be read). The replacement waits for this process to exit, bounded, before its launch-time module removals
+        /// and update swaps (StartUp.ApplyPendingModuleChanges): it was launched the moment the instance lease was released, so
+        /// a module DLL this process had loaded (a foreground thread a module left, a slow shutdown) could still block the
+        /// Directory.Move the swap makes, and the update stayed staged with the reason in the log only. The start time keeps a
+        /// reused process id from being waited for. Pure.
+        /// </summary>
+        internal static ProcessStartInfo ReplacementStartInfo(string executablePath, string reopenPane, int processId, long startTicks)
+        {
+            var info = new ProcessStartInfo(executablePath);
+            if (!string.IsNullOrEmpty(reopenPane))
+                info.ArgumentList.Add("--reopen-options=" + reopenPane);
+            info.ArgumentList.Add(ReplacesProcessPrefix + processId.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" +
+                Math.Max(0L, startTicks).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return info;
+        }
+
+        /// <summary>A process's start time as UTC ticks, or 0 when it cannot be read.</summary>
+        internal static long StartTicksOf(Process process)
+        {
+            try { return process.StartTime.ToUniversalTime().Ticks; }
+            catch { return 0; }
+        }
+
+        /// <summary>How long the replacement waits for the process it replaces before it touches the module folders: ten
+        /// seconds, after which the launch goes on and a swap still blocked keeps its update staged and says why (F-V02).</summary>
+        internal const int ReplacedProcessWaitMilliseconds = 10000;
+
+        /// <summary>The replacement's wait (N-audit-1201-F-C29), once, for the process named by this launch's
+        /// <c>--replaces-process=</c>; a launch without one waits for nothing. What happened goes to <paramref name="log"/>.</summary>
+        internal static void WaitForReplacedProcess(Action<string> log)
+        {
+            string argument = Interlocked.Exchange(ref ReplacesProcessArgument, null);
+            if (argument == null) return;
+            string outcome = WaitForProcessExit(argument, ReplacedProcessWaitMilliseconds);
+            if (log != null) log("restart: " + outcome);
+        }
+
+        /// <summary>
+        /// Wait up to <paramref name="timeoutMilliseconds"/> for the process <paramref name="argument"/> names
+        /// ("&lt;pid&gt;:&lt;start ticks&gt;") to exit, and say what happened. A process that is gone, or whose start time is not
+        /// the one named (its id was reused), is not waited for; a start time of 0 is not compared. Never throws.
+        /// </summary>
+        internal static string WaitForProcessExit(string argument, int timeoutMilliseconds)
+        {
+            int colon = (argument ?? "").IndexOf(':');
+            int processId;
+            long startTicks;
+            if (colon <= 0 ||
+                !int.TryParse(argument.Substring(0, colon), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out processId) ||
+                !long.TryParse(argument.Substring(colon + 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out startTicks) ||
+                processId <= 0)
+                return "the replaced process '" + CatalogText.Echo(argument ?? "", 40) + "' could not be read; nothing was waited for";
+            Process previous;
+            try { previous = Process.GetProcessById(processId); }
+            catch (Exception) { return "the replaced process " + processId + " had already exited"; }
+            using (previous)
+            {
+                try
+                {
+                    if (startTicks != 0 && StartTicksOf(previous) != startTicks)
+                        return "process " + processId + " is not the one replaced (its id was reused); nothing was waited for";
+                    var waited = Stopwatch.StartNew();
+                    if (previous.WaitForExit(Math.Max(0, timeoutMilliseconds)))
+                        return "the replaced process " + processId + " exited after " + waited.ElapsedMilliseconds + " ms";
+                    return "the replaced process " + processId + " was still running after " + timeoutMilliseconds +
+                           " ms; the module folders are handled anyway";
+                }
+                catch (Exception ex) { return "the replaced process " + processId + " could not be waited for (" + ex.GetType().Name + ")"; }
             }
         }
 

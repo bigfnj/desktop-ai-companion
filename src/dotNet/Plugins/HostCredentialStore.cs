@@ -744,6 +744,18 @@ namespace DesktopAICompanion.Plugins
             return TryReadAnswers(directory, out grants, out notAsked) && Contains(notAsked, id);
         }
 
+        /// <summary>Whether the record holds any answer for <paramref name="moduleId"/>, an Allow or a recorded no, from ONE read;
+        /// null when grants.json is there and could not be read now, or is damaged: no answer either way. What an uninstall's
+        /// forget asks first (N-audit-1201-F-C07), where IsGranted and IsNotAsked answered false for an unreadable record alike.</summary>
+        internal static bool? HasAnswer(string directory, string moduleId)
+        {
+            string id = (moduleId ?? "").Trim();
+            if (id.Length == 0 || string.IsNullOrWhiteSpace(directory)) return false;
+            List<string> grants, notAsked;
+            if (!TryReadAnswers(directory, out grants, out notAsked)) return null;
+            return Contains(grants, id) || Contains(notAsked, id);
+        }
+
         /// <summary>Whether grants.json can be read now (missing counts): the start question asks nothing while it cannot.</summary>
         internal static bool AnswersReadable(string directory)
         {

@@ -84,6 +84,21 @@ namespace DesktopAICompanion.Plugins
             RemoteCatalog catalog, IEnumerable<IModule> loadedModules, string hostVersion, List<string> needsNewerApp,
             out int unreadable)
         {
+            return FindUpdates(catalog, loadedModules, hostVersion, needsNewerApp, out unreadable, null, null);
+        }
+
+        /// <summary>
+        /// As above, leaving out a module whose update is ALREADY STAGED (N-audit-1201-F-C08): <paramref name="isStaged"/> is
+        /// asked about the folder <paramref name="folderOf"/> says the module loaded from (its declared id when that is null),
+        /// because the pane marks and asks IsStaged by the folder, and a module may load from a folder not named after its id.
+        /// The weekly check passes PendingModuleUpdates.IsStaged and the pane's LoadedFolderOf: it announced an update the pane
+        /// showed as "staged and applies at the next restart" with nothing to press, after a declined restart and, every week,
+        /// after a swap that failed at launch (N-audit-1201-F-V02). Null <paramref name="isStaged"/> leaves nothing out.
+        /// </summary>
+        internal static List<ModuleUpdateOffer> FindUpdates(
+            RemoteCatalog catalog, IEnumerable<IModule> loadedModules, string hostVersion, List<string> needsNewerApp,
+            out int unreadable, Func<string, bool> isStaged, Func<IModule, string> folderOf)
+        {
             unreadable = 0;
             var offers = new List<ModuleUpdateOffer>();
             if (catalog == null || loadedModules == null) return offers;
@@ -95,6 +110,7 @@ namespace DesktopAICompanion.Plugins
                 try { info = module == null ? null : module.Info; }
                 catch { unreadable++; continue; }
                 if (info == null) continue;
+                if (isStaged != null && StagedFolder(module, info, isStaged, folderOf)) continue;
                 CatalogModule newer = FindUpdate(catalog, info.Id, info.Version);
                 if (newer == null) continue;
                 var offer = new ModuleUpdateOffer { Offered = newer, InstalledVersion = info.Version };
@@ -107,6 +123,19 @@ namespace DesktopAICompanion.Plugins
                 offers.Add(offer);
             }
             return offers;
+        }
+
+        /// <summary>Whether the update of the folder <paramref name="module"/> loaded from is staged. A lookup or a query that
+        /// throws counts as not staged: the offer is then announced, as before this filter.</summary>
+        private static bool StagedFolder(IModule module, ModuleInfo info, Func<string, bool> isStaged, Func<IModule, string> folderOf)
+        {
+            try
+            {
+                string folder = folderOf != null ? folderOf(module) : null;
+                if (string.IsNullOrWhiteSpace(folder)) folder = (info.Id ?? "").Trim();
+                return folder.Length > 0 && isStaged(folder);
+            }
+            catch { return false; }
         }
 
         // Encode and Decode were REMOVED 2026-09-17, together with the settings key they existed to

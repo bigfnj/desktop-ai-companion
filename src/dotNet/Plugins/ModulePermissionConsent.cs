@@ -64,25 +64,113 @@ namespace DesktopAICompanion.Plugins
         /// </summary>
         internal static string PromptText(string displayName, string version, ModulePermissions added)
         {
+            return PromptText(displayName, version, added, 0);
+        }
+
+        /// <summary>
+        /// As above, with <paramref name="unknownAdded"/> permissions the catalog entry declares by names this app cannot name
+        /// (N-audit-1201-F-C09): RemoteCatalog drops such a name from the flags and counts it, and the question counts it
+        /// too, since the floor policy lets a module that declares a newer flag load on a host one release behind.
+        ///
+        /// THE ENFORCED FLAGS ARE SAID TO BE ENFORCED (N-audit-1201-F-C05). The sentence about the rest closed every prompt
+        /// that did not add ClaudeCodeSignIn with "Nothing in the app enforces these", also for Audio, Network, Voice and
+        /// Companions, which the host gates on the declared flag (CompanionHost.ModuleDeclares) and the pane's own tooltip
+        /// calls enforced (ModulesPaneControl.EnforcedPermissions). Those now get their own sentence; the disclosure-only
+        /// flags keep their words, and a prompt adding only those reads exactly as it did.
+        /// </summary>
+        internal static string PromptText(string displayName, string version, ModulePermissions added, int unknownAdded)
+        {
             string name = string.IsNullOrEmpty(displayName) ? "This module" : displayName;
             // The one flag the app DOES enforce on its own store (ClaudeCodeSignIn, host 1.8.0) gets its own sentence, and
             // a yes is the user's grant of it (ModulesPaneControl.ConfirmUpdatePermissions records it). The sentence about
             // the rest keeps its words when that flag is not asked for, and names "the others" when it is.
             bool signIn = (added & ModulePermissions.ClaudeCodeSignIn) == ModulePermissions.ClaudeCodeSignIn;
-            bool others = (added & ~ModulePermissions.ClaudeCodeSignIn) != ModulePermissions.None;
             string body = name + " v" + (version ?? "?") + " is asking for access it did not have before:"
                           + Environment.NewLine + Environment.NewLine
-                          + "    " + Describe(added)
+                          + "    " + Listed(added, unknownAdded)
                           + Environment.NewLine + Environment.NewLine;
             if (signIn)
                 body += SignInGrantSentence(name) + Environment.NewLine + Environment.NewLine;
-            if (!signIn)
-                body += "Nothing in the app enforces these, so they are a statement of what the module"
-                        + " does rather than a restriction on what it can do. Update anyway?";
-            else
-                body += (others ? "Nothing in the app enforces the others, so they are a statement of what the module does. " : "")
-                        + "Update, and allow it?";
-            return body;
+            body += Enforcement(name + " v" + (version ?? "?"), added, signIn, unknownAdded);
+            return body + (signIn ? "Update, and allow it?" : "Update anyway?");
+        }
+
+        /// <summary>
+        /// The question a failed module's Reinstall asks before it downloads anything (N-audit-1201-F-C02): every flag the
+        /// catalog's build declares, since a build that failed to load reports none to compare with and the one installed
+        /// may be several versions behind. A yes records no grant of the shared sign-in, unlike an update's: the user may
+        /// have revoked it, and a grant given before is kept by the reinstall as it was.
+        /// </summary>
+        internal static string ReinstallPromptText(string displayName, string version, ModulePermissions declared, int unknownDeclared)
+        {
+            string name = string.IsNullOrEmpty(displayName) ? "This module" : displayName;
+            string build = name + " v" + (version ?? "?");
+            bool signIn = (declared & ModulePermissions.ClaudeCodeSignIn) == ModulePermissions.ClaudeCodeSignIn;
+            string body = "Reinstall puts the catalog's " + build + " in place of the copy that failed to load. It declares:"
+                          + Environment.NewLine + Environment.NewLine
+                          + "    " + Listed(declared, unknownDeclared)
+                          + Environment.NewLine + Environment.NewLine;
+            if (signIn)
+                body += "The app enforces ClaudeCodeSignIn: " + name + " gets the shared Claude Code sign-in only while you allow it. " +
+                        "Reinstalling allows nothing; an Allow you gave it before still stands, and Revoke sign-in on its row takes it back." +
+                        Environment.NewLine + Environment.NewLine;
+            body += Enforcement(build, declared, signIn, unknownDeclared);
+            return body + "Reinstall?";
+        }
+
+        /// <summary>
+        /// How many of <paramref name="offeredUnknown"/>, the names the catalog's entry declares that this app cannot name,
+        /// are new over <paramref name="installed"/> (N-audit-1201-F-C09). A module built against a newer contract keeps such a
+        /// flag in its own Info.Permissions as a bit this app has no name for, one bit per name, so the installed copy's
+        /// unnamed bits are taken as the ones already seen; only names beyond them are counted. Pure.
+        /// </summary>
+        internal static int UnknownNewlyRequested(ModulePermissions installed, int offeredUnknown)
+        {
+            if (offeredUnknown <= 0) return 0;
+            long known = 0;
+            foreach (ModulePermissions flag in Enum.GetValues(typeof(ModulePermissions))) known |= Convert.ToInt64(flag);
+            long unnamed = Convert.ToInt64(installed) & ~known;
+            int seen = 0;
+            for (; unnamed != 0; unnamed &= unnamed - 1) seen++;
+            return Math.Max(0, offeredUnknown - seen);
+        }
+
+        /// <summary>The flags by name, then the count of names this app cannot name, for the indented line of a question and
+        /// for the pane's status line when a question is declined.</summary>
+        internal static string Listed(ModulePermissions flags, int unknown)
+        {
+            string named = Describe(flags);
+            if (unknown <= 0) return named;
+            return (named.Length > 0 ? named + ", and " : "") + UnknownPermissionsPhrase(unknown);
+        }
+
+        /// <summary>"1 permission this version of the app cannot name" (N-audit-1201-F-C09): the catalog row's words too.</summary>
+        internal static string UnknownPermissionsPhrase(int unknown)
+        {
+            return unknown + (unknown == 1 ? " permission" : " permissions") + " this version of the app cannot name";
+        }
+
+        /// <summary>What the question says about who enforces <paramref name="flags"/>, ClaudeCodeSignIn aside (its own
+        /// sentence comes first): the verbs the host gates as enforced, the rest as statements, and the names it cannot read.</summary>
+        private static string Enforcement(string build, ModulePermissions flags, bool signIn, int unknown)
+        {
+            ModulePermissions enforcedOnVerbs = flags & DesktopAICompanion.Wpf.ModulesPaneControl.EnforcedPermissions & ~ModulePermissions.ClaudeCodeSignIn;
+            ModulePermissions declarative = flags & ~DesktopAICompanion.Wpf.ModulesPaneControl.EnforcedPermissions;
+            string text = "";
+            if (enforcedOnVerbs != ModulePermissions.None)
+            {
+                bool one = Describe(enforcedOnVerbs).IndexOf(',') < 0;
+                text += "The app enforces " + Describe(enforcedOnVerbs) + " on its own verbs: " + build + " may use " +
+                        (one ? "it" : "them") + ", where a module that does not declare " + (one ? "it" : "them") + " is refused. ";
+            }
+            if (declarative != ModulePermissions.None)
+                text += signIn || enforcedOnVerbs != ModulePermissions.None
+                    ? "Nothing in the app enforces the others, so they are a statement of what the module does. "
+                    : "Nothing in the app enforces these, so they are a statement of what the module does rather than a restriction on what it can do. ";
+            if (unknown > 0)
+                text += "This version of the app cannot say what " + (unknown == 1 ? "the one it cannot name allows" : "the ones it cannot name allow") +
+                        "; updating the app names " + (unknown == 1 ? "it" : "them") + ". ";
+            return text;
         }
 
         /// <summary>What a grant of the shared Claude Code sign-in allows, said the same way by the update question and by

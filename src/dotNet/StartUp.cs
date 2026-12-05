@@ -171,6 +171,13 @@ namespace DesktopAICompanion
             get { return moduleHost != null ? moduleHost.Modules : Array.Empty<DesktopAICompanion.Modules.IModule>(); }
         }
 
+        /// <summary>The loaded modules as the loader ADMITTED them, id and permissions (N-audit-1201-F-C01): what the host's
+        /// permission gate answers from, never the modules' live Info. Empty before or without a host.</summary>
+        internal IReadOnlyList<DesktopAICompanion.Plugins.ModuleAdmission> AdmittedModules
+        {
+            get { return moduleHost != null ? moduleHost.Admissions : Array.Empty<DesktopAICompanion.Plugins.ModuleAdmission>(); }
+        }
+
         /// <summary>The id the module loaded from <paramref name="folder"/> was admitted under (Codex ff5c1ae9, point 3b), or
         /// null when none was loaded from it: what an uninstall records, never a fresh read of the module's Info.</summary>
         internal string AdmittedModuleIdOf(string folder)
@@ -180,6 +187,48 @@ namespace DesktopAICompanion
 
         private readonly Dictionary<string, string> moduleRemovalNotices = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         internal IReadOnlyDictionary<string, string> ModuleRemovalNotices => moduleRemovalNotices;
+
+        /// <summary>Why an update or reinstall staged for a folder was not applied at this start, by folder
+        /// (N-audit-1201-F-V02): the Modules pane says it on the row in place of "applies at the next restart".</summary>
+        private readonly Dictionary<string, string> moduleUpdateNotices = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        internal IReadOnlyDictionary<string, string> ModuleUpdateNotices => moduleUpdateNotices;
+
+        /// <summary>The three launch steps <see cref="ApplyPendingModuleChanges"/> takes, so --module-host-selftest can record
+        /// their order with steps of its own. <see cref="Live"/> is the shipped wiring.</summary>
+        internal sealed class PendingModuleSteps
+        {
+            internal Action<Action<string>> WaitForReplacedProcess;
+            internal Func<string, Action<string>, Action<string, string>, IReadOnlyList<string>> ProcessRemovals;
+            internal Action<string, Action<string>, Action<string, string>> ProcessUpdates;
+
+            internal static PendingModuleSteps Live()
+            {
+                return new PendingModuleSteps
+                {
+                    WaitForReplacedProcess = Program.WaitForReplacedProcess,
+                    ProcessRemovals = DesktopAICompanion.Plugins.PendingModuleRemovals.ProcessPending,
+                    ProcessUpdates = DesktopAICompanion.Plugins.PendingModuleUpdates.ProcessPending,
+                };
+            }
+        }
+
+        /// <summary>
+        /// The launch's pending module changes, before the loader runs. FIRST the wait for the process this one replaces
+        /// (N-audit-1201-F-C29: Restart to apply launched the replacement without waiting, so a DLL the old process still had
+        /// loaded could block the folder moves below). Then every Uninstall from the Modules pane: its target was left on disk
+        /// because its DLL was still locked by the process that asked to remove it, and this fresh process never loads it, so
+        /// it is free to delete now rather than re-lock it. Then every Update the same way, for the same locking reason. Order
+        /// matters there too: removals first, so an uninstall that raced an update wins rather than the staged copy
+        /// resurrecting the module the user just removed. Returns the removals that could not finish, for LoadFrom.
+        /// </summary>
+        internal static IReadOnlyList<string> ApplyPendingModuleChanges(string modulesDir, Action<string> log,
+            Action<string, string> removalFailed, Action<string, string> updateFailed, PendingModuleSteps steps)
+        {
+            steps.WaitForReplacedProcess(log);
+            IReadOnlyList<string> stillRemoving = steps.ProcessRemovals(modulesDir, log, removalFailed);
+            steps.ProcessUpdates(modulesDir, log, updateFailed);
+            return stillRemoving;
+        }
 
         /// <summary>Module folders that did not end up running, so the Modules pane can say so instead of
         /// showing them as installed-and-waiting forever.</summary>
@@ -339,19 +388,15 @@ namespace DesktopAICompanion
             try
             {
                 string modulesDir = System.IO.Path.Combine(AppContext.BaseDirectory, "modules");
-                // Finish any Uninstall from the Modules pane BEFORE loading -- its target was left on disk
-                // because its DLL was still locked by the process that asked to remove it; this fresh
-                // process never loads it, so it is free to delete now rather than re-lock it.
-                // A removal that could not finish (the folder still locked) stays marked and is handed to the
-                // loader so this launch does not load and lock what is left of it (F352).
-                IReadOnlyList<string> stillRemoving = DesktopAICompanion.Plugins.PendingModuleRemovals.ProcessPending(
+                // The pending module changes, in ApplyPendingModuleChanges' order: the wait for a process this launch
+                // replaces, the uninstalls, then the update swaps. A removal that could not finish is handed to the loader so
+                // this launch does not load and lock what is left of it (F352); a swap that failed is said on its row
+                // (N-audit-1201-F-V02), as a removal that failed always was.
+                IReadOnlyList<string> stillRemoving = ApplyPendingModuleChanges(
                     modulesDir, msg => AddDebugInfo(DEBUG_TYPE.info, "[module] " + msg),
-                    (folder, message) => moduleRemovalNotices[folder] = message);
-                // Then finish any Update the same way, for the same locking reason. Order matters: removals
-                // first, so an uninstall that raced an update wins rather than the staged copy resurrecting
-                // the module the user just removed.
-                DesktopAICompanion.Plugins.PendingModuleUpdates.ProcessPending(
-                    modulesDir, msg => AddDebugInfo(DEBUG_TYPE.info, "[module] " + msg));
+                    (folder, message) => moduleRemovalNotices[folder] = message,
+                    (folder, message) => moduleUpdateNotices[folder] = message,
+                    PendingModuleSteps.Live());
                 int loadedModules = moduleHost.LoadFrom(modulesDir, Host, msg => AddDebugInfo(DEBUG_TYPE.info, "[module] " + msg), stillRemoving);
                 if (loadedModules > 0) AddDebugInfo(DEBUG_TYPE.info, loadedModules + " module(s) loaded");
             }
@@ -2846,8 +2891,12 @@ namespace DesktopAICompanion
                 // "needs a newer app", and a balloon pointing at that row would ask for a click with nothing to press.
                 var needsNewerApp = new System.Collections.Generic.List<string>();
                 int unreadableModules;
+                // Nor what is already staged (N-audit-1201-F-C08): its row says it applies at the next restart and offers no
+                // button, so a balloon about it led to nothing to press. Asked by the FOLDER the module loaded from, as the
+                // pane marks and asks IsStaged.
                 var offers = DesktopAICompanion.Plugins.ModuleUpdateScan.FindUpdates(
-                    catalog, modules, Application.ProductVersion, needsNewerApp, out unreadableModules);
+                    catalog, modules, Application.ProductVersion, needsNewerApp, out unreadableModules,
+                    DesktopAICompanion.Plugins.PendingModuleUpdates.IsStaged, DesktopAICompanion.Wpf.ModulesPaneControl.LoadedFolderOf);
                 if (needsNewerApp.Count > 0)
                     AddDebugInfo(DEBUG_TYPE.info, "[module] update check: not announced, this app is too old for " +
                         string.Join("; ", needsNewerApp.ToArray()));

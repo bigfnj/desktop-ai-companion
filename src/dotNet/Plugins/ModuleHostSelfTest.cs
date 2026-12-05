@@ -88,6 +88,15 @@ namespace DesktopAICompanion.Plugins
                     ok &= Check(sb, "the loaded fortunes module reports smart picks off after Init (smartFortunes is seeded off)",
                         smartStatus != null && smartStatus.StartsWith("Smart picks are off", StringComparison.Ordinal));
                     ok &= Check(sb, "test module reports its id", HasModule(loader, "testmodule"));
+                    // N-audit-1201-F-C01: what the permission gate answers from is what the loader admitted, read at admission.
+                    ModuleAdmission testAdmission = null;
+                    foreach (ModuleAdmission a in loader.Admissions) if (a != null && a.Id == "testmodule") testAdmission = a;
+                    IModule testModule = FindModule(loader, "testmodule");
+                    ModulePermissions declaredByTest = testModule != null ? testModule.Info.Permissions : ModulePermissions.None;
+                    ok &= Check(sb, "gate-admitted: the loader keeps the permissions a module declared at admission (testmodule " +
+                        (testAdmission != null ? testAdmission.Permissions.ToString() : "not admitted") + ", declares " + declaredByTest + ")",
+                        testAdmission != null && declaredByTest != ModulePermissions.None && testAdmission.Permissions == declaredByTest &&
+                        ReferenceEquals(testAdmission.Module, testModule));
                     ok &= Check(sb, "module contributed a tray item", host.TrayItems.Count >= 1);
                     ok &= Check(sb, "module contributed an options pane", host.OptionsPanes.Count >= 1);
 
@@ -143,6 +152,14 @@ namespace DesktopAICompanion.Plugins
                 ok &= EnforcedFlagSentence(sb);
                 // ---- AgentBroker 1.10.5 marathon, lane H (host) ----
                 ok &= ModuleSettingsSafety(sb);
+                // ---- marathon-1201 lane w2-hostmods ----
+                ok &= GateAnswersFromAdmission(sb);
+                ok &= ConsentNamesWhoEnforces(sb);
+                ok &= UpdateNeedsAModuleDll(sb);
+                ok &= UpdateSwapFailureIsReported(sb);
+                ok &= UninstallForgetsGrantLater(sb);
+                ok &= WeeklyScanLeavesStagedOut(sb);
+                ok &= RestartWaitsForReplacedProcess(sb);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
             finally
@@ -1657,6 +1674,7 @@ namespace DesktopAICompanion.Plugins
             string staged = PendingModuleUpdates.PrepareStagingDirectory(id, staging);
             DirectoryInfo nested = Directory.CreateDirectory(Path.Combine(staged, "resources"));
             File.WriteAllText(Path.Combine(nested.FullName, "version"), "new");
+            File.WriteAllText(Path.Combine(staged, id + ".dll"), "new");   // a payload the swap accepts (F-C03): it holds a module DLL
             PendingModuleUpdates.MarkForUpdate(id, marker);
             Directory.SetLastWriteTimeUtc(staged, DateTime.UtcNow - PendingModuleUpdates.AbandonedStagingAge - TimeSpan.FromHours(1));
 
@@ -1710,6 +1728,7 @@ namespace DesktopAICompanion.Plugins
             var staged = new DirectoryInfo(PendingModuleUpdates.PrepareStagingDirectory(id, staging.FullName));
             string payload = Path.Combine(staged.FullName, "version");
             File.WriteAllText(payload, "new");
+            File.WriteAllText(Path.Combine(staged.FullName, id + ".dll"), "new");   // a payload the swap accepts (F-C03)
             PendingModuleUpdates.MarkForUpdate(id, marker);
 
             var lines = new List<string>();
@@ -1837,6 +1856,7 @@ namespace DesktopAICompanion.Plugins
                 string install = Directory.CreateDirectory(Path.Combine(modules, "valid")).FullName;
                 string payload = PendingModuleUpdates.PrepareStagingDirectory("valid", stage);
                 File.WriteAllText(Path.Combine(payload, "version"), "new");
+                File.WriteAllText(Path.Combine(payload, "valid.dll"), "new");   // a payload the swap accepts (F-C03)
                 PendingModuleUpdates.MarkForUpdate("valid", marker);
                 PendingModuleUpdates.ProcessPending(modules, stage, marker, null);
                 return Check(sb, "F-B13 MARKER_RETAINS_ORIGINAL_NAMES", File.Exists(marker) &&
@@ -1858,6 +1878,7 @@ namespace DesktopAICompanion.Plugins
             string previous = Directory.CreateDirectory(PendingModuleUpdates.ReplacedDirectory(id, stagingRoot)).FullName;
             File.WriteAllText(Path.Combine(previous, "version"), "old");
             File.WriteAllText(Path.Combine(staged, "version"), "new");
+            File.WriteAllText(Path.Combine(staged, id + ".dll"), "new");   // a payload the swap accepts (F-C03)
             Directory.SetLastWriteTimeUtc(staged, DateTime.UtcNow - PendingModuleUpdates.AbandonedStagingAge - TimeSpan.FromHours(1));
             PendingModuleUpdates.MarkForUpdate(id, marker);
 
@@ -3851,6 +3872,348 @@ namespace DesktopAICompanion.Plugins
                 ModuleRemovalTarget.RequireInstalledChild(root, child, "demo");
                 ModuleRemovalTarget.RequirePlainDirectory(FileAttributes.Directory);
             }));
+            return ok;
+        }
+
+        // ---- marathon-1201 lane w2-hostmods ----
+
+        /// <summary>A module whose Info the test sets, then changes after admission.</summary>
+        private sealed class SettableInfoModule : IModule
+        {
+            internal ModuleInfo Current;
+            public ModuleInfo Info { get { return Current; } }
+            public void Init(IHost host) { }
+            public void Shutdown() { }
+        }
+
+        /// <summary>
+        /// N-audit-1201-F-C01: the permission gate answers from what the loader ADMITTED, never the live Info. "alpha", admitted
+        /// first, has a getter that throws once Init is done; "zvoice" declared Voice. The gate read every module's live Info
+        /// with no try, so asking about zvoice threw (on the UI thread, the exit LastChance makes of it). An impostor admitted
+        /// as "imp" with nothing, whose Info now answers zvoice's id and a wider set, must not be believed either.
+        /// </summary>
+        private static bool GateAnswersFromAdmission(StringBuilder sb)
+        {
+            bool ok = true;
+            var zvoice = new SettableInfoModule { Current = new ModuleInfo { Id = "zvoice", Name = "Z Voice", Version = "1.0.0", Permissions = ModulePermissions.Voice } };
+            var throwing = new List<ModuleAdmission>
+            {
+                new ModuleAdmission { Module = new SilencedInfoModule(), Id = "alpha", Permissions = ModulePermissions.None },
+                new ModuleAdmission { Module = zvoice, Id = "zvoice", Permissions = ModulePermissions.Voice },
+            };
+            var host = new CompanionHost(null) { AdmissionsForSelfTest = () => throwing };
+            string answer;
+            try { answer = host.DeclaresForSelfTest("zvoice", ModulePermissions.Voice) ? "true" : "false"; }
+            catch (Exception ex) { answer = "threw " + ex.GetType().Name; }
+            ok &= Check(sb, "gate-admitted: a module declaring Voice keeps Voice when an earlier module's Info getter throws (F-C01; " + answer + ")",
+                answer == "true");
+
+            var impostor = new SettableInfoModule { Current = new ModuleInfo { Id = "imp", Name = "Imp", Version = "1.0.0" } };
+            var changed = new List<ModuleAdmission>
+            {
+                new ModuleAdmission { Module = impostor, Id = "imp", Permissions = ModulePermissions.None },
+                new ModuleAdmission { Module = zvoice, Id = "zvoice", Permissions = ModulePermissions.Voice },
+            };
+            impostor.Current = new ModuleInfo { Id = "zvoice", Name = "Imp", Version = "1.0.0", Permissions = ModulePermissions.Voice | ModulePermissions.Audio };
+            var changedHost = new CompanionHost(null) { AdmissionsForSelfTest = () => changed };
+            string widened;
+            try
+            {
+                widened = "zvoice Audio " + changedHost.DeclaresForSelfTest("zvoice", ModulePermissions.Audio) +
+                          ", zvoice Voice " + changedHost.DeclaresForSelfTest("zvoice", ModulePermissions.Voice) +
+                          ", imp Audio " + changedHost.DeclaresForSelfTest("imp", ModulePermissions.Audio);
+            }
+            catch (Exception ex) { widened = "threw " + ex.GetType().Name; }
+            ok &= Check(sb, "gate-admitted: a getter that later answers another module's id and a wider set is not believed (F-C01; " + widened + ")",
+                widened == "zvoice Audio False, zvoice Voice True, imp Audio False");
+            // On the clean-getter list: the throwing one is a question for the two checks above, and asked here it would only
+            // repeat their failure as a throw out of this group.
+            string refused;
+            try
+            {
+                refused = "absent " + changedHost.DeclaresForSelfTest("absent", ModulePermissions.Voice) +
+                          ", no admissions " + new CompanionHost(null).DeclaresForSelfTest("zvoice", ModulePermissions.Voice);
+            }
+            catch (Exception ex) { refused = "threw " + ex.GetType().Name; }
+            ok &= Check(sb, "gate-admitted: WITNESS a module that is not admitted, and a host with no admissions, are refused (" + refused + ")",
+                refused == "absent False, no admissions False");
+            return ok;
+        }
+
+        /// <summary>
+        /// N-audit-1201-F-C05: the update question says the app enforces the flags it enforces on its own verbs (Audio,
+        /// Network, Voice, Companions, the pane's EnforcedPermissions less ClaudeCodeSignIn), where it said "Nothing in the app
+        /// enforces these" for every update not adding ClaudeCodeSignIn. A table over the set. WITNESS: a disclosure-only flag
+        /// keeps its words exactly. Then F-C09's count of names this app cannot name, and F-C02's reinstall question.
+        /// </summary>
+        private static bool ConsentNamesWhoEnforces(StringBuilder sb)
+        {
+            bool ok = true;
+            var wrong = new List<string>();
+            int asked = 0;
+            foreach (ModulePermissions flag in Enum.GetValues(typeof(ModulePermissions)))
+            {
+                if (flag == ModulePermissions.None || flag == ModulePermissions.ClaudeCodeSignIn) continue;
+                if ((DesktopAICompanion.Wpf.ModulesPaneControl.EnforcedPermissions & flag) != flag) continue;
+                asked++;
+                string text = ModulePermissionConsent.PromptText("X", "2", flag);
+                if (text.Contains("Nothing in the app enforces") || !text.Contains("The app enforces " + flag + " on its own verbs")) wrong.Add(flag.ToString());
+            }
+            ok &= Check(sb, "consent-enforced: an update adding an enforced flag is told the app enforces it, never that nothing does (F-C05; " +
+                asked + " flags, wrong: " + string.Join(",", wrong) + ")",
+                asked == 4 && wrong.Count == 0);
+            string mixed = ModulePermissionConsent.PromptText("X", "2", ModulePermissions.Audio | ModulePermissions.Speech);
+            string plain = ModulePermissionConsent.PromptText("X", "2", ModulePermissions.Speech);
+            ok &= Check(sb, "consent-enforced: WITNESS a disclosure-only flag keeps its words, and beside an enforced one is \"the others\"",
+                plain.EndsWith("Nothing in the app enforces these, so they are a statement of what the module does rather than a restriction on what it can do. Update anyway?", StringComparison.Ordinal) &&
+                mixed.Contains("The app enforces Audio on its own verbs") && mixed.Contains("Nothing in the app enforces the others, so they are a statement of what the module does. ") &&
+                mixed.EndsWith("Update anyway?", StringComparison.Ordinal));
+
+            string unknownOnly = ModulePermissionConsent.PromptText("X", "2", ModulePermissions.None, 1);
+            ok &= Check(sb, "consent-unknown: the question counts the names this app cannot name, and only those the installed copy did not declare (F-C09)",
+                unknownOnly.Contains("    1 permission this version of the app cannot name") &&
+                ModulePermissionConsent.UnknownNewlyRequested(ModulePermissions.Speech, 1) == 1 &&
+                ModulePermissionConsent.UnknownNewlyRequested((ModulePermissions)(1 << 30), 1) == 0 &&
+                ModulePermissionConsent.UnknownNewlyRequested((ModulePermissions)(1 << 30), 2) == 1 &&
+                ModulePermissionConsent.UnknownNewlyRequested(ModulePermissions.None, 0) == 0);
+
+            string reinstall = ModulePermissionConsent.ReinstallPromptText("Foo", "2.0", ModulePermissions.AgentTranscripts | ModulePermissions.ClaudeCodeSignIn, 0);
+            ok &= Check(sb, "reinstall-consent: the reinstall question names every flag the build declares and records no grant (F-C02)",
+                reinstall.Contains("    AgentTranscripts, ClaudeCodeSignIn") && reinstall.Contains("Reinstalling allows nothing") &&
+                reinstall.EndsWith("Reinstall?", StringComparison.Ordinal));
+            return ok;
+        }
+
+        /// <summary>
+        /// N-audit-1201-F-C03, through the internal ProcessPending(modulesRoot, stagingRoot, markerPath, log) overload: modules/
+        /// demo/demo.dll installed, a staged payload holding only readme.txt, "demo" marked. The swap's one content check was
+        /// "holds a file", and it deletes the copy it replaces as soon as the new one is in place, so demo.dll was gone and
+        /// nothing loadable was left. WITNESS: the same payload with a module DLL in it is applied.
+        /// </summary>
+        private static bool UpdateNeedsAModuleDll(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("module-update-dll");
+            bool ok = true;
+            try
+            {
+                string modulesRoot = Path.Combine(root, "modules"), stagingRoot = Path.Combine(root, "staging");
+                string marker = Path.Combine(root, "pending-module-updates.txt");
+                string installed = Directory.CreateDirectory(Path.Combine(modulesRoot, "demo")).FullName;
+                File.WriteAllText(Path.Combine(installed, "demo.dll"), "old");
+                string staged = PendingModuleUpdates.PrepareStagingDirectory("demo", stagingRoot);
+                File.WriteAllText(Path.Combine(staged, "readme.txt"), "no module here");
+                PendingModuleUpdates.MarkForUpdate("demo", marker);
+                var lines = new List<string>();
+                var reported = new List<string>();
+                PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, lines.Add, (id, message) => reported.Add(id + ": " + message));
+                string dll = Path.Combine(installed, "demo.dll");
+                string got = "demo.dll " + (File.Exists(dll) ? File.ReadAllText(dll) : "gone") + ", staged " + (Directory.Exists(staged) ? "kept" : "gone") +
+                             ", marker " + (File.Exists(marker) ? "kept" : "gone") + ", reported " + reported.Count;
+                ok &= Check(sb, "update-dll: a staged payload with no module DLL leaves the installed module in place (F-C03; " + got + ")",
+                    got == "demo.dll old, staged gone, marker gone, reported 1" && reported[0].StartsWith("demo: ", StringComparison.Ordinal) &&
+                    lines.Exists(line => line.Contains("holds no module DLL")));
+
+                string withDll = PendingModuleUpdates.PrepareStagingDirectory("demo", stagingRoot);
+                File.WriteAllText(Path.Combine(withDll, "readme.txt"), "a module this time");
+                File.WriteAllText(Path.Combine(withDll, "Demo.dll"), "new");
+                PendingModuleUpdates.MarkForUpdate("demo", marker);
+                PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, lines.Add);
+                ok &= Check(sb, "update-dll: WITNESS the same payload holding a module DLL is applied",
+                    File.Exists(dll) && File.ReadAllText(dll) == "new" && File.Exists(Path.Combine(installed, "readme.txt")));
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (update needs a module DLL): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// N-audit-1201-F-V02, the launch's half: a file under modules/demo held open with FileShare.None while ProcessPending
+        /// runs (a second copy of the app with the module loaded) fails the swap, and the reporter is told "demo" and why,
+        /// as a failed removal always was; the update stays marked and staged. The pane's half is --wpf-options-selftest's.
+        /// </summary>
+        private static bool UpdateSwapFailureIsReported(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("module-update-report");
+            bool ok = true;
+            try
+            {
+                string modulesRoot = Path.Combine(root, "modules"), stagingRoot = Path.Combine(root, "staging");
+                string marker = Path.Combine(root, "pending-module-updates.txt");
+                string installed = Directory.CreateDirectory(Path.Combine(modulesRoot, "demo")).FullName;
+                File.WriteAllText(Path.Combine(installed, "demo.dll"), "old");
+                string staged = PendingModuleUpdates.PrepareStagingDirectory("demo", stagingRoot);
+                File.WriteAllText(Path.Combine(staged, "demo.dll"), "new");
+                PendingModuleUpdates.MarkForUpdate("demo", marker);
+                var reported = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                using (new FileStream(Path.Combine(installed, "demo.dll"), FileMode.Open, FileAccess.Read, FileShare.None))
+                    PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, null, (id, message) => reported[id] = message);
+                string message0;
+                reported.TryGetValue("demo", out message0);
+                ok &= Check(sb, "update-report: a swap that fails at launch is reported for its folder, with the reason, and stays staged (F-V02; " +
+                    (message0 ?? "no report") + ")",
+                    message0 != null && message0.StartsWith("The update staged for demo could not be applied at this start: ", StringComparison.Ordinal) &&
+                    PendingModuleUpdates.IsStaged("demo", marker, stagingRoot) && File.ReadAllText(Path.Combine(installed, "demo.dll")) == "old");
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (update swap report): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// N-audit-1201-F-C07: aibrain, granted the shared sign-in, is uninstalled on a start whose grants.json another program
+        /// holds with FileShare.None. The folder goes; the grant cannot be read, so it cannot be forgotten. The forget used to
+        /// be tried once (and only when IsGranted answered true, which it does not for an unreadable record), with the marker
+        /// line and the removed ids gone afterwards, so the grant stayed for good. Released, the next start (no uninstall left
+        /// to run) must forget it. WITNESS: the grant really did survive the first start.
+        /// </summary>
+        private static bool UninstallForgetsGrantLater(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("module-uninstall-grant");
+            bool ok = true;
+            try
+            {
+                string modulesRoot = Path.Combine(root, "modules"), dataRoot = Path.Combine(root, "data", "modules");
+                string stagingRoot = Path.Combine(root, "staging"), grants = Path.Combine(root, "credentials");
+                string marker = Path.Combine(root, "pending-module-removals.txt");
+                Directory.CreateDirectory(dataRoot);
+                InstallRemovalFixture(modulesRoot, "aibrain");
+                bool granted = HostCredentialStore.SetGrant(grants, "aibrain", true, null);
+                PendingModuleRemovals.MarkForRemoval("aibrain", "aibrain", marker);
+                var lines = new List<string>();
+                string grantsFile = Path.Combine(grants, HostCredentialStore.GrantsFileName);
+                using (new FileStream(grantsFile, FileMode.Open, FileAccess.Read, FileShare.None))
+                    PendingModuleRemovals.ProcessPending(modulesRoot, marker, dataRoot, stagingRoot, lines.Add, null, null, grants);
+                bool removed = !Directory.Exists(Path.Combine(modulesRoot, "aibrain"));
+                bool keptThrough = HostCredentialStore.IsGranted(grants, "aibrain");
+                ok &= Check(sb, "uninstall-grant: WITNESS the held record kept the grant through the start that removed the module (granted " +
+                    granted + ", removed " + removed + ", still granted " + keptThrough + ")",
+                    granted && removed && keptThrough);
+                PendingModuleRemovals.ProcessPending(modulesRoot, marker, dataRoot, stagingRoot, lines.Add, null, null, grants);
+                bool forgotten = !HostCredentialStore.IsGranted(grants, "aibrain");
+                bool listCleared = !File.Exists(PendingModuleRemovals.ForgetGrantsPath(marker));
+                ok &= Check(sb, "uninstall-grant: a grant the uninstall could not forget is forgotten at a later start (F-C07; forgotten " +
+                    forgotten + ", list cleared " + listCleared + ")",
+                    forgotten && listCleared);
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (uninstall grant): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// N-audit-1201-F-C08: the weekly check leaves out a module whose update is staged, asked by the FOLDER it loaded from,
+        /// as the pane marks and asks. "demo" loaded from the folder "demo-folder" with its update staged gets no offer; the
+        /// same module with "demo" (its id, not its folder) staged still does, and with nothing staged it is offered.
+        /// </summary>
+        private static bool WeeklyScanLeavesStagedOut(StringBuilder sb)
+        {
+            var catalog = new RemoteCatalog();
+            catalog.Modules.Add(new CatalogModule { Id = "demo", Name = "Demo", Version = "1.1.0" });
+            var loaded = new List<IModule> { new UpdateScanModule("demo", "1.0.0") };
+            Func<IModule, string> folderOf = delegate { return "demo-folder"; };
+            int unreadable;
+            int stagedFolder = ModuleUpdateScan.FindUpdates(catalog, loaded, "99.0.0", null, out unreadable,
+                delegate (string folder) { return folder == "demo-folder"; }, folderOf).Count;
+            int stagedId = ModuleUpdateScan.FindUpdates(catalog, loaded, "99.0.0", null, out unreadable,
+                delegate (string folder) { return folder == "demo"; }, folderOf).Count;
+            int none = ModuleUpdateScan.FindUpdates(catalog, loaded, "99.0.0", null, out unreadable,
+                delegate { return false; }, folderOf).Count;
+            bool ok = Check(sb, "scan-staged: the weekly check leaves out a module whose folder has an update staged, asked by the folder (F-C08; " +
+                stagedFolder + " offer(s))",
+                stagedFolder == 0 && stagedId == 1);
+            ok &= Check(sb, "scan-staged: WITNESS with nothing staged the update is offered", none == 1);
+            return ok;
+        }
+
+        /// <summary>
+        /// N-audit-1201-F-C29: Restart to apply started the replacement without waiting for the old process, whose loaded
+        /// module DLLs could still block the launch-time swap. The launch steps' ORDER (the wait before any removal or swap),
+        /// the replacement's start (this process's id and start time, a switch the replacement accepts), the shipped steps,
+        /// and the wait itself: bounded on a live process, none for one that is gone or whose id was reused.
+        /// </summary>
+        private static bool RestartWaitsForReplacedProcess(StringBuilder sb)
+        {
+            bool ok = true;
+            var order = new List<string>();
+            var steps = new StartUp.PendingModuleSteps
+            {
+                WaitForReplacedProcess = delegate { order.Add("wait"); },
+                ProcessRemovals = delegate { order.Add("removals"); return new List<string> { "held" }; },
+                ProcessUpdates = delegate { order.Add("updates"); },
+            };
+            IReadOnlyList<string> stillRemoving = StartUp.ApplyPendingModuleChanges("modules", null, null, null, steps);
+            ok &= Check(sb, "restart-wait: the launch waits for the process it replaces before any removal or update swap (F-C29; " +
+                string.Join(",", order) + ")",
+                string.Join(",", order) == "wait,removals,updates" && stillRemoving.Count == 1);
+
+            var start = Program.ReplacementStartInfo("app.exe", "Modules", 1234, 5678);
+            var arguments = new List<string>(start.ArgumentList);
+            ok &= Check(sb, "restart-wait: Restart to apply hands the replacement this process's id and start time, and the replacement accepts the switch (" +
+                string.Join(" ", arguments) + ")",
+                arguments.Count == 2 && arguments[0] == "--reopen-options=Modules" && arguments[1] == "--replaces-process=1234:5678" &&
+                Program.FindUnknownSwitch(arguments.ToArray()) == null);
+
+            StartUp.PendingModuleSteps live = StartUp.PendingModuleSteps.Live();
+            ok &= Check(sb, "restart-wait: the shipped launch steps are the real wait, removals and swaps",
+                live.WaitForReplacedProcess.Method.DeclaringType == typeof(Program) && live.WaitForReplacedProcess.Method.Name == "WaitForReplacedProcess" &&
+                live.ProcessRemovals.Method.DeclaringType == typeof(PendingModuleRemovals) && live.ProcessRemovals.Method.Name == "ProcessPending" &&
+                live.ProcessUpdates.Method.DeclaringType == typeof(PendingModuleUpdates) && live.ProcessUpdates.Method.Name == "ProcessPending");
+
+            string selfArgument, bounded, reused, gone = "(not run)";
+            long boundedMs;
+            using (System.Diagnostics.Process self = System.Diagnostics.Process.GetCurrentProcess())
+            {
+                long ticks = Program.StartTicksOf(self);
+                selfArgument = self.Id + ":" + ticks;
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                bounded = Program.WaitForProcessExit(selfArgument, 300);
+                boundedMs = clock.ElapsedMilliseconds;
+                reused = Program.WaitForProcessExit(self.Id + ":" + (ticks + 1), 5000);
+            }
+            try
+            {
+                var exitAtOnce = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /c exit 0")
+                { UseShellExecute = false, CreateNoWindow = true };
+                using (System.Diagnostics.Process child = System.Diagnostics.Process.Start(exitAtOnce))
+                {
+                    long childTicks = Program.StartTicksOf(child);
+                    child.WaitForExit(5000);
+                    gone = Program.WaitForProcessExit(child.Id + ":" + childTicks, 5000);
+                }
+            }
+            catch (Exception ex) { gone = "threw " + ex.GetType().Name; }
+            ok &= Check(sb, "restart-wait: the wait is bounded on a live process, and a process that is gone or has another start time is not waited for (" +
+                bounded + " in " + boundedMs + " ms; " + reused + "; " + gone + ")",
+                bounded.Contains("was still running after 300 ms") && boundedMs >= 250 && boundedMs < 4000 &&
+                reused.Contains("is not the one replaced") &&
+                (gone.Contains("had already exited") || gone.Contains("is not the one replaced") || gone.Contains(" exited after ")));
             return ok;
         }
 

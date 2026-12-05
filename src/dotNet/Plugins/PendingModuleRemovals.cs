@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 
@@ -261,27 +262,76 @@ namespace DesktopAICompanion.Plugins
 
         internal static IReadOnlyList<string> ProcessPending(string modulesRoot, Action<string> log, Action<string, string> reportFailure)
         {
-            var removed = new List<string>();
-            IReadOnlyList<string> unfinished = ProcessPending(modulesRoot, FilePath, DefaultModuleDataRoot,
-                PendingModuleUpdates.DefaultStagingRoot, log, removed, reportFailure);
-            // A removed module's grant of the shared Claude Code sign-in goes with it (host 1.8.0), and so does a no the user
-            // recorded for it, so a module installed later under the same id is asked afresh; the saved token itself stays for
-            // the other modules allowed it, since uninstalling one module is not a Remove token. Only for the ids removed.
-            //
-            // THE MARKER IS READ ONCE, by the overload below, which hands back the ids it actually removed (the 2026-10-29
-            // audit, A-host-01). This used to read it a second time here, written against the ReadIds that never answered
-            // null: an unreadable marker then threw a NullReferenceException out of this foreach, StartUp's catch logged
-            // "module host init failed" and the launch loaded no module and applied no staged update, the very outcome the
-            // overload's own unreadable branch exists to prevent; and a read here that succeeded where the overload's failed
-            // forgot the grants of modules whose uninstall never ran.
-            foreach (string id in removed)
+            return ProcessPending(modulesRoot, FilePath, DefaultModuleDataRoot, PendingModuleUpdates.DefaultStagingRoot, log, null,
+                reportFailure, HostCredentialStore.DefaultDirectory);
+        }
+
+        /// <summary>Where the sign-in grants still to forget are kept between launches (N-audit-1201-F-C07): beside the removal
+        /// marker, and NOT in the marker, whose line a reinstall or update of the same id unmarks (F352).</summary>
+        internal static string ForgetGrantsPath(string markerPath)
+        {
+            return markerPath + ".forget-grants";
+        }
+
+        /// <summary>
+        /// A removed module's grant of the shared Claude Code sign-in goes with it (host 1.8.0), and so does a no the user
+        /// recorded for it, so a module installed later under the same id is asked afresh; the saved token itself stays for
+        /// the other modules allowed it, since uninstalling one module is not a Remove token. Only for the ids removed.
+        ///
+        /// THE MARKER IS READ ONCE, by ProcessPendingLocked, which hands back the ids it actually removed (the 2026-10-29
+        /// audit, A-host-01). This used to read it a second time, written against the ReadIds that never answered null: an
+        /// unreadable marker then threw a NullReferenceException out of the loop, StartUp's catch logged "module host init
+        /// failed" and the launch loaded no module and applied no staged update; and a read that succeeded where the removal's
+        /// failed forgot the grants of modules whose uninstall never ran.
+        ///
+        /// A FORGET THAT DID NOT HAPPEN IS KEPT AND TRIED AGAIN (N-audit-1201-F-C07). The forget ran only when IsGranted or
+        /// IsNotAsked answered true, both of which answer false for a grants record that cannot be read now or is damaged, and
+        /// ForgetGrant's own refusal (a lock not had in time, three failed writes) was dropped; by then the marker line and its
+        /// receipt were gone and the removed ids lived for that launch only, so the grant outlived the uninstall for good and a
+        /// module installed later under the same id got the shared token without being asked. Now every id whose answer could
+        /// not be read, or whose forget failed, is written to <see cref="ForgetGrantsPath"/>, and every start (before any
+        /// module loads) tries those again, with no uninstall needed, until each record reads with no answer for it. A
+        /// pending forget can only take a grant away, never give one.
+        /// </summary>
+        private static void ForgetGrants(string grantsDirectory, string markerPath, List<string> removedNow, Action<string> log)
+        {
+            string forgetPath = ForgetGrantsPath(markerPath);
+            List<string> pending = ReadIds(forgetPath);
+            bool pendingReadable = pending != null;
+            var ids = new List<string>();
+            foreach (string id in (pending ?? new List<string>()).Concat(removedNow))
             {
-                if (HostCredentialStore.IsGranted(HostCredentialStore.DefaultDirectory, id) ||
-                    HostCredentialStore.IsNotAsked(HostCredentialStore.DefaultDirectory, id))
-                    HostCredentialStore.ForgetGrant(HostCredentialStore.DefaultDirectory, id,
-                        delegate (string moduleId, string line) { if (log != null) log(line + " ('" + moduleId + "' was uninstalled)"); });
+                string trimmed = (id ?? "").Trim();
+                if (trimmed.Length > 0 && !ids.Exists(x => string.Equals(x, trimmed, StringComparison.OrdinalIgnoreCase))) ids.Add(trimmed);
             }
-            return unfinished;
+            var kept = new List<string>();
+            foreach (string id in ids)
+            {
+                bool? answered = HostCredentialStore.HasAnswer(grantsDirectory, id);
+                if (answered == false) continue;   // the record reads, and holds nothing for the id: nothing to forget
+                if (answered == true && HostCredentialStore.ForgetGrant(grantsDirectory, id,
+                        delegate (string moduleId, string line) { if (log != null) log(line + " ('" + moduleId + "' was uninstalled)"); }))
+                    continue;
+                kept.Add(id);
+            }
+            if (kept.Count > 0 && log != null)
+                log("the sign-in answers of " + string.Join(", ", kept) + " could not be forgotten now (the grants record could not be " +
+                    "read or written); they are tried again at the next start");
+            if (!pendingReadable)
+            {
+                // Rewriting a list that could not be read would drop what it holds: it is left as it is, and said.
+                if (log != null)
+                    log("the list of sign-in answers still to forget could not be read; it is left as it is" +
+                        (kept.Count > 0 ? ", and " + string.Join(", ", kept) + " could not be added to it" : ""));
+                return;
+            }
+            // Nothing was waiting and nothing is left: the list is not touched, so a start with no forget to do writes nothing.
+            if (pending.Count == 0 && kept.Count == 0) return;
+            try { WriteIds(forgetPath, kept); }
+            catch (Exception ex)
+            {
+                if (log != null) log("could not record the sign-in answers still to forget (" + ex.Message + ")");
+            }
         }
 
         internal static IReadOnlyList<string> ProcessPending(
@@ -305,7 +355,14 @@ namespace DesktopAICompanion.Plugins
             List<string> removed) => ProcessPending(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, null);
 
         internal static IReadOnlyList<string> ProcessPending(string modulesRoot, string markerPath,
-            string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure)
+            string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure) =>
+            ProcessPending(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure, null);
+
+        /// <summary>The removals, as above, and, with a <paramref name="grantsDirectory"/>, the sign-in answers of every module
+        /// removed now or left from an earlier start forgotten in it (<see cref="ForgetGrants"/>), under the marker's lock.</summary>
+        internal static IReadOnlyList<string> ProcessPending(string modulesRoot, string markerPath,
+            string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure,
+            string grantsDirectory)
         {
             // Under the marker's lock from the snapshot to the final rewrite (F-A33): a mark or an Unmark made meanwhile by a
             // sibling waits and lands after the rewrite, so it is neither erased nor undone by it.
@@ -331,7 +388,14 @@ namespace DesktopAICompanion.Plugins
                 if (log != null) log("the removal marker's lock could not be taken (" + reason + "); nothing is removed this launch, and it is tried again at the next");
                 return new List<string>();
             }
-            using (held) return ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed, reportFailure);
+            using (held)
+            {
+                var removedNow = new List<string>();
+                IReadOnlyList<string> unfinished = ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removedNow, reportFailure);
+                if (removed != null) removed.AddRange(removedNow);
+                if (grantsDirectory != null) ForgetGrants(grantsDirectory, markerPath, removedNow, log);
+                return unfinished;
+            }
         }
 
         private static IReadOnlyList<string> ProcessPendingLocked(string modulesRoot, string markerPath,
@@ -423,10 +487,19 @@ namespace DesktopAICompanion.Plugins
             return unfinished;
         }
 
-        private static string FailureReason(Exception error)
+        /// <summary>The Windows error behind <paramref name="error"/>: a Win32Exception's own code, or an HRESULT's low word when
+        /// it is a Win32 one; 0 otherwise.</summary>
+        internal static int ErrorCodeOf(Exception error)
         {
-            int code = error is Win32Exception native ? native.NativeErrorCode :
+            return error is Win32Exception native ? native.NativeErrorCode :
                 (uint)error.HResult >> 16 == 0x8007 ? error.HResult & 0xffff : 0;
+        }
+
+        /// <summary>The words for a module folder operation that failed, by its Windows error: shared with the update swap's
+        /// report (N-audit-1201-F-V02), whose causes are the same locks and denials.</summary>
+        internal static string FailureReason(Exception error)
+        {
+            int code = ErrorCodeOf(error);
             switch (code)
             {
                 case 2:

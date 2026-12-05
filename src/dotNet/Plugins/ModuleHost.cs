@@ -20,6 +20,19 @@ namespace DesktopAICompanion.Plugins
     }
 
     /// <summary>
+    /// What the loader ADMITTED a running module as: the id and the permissions its Info declared when the loader read it,
+    /// once, before Init (N-audit-1201-F-C01). The permission gate (CompanionHost.ModuleDeclares) answers from these and
+    /// never asks the module's Info getter again: a third-party getter that throws once Init is done, or answers another
+    /// module's id or a wider set, used to end the app on a speech check or take the gated verbs from every module after it.
+    /// </summary>
+    internal sealed class ModuleAdmission
+    {
+        public IModule Module;
+        public string Id;
+        public ModulePermissions Permissions;
+    }
+
+    /// <summary>
     /// Loads plugin module DLLs from a folder, each in its own collectible <see cref="AssemblyLoadContext"/>,
     /// while sharing the single DesktopAICompanion.Contracts assembly from the default context so IModule/IHost
     /// types unify across host and modules. A module that fails to load or init is isolated (logged +
@@ -29,7 +42,12 @@ namespace DesktopAICompanion.Plugins
     {
         // Directory was here, assigned once and read by nothing: Loaded is private to this type, and
         // its only consumers are ShutdownAll (Module, Alc) and the Modules projection (Module).
-        private sealed class Loaded { public IModule Module; public ModuleLoadContext Alc; public string Folder; public string Id; public Action RetireCatalog; }
+        private sealed class Loaded
+        {
+            public IModule Module; public ModuleLoadContext Alc; public string Folder; public string Id; public Action RetireCatalog;
+            /// <summary>The permissions the module declared at admission (F-C01), beside the id the loader already kept.</summary>
+            public ModulePermissions Permissions;
+        }
         private readonly List<Loaded> _loaded = new List<Loaded>();
         private readonly List<ModuleLoadFailure> _failures = new List<ModuleLoadFailure>();
 
@@ -40,7 +58,15 @@ namespace DesktopAICompanion.Plugins
         // array sees the set as it was at the last publish, which is what a permission lookup wants.
         private volatile IModule[] _snapshot = new IModule[0];
         public IReadOnlyList<IModule> Modules { get { return _snapshot; } }
-        private void PublishSnapshot() { _snapshot = _loaded.Select(l => l.Module).ToArray(); }
+        // The admissions, published beside Modules and at the same moments, so the permission gate sees exactly the set
+        // Modules shows (a module joins both once its Init returns, and leaves both at ShutdownAll).
+        private volatile ModuleAdmission[] _admissions = new ModuleAdmission[0];
+        internal IReadOnlyList<ModuleAdmission> Admissions { get { return _admissions; } }
+        private void PublishSnapshot()
+        {
+            _snapshot = _loaded.Select(l => l.Module).ToArray();
+            _admissions = _loaded.Select(l => new ModuleAdmission { Module = l.Module, Id = l.Id, Permissions = l.Permissions }).ToArray();
+        }
 
         /// <summary>Folders that looked like a module but did not end up running, with the reason.
         ///
@@ -176,9 +202,11 @@ namespace DesktopAICompanion.Plugins
                         log("module '" + ownId + "' loads from the folder '" + loadedFolder + "', which is not named after its id; " +
                             "its data and sign-in grant are kept under the id");
 
-                    // Third-party metadata can change or throw after Init. Keep the values this launch admitted.
+                    // Third-party metadata can change or throw after Init. Keep the values this launch admitted: the id, and
+                    // the permissions the gate answers from (F-C01).
                     admitted.Add(new Admitted {
                         Module = module, Alc = alc, Dir = dir, Folder = loadedFolder, Id = ownId, InitOwner = info?.Id,
+                        Permissions = info != null ? info.Permissions : ModulePermissions.None,
                         LoadSummary = (info == null ? "(no ModuleInfo) ?" : info.Id + " " + info.Version) +
                             (requirement.Length > 0 ? " (" + requirement + ")" : ""),
                     });
@@ -216,7 +244,7 @@ namespace DesktopAICompanion.Plugins
                             else attributing.RollBackModuleInit();
                         }
                     }
-                    _loaded.Add(new Loaded { Module = module, Alc = alc, Folder = loadedFolder, Id = ownId,
+                    _loaded.Add(new Loaded { Module = module, Alc = alc, Folder = loadedFolder, Id = ownId, Permissions = a.Permissions,
                         RetireCatalog = attributing == null ? (Action)null : () => attributing.RetireCatalogOwner(a.InitOwner) });
                     PublishSnapshot();
                     count++;
@@ -248,7 +276,7 @@ namespace DesktopAICompanion.Plugins
         private sealed class Admitted
         {
             public IModule Module; public ModuleLoadContext Alc; public string Dir; public string Folder; public string Id;
-            public string InitOwner; public string LoadSummary;
+            public string InitOwner; public string LoadSummary; public ModulePermissions Permissions;
         }
 
         /// <summary>--module-host-selftest: the data root the legacy note looks in; null for the app's own.</summary>
@@ -275,8 +303,6 @@ namespace DesktopAICompanion.Plugins
             }
         }
 
-        /// <summary>--module-host-selftest: admit <paramref name="module"/> as if it had loaded from <paramref name="folder"/>
-        /// declaring <paramref name="id"/>, so the uniqueness check can be asked about a module whose getter has since failed.</summary>
         /// <summary>The id the module loaded from <paramref name="folder"/> was ADMITTED under, captured by the loader at
         /// admission (Codex ff5c1ae9, point 3b), or null when no module was loaded from it.</summary>
         internal string AdmittedIdOf(string folder)
@@ -287,6 +313,8 @@ namespace DesktopAICompanion.Plugins
             return null;
         }
 
+        /// <summary>--module-host-selftest: admit <paramref name="module"/> as if it had loaded from <paramref name="folder"/>
+        /// declaring <paramref name="id"/>, so the uniqueness check can be asked about a module whose getter has since failed.</summary>
         internal void AdmitForSelfTest(IModule module, string folder, string id)
         {
             // No PublishSnapshot: the uniqueness check reads the admitted ids, and Modules is the loader's own adds alone.
@@ -313,7 +341,14 @@ namespace DesktopAICompanion.Plugins
         /// </summary>
         internal static string FindModuleDll(string dir)
         {
-            string preferred = Path.Combine(dir, Path.GetFileName(dir) + ".dll");
+            return FindModuleDll(dir, Path.GetFileName(dir));
+        }
+
+        /// <summary>As above, for a folder that will be named <paramref name="folderName"/> once it is in place: the launch-time
+        /// update swap asks it of a staged payload ("&lt;id&gt;.staged") about the folder it becomes, "&lt;id&gt;" (F-C03).</summary>
+        internal static string FindModuleDll(string dir, string folderName)
+        {
+            string preferred = Path.Combine(dir, folderName + ".dll");
             if (File.Exists(preferred)) return preferred;
             string[] deps = Directory.GetFiles(dir, "*.deps.json");
             if (deps.Length == 1)

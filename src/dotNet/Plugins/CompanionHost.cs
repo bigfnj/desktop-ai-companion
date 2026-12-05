@@ -563,7 +563,7 @@ namespace DesktopAICompanion.Plugins
         }
 
         // The pet-aware pair (1.5.0+). NOT permission-gated at registration: ModuleHost calls Init BEFORE
-        // adding the module to LoadedModules, so ModuleDeclares would answer false for the very module
+        // adding the module to the published admissions, so ModuleDeclares would answer false for the very module
         // registering here and every module would be silently refused while holding a healthy-looking handle.
         public IDisposable RegisterCompanionDropResponder(int priority, Func<ICompanion, bool> onDrop)
         {
@@ -1225,7 +1225,7 @@ namespace DesktopAICompanion.Plugins
             if (_petManagers.TryGetValue(key, out cached)) return cached;
             if (!ModuleDeclares(key, ModulePermissions.Companions))
             {
-                // NOT CACHED. ModuleDeclares answers from _startUp.LoadedModules, and a module
+                // NOT CACHED. ModuleDeclares answers from _startUp.AdmittedModules, and a module
                 // is added to that list AFTER its Init returns (ModuleHost.cs: Init on one line,
                 // _loaded.Add on the next). So a module that touches this during Init -- building
                 // an options pane, say -- is refused for a reason that stops being true moments
@@ -1325,15 +1325,33 @@ namespace DesktopAICompanion.Plugins
         }
 
         /// <summary>True when the named loaded module declared the capability in its own ModuleInfo. A
-        /// module that isn't loaded (or declares nothing) gets nothing — the declaration is the gate.</summary>
+        /// module that isn't loaded (or declares nothing) gets nothing — the declaration is the gate.
+        ///
+        /// ANSWERED FROM THE ADMISSION, never from the module's Info getter (N-audit-1201-F-C01): the id and the permissions
+        /// the loader read once, before Init (ModuleHost.Admissions). This walked the live modules and read each one's Info
+        /// with no try, so one third-party getter that threw once Init was done ended the app on a speech check (a poke's
+        /// sass line, Test Speech) and took Audio, Network, Companions and the shared sign-in from every module loaded after
+        /// it; and a getter that later answered another module's id, or a wider set, was judged by those new values.</summary>
         private bool ModuleDeclares(string moduleId, ModulePermissions required)
         {
-            if (_startUp == null || string.IsNullOrWhiteSpace(moduleId)) return false;
-            foreach (IModule m in _startUp.LoadedModules)
-                if (m != null && m.Info != null &&
-                    string.Equals(m.Info.Id, moduleId, StringComparison.OrdinalIgnoreCase))
-                    return (m.Info.Permissions & required) == required;
+            if (string.IsNullOrWhiteSpace(moduleId)) return false;
+            Func<IReadOnlyList<ModuleAdmission>> seam = AdmissionsForSelfTest;
+            IReadOnlyList<ModuleAdmission> admitted = seam != null ? seam() : _startUp != null ? _startUp.AdmittedModules : null;
+            if (admitted == null) return false;
+            string wanted = moduleId.Trim();
+            foreach (ModuleAdmission a in admitted)
+                if (a != null && !string.IsNullOrEmpty(a.Id) && string.Equals(a.Id, wanted, StringComparison.OrdinalIgnoreCase))
+                    return (a.Permissions & required) == required;
             return false;
+        }
+
+        /// <summary>--module-host-selftest: the admissions <see cref="ModuleDeclares"/> reads in place of a running StartUp's.</summary>
+        internal Func<IReadOnlyList<ModuleAdmission>> AdmissionsForSelfTest { get; set; }
+
+        /// <summary>--module-host-selftest: <see cref="ModuleDeclares"/>'s answer, asked directly.</summary>
+        internal bool DeclaresForSelfTest(string moduleId, ModulePermissions required)
+        {
+            return ModuleDeclares(moduleId, required);
         }
 
         public IReadOnlyList<string> PickFilesToOpen(string title, string fileKindLabel, IReadOnlyList<string> extensions)
@@ -2196,7 +2214,7 @@ namespace DesktopAICompanion.Plugins
         // for a member that does not exist. Corrected 2026-09-17.
         //
         // It names BOTH causes, because GetCompanionManager cannot tell them apart: ModuleDeclares reads
-        // StartUp.LoadedModules, and ModuleHost adds a module to that list only after its Init returns, so a
+        // StartUp.AdmittedModules, and ModuleHost adds a module to that list only after its Init returns, so a
         // module that DID declare Companions and asks during its own Init is handed this instance too. The text
         // used to name only the first cause, which sent that author looking for a declaration already in place
         // (N-audit-1106-133). Refused: making the gate see the module whose Init is running, which would change
