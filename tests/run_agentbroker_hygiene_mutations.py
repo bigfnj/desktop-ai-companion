@@ -58,6 +58,8 @@ class Witness:
             return "AgentBroker.ClaudeAdapter.dll"
         if self.source.startswith("tools/AgentBroker.CodexDesktopAdapter/"):
             return "AgentBroker.CodexDesktopAdapter.dll"
+        if self.source.startswith("tests/AgentBroker.TestSupport/"):
+            return PROJECTS[self.project][2]
         if self.source.startswith("tests/AgentBroker.Core.Tests/"):
             return "AgentBroker.Core.Tests.dll"
         if self.source.startswith("tests/AgentBroker.Network.Tests/"):
@@ -3802,6 +3804,34 @@ WITNESSES += (
               "        // Fault control: keep the recovered staging file.\n    }\n\n    private void CompletePublication()", 1),),
             "AMENDMENT_PARTIAL_STAGED_WRITE_RECOVERS"),
 )
+
+
+# These test-support sources are compiled directly into the selected test assembly.
+FIXTURE_RULES = ("--fixture-key-drain-only",)
+FIXTURE_AUDIT_SOURCE = "tests/AgentBroker.TestSupport/FixtureKeyAudit.cs"
+SCRATCH_AUDIT_SOURCE = "tests/AgentBroker.TestSupport/OwnedScratch.cs"
+WITNESSES += (
+    Witness("fixture-open-pipe-finalizes-early", FIXTURE_AUDIT_SOURCE, "worker", FIXTURE_RULES, ((
+        "outcome = await exit();\n            await streams.WaitAsync(limit);",
+        "outcome = await exit();", 1),), "FIXTURE_KEY_SUPERVISOR_DRAIN"),
+    # Perturb the memory-only test recorder. Every real baseline safeguard remains in force.
+    Witness("fixture-synthetic-baseline-oracle", FIXTURE_AUDIT_SOURCE, "worker", FIXTURE_RULES, ((
+        "bool RemoveFake(string name) { attempted.Add(name); return present.Remove(name); }",
+        "bool RemoveFake(string name) { attempted.Add(stale); return present.Remove(name); }", 1),),
+        "FIXTURE_KEY_BASELINE_REFUSAL"),
+    Witness("fixture-key-error-hides-scratch-audit", SCRATCH_AUDIT_SOURCE, "worker", FIXTURE_RULES, ((
+        "try { finishKeys?.Invoke(); }\n        catch (Exception error) { failures.Add(error); }",
+        "finishKeys?.Invoke();", 1),), "FIXTURE_SCRATCH_BOTH_AUDITS"),
+    Witness("fixture-success-before-audit", SCRATCH_AUDIT_SOURCE, "worker", FIXTURE_RULES, ((
+        "void PassAfterCleanup(int assertions) => passingAssertions = assertions;",
+        'void PassAfterCleanup(int assertions) => Console.WriteLine($"RESULT=PASS assertions={assertions}");', 1),),
+        "FIXTURE_SCRATCH_RESULT_ORDER"),
+    Witness("fixture-owned-key-delete-omitted", FIXTURE_AUDIT_SOURCE, "worker", FIXTURE_RULES, ((
+        "bool RemoveFake(string name) { attempted.Add(name); return present.Remove(name); }",
+        "bool RemoveFake(string name) { attempted.Add(name); return false; }", 1),),
+        "FIXTURE_KEY_REGISTERED_DELETE"),
+)
+EXPECTED_COUNTS[("worker", FIXTURE_RULES)] = 3
 
 
 def group_key(project: str, args: tuple[str, ...]) -> str:

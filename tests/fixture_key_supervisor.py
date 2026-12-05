@@ -9,6 +9,28 @@ RUN_VARIABLE = "AGENTBROKER_TEST_KEY_MANIFEST"
 SUITES = {"AgentBroker.Worker.Tests", "AgentBroker.Network.Tests"}
 
 
+def add_cleanup_note(error, detail):
+    # Python 3.10 still needs to preserve the original exception on cleanup failure.
+    if callable(getattr(error, "add_note", None)):
+        error.add_note(detail)
+    else:
+        error.__notes__ = [*getattr(error, "__notes__", ()), detail]
+
+
+def names_fixture_suite(arguments):
+    suites = {name.casefold() for name in SUITES}
+    project_launch = (len(arguments) >= 2 and Path(arguments[0]).stem.casefold() == "dotnet"
+                      and str(arguments[1]).casefold() in ("run", "test"))
+    for argument in arguments:
+        path = Path(str(argument).removeprefix("--project="))
+        if path.suffix.casefold() in (".exe", ".dll") and path.stem.casefold() in suites:
+            return True
+        if project_launch and (path.name.casefold() in suites or
+                               (path.suffix.casefold() == ".csproj" and path.stem.casefold() in suites)):
+            return True
+    return False
+
+
 def stop_owned_tree(process):
     """Report whether the owned tree was stopped before its direct child was reaped."""
     if process.poll() is not None:
@@ -36,11 +58,15 @@ class FixtureKeyRun:
         self.assembly = None
         self.root = None
         self.reaped = True
-        if os.name != "nt" or len(arguments) < 2 or arguments[0] != "dotnet":
+        if os.name != "nt":
             return
-        assembly = Path(repository, arguments[1]).absolute()
-        if (assembly.suffix.lower() != ".dll" or assembly.stem not in SUITES or
+        assembly = Path(repository, arguments[1]).absolute() if len(arguments) >= 2 else None
+        if (assembly is None or arguments[0] != "dotnet" or assembly.suffix.lower() != ".dll" or
+                assembly.stem not in SUITES or
                 assembly.parent != Path(repository, "tests", assembly.stem, "bin", "Release", "net10.0-windows")):
+            if names_fixture_suite(arguments):
+                print("FIXTURE_KEY_REGISTRATION_GAP: unsupported test-suite launch; "
+                      "a killed run cannot be finalized by this wrapper.", file=sys.stderr, flush=True)
             return
         self.assembly = assembly
         self.env = dict(os.environ if env is None else env)
@@ -67,6 +93,10 @@ class FixtureKeyRun:
         result = subprocess.run([*self.launcher, str(self.assembly), "--fixture-key-supervisor", operation],
                                 env=self.supervisor_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, timeout=45, check=False)
+        if operation == "prepare" and result.returncode == 0:
+            for line in result.stdout.decode("utf-8", errors="replace").splitlines():
+                if line.startswith(("FIXTURE_KEY_RUN=", "FIXTURE_KEY_FINISH=", "FIXTURE_KEY_PREVIOUS_RUN=")):
+                    print(line, flush=True)
         if operation == "finish":
             if self.report is None:
                 print(result.stdout.decode("utf-8", errors="replace").strip(), file=sys.stderr)
@@ -91,11 +121,11 @@ class FixtureKeyRun:
             try:
                 self.reaped = stop_tree(process)
                 if not self.reaped and self.assembly is not None:
-                    interrupted.add_note("The wrapper exited without confirmation that its descendants stopped.")
+                    add_cleanup_note(interrupted, "The wrapper exited without confirmation that its descendants stopped.")
             except (OSError, RuntimeError, subprocess.SubprocessError) as cleanup:
                 if self.assembly is None:
                     raise
-                interrupted.add_note(f"Owned process tree stop unconfirmed: {cleanup}")
+                add_cleanup_note(interrupted, f"Owned process tree stop unconfirmed: {cleanup}")
             raise
 
     def __exit__(self, error_type, error, trace):
@@ -103,7 +133,7 @@ class FixtureKeyRun:
             if not self.reaped:
                 detail = f"Fixture key audit deferred because tree exit is unconfirmed. Retained {self.env[RUN_VARIABLE]}"
                 if error is not None:
-                    error.add_note(detail)
+                    add_cleanup_note(error, detail)
                 print(detail, file=sys.stderr)
                 return
             try:

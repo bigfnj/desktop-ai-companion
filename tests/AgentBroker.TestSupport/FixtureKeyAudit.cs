@@ -17,6 +17,7 @@ internal static class FixtureKeyAudit
     private static readonly HashSet<string> directories = new(Paths);
     private static readonly HashSet<string> intendedNames = new(StringComparer.Ordinal);
     private static HashSet<string>? before;
+    private static bool reportedRegistrationGap;
 
     internal static string RunRoot(string? sharedRoot = null)
     {
@@ -63,7 +64,7 @@ internal static class FixtureKeyAudit
         }
     }
 
-    private sealed record KeyIntent(string Directory, Guid? BrokerId, string? Name);
+    private sealed record KeyIntent(string? Directory, Guid? BrokerId, string? Name);
 
     private static void AppendIntent(string path, Guid? brokerId, string? name)
     {
@@ -71,7 +72,16 @@ internal static class FixtureKeyAudit
         string relative = Path.GetRelativePath(root, path);
         ValidateRelative(root, relative);
         string? manifest = Environment.GetEnvironmentVariable(RunVariable);
-        if (manifest is null) return;
+        if (manifest is null)
+        {
+            // Watch and Reserve hold the same lock for every append in this process.
+            if (!reportedRegistrationGap)
+            {
+                Console.WriteLine("FIXTURE_KEY_REGISTRATION_GAP: no fixture-key supervisor; a killed run cannot be finalized.");
+                reportedRegistrationGap = true;
+            }
+            return;
+        }
         Plain(root);
         Plain(manifest);
         byte[] line = Encoding.UTF8.GetBytes("\n" + JsonSerializer.Serialize(new KeyIntent(relative, brokerId, name)) + "\n");
@@ -111,6 +121,7 @@ internal static class FixtureKeyAudit
         {
             if (before is null) return;
             var result = Recover(directories, intendedNames, before);
+            Console.WriteLine("FIXTURE_KEY_NEW_UNRELATED=" + result.NewUnrelated);
             if (result.HasResidue) throw new IOException("FIXTURE_KEY_LEAK: " + JsonSerializer.Serialize(result));
         }
     }
@@ -128,14 +139,11 @@ internal static class FixtureKeyAudit
         if (Path.Exists(root)) throw new IOException("Fixture run already exists.");
         Directory.CreateDirectory(root);
         string? inherited = Environment.GetEnvironmentVariable(RunVariable);
-        Environment.SetEnvironmentVariable(RunVariable, Path.Combine(root, ManifestFile));
-        Process? suite = null;
-        bool prepared = false;
-        int outcome = 1, audit = 1;
+        string manifest = Path.Combine(root, ManifestFile);
+        Environment.SetEnvironmentVariable(RunVariable, manifest);
         try
         {
             if (Supervisor("prepare") != 0) return 2;
-            prepared = true;
             var start = new ProcessStartInfo("dotnet")
             {
                 UseShellExecute = false, CreateNoWindow = true,
@@ -147,31 +155,98 @@ internal static class FixtureKeyAudit
             start.Environment["DESKTOP_AI_COMPANION_DATA_ROOT"] = Path.Combine(root, "process", "data");
             start.Environment["DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT"] = "1";
             start.Environment["MSBUILDDISABLENODEREUSE"] = "1";
-            suite = Process.Start(start) ?? throw new IOException("The supervised fixture did not start.");
-            Task streams = Task.WhenAll(suite.StandardOutput.BaseStream.CopyToAsync(Console.OpenStandardOutput()),
-                                        suite.StandardError.BaseStream.CopyToAsync(Console.OpenStandardError()));
-            await suite.WaitForExitAsync();
-            await streams.WaitAsync(TimeSpan.FromSeconds(20));
-            outcome = suite.ExitCode;
+            using Process suite = StartPreparedChild(() => Process.Start(start), () => Supervisor("finish"));
+            async Task<int> ExitCodeAsync()
+            {
+                await suite.WaitForExitAsync();
+                return suite.ExitCode;
+            }
+            bool StopTree()
+            {
+                if (suite.HasExited) return false;
+                suite.Kill(entireProcessTree: true);
+                return true;
+            }
+            return await FinishAfterExitAsync(ExitCodeAsync, () => Task.WhenAll(
+                suite.StandardOutput.BaseStream.CopyToAsync(Console.OpenStandardOutput()),
+                suite.StandardError.BaseStream.CopyToAsync(Console.OpenStandardError())),
+                StopTree, TimeSpan.FromSeconds(20), manifest, () => Supervisor("finish"), Console.Error);
         }
-        finally
+        finally { Environment.SetEnvironmentVariable(RunVariable, inherited); }
+    }
+
+    private static Process StartPreparedChild(Func<Process?> start, Func<int> finish)
+    {
+        Process? child;
+        try { child = start(); }
+        // Windows rejected the executable before creating any process. Other launch errors retain the manifest.
+        catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode is 2 or 3 or 5 or 193)
         {
+            finish();
+            throw;
+        }
+        if (child is not null) return child;
+        finish();
+        throw new IOException("The supervised fixture did not start.");
+    }
+
+    private static async Task<int> FinishAfterExitAsync(Func<Task<int>> exit, Func<Task> drain, Func<bool> stopTree,
+        TimeSpan limit, string manifest, Func<int> finish, TextWriter diagnostics)
+    {
+        Task? streams = null;
+        int outcome;
+        try
+        {
+            streams = drain();
+            outcome = await exit();
+            await streams.WaitAsync(limit);
+        }
+        catch (Exception error)
+        {
+            diagnostics.WriteLine("Fixture suite supervision failed: " + error.Message);
             try
             {
-                if (suite is not null && !suite.HasExited)
-                {
-                    suite.Kill(entireProcessTree: true);
-                    await suite.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
-                }
-                if (prepared) audit = Supervisor("finish");
+                // A child that has already exited cannot identify the owner of a still-open pipe.
+                if (!stopTree()) throw new IOException("The direct child is no longer running.");
+                await exit().WaitAsync(limit);
+                if (streams is null) throw new IOException("The redirected streams were not available.");
+                await streams.WaitAsync(limit);
             }
-            finally
+            catch (Exception stopError)
             {
-                suite?.Dispose();
-                Environment.SetEnvironmentVariable(RunVariable, inherited);
+                diagnostics.WriteLine($"Fixture key audit deferred because tree exit is unconfirmed. Retained {manifest}. {stopError.Message}");
+                return 2;
             }
+            outcome = 2;
         }
+        int audit = finish();
         return outcome == 0 ? audit : outcome;
+    }
+
+    internal static void VerifySupervisorTimeout()
+    {
+        const string manifest = "synthetic-retained-key-intents.jsonl";
+        var pipe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var diagnostics = new StringWriter();
+        int finalized = 0;
+        Task<int> Exited() => Task.FromResult(0);
+        int Finish() { finalized++; return 0; }
+        int result = FinishAfterExitAsync(Exited, () => pipe.Task, () => false, TimeSpan.Zero, manifest, Finish, diagnostics)
+            .GetAwaiter().GetResult();
+        if (result == 0 || finalized != 0 ||
+            !diagnostics.ToString().Contains("tree exit is unconfirmed. Retained " + manifest, StringComparison.Ordinal))
+            throw new InvalidOperationException("FIXTURE_KEY_SUPERVISOR_DRAIN");
+        pipe.SetResult();
+        result = FinishAfterExitAsync(Exited, () => pipe.Task, () => false, TimeSpan.Zero, manifest, Finish, diagnostics)
+            .GetAwaiter().GetResult();
+        if (result != 0 || finalized != 1)
+            throw new InvalidOperationException("FIXTURE_KEY_SUPERVISOR_DRAIN");
+        var missing = new System.ComponentModel.Win32Exception(2);
+        bool keptStartupError = false;
+        try { StartPreparedChild(() => throw missing, () => { finalized++; return 2; }); }
+        catch (System.ComponentModel.Win32Exception error) when (ReferenceEquals(error, missing)) { keptStartupError = true; }
+        if (finalized != 2 || !keptStartupError) throw new InvalidOperationException("FIXTURE_KEY_SUPERVISOR_START");
+        Console.WriteLine("PASS FIXTURE_KEY_SUPERVISOR_DRAIN");
     }
 
     internal static int Supervisor(string mode)
@@ -196,12 +271,17 @@ internal static class FixtureKeyAudit
                 empty.Flush(flushToDisk: true);
                 Directory.CreateDirectory(Path.Combine(root, "process", "temp"));
                 Directory.CreateDirectory(Path.Combine(root, "process", "data"));
+                Console.WriteLine("FIXTURE_KEY_RUN=" + manifest);
+                string assembly = typeof(FixtureKeyAudit).Assembly.Location;
+                Console.WriteLine($"FIXTURE_KEY_FINISH=After confirming all fixture processes have exited, use a fresh PowerShell: $env:{RunVariable}='{manifest.Replace("'", "''")}'; dotnet '{assembly.Replace("'", "''")}' --fixture-key-supervisor finish");
+                foreach (string previous in PreviousManifests(OwnedScratch.SharedRoot, root))
+                    Console.WriteLine("FIXTURE_KEY_PREVIOUS_RUN=" + previous);
                 return 0;
             }
             if (mode != "finish") throw new ArgumentException("Unknown fixture-key supervisor operation.");
             Plain(snapshot);
             Plain(manifest);
-            var baseline = File.ReadAllLines(snapshot).ToHashSet(StringComparer.Ordinal);
+            var baseline = File.ReadAllLines(snapshot).ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (baseline.Any(s => s.Length != 64 || !s.All(char.IsAsciiHexDigit)))
                 throw new IOException("Invalid fixture-key baseline.");
             var paths = new HashSet<string>(Paths);
@@ -215,6 +295,7 @@ internal static class FixtureKeyAudit
                 {
                     if (i == lines.Length - 1) throw new IOException("Unterminated fixture-key record.");
                     var record = JsonSerializer.Deserialize<KeyIntent>(lines[i]) ?? throw new IOException("Empty fixture-key record.");
+                    if (record.Directory is null) throw new IOException("Missing fixture-key directory.");
                     string path = ValidateRelative(root, record.Directory);
                     if (record is { BrokerId: null, Name: null }) { paths.Add(path); continue; }
                     if (!paths.Contains(path) || record.BrokerId is not Guid id || id == Guid.Empty ||
@@ -230,7 +311,14 @@ internal static class FixtureKeyAudit
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             { result.Failed["process directory"] = error.Message; }
             Console.WriteLine("FIXTURE_KEY_RESULT=" + JsonSerializer.Serialize(result));
-            if (result.HasResidue) return 1;
+            if (result.HasResidue)
+            {
+                string status = result.Failed.Count == 0 && result.Unregistered.Count == 0
+                    ? "FIXTURE_KEY_RECOVERED: the suite left registered keys; all were removed."
+                    : "FIXTURE_KEY_INCOMPLETE: fixture-key cleanup needs attention.";
+                Console.Error.WriteLine($"{status} Retained {manifest}");
+                return 1;
+            }
             // Keep test output left by a stopped child. Remove only the supervisor's metadata.
             File.Delete(manifest);
             File.Delete(snapshot);
@@ -238,6 +326,19 @@ internal static class FixtureKeyAudit
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine("FIXTURE_KEY_AUDIT_FAILED: " + error.Message); return 2; }
+    }
+
+    private static IEnumerable<string> PreviousManifests(string scratch, string current)
+    {
+        var options = new EnumerationOptions { RecurseSubdirectories = false, AttributesToSkip = FileAttributes.ReparsePoint };
+        foreach (string entry in Directory.EnumerateDirectories(scratch, "run-*", options).Order(Paths))
+        {
+            string leaf = Path.GetFileName(entry);
+            if (Paths.Equals(entry, current) || !leaf.StartsWith("run-", StringComparison.Ordinal) ||
+                !Guid.TryParseExact(leaf[4..], "N", out Guid id) || id == Guid.Empty) continue;
+            string previous = Path.Combine(entry, ManifestFile);
+            if (File.Exists(previous)) yield return previous;
+        }
     }
 
     private static string ValidateRelative(string root, string relative)
@@ -275,47 +376,93 @@ internal static class FixtureKeyAudit
         public List<string> NotFound { get; } = [];
         public List<string> Unregistered { get; } = [];
         public Dictionary<string, string> Failed { get; } = new(StringComparer.Ordinal);
+        public int NewUnrelated { get; set; }
         public bool HasResidue => Deleted.Count + Unregistered.Count + Failed.Count != 0;
     }
 
     // Directory hashes only identify residue to report. Deletion iterates the exact manifest,
     // never a provider listing, and refuses any name that was already present at entry.
     private static CleanupReport Recover(IEnumerable<string> paths, HashSet<string> reservations, HashSet<string> baseline)
+        => Recover(paths, reservations, baseline, Names(), DeleteExact);
+
+    private static CleanupReport Recover(IEnumerable<string> paths, HashSet<string> reservations, HashSet<string> baseline,
+        HashSet<string> present, Func<string, bool> deleteExact)
     {
         var report = new CleanupReport();
         var owners = paths.ToLookup(p => Digest(p.ToUpperInvariant())[..16], StringComparer.Ordinal);
-        if (owners.Count == 0 && reservations.Count == 0) return report;
-        var present = Names();
         bool MatchesDirectory(string name)
         {
             string[] fields = name.Split('.');
             return fields.Length == 4 && Guid.TryParseExact(fields[2], "N", out Guid id) && id != Guid.Empty &&
                 owners[fields[3]].Any(path => string.Equals(BrokerIdentity.KeyNameFor(path, id), name, StringComparison.Ordinal));
         }
+        var newUnrelated = new HashSet<string>(StringComparer.Ordinal);
         foreach (string name in present.Order(StringComparer.Ordinal))
-            if (!reservations.Contains(name) && !baseline.Contains(NameFingerprint(name)) && MatchesDirectory(name))
-                report.Unregistered.Add(name);
+        {
+            string fingerprint = NameFingerprint(name);
+            if (baseline.Contains(fingerprint) || reservations.Contains(name)) continue;
+            if (MatchesDirectory(name)) report.Unregistered.Add(name);
+            else newUnrelated.Add(fingerprint);
+        }
+        // A provider can list another casing of a known fixture name. Ignore its fingerprint in the count only.
+        newUnrelated.ExceptWith(reservations.Concat(report.Unregistered).Select(NameFingerprint));
+        report.NewUnrelated = newUnrelated.Count;
         foreach (string name in reservations.Order(StringComparer.Ordinal))
         {
-            if (!MatchesDirectory(name) || baseline.Contains(NameFingerprint(name)))
+            if (baseline.Contains(NameFingerprint(name)))
             {
-                report.Failed[name] = "The name predates this run or does not match its recorded directory.";
+                report.Failed[name] = "The exact-name reservation was present in the fixture-key baseline.";
+                continue;
+            }
+            if (!MatchesDirectory(name))
+            {
+                report.Failed[name] = "The name does not match its recorded directory.";
                 continue;
             }
             try
             {
-                var provider = CngProvider.MicrosoftSoftwareKeyStorageProvider;
-                if (!CngKey.Exists(name, provider, CngKeyOpenOptions.Silent)) { report.NotFound.Add(name); continue; }
-                using var key = CngKey.Open(name, provider, CngKeyOpenOptions.Silent);
-                key.Delete();
-                if (CngKey.Exists(name, provider, CngKeyOpenOptions.Silent))
-                    throw new IOException("FIXTURE_KEY_REMAINS: " + name);
-                report.Deleted.Add(name);
+                if (deleteExact(name)) report.Deleted.Add(name);
+                else report.NotFound.Add(name);
             }
             catch (Exception error) when (error is CryptographicException or IOException or UnauthorizedAccessException)
             { report.Failed[name] = error.Message; }
         }
         return report;
+    }
+
+    private static bool DeleteExact(string name)
+    {
+        var provider = CngProvider.MicrosoftSoftwareKeyStorageProvider;
+        if (!CngKey.Exists(name, provider, CngKeyOpenOptions.Silent)) return false;
+        using var key = CngKey.Open(name, provider, CngKeyOpenOptions.Silent);
+        key.Delete();
+        if (CngKey.Exists(name, provider, CngKeyOpenOptions.Silent))
+            throw new IOException("FIXTURE_KEY_REMAINS: " + name);
+        return true;
+    }
+
+    internal static void VerifyBaselineRefusal()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "synthetic-owned");
+        string stale = BrokerIdentity.KeyNameFor(path, Guid.NewGuid());
+        string fresh = BrokerIdentity.KeyNameFor(path, Guid.NewGuid());
+        string unregistered = BrokerIdentity.KeyNameFor(path, Guid.NewGuid());
+        string other = BrokerIdentity.KeyNameFor(Path.Combine(Path.GetTempPath(), "synthetic-other"), Guid.NewGuid());
+        var present = new HashSet<string>(StringComparer.Ordinal)
+        {
+            stale, fresh, fresh.ToUpperInvariant(), unregistered, unregistered.ToUpperInvariant(), other, other.ToUpperInvariant()
+        };
+        var attempted = new List<string>();
+        bool RemoveFake(string name) { attempted.Add(name); return present.Remove(name); }
+        var report = Recover([path], [stale, fresh], [NameFingerprint(stale)], present, RemoveFake);
+        if (!attempted.SequenceEqual([fresh]) || !present.Contains(stale) || !present.Contains(other) ||
+            !report.Failed.ContainsKey(stale))
+            throw new InvalidOperationException("FIXTURE_KEY_BASELINE_REFUSAL");
+        if (present.Contains(fresh) || !report.Deleted.SequenceEqual([fresh]))
+            throw new InvalidOperationException("FIXTURE_KEY_REGISTERED_DELETE");
+        if (report.NewUnrelated != 1 || !report.Unregistered.SequenceEqual([unregistered]))
+            throw new InvalidOperationException("FIXTURE_KEY_UNRELATED_COUNT");
+        Console.WriteLine("PASS FIXTURE_KEY_BASELINE_REFUSAL");
     }
 
     private static HashSet<string> Names() => FixtureProviderNames.List().ToHashSet(StringComparer.Ordinal);

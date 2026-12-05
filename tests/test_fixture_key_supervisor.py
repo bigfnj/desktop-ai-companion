@@ -1,4 +1,6 @@
 """Fixture cleanup after a timed-out mutation run, with synthetic subprocesses only."""
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+import io
 import os
 from pathlib import Path
 import subprocess
@@ -19,12 +21,14 @@ class FixtureKeySupervisorTests(unittest.TestCase):
         data, temp = self.repository / 'data', self.repository / 'temp'
         data.mkdir()
         temp.mkdir()
-        self.enterContext(patch.dict(os.environ, {
+        self.contexts = ExitStack()
+        self.addCleanup(self.contexts.close)
+        self.contexts.enter_context(patch.dict(os.environ, {
             'DESKTOP_AI_COMPANION_DATA_ROOT': str(data), 'TEMP': str(temp), 'TMP': str(temp),
             'DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT': '1', 'MSBUILDDISABLENODEREUSE': '1',
         }))
         # Select the Windows launch path without changing the host's filesystem semantics.
-        self.enterContext(patch.object(supervisor, 'os', Mock(name='os', wraps=os, environ=os.environ)))
+        self.contexts.enter_context(patch.object(supervisor, 'os', Mock(name='os', wraps=os, environ=os.environ)))
         supervisor.os.name = 'nt'
         suite = 'AgentBroker.Worker.Tests'
         assembly = Path('tests', suite, 'bin', 'Release', 'net10.0-windows', suite + '.dll')
@@ -38,8 +42,8 @@ class FixtureKeySupervisorTests(unittest.TestCase):
         self.launch_command = None
         self.original = None
         self.journal = None
-        self.enterContext(patch.object(subprocess, 'Popen', side_effect=self.start_process))
-        self.enterContext(patch.object(subprocess, 'run', side_effect=self.run_tool))
+        self.contexts.enter_context(patch.object(subprocess, 'Popen', side_effect=self.start_process))
+        self.contexts.enter_context(patch.object(subprocess, 'run', side_effect=self.run_tool))
 
     def start_process(self, command, **kwargs):
         self.assertIsNone(self.launch_command, 'Unexpected second test process')
@@ -77,16 +81,18 @@ class FixtureKeySupervisorTests(unittest.TestCase):
             journal.unlink()
         else:
             self.fail(f'Unexpected supervisor operation {operation}')
-        return subprocess.CompletedProcess(command, 0, stdout=b'synthetic fixture report')
+        output = (f'WITNESS: synthetic baseline\nFIXTURE_KEY_RUN={journal}\n'
+                  f'FIXTURE_KEY_FINISH=synthetic finish\nFIXTURE_KEY_PREVIOUS_RUN=prior.jsonl\n') if operation == 'prepare' else 'synthetic fixture report'
+        return subprocess.CompletedProcess(command, 0, stdout=output.encode())
 
     def run_harness(self, module):
         # The runners' constructors back up the real source tree for mutation. Their
         # invocation paths only require an evidence folder, step counter and step list.
         runner = module.Runner.__new__(module.Runner)
         runner.evidence, runner.serial, runner.steps = self.repository, 0, []
-        self.enterContext(patch.object(module, 'ROOT', self.repository))
+        self.contexts.enter_context(patch.object(module, 'ROOT', self.repository))
         if module is pin:
-            self.enterContext(patch.object(pin, 'WRAPPER', self.repository / 'synthetic-wrapper.ps1'))
+            self.contexts.enter_context(patch.object(pin, 'WRAPPER', self.repository / 'synthetic-wrapper.ps1'))
             invoke = runner.invoke
         else:
             invoke = runner.run
@@ -95,6 +101,37 @@ class FixtureKeySupervisorTests(unittest.TestCase):
         self.assertIs(error.exception, self.original, 'Cleanup replaced the original timeout')
         self.assertEqual(error.exception.cmd, self.launch_command)
         self.assertEqual(error.exception.timeout, self.timeout)
+
+    def test_unrecognized_fixture_executable_or_dll_reports_gap_once(self):
+        for command in (['AgentBroker.Worker.Tests.exe'], ['dotnet', Path('Debug/AgentBroker.Network.Tests.dll')],
+                        ['dotnet', 'exec', 'AgEnTbRoKeR.Worker.Tests.DLL'],
+                        ['dotnet', 'run', '--project=tests/AgentBroker.Network.Tests'],
+                        ['dotnet', 'test', 'AgentBroker.Worker.Tests.csproj']):
+            with redirect_stderr(io.StringIO()) as messages:
+                fixture = supervisor.FixtureKeyRun(self.repository, command)
+            self.assertIsNone(fixture.assembly)
+            self.assertEqual(messages.getvalue().count('FIXTURE_KEY_REGISTRATION_GAP:'), 1, command)
+        with redirect_stderr(io.StringIO()) as messages:
+            supervisor.FixtureKeyRun(self.repository, ['dotnet', 'build', 'AgentBroker.Worker.Tests.csproj'])
+        self.assertEqual(messages.getvalue(), '')
+
+    def test_forwarded_prepare_breadcrumbs_match_the_managed_output(self):
+        with redirect_stdout(io.StringIO()) as stdout:
+            self.run_harness(hygiene)
+        lines = [line for line in stdout.getvalue().splitlines() if line.startswith('FIXTURE_KEY_')]
+        self.assertEqual(lines, [f'FIXTURE_KEY_RUN={self.journal}', 'FIXTURE_KEY_FINISH=synthetic finish',
+                                 'FIXTURE_KEY_PREVIOUS_RUN=prior.jsonl'])
+        self.assertNotIn('WITNESS: synthetic baseline', stdout.getvalue())
+
+    def test_cleanup_note_on_python_310_preserves_the_original_exception(self):
+        class OlderTimeout(subprocess.TimeoutExpired):
+            add_note = None
+
+        failure = OlderTimeout('synthetic', 7)
+        supervisor.add_cleanup_note(failure, 'first')
+        supervisor.add_cleanup_note(failure, 'second')
+        self.assertEqual(failure.__notes__, ['first', 'second'])
+        self.assertEqual((failure.cmd, failure.timeout), ('synthetic', 7))
 
     def test_failed_tree_stop_retains_journal_after_wrapper_exits(self):
         self.cleanup_code = 1

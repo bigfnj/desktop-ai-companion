@@ -132,25 +132,54 @@ internal sealed class ScratchAudit : IDisposable
     }
 
     private readonly HashSet<string> before;
-    private readonly bool auditKeys;
-    internal ScratchAudit(bool auditKeys = false)
+    private readonly Action? finishKeys;
+    private readonly Func<HashSet<string>> existingRoots;
+    private int? passingAssertions;
+
+    internal ScratchAudit(bool auditKeys = false) : this(auditKeys ? FixtureKeyAudit.Finish : null, OwnedScratch.ExistingRoots) { }
+
+    internal ScratchAudit(Action? finishKeys, Func<HashSet<string>> existingRoots)
     {
-        before = OwnedScratch.ExistingRoots();
-        this.auditKeys = auditKeys;
+        this.finishKeys = finishKeys;
+        this.existingRoots = existingRoots;
+        before = existingRoots();
     }
+
+    // The enclosing suite disposes its owned scratch before this audit. Only the completed audit emits a pass.
+    internal void PassAfterCleanup(int assertions) => passingAssertions = assertions;
+
     public void Dispose()
     {
-        if (auditKeys)
+        var failures = new List<Exception>();
+        try { finishKeys?.Invoke(); }
+        catch (Exception error) { failures.Add(error); }
+        try
         {
-            try { FixtureKeyAudit.Finish(); }
-            catch (Exception error) when (PrimaryFailureReported) { Console.Error.WriteLine(error); }
+            var remaining = existingRoots().Except(before, StringComparer.OrdinalIgnoreCase).ToArray();
+            if (remaining.Length != 0)
+            {
+                string message = "SCRATCH_INVOCATION_CLEAN: test-data roots remain: " + string.Join(", ", remaining.Select(Path.GetFileName));
+                if (PrimaryFailureReported) Console.Error.WriteLine("SCRATCH_RETAINED_AFTER_FAILURE: " + message);
+                else failures.Add(new IOException(message));
+            }
         }
-        var remaining = OwnedScratch.ExistingRoots().Except(before, StringComparer.OrdinalIgnoreCase).ToArray();
-        if (remaining.Length != 0)
+        catch (Exception error) { failures.Add(error); }
+
+        if (PrimaryFailureReported)
         {
-            string message = "SCRATCH_INVOCATION_CLEAN: test-data roots remain: " + string.Join(", ", remaining.Select(Path.GetFileName));
-            if (PrimaryFailureReported) { Console.Error.WriteLine("SCRATCH_RETAINED_AFTER_FAILURE: " + message); return; }
-            throw new IOException(message);
+            foreach (var error in failures) Console.Error.WriteLine(error);
+            return;
+        }
+        if (failures.Count != 0)
+        {
+            Exception failure = failures.Count == 1 ? failures[0] : new AggregateException("Fixture cleanup failed.", failures);
+            if (passingAssertions.HasValue) { WriteFailure(failure); Console.WriteLine("RESULT=FAIL"); }
+            throw failure;
+        }
+        if (passingAssertions is int count)
+        {
+            passingAssertions = null;
+            Console.WriteLine($"RESULT=PASS assertions={count}");
         }
     }
 }

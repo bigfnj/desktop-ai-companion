@@ -253,6 +253,7 @@ if ($repinCheckExit -ne 0 -or $repinCheckSummary.Count -ne 1 -or @($repinCheckOu
 $repinCheckChecks = [int]([regex]::Match([string]$repinCheckSummary[0], '^PASS: ([0-9]+)').Groups[1].Value)
 # The coordination launcher runs under either PowerShell edition.
 $retentionTest = Join-Path $PSScriptRoot 'Test-AgentBrokerLauncherRecoveryRetention.ps1'
+$launcherContracts = Join-Path $PSScriptRoot 'Test-AgentBrokerLauncherAuditContracts.ps1'
 foreach ($shell in 'powershell.exe', 'pwsh') {
     $retentionOutput = @(& $shell -NoProfile -NonInteractive -File $retentionTest)
     $retentionExit = $LASTEXITCODE
@@ -260,6 +261,14 @@ foreach ($shell in 'powershell.exe', 'pwsh') {
     foreach ($label in 'FIXTURE_LAUNCHER_REMOVES_COMPLETED_DIRECTORY', 'FIXTURE_LAUNCHER_RETAINS_UNREGISTERED_INTENT') {
         if ($retentionExit -ne 0 -or @($retentionOutput -ceq "PASS $label").Count -ne 1) {
             throw "$shell launcher recovery test failed at $label (exit $retentionExit)."
+        }
+    }
+    $contractOutput = @(& $shell -NoProfile -NonInteractive -File $launcherContracts)
+    $contractExit = $LASTEXITCODE
+    foreach ($line in $contractOutput) { Write-Host $line }
+    foreach ($label in 'FIXTURE_LAUNCHER_LEGACY_STOP_REFUSED', 'FIXTURE_LAUNCHER_RECOVERY_COMPLETE', 'FIXTURE_LAUNCHER_UNRELATED_COUNT', 'FIXTURE_LAUNCHER_NONASCII_REFUSED') {
+        if ($contractExit -ne 0 -or @($contractOutput -ceq "PASS $label").Count -ne 1) {
+            throw "$shell launcher audit contract failed at $label (exit $contractExit)."
         }
     }
 }
@@ -364,6 +373,27 @@ foreach ($harness in $harnesses) {
         foreach ($line in $output) { Write-Host $line }
         if ($harnessExit -ne 0) { throw "Harness failed (exit $harnessExit)." }
         $assertions += Assert-HarnessSummary $output $harness.Name $harness.Summary $assertionFloors[$harness.Name]
+        if ($harness.Name -in 'Worker', 'Network') {
+            $cleanup = @(& $executable --fixture-key-run --fixture-key-cleanup-only)
+            $cleanupExit = $LASTEXITCODE
+            foreach ($line in $cleanup) { Write-Host $line }
+            foreach ($label in 'PASS: FIXTURE_KEY_EXACT_INTENT: the created identity has its reserved name',
+                'PASS: FIXTURE_KEY_MANAGED_CLEANUP: a leftover exact fixture key is reported and removed',
+                'FIXTURE_KEY_CUSTODY_CLEAN remaining=0 count=1', 'RESULT=PASS assertions=2') {
+                if ($cleanupExit -ne 0 -or @($cleanup -ceq $label).Count -ne 1) {
+                    throw "$($harness.Name) managed fixture cleanup failed at $label (exit $cleanupExit)."
+                }
+            }
+            $managed = $harness.Name -ceq 'Worker'
+            $proof = @( & (Join-Path $PSScriptRoot 'Test-AgentBrokerFixtureKeyRecovery.ps1') -Project $harness.Name -Configuration $Configuration -CheckBaseline:$managed -LauncherAudit:(-not $managed) )
+            foreach ($line in $proof) { Write-Host $line }
+            $proofLabels = if ($managed) {
+                'PASS FIXTURE_KEY_BASELINE_SURVIVES', 'FIXTURE_KEY_CUSTODY_CLEAN remaining=0 count=3'
+            } else { 'FIXTURE_KEY_CUSTODY_CLEAN remaining=0 count=2' }
+            foreach ($label in @('PASS FIXTURE_KEY_KILLED_CHILD_CLEAN') + @($proofLabels)) {
+                if (@($proof -ceq $label).Count -ne 1) { throw "$($harness.Name) killed-child fixture proof failed at $label." }
+            }
+        }
         if ($CheckPayload -and $harness.Name -ceq 'Network') {
             $rollbackOutput = @(& $executable --fixture-key-run --amendment-rollback-only)
             $rollbackExit = $LASTEXITCODE
@@ -372,6 +402,14 @@ foreach ($harness in $harnesses) {
             $assertions += Assert-AmendmentRollbackSummary $rollbackOutput
         }
         if ($harness.Name -ceq 'Worker') {
+            $drain = @(& $executable --fixture-key-drain-only)
+            $drainExit = $LASTEXITCODE
+            foreach ($line in $drain) { Write-Host $line }
+            foreach ($label in 'FIXTURE_KEY_SUPERVISOR_DRAIN', 'FIXTURE_SCRATCH_AUDIT_COMPLETION', 'FIXTURE_KEY_BASELINE_REFUSAL') {
+                if ($drainExit -ne 0 -or @($drain -ceq "PASS $label").Count -ne 1) {
+                    throw "Worker fixture supervisor contract failed at $label (exit $drainExit)."
+                }
+            }
             $pins = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'agentbroker-pin-existing-counts.json') | ConvertFrom-Json
             Assert-WorkerExistingSuiteCount $output $pins.worker
         }

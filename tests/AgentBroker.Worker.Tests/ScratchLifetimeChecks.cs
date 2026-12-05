@@ -3,6 +3,44 @@ using System.Diagnostics;
 
 internal static class ScratchLifetimeChecks
 {
+    internal static void VerifyAuditCompletion()
+    {
+        var keyError = new IOException("Synthetic fixture-key audit failed.");
+        int rootReads = 0;
+        var failing = new ScratchAudit(() => throw keyError,
+            () => ++rootReads == 1 ? [] : ["synthetic-leftover"]);
+        var healthy = new ScratchAudit(null, () => []);
+        using var output = new StringWriter();
+        using var errorOutput = new StringWriter();
+        var originalOutput = Console.Out;
+        var originalError = Console.Error;
+        try
+        {
+            Console.SetOut(output);
+            Console.SetError(errorOutput);
+            failing.PassAfterCleanup(5);
+            AggregateException? failure = null;
+            try { failing.Dispose(); } catch (Exception error) { failure = error as AggregateException; }
+            if (failure?.InnerExceptions.Count != 2 || !failure.InnerExceptions.Contains(keyError) || rootReads != 2 ||
+                !failure.InnerExceptions.Any(e => e.Message.Contains("synthetic-leftover", StringComparison.Ordinal)))
+                throw new InvalidOperationException("FIXTURE_SCRATCH_BOTH_AUDITS");
+            string failed = output.ToString();
+            if (failed.Contains("RESULT=PASS", StringComparison.Ordinal) || !failed.Contains("RESULT=FAIL", StringComparison.Ordinal))
+                throw new InvalidOperationException("FIXTURE_SCRATCH_RESULT_ORDER");
+            output.GetStringBuilder().Clear();
+            healthy.PassAfterCleanup(7);
+            if (output.GetStringBuilder().Length != 0) throw new InvalidOperationException("FIXTURE_SCRATCH_RESULT_ORDER");
+            healthy.Dispose();
+            if (output.ToString().TrimEnd() != "RESULT=PASS assertions=7") throw new InvalidOperationException("FIXTURE_SCRATCH_RESULT_ORDER");
+        }
+        finally
+        {
+            Console.SetOut(originalOutput);
+            Console.SetError(originalError);
+        }
+        Console.WriteLine("PASS FIXTURE_SCRATCH_AUDIT_COMPLETION");
+    }
+
     internal static async Task<int> HoldRootAsync()
     {
         using var owned = OwnedScratch.Create("audit-peer");

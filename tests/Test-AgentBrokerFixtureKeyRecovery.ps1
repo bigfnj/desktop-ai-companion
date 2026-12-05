@@ -1,18 +1,24 @@
 [CmdletBinding()]
-param([ValidateSet('Worker','Network')][string]$Project = 'Worker', [switch]$LauncherAudit)
+param([ValidateSet('Worker','Network')][string]$Project = 'Worker', [switch]$LauncherAudit,
+    [ValidateSet('Release','Debug')][string]$Configuration = 'Release', [switch]$CheckBaseline)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $assemblyName = "AgentBroker.$Project.Tests"
-$assembly = Join-Path $PSScriptRoot "$assemblyName\bin\Release\net10.0-windows\$assemblyName.dll"
-if (-not [IO.File]::Exists($assembly)) { throw "Build the Release test executable first: $assembly" }
+$assembly = Join-Path $PSScriptRoot "$assemblyName\bin\$Configuration\net10.0-windows\$assemblyName.dll"
+if (-not [IO.File]::Exists($assembly)) { throw "Build the $Configuration test executable first: $assembly" }
+if ($LauncherAudit -and $CheckBaseline) { throw 'The baseline fixture requires the managed supervisor.' }
 $scratch = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetDirectoryName($assembly)) 'scratch'))
 $token = [guid]::NewGuid().ToString('N')
-$root = Join-Path $scratch "run-$token"
-$private = Join-Path $root 'proof-private'
+. (Join-Path $PSScriptRoot 'AgentBrokerLauncherFixtureKeys.ps1')
+$root = Get-LauncherFixturePath (Join-Path $scratch "run-$token")
+# The supervisor needs an empty run root at prepare. The independent proof owner keeps its
+# custody and child environment in a different newly allocated directory, including during prepare.
+$private = Join-Path $scratch "fixture-proof-$token"
+$privateTemp = Join-Path $private 'temp'
+$privateData = Join-Path $private 'data'
 $manifest = Join-Path $root 'key-intents.jsonl'
 $provider = [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider
 $silent = [Security.Cryptography.CngKeyOpenOptions]::Silent
-if ($LauncherAudit) { . (Join-Path $PSScriptRoot 'AgentBrokerLauncherFixtureKeys.ps1') }
 
 function Start-Fixture([string]$Mode) {
     $info = New-Object Diagnostics.ProcessStartInfo
@@ -26,11 +32,9 @@ function Start-Fixture([string]$Mode) {
     $info.EnvironmentVariables['AGENTBROKER_TEST_KEY_MANIFEST'] = $manifest
     $info.EnvironmentVariables['DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT'] = '1'
     $info.EnvironmentVariables['MSBUILDDISABLENODEREUSE'] = '1'
-    if ([IO.Directory]::Exists($private)) {
-        foreach ($varName in @('TEMP','TMP','DESKTOP_AI_COMPANION_DATA_ROOT')) {
-            $info.EnvironmentVariables[$varName] = $private
-        }
-    }
+    $info.EnvironmentVariables['TEMP'] = $privateTemp
+    $info.EnvironmentVariables['TMP'] = $privateTemp
+    $info.EnvironmentVariables['DESKTOP_AI_COMPANION_DATA_ROOT'] = $privateData
     return [Diagnostics.Process]::Start($info)
 }
 
@@ -53,6 +57,16 @@ function Invoke-Fixture([string]$Mode) {
     } finally { $process.Dispose() }
 }
 
+function Get-ProofName([string]$Path, [guid]$Id) {
+    $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = $hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($full.ToUpperInvariant()))
+        $suffix = [BitConverter]::ToString($bytes).Replace('-','').Substring(0,16)
+    } finally { $hash.Dispose() }
+    return 'AgentBroker.v1.' + $Id.ToString('N') + '.' + $suffix
+}
+
 function Reserve-Holder {
     $answer = Invoke-Fixture '--fixture-key-proof-reserve'
     if ($answer.Code -ne 0) { throw "Reserve failed: $($answer.Err) $($answer.Out)" }
@@ -64,12 +78,7 @@ function Reserve-Holder {
     if ([IO.Path]::GetDirectoryName($path) -ne $root -or
         [IO.Path]::GetFileName($path) -cnotmatch '^fixture-key-holder-[a-f0-9]{32}$' -or
         [IO.Directory]::Exists($path)) { throw 'The reserved directory must be a fresh, direct child of this run.' }
-    $hash = [Security.Cryptography.SHA256]::Create()
-    try {
-        $bytes = $hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($path.ToUpperInvariant()))
-        $suffix = [BitConverter]::ToString($bytes).Replace('-','').Substring(0,16)
-    } finally { $hash.Dispose() }
-    $expected = 'AgentBroker.v1.' + ([guid]$record.BrokerId).ToString('N') + '.' + $suffix
+    $expected = Get-ProofName $path ([guid]$record.BrokerId)
     if ($expected -cne $record.Name -or [Security.Cryptography.CngKey]::Exists($expected,$provider,$silent)) {
         throw 'The reservation must identify one absent key under this run.'
     }
@@ -79,7 +88,8 @@ function Reserve-Holder {
 function Remove-ProofTree([string]$Path) {
     # Walk only plain entries under the one newly allocated invocation, including on failed proofs.
     $full = [IO.Path]::GetFullPath($Path)
-    if ($full -ne $root -and -not $full.StartsWith($root + '\',[StringComparison]::OrdinalIgnoreCase)) {
+    if ($full -ne $root -and -not $full.StartsWith($root + '\',[StringComparison]::OrdinalIgnoreCase) -and
+        $full -ne $private -and -not $full.StartsWith($private + '\',[StringComparison]::OrdinalIgnoreCase)) {
         throw 'Proof cleanup escaped its run.'
     }
     $attr = [IO.File]::GetAttributes($full)
@@ -99,10 +109,27 @@ $holder = $null
 $decoyKey = $null
 $ownedNames = @()
 $launcher = $null
+$privateOwned = $false
 try {
+    [void](New-Item -ItemType Directory -Path $private -ErrorAction Stop)
+    $privateOwned = $true
+    [void][IO.Directory]::CreateDirectory($privateTemp)
+    [void][IO.Directory]::CreateDirectory($privateData)
+    $custody = Join-Path $private 'proof-owner.txt'
+    $parameters = New-Object Security.Cryptography.CngKeyCreationParameters
+    $parameters.Provider = $provider
+    if ($CheckBaseline) {
+        $baselineLeaf = 'fixture-key-holder-' + [guid]::NewGuid().ToString('N')
+        $baselineId = [guid]::NewGuid()
+        $baselineName = Get-ProofName (Join-Path $root $baselineLeaf) $baselineId
+        if ([Security.Cryptography.CngKey]::Exists($baselineName,$provider,$silent)) { throw 'The baseline fixture must be fresh.' }
+        [IO.File]::WriteAllLines($custody, [string[]]@($baselineName))
+        $baselineKey = [Security.Cryptography.CngKey]::Create([Security.Cryptography.CngAlgorithm]::Rsa,$baselineName,$parameters)
+        $ownedNames += $baselineName
+        $baselineKey.Dispose()
+    }
     $setup = Invoke-Fixture '--fixture-key-supervisor prepare'
     if ($setup.Code -ne 0) { throw "Prepare failed: $($setup.Err) $($setup.Out)" }
-    [void][IO.Directory]::CreateDirectory($private)
     $target = Reserve-Holder
     $missing = Reserve-Holder
     if ($LauncherAudit) {
@@ -114,11 +141,10 @@ try {
         throw 'The independent decoy must start absent.'
     }
     # The proof owner, outside the finalizer under test, records its own exact cleanup authority.
-    $ownedNames = @([string]$target.Name, [string]$decoy)
-    [IO.File]::WriteAllLines((Join-Path $private 'proof-owner.txt'), [string[]]$ownedNames)
-    $parameters = New-Object Security.Cryptography.CngKeyCreationParameters
-    $parameters.Provider = $provider
+    [IO.File]::AppendAllLines($custody, [string[]]@($target.Name, $decoy))
     $decoyKey = [Security.Cryptography.CngKey]::Create([Security.Cryptography.CngAlgorithm]::Rsa,$decoy,$parameters)
+    $ownedNames += $decoy
+    $ownedNames += $target.Name
     $holder = Start-Fixture '--fixture-key-proof-hold'
     $errText = $holder.StandardError.ReadToEndAsync()
     $holder.StandardInput.WriteLine(($target | ConvertTo-Json -Compress))
@@ -169,6 +195,9 @@ try {
     if ($targetExists) { throw "FIXTURE_KEY_KILLED_CHILD_CLEAN: $($target.Name)" }
     if (-not $decoyExists) { throw "FIXTURE_KEY_DECOY_SURVIVES: $decoy" }
     $failedCount = if ($LauncherAudit) { @($report.Failed).Count } else { @($report.Failed.PSObject.Properties | ForEach-Object { $_.Name }).Count }
+    if ($CheckBaseline -and -not [Security.Cryptography.CngKey]::Exists($baselineName,$provider,$silent)) {
+        throw "FIXTURE_KEY_BASELINE_SURVIVES: $baselineName"
+    }
     if ($result.Code -ne 1 -or @($report.Deleted).Count -ne 1 -or $report.Deleted[0] -cne $target.Name -or
         @($report.NotFound).Count -ne 1 -or $report.NotFound[0] -cne $missing.Name -or
         @($report.Unregistered).Count -ne 1 -or $report.Unregistered[0] -cne $decoy -or
@@ -176,21 +205,30 @@ try {
         throw 'FIXTURE_KEY_REPORT: unexpected exact-name dispositions or supervisor exit status.'
     }
     Write-Output 'PASS FIXTURE_KEY_KILLED_CHILD_CLEAN'
+    if ($CheckBaseline) {
+        Write-Output 'PASS FIXTURE_KEY_BASELINE_SURVIVES'
+    }
 } finally {
     if ($null -ne $holder) {
         if (-not $holder.HasExited) { $holder.Kill(); Wait-Fixture $holder }
         $holder.Dispose()
     }
     if ($null -ne $decoyKey) { $decoyKey.Dispose() }
-    # Both names were verified absent and written into proof-owner.txt before the first create.
+    # Cleanup authority comes from this test's private custody and successful fixture setup.
+    # Always try every owned name, retaining custody if any cleanup fails.
+    $cleanupFailures = @()
     foreach ($name in $ownedNames) {
-        if ([Security.Cryptography.CngKey]::Exists($name,$provider,$silent)) {
-            $key = [Security.Cryptography.CngKey]::Open($name,$provider,$silent)
-            try { $key.Delete() } finally { $key.Dispose() }
-        }
-        if ([Security.Cryptography.CngKey]::Exists($name,$provider,$silent)) { throw "FIXTURE_KEY_CUSTODY_CLEAN: $name" }
+        try {
+            if ([Security.Cryptography.CngKey]::Exists($name,$provider,$silent)) {
+                $key = [Security.Cryptography.CngKey]::Open($name,$provider,$silent)
+                try { $key.Delete() } finally { $key.Dispose() }
+            }
+            if ([Security.Cryptography.CngKey]::Exists($name,$provider,$silent)) { throw 'Owned fixture remains.' }
+        } catch { $cleanupFailures += "$name $($_.Exception.Message)" }
     }
+    if ($cleanupFailures.Count) { throw ('FIXTURE_KEY_CUSTODY_CLEAN: ' + ($cleanupFailures -join ', ')) }
     Write-Output "FIXTURE_KEY_CUSTODY_CLEAN remaining=0 count=$($ownedNames.Count)"
     if ($null -ne $launcher -and [IO.File]::Exists($launcher.Journal)) { [IO.File]::Delete($launcher.Journal) }
     if ([IO.Directory]::Exists($root)) { Remove-ProofTree $root }
+    if ($privateOwned) { Remove-ProofTree $private }
 }

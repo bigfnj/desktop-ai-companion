@@ -73,6 +73,8 @@ internal static class DurableFailureChecks
         Guid messageId = Guid.Empty;
         int fatalNotifications = 0;
         int exitCode;
+        bool completedChecks = false;
+        var cleanupFailures = new List<Exception>();
         try
         {
             worker = await WorkerApplication.CreateAsync(new(directory, "Synthetic durable child", 0, 0, false)
@@ -120,23 +122,31 @@ internal static class DurableFailureChecks
                 if (worker.Runtime.DurableStateUnavailable || fatalNotifications != 0) return 88;
                 Console.WriteLine("DURABLE_RUNTIME_STOP_PASS");
             }
+            completedChecks = true;
         }
         finally
         {
             adapter.Release.TrySetResult();
             try { if (worker is not null) await worker.DisposeAsync(); }
-            finally
+            catch (Exception error) { cleanupFailures.Add(error); }
+            try
             {
                 if (brokerId != Guid.Empty)
                 {
                     string key = BrokerIdentity.KeyNameFor(directory, brokerId);
                     if (key != reservedKey) throw new IOException("The durable child received a different identity.");
-                    if (CngKey.Exists(key, CngProvider.MicrosoftSoftwareKeyStorageProvider))
-                    { using var owned = CngKey.Open(key, CngProvider.MicrosoftSoftwareKeyStorageProvider); owned.Delete(); }
-                    if (CngKey.Exists(key, CngProvider.MicrosoftSoftwareKeyStorageProvider)) throw new IOException("Synthetic durable identity was not removed.");
+                    if (CngKey.Exists(key, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.Silent))
+                    { using var owned = CngKey.Open(key, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.Silent); owned.Delete(); }
+                    if (CngKey.Exists(key, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.Silent)) throw new IOException("Synthetic durable identity was not removed.");
                 }
             }
+            catch (Exception error) { cleanupFailures.Add(error); }
+            // Preserve the original exception or an early failing return code while surfacing all cleanup errors.
+            if (!completedChecks)
+                foreach (var failure in cleanupFailures) Console.Error.WriteLine(failure);
         }
+        if (cleanupFailures.Count != 0)
+            throw new AggregateException("Synthetic durable child teardown failed.", cleanupFailures);
         if (fault)
         {
             using var reopened = new BrokerStore(Path.Combine(directory, "store"));

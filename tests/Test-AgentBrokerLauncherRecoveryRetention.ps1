@@ -15,11 +15,12 @@ function Write-LauncherKeyRecord($Audit, $Record) {
     if ($Audit.FailWrite) { throw 'Synthetic launcher journal write failure.' }
     & $realWriteRecord $Audit $Record
 }
-function Complete-LauncherFixtureKeyAudit($Audit, [switch]$FailOnRecovery) {
+function Complete-LauncherFixtureKeyAudit($Audit, [switch]$PassThru) {
     if ($Audit.Registered.Count -ne 1 -or $Audit.IntentNames.Count -ne 1) { throw 'Expected one registered candidate.' }
     $record = [IO.File]::ReadAllText($Audit.Journal) | ConvertFrom-Json -ErrorAction Stop
     if ($record.name -cne $Audit.ExpectedName -or $record.source -cne 'candidate-intent') { throw 'Wrong journal record.' }
     $Audit.Finalized = $true
+    if ($PassThru) { return @{ Deleted = @() } }
 }
 
 function Test-RetentionCase([string]$Directory, [bool]$FailWrite) {

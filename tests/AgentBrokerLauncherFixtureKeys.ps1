@@ -1,4 +1,14 @@
 # Current-user test keys only. Both launchers know their fresh data folders before starting the candidate.
+# Legacy Windows PowerShell and .NET use different Unicode casing tables when deriving a key name.
+# Restrict these fixture roots and directories to ASCII so both runtimes identify the same key.
+function Get-LauncherFixturePath([string]$Directory) {
+    $full = [IO.Path]::GetFullPath($Directory).TrimEnd('\')
+    if ($full -cmatch '[^\x00-\x7F]') {
+        throw 'Use an ASCII fixture path: Windows PowerShell and .NET can hash non-ASCII paths differently.'
+    }
+    return $full
+}
+
 function Get-LauncherDirectoryHash([string]$Directory) {
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
@@ -13,25 +23,29 @@ function Write-LauncherKeyRecord($Audit, $Record) {
     try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
 }
 
-function New-LauncherFixtureKeyAudit([string]$Root, [string[]]$Directories) {
+function Get-LauncherProviderNames {
     if (-not ('AgentBroker.TestSupport.FixtureProviderNames' -as [type])) {
         Add-Type -Path (Join-Path $PSScriptRoot 'AgentBroker.TestSupport\FixtureProviderNames.cs') -ErrorAction Stop
     }
-    $rootPath = [IO.Path]::GetFullPath($Root).TrimEnd('\')
+    [AgentBroker.TestSupport.FixtureProviderNames]::List()
+}
+
+function New-LauncherFixtureKeyAudit([string]$Root, [string[]]$Directories) {
+    $rootPath = Get-LauncherFixturePath $Root
     $leaf = [IO.Path]::GetFileName($rootPath)
     if ($leaf -cnotmatch '^(run-(?:[a-f0-9]{12}|[a-f0-9]{32})|agentbroker-stamped-init-[a-f0-9]{32})$') {
         throw 'Expected a newly allocated stamped initialization or coordination benchmark directory.'
     }
     $folders = @{}
     foreach ($directory in $Directories) {
-        $full = [IO.Path]::GetFullPath($directory).TrimEnd('\')
+        $full = Get-LauncherFixturePath $directory
         if (($full -ne $rootPath -and -not $full.StartsWith($rootPath + '\',[StringComparison]::OrdinalIgnoreCase)) -or
             [IO.Directory]::Exists($full) -or [IO.File]::Exists($full)) { throw "Expected a fresh fixture folder: $full" }
         $folders[$full] = Get-LauncherDirectoryHash $full
     }
     if ($folders.Count -eq 0) { throw 'A key-producing launcher must name its fixture folders.' }
     $baseline = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($name in [AgentBroker.TestSupport.FixtureProviderNames]::List()) { [void]$baseline.Add($name) }
+    foreach ($name in (Get-LauncherProviderNames)) { [void]$baseline.Add($name) }
     $journal = Join-Path ([IO.Path]::GetDirectoryName($rootPath)) ($leaf + '.fixture-keys.jsonl')
     $file = [IO.File]::Open($journal,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
     $file.Dispose()
@@ -90,7 +104,20 @@ function Register-AvailableLauncherFixtureKeys($Audit) {
     }
 }
 
-function Complete-LauncherFixtureKeyAudit($Audit, [switch]$FailOnRecovery) {
+function Remove-RegisteredLauncherKey($Audit, $Confirmed, [string]$Name) {
+    if (-not $Audit.Registered.ContainsKey($Name) -or -not $Confirmed.ContainsKey($Name) -or $Audit.Baseline.Contains($Name)) {
+        throw 'Missing exact fresh journal record.'
+    }
+    $provider = [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider
+    $quiet = [Security.Cryptography.CngKeyOpenOptions]::Silent
+    if (-not [Security.Cryptography.CngKey]::Exists($Name,$provider,$quiet)) { return $false }
+    $key = [Security.Cryptography.CngKey]::Open($Name,$provider,$quiet)
+    try { $key.Delete() } finally { $key.Dispose() }
+    if ([Security.Cryptography.CngKey]::Exists($Name,$provider,$quiet)) { throw 'Registered key remains.' }
+    return $true
+}
+
+function Complete-LauncherFixtureKeyAudit($Audit, [switch]$PassThru) {
     $deleted = [Collections.Generic.List[string]]::new()
     $missing = [Collections.Generic.List[string]]::new()
     $unregistered = [Collections.Generic.List[string]]::new()
@@ -106,32 +133,36 @@ function Complete-LauncherFixtureKeyAudit($Audit, [switch]$FailOnRecovery) {
         }
         $confirmed[$entry.name] = $true
     }
-    $provider = [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider
-    $quiet = [Security.Cryptography.CngKeyOpenOptions]::Silent
     foreach ($name in $Audit.Registered.Keys) {
         try {
-            if (-not $confirmed.ContainsKey($name) -or $Audit.Baseline.Contains($name)) { throw 'Missing exact fresh journal record.' }
-            if (-not [Security.Cryptography.CngKey]::Exists($name,$provider,$quiet)) { $missing.Add($name); continue }
-            $key = [Security.Cryptography.CngKey]::Open($name,$provider,$quiet)
-            try { $key.Delete() } finally { $key.Dispose() }
-            if ([Security.Cryptography.CngKey]::Exists($name,$provider,$quiet)) { throw 'Registered key remains.' }
-            $deleted.Add($name)
+            if (Remove-RegisteredLauncherKey $Audit $confirmed $name) { $deleted.Add($name) }
+            else { $missing.Add($name) }
         } catch { $failures.Add($name + ' ' + $_.Exception.Message) }
     }
-    foreach ($name in [AgentBroker.TestSupport.FixtureProviderNames]::List()) {
+    $newUnrelated = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in (Get-LauncherProviderNames)) {
         if ($Audit.Baseline.Contains($name) -or $confirmed.ContainsKey($name)) { continue }
         if ($name -cmatch '^AgentBroker\.v1\.[0-9a-f]{32}\.([A-F0-9]{16})$' -and $Audit.Folders.ContainsValue($Matches[1])) {
-            $unregistered.Add($name)
-        }
+            if (-not $unregistered.Contains($name)) { $unregistered.Add($name) }
+        } else { [void]$newUnrelated.Add($name) }
     }
+    # A provider may enumerate the same name in several casings and in either order.
+    $newUnrelated.ExceptWith($unregistered)
     $result = [ordered]@{ Deleted=$deleted.ToArray(); NotFound=$missing.ToArray(); Unregistered=$unregistered.ToArray(); Failed=$failures.ToArray()
-        CandidateIntents=$Audit.IntentNames.Count; Registrations=@($Audit.Registered.Values | ForEach-Object { $_.source }) }
+        NewUnrelated=$newUnrelated.Count; CandidateIntents=$Audit.IntentNames.Count; Registrations=@($Audit.Registered.Values | ForEach-Object { $_.source }) }
     $json = $result | ConvertTo-Json -Compress
     Write-Host "FIXTURE_LAUNCHER_KEY_RESULT=$json"
-    if ($failures.Count -or $unregistered.Count -or ($FailOnRecovery -and $deleted.Count)) {
+    if ($failures.Count -or $unregistered.Count) {
         throw "FIXTURE_LAUNCHER_KEYS: $json"
     }
     [IO.File]::Delete($Audit.Journal)
+    if ($PassThru) { return $result }
+}
+
+function Stop-LegacyLauncherProcessTree($Process, [string]$Journal) {
+    try { & taskkill.exe /PID $Process.Id /T /F | Out-Null }
+    catch { throw "Sample tree exit unconfirmed. Retained $Journal. $($_.Exception.Message)" }
+    if ($LASTEXITCODE -ne 0) { throw "Sample tree exit unconfirmed. Retained $Journal. taskkill exit $LASTEXITCODE." }
 }
 
 function Remove-LauncherProcessDirectory([string]$Path, [string]$Root) {
@@ -192,18 +223,22 @@ function Invoke-LauncherKeySample($Audit, [string]$Executable, [string[]]$Argume
             try {
                 if (-not $process.HasExited) {
                     if ($PSVersionTable.PSVersion.Major -ge 7) { $process.Kill($true) }
-                    else { & taskkill.exe /PID $process.Id /T /F | Out-Null }
+                    else { Stop-LegacyLauncherProcessTree $process $Audit.Journal }
                     if (-not $process.WaitForExit(10000)) { throw "Sample exit unconfirmed. Retained $($Audit.Journal)" }
                 }
             } finally { $process.Dispose() }
         }
         try {
             Register-AvailableLauncherFixtureKeys $Audit
-            Complete-LauncherFixtureKeyAudit $Audit -FailOnRecovery
+            $report = Complete-LauncherFixtureKeyAudit $Audit -PassThru
         } catch {
             Write-Warning -WarningAction Continue "Fixture key recovery is incomplete. Retained candidate intents in $private and launcher journal at $($Audit.Journal)."
             throw
         }
         Remove-LauncherProcessDirectory $private $private
+        if ($report.Deleted.Count) {
+            throw ('FIXTURE_LAUNCHER_RECOVERED: benchmark left registered keys; the launcher removed them. ' +
+                   ($report | ConvertTo-Json -Compress))
+        }
     }
 }

@@ -13,14 +13,41 @@ internal static class FixtureKeyChecks
         using var owned = OwnedScratch.Create("fixture-key-normal");
         Guid brokerId = Guid.NewGuid();
         string name = FixtureKeyAudit.Reserve(owned.Root, brokerId);
-        using (var identity = BrokerIdentity.LoadOrCreate(owned.Root, brokerId))
-            check(identity.KeyName == name, "FIXTURE_KEY_EXACT_INTENT: the created identity has its reserved name");
-        bool detected = false;
-        try { FixtureKeyAudit.Finish(); }
-        catch (IOException error) when (error.Message.StartsWith("FIXTURE_KEY_LEAK:", StringComparison.Ordinal)
-            && error.Message.Contains(name, StringComparison.Ordinal)) { detected = true; }
-        check(detected && !CngKey.Exists(name, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.Silent),
-            "FIXTURE_KEY_MANAGED_CLEANUP: a leftover exact fixture key is reported and removed");
+        var provider = CngProvider.MicrosoftSoftwareKeyStorageProvider;
+        const CngKeyOpenOptions quiet = CngKeyOpenOptions.Silent;
+        if (name != BrokerIdentity.KeyNameFor(owned.Root, brokerId) || CngKey.Exists(name, provider, quiet))
+            throw new IOException("The cleanup proof requires its own fresh key.");
+        File.WriteAllText(Path.Combine(owned.Root, "proof-owner.txt"), name);
+        bool created = false;
+        try
+        {
+            using (var identity = BrokerIdentity.LoadOrCreate(owned.Root, brokerId))
+            {
+                created = identity.KeyName == name;
+                check(created, "FIXTURE_KEY_EXACT_INTENT: the created identity has its reserved name");
+            }
+            bool detected = false;
+            try { FixtureKeyAudit.Finish(); }
+            catch (IOException error) when (error.Message.StartsWith("FIXTURE_KEY_LEAK:", StringComparison.Ordinal)
+                && error.Message.Contains(name, StringComparison.Ordinal)) { detected = true; }
+            check(detected && !CngKey.Exists(name, provider, quiet),
+                "FIXTURE_KEY_MANAGED_CLEANUP: a leftover exact fixture key is reported and removed");
+        }
+        finally
+        {
+            // An omission mutant may leave the fixture behind. Independently recover the exact
+            // identity this proof created and witnessed, even when the tested finalizer failed.
+            if (created && CngKey.Exists(name, provider, quiet))
+            {
+                using var key = CngKey.Open(name, provider, quiet);
+                key.Delete();
+            }
+            if (created)
+            {
+                if (CngKey.Exists(name, provider, quiet)) throw new IOException("FIXTURE_KEY_CUSTODY_CLEAN: " + name);
+                Console.WriteLine("FIXTURE_KEY_CUSTODY_CLEAN remaining=0 count=1");
+            }
+        }
     }
 
     // The parent reserves first, holds the proof independently, then launches the disposable child.
