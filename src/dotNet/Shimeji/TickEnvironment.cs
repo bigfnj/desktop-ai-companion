@@ -452,10 +452,35 @@ namespace DesktopAICompanion.Shimeji
                 return "more than " + DistinctLimit + " different faults of this type; new ones are not logged until the app restarts";
             }
             if (n == 0) _distinctByType[type] = distinct + 1;
+            // Saturated once the line that stops the repeats is out (N-audit-1201-F-C38, round 2): the count stays at
+            // Repeats + 1. Counted on, a signed int wrapped after 2^31 repeats (a breeder at the cap reports every attempt),
+            // the negative count passed the "first few" test below, and the repeats were logged again.
+            if (n > Repeats) return null;
             _counts[key] = ++n;
             if (n <= Repeats) return message;
             if (n == Repeats + 1) return message + " (repeated; this " + _what + " of this type is not logged again)";
             return null;
+        }
+
+        /// <summary>The key <see cref="Next"/> counts a fault under, for the test seams below.</summary>
+        private static string Key(string typeName, string message)
+        {
+            return (typeName ?? "") + "\n" + Identity(message ?? "");
+        }
+
+        /// <summary>CoreTests only: how many times this fault was counted (0 when never).</summary>
+        internal int CountOf(string typeName, string message)
+        {
+            int n;
+            _counts.TryGetValue(Key(typeName, message), out n);
+            return n;
+        }
+
+        /// <summary>CoreTests only: set this fault's count, so the boundary of a signed int is reached without billions of
+        /// calls.</summary>
+        internal void SetCountForTest(string typeName, string message, int count)
+        {
+            _counts[Key(typeName, message)] = count;
         }
 
         /// <summary>
@@ -506,6 +531,9 @@ namespace DesktopAICompanion.Shimeji
         {
             _refusalLog = log ?? delegate { };
         }
+
+        /// <summary>CoreTests only: the throttle the refusals go through, so a test can set a count near its limit.</summary>
+        internal TickFaultThrottle RefusalThrottle { get { return _refusals; } }
 
         public void BirthRefused(TickMascot parent, int attempt, string reason)
         {

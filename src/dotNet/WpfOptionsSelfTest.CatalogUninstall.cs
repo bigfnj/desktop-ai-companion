@@ -117,6 +117,7 @@ namespace DesktopAICompanion
             const string recorded = "dp-wpf-cat-recorded", many = "dp-wpf-cat-many", damaged = "dp-wpf-cat-damaged", tomb = "dp-wpf-cat-tomb";
             const string partial = "dp-wpf-cat-partial", plain = "dp-wpf-cat-plain", setError = "dp-wpf-cat-seterror";
             const string keptOnScreen = "dp-wpf-cat-kept-on-screen", goneFromScreen = "dp-wpf-cat-gone-from-screen", updating = "dp-wpf-cat-updating";
+            const string outlived = "dp-wpf-cat-outlived", remade = "dp-wpf-cat-remade", leftovers = "dp-wpf-cat-leftovers";
             var created = new List<string>();
             var informed = new List<string>();
             Type paneType = typeof(DesktopAICompanion.Wpf.CompanionsPaneControl);
@@ -322,6 +323,74 @@ namespace DesktopAICompanion
                     CompanionProvenance.HashFile(Path.Combine(updatingDir, "animations.xml")) == committed &&
                     CatalogTickInstall.HasPending(updating, library));
 
+                // N-audit-1201-F-C36, round 2 (Codex C's review of 1654b326): the pane's own card of a first install that did not
+                // finish, clicked after another writer changed the entry and before the pane listed it again. (a) The install was
+                // finished meanwhile; (b) it was removed and made again, stopped at its commit. Each card removes nothing and
+                // says the entry changed since its card was shown; the companion stays.
+                Func<string, string, TickInstallOutcome> runTo = delegate (string id, string step)
+                {
+                    var pet = new CatalogCompanion { Id = id, Name = id, Sha256 = CompanionProvenance.HashBytes(bytes) };
+                    TickInstallPlan p = CatalogTickInstall.PlanInstall(pet, null, library, null, true);
+                    if (!created.Contains(Path.Combine(library, id))) created.Add(Path.Combine(library, id));
+                    return CatalogTickInstall.Execute(p, new Dictionary<string, byte[]> { { "", bytes } }, CatalogConsent.To(p), library, null,
+                        step == null ? null : new CatalogSeams { Fault = delegate (string at) { if (at == step) throw new IOException("injected stop at " + step); } });
+                };
+                MethodInfo reload = paneType.GetMethod("Reload", BindingFlags.Instance | BindingFlags.NonPublic);
+                var cardGrid = (Panel)paneType.GetField("_grid", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pane);
+                Func<string, FrameworkElement> unfinishedCard = delegate (string id)
+                {
+                    FrameworkElement found = null;
+                    foreach (UIElement child in cardGrid.Children)
+                        if (child is Border && TextOf(child).Exists(t => t.IndexOf("“" + id + "”", StringComparison.Ordinal) >= 0)) found = child as FrameworkElement;
+                    return found;
+                };
+                Func<string, string> stale = delegate (string id) { return "Nothing was removed: " + CatalogTickInstall.StaleCardText(id); };
+                runTo(outlived, "write:" + outlived);
+                reload.Invoke(pane, null);
+                FrameworkElement outlivedCard = unfinishedCard(outlived);
+                List<string> outlivedButtons = ButtonsIn(outlivedCard);
+                TickInstallOutcome outlivedFinish = runTo(outlived, null);
+                string outlivedMain = File.Exists(Path.Combine(library, outlived, "animations.xml")) ? CompanionProvenance.HashFile(Path.Combine(library, outlived, "animations.xml")) : "missing";
+                Button outlivedAction = FirstButton(outlivedCard);
+                if (outlivedAction != null) outlivedAction.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                string outlivedStatus = status.Text;
+                bool outlivedKept = outlivedFinish.Complete && File.Exists(Path.Combine(library, outlived, "animations.xml")) &&
+                    CompanionProvenance.HashFile(Path.Combine(library, outlived, "animations.xml")) == outlivedMain &&
+                    CatalogTickInstall.KindOf(outlived, library).Kind == CatalogKind.Recorded && !CatalogTickInstall.HasPending(outlived, library);
+                runTo(remade, "write:" + remade);
+                reload.Invoke(pane, null);
+                FrameworkElement remadeCard = unfinishedCard(remade);
+                TickInstallOutcome remadeRemoved = CatalogTickInstall.Cancel(remade, CatalogTickInstall.CardToken(remade, library), library, null);
+                bool remadeGone = remadeRemoved.Complete && !Directory.Exists(Path.Combine(library, remade));
+                runTo(remade, "commit");
+                Button remadeAction = FirstButton(remadeCard);
+                if (remadeAction != null) remadeAction.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                string remadeStatus = status.Text;
+                bool remadeKept = remadeGone && File.Exists(Path.Combine(library, remade, "animations.xml")) && CatalogTickInstall.HasPending(remade, library);
+                ok &= Check(sb, "catalog uninstall (pane): F-C36 a card that outlives what it showed removes nothing and says the entry changed (" +
+                    (outlivedCard == null ? "no card" : string.Join(", ", outlivedButtons.ToArray())) + "; " + outlivedStatus + " | " + remadeStatus + ")",
+                    outlivedCard != null && outlivedButtons.Count == 1 && outlivedButtons[0] == "Remove what it left" && outlivedKept &&
+                    outlivedStatus.IndexOf(stale(outlived), StringComparison.Ordinal) == 0 &&
+                    remadeCard != null && remadeKept && remadeStatus.IndexOf(stale(remade), StringComparison.Ordinal) == 0);
+
+                // N-audit-1201-F-C45, round 2: a folder holding nothing but a stopped record write's temporary files, with no
+                // record, has a card that says what it is and offers their removal, which takes them and the folder.
+                string leftoversDir = Path.Combine(library, leftovers);
+                Directory.CreateDirectory(leftoversDir);
+                created.Add(leftoversDir);
+                File.WriteAllText(Path.Combine(leftoversDir, "." + CatalogTickInstall.RecordFileName + "." + Guid.NewGuid().ToString("N") + ".tmp"), "{ a first record write stopped");
+                reload.Invoke(pane, null);
+                FrameworkElement leftoversCard = unfinishedCard(leftovers);
+                List<string> leftoversButtons = ButtonsIn(leftoversCard);
+                bool leftoversWorded = leftoversCard != null && TextOf(leftoversCard).Exists(t =>
+                    t.IndexOf("A write of the app's record for “" + leftovers + "” stopped and left temporary files", StringComparison.Ordinal) == 0);
+                Button leftoversAction = FirstButton(leftoversCard);
+                if (leftoversAction != null) leftoversAction.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                ok &= Check(sb, "catalog uninstall (pane): F-C45 a folder of nothing but a stopped record write's temporary files has a card that removes them (" +
+                    (leftoversCard == null ? "no card" : string.Join(", ", leftoversButtons.ToArray())) + "; " + status.Text + ")",
+                    leftoversWorded && leftoversButtons.Count == 1 && leftoversButtons[0] == "Remove them" && !Directory.Exists(leftoversDir) &&
+                    unfinishedCard(leftovers) == null);
+
                 // A plain folder's uninstall refused because another instance holds the library's lease leaves the type's
                 // companions on the screen; admitted, it takes them off before the folder goes.
                 string plainDir = Path.Combine(library, plain);
@@ -351,7 +420,7 @@ namespace DesktopAICompanion
                 File.WriteAllText(Path.Combine(damagedDir, CatalogTickInstall.RecordFileName), "{ damaged");
                 File.WriteAllText(Path.Combine(damagedDir, "left.txt"), "a file it may have written");
                 informed.Clear();
-                removeUnfinished.Invoke(pane, new object[] { damaged });
+                removeUnfinished.Invoke(pane, new object[] { damaged, CatalogTickInstall.CardToken(damaged, library) });
                 string tenSaid = informed.Count > 0 ? informed[informed.Count - 1] : "";
                 ok &= Check(sb, "catalog uninstall (pane): 10 removing an unfinished download over a damaged record removes nothing, says why, and keeps its card (" +
                     tenSaid.Split('\n')[0] + ")",

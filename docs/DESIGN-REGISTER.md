@@ -7675,7 +7675,10 @@ the trace writer is its own observer and a comparison needs them all. Refused bi
 since N-audit-1201-F-C38, keyed by type and reason (`TickBirthRefusalLog`, which TickHost derives from so CoreTests drives
 the method the app runs): a breeder at the companion cap is refused at every attempt, a BreedMove or BreedJump at the
 default BornInterval of 1 on every tick and one Breed BornCount times, and each refusal was a line. Breed's loop itself is
-not capped: it is the parity-witnessed path of policy:birth-cap, which records every decision it makes.
+not capped: it is the parity-witnessed path of policy:birth-cap, which records every decision it makes. A count stops at
+its last logged line, Repeats + 1, for faults and refusals alike (round 2 of F-C38): counted on, the signed int wrapped
+after 2^31 repeats (a Breed at the cap adds its whole BornCount to one type's count each time it breeds), and the negative
+count logged the repeats again. CoreTests reaches the boundary through a test seam that sets a count.
 
 **The clock is the source's wall clock, not a 40 ms timer.** The real-app pack smoke timed an egg's 75-tick hatch at
 about 3.5 s, not 3.0 s. Measured on this box, a WinForms timer set to 40 ms fires every 46.9 ms (64 firings in 3001 ms):
@@ -8835,14 +8838,30 @@ Decisions a later reader could take for defects:
   pending null, no rows, the surviving ids released), shown as its own card with Show what was kept and Clear. If the
   user deletes the tombstone or its folder by hand while a kept helper survives, nothing on disk names that helper and
   it becomes NotCatalog: the app cannot tell it from a hand-placed pet, because the user removed the evidence. A
-  stopped record write's temporary files (`.<record-family file>.<32 hex>.tmp`, the shape WriteIfUnchanged makes, no
-  other) go with the record, before it and each through the handle that proves its bytes, so the folder can go too; one
-  that cannot goes nowhere and keeps the record and its card (N-audit-1201-F-C45). A type leaves the screen only when
+  stopped record write's temporary files go with the record (N-audit-1201-F-C45): `.<target>.<32 lowercase hex>.tmp`,
+  the shape WriteIfUnchanged makes, where the target is exactly a name a record-family writer passes it
+  (`IsRecordWriteTarget`: the record and its intent from RecordGuard.Write, and SetAside's copy of the record, bl/c's
+  record or the conflict marker, `SetAsideName`'s `.damaged` then `.damaged-2` to `-999`, compared ordinally); a name
+  that only starts like the family (`.catalog.install.json.notes.<guid>.tmp`) is no writer's and stays, listed. They are
+  classified once, in the survey, so the question never lists one as staying, they are part of what the question is
+  bound to, and the result does not list them either: the removal takes them first, each through the handle that proves
+  the bytes the survey saw, and one that cannot go is listed and stops the removal with the record kept. After the
+  removals anything in the entry folder but the record itself keeps the record, a tombstone releasing the entry, so a
+  record-family file kept there (a set-aside copy, a kept copy, a name no writer makes) shows the tombstone's card,
+  never a damaged one no button clears. A folder with no record and nothing but those temporary files (a first record
+  write killed before its rename, or an uninstall from before this rule) has its own card, which removes them and the
+  folder; anything else beside them keeps the folder damaged. A type leaves the screen only when
   its folder's animations.xml is among the removals, so an uninstall that keeps an edited main file, as its question
   says, keeps its companions running (N-audit-1201-F-C43). A cancel (the unfinished card's Remove what it left) finishes
   an interrupted install or removal and clears a tombstone; it never uninstalls a companion an update left pending, whose
   record still holds every row of the committed install: CatalogTickInstall.Cancel refuses it, naming Update again and
-  Uninstall, and that card offers Uninstall, which asks (N-audit-1201-F-C36).
+  Uninstall, and that card offers Uninstall, which asks (N-audit-1201-F-C36). Nor does it remove a companion whose
+  install finished: a record with nothing pending is refused, naming Uninstall. And a cancel acts only for the card it
+  came from: each card carries `CardToken` (the record's status and bytes, so its pending operation with every planned
+  id, replace and written row, and the record-family names in the folder), and Cancel compares it under the lease before
+  recovery; a card that outlived what it showed (its install finished, or was removed and made again, meanwhile)
+  removes nothing and says so. A state byte for byte the same as the one shown is what the card showed, so its cancel
+  goes on (round 2 of F-C36, Codex C's review of 1654b326).
 - QUESTIONS REMAIN FOR TWO THINGS ONLY: replacing a file the app cannot show it wrote (one question naming every such
   file with what was observed in it; the yes is bound to those observations and the old bytes are kept as
   `<name>.kept-<n>`), and setting a damaged record aside (bound to the record's bytes; a record that is unreadable is

@@ -271,6 +271,11 @@ namespace DesktopAICompanion.Wpf
                     text = "A damaged record of “" + entryId + "” was set aside. The app cannot tell which files it wrote, and removes none of them.";
                     action = "Show what stays";
                     break;
+                case CatalogUnfinishedState.Leftovers:
+                    // Nothing but the record family's own temporary files, with no record (N-audit-1201-F-C45, round 2).
+                    text = "A write of the app's record for “" + entryId + "” stopped and left temporary files in your companion library.";
+                    action = "Remove them";
+                    break;
                 default:
                     text = "An unfinished " + (unfinished.Reason.Length > 0 ? unfinished.Reason : "download") + " of “" + entryId + "” left files in your companion library.";
                     action = "Remove what it left";
@@ -288,8 +293,11 @@ namespace DesktopAICompanion.Wpf
             }
             sp.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold });
             var remove = new Button { Content = action, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
+            // The removal is the card's own: it carries what the card was built from, so a card that outlived it (the
+            // install finished, or was removed and made again, meanwhile) removes nothing (N-audit-1201-F-C36, round 2).
+            string token = unfinished.Token;
             if (updatePending) remove.Click += delegate { UninstallPet(entryId, entryId); };
-            else remove.Click += delegate { RemoveUnfinished(entryId); };
+            else remove.Click += delegate { RemoveUnfinished(entryId, token); };
             sp.Children.Add(remove);
             if (unfinished.State == CatalogUnfinishedState.Tombstone)
             {
@@ -306,11 +314,12 @@ namespace DesktopAICompanion.Wpf
 
         /// <summary>Cancel an unfinished operation, or Clear a tombstone, locally and with no catalog: the same rule as an
         /// uninstall (CatalogTickInstall.Cancel), so only files the app can show it wrote are removed and the rest are
-        /// listed. A damaged or set-aside record removes nothing and says so; its card stays.</summary>
-        private void RemoveUnfinished(string entryId)
+        /// listed. A damaged or set-aside record removes nothing and says so; its card stays. <paramref name="token"/> is
+        /// the card's (CatalogUnfinished.Token): an entry that changed since the card was built removes nothing.</summary>
+        private void RemoveUnfinished(string entryId, string token)
         {
             string library = AppPaths.LibraryPetsDirectory;
-            TickInstallOutcome outcome = CatalogTickInstall.Cancel(entryId, library, new CatalogSeams { BeforeTypeRemoved = RemoveFromScreen });
+            TickInstallOutcome outcome = CatalogTickInstall.Cancel(entryId, token, library, new CatalogSeams { BeforeTypeRemoved = RemoveFromScreen });
             foreach (string removedId in outcome.Removed) CompanionCatalog.Forget(removedId);
             string said = CatalogTickInstall.CancelText(entryId, outcome, library);
             _status.Text = PaneText.Short(said.Split('\n')[0]);

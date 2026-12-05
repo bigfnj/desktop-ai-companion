@@ -9301,7 +9301,7 @@ $blcUninstall = Get-MethodBody $companionsPaneCodeHost 'private void UninstallPe
 $blcCatalogUninstall = Get-MethodBody $companionsPaneCodeHost 'private void UninstallCatalogPet(string id, string name)' `
     @("`n        private ", "`n        internal ", "`n        public ")
 $blcReload = Get-MethodBody $companionsPaneCodeHost 'private void Reload()' @("`n        private ", "`n        internal ", "`n        public ", "`n        //")
-$blcUnfinished = Get-MethodBody $companionsPaneCodeHost 'private void RemoveUnfinished(string entryId)' @("`n        private ", "`n        internal ", "`n        public ", "`n        //")
+$blcUnfinished = Get-MethodBody $companionsPaneCodeHost 'private void RemoveUnfinished(string entryId, string token)' @("`n        private ", "`n        internal ", "`n        public ", "`n        //")
 Assert-True ($blcFetch.Length -gt 0 -and $blcUninstall.Length -gt 0 -and $blcCatalogUninstall.Length -gt 0 -and $blcReload.Length -gt 0 -and
     $blcUnfinished.Length -gt 0) (
     'bl/c: FetchPetAsync, UninstallPet, UninstallCatalogPet, Reload and RemoveUnfinished were located')

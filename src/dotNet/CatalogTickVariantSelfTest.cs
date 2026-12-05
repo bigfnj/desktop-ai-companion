@@ -548,7 +548,7 @@ namespace DesktopAICompanion
                 clear();
                 run(plan(variant), bytes, faultAt("write:dp-tickpet"));
                 List<CatalogUnfinished> unfinished = CatalogTickInstall.UnfinishedInstalls(library);
-                TickInstallOutcome cancelled = CatalogTickInstall.Cancel("dp-tickpet", library, null);
+                TickInstallOutcome cancelled = CatalogTickInstall.Cancel("dp-tickpet", unfinished.Count > 0 ? unfinished[0].Token : null, library, null);
                 check("tick variant: an interrupted first install is listed locally and cancelled without the catalog (" +
                       string.Join(", ", unfinished.ConvertAll(u => u.Id + " " + u.State).ToArray()) + "; removed " + string.Join(", ", cancelled.Removed.ToArray()) +
                       (cancelled.Error != null ? "; " + cancelled.Error : "") + ")",

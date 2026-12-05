@@ -958,5 +958,43 @@ namespace DesktopAICompanion
             AssertTrue(mixedLines.Count == bound + 1 && mixedLines[bound] == "tick companion m9 (Alpha): a birth was refused: error",
                 "A refused birth of another reason was silenced by the cap's repeats: " + string.Join(" | ", mixedLines));
         }
+
+        private static void TestTickRefusalCountSaturates()
+        {
+            // N-audit-1201-F-C38, round 2: the count of one refusal stops at its last logged line (Repeats + 1). Counted on,
+            // a signed int wrapped after 2^31 repeats and the refusal was logged again. Seen two ways: a refusal repeated 50
+            // times is counted Repeats + 1 times; and a count set just below int.MaxValue (the boundary, reached without
+            // billions of calls) stays silent over the calls that wrapped it.
+            int bound = TickFaultThrottle.Repeats + 1;
+            var alpha = new TickType { Name = "Alpha" };
+            var beta = new TickType { Name = "Beta" };
+            var world = new TickWorld(new TickDesk(), new TickTape(), new TickSwitches(), null);
+            var a = new TickMascot(world, "m1", alpha);
+            var b = new TickMascot(world, "m2", beta);
+            const string capped = "a birth was refused: cap";
+
+            // First, the key is the type AND the reason: two types refused for the same reason on one log each have their own
+            // count, so one type's spent repeats do not silence the other's first refusal. (Checked first: the counts below
+            // are read by type.)
+            var sharedLines = new List<string>();
+            var shared = new HostRefusalLog(sharedLines.Add);
+            for (int i = 0; i < 2 * bound; i++) shared.BirthRefused(a, i + 1, "cap");
+            shared.BirthRefused(b, 1, "cap");
+            AssertTrue(sharedLines.Count == bound + 1 && sharedLines[bound] == "tick companion m2 (Beta): a birth was refused: cap",
+                "A refused birth of another type was silenced by the first type's repeats: " + string.Join(" | ", sharedLines));
+
+            var lines = new List<string>();
+            var log = new HostRefusalLog(lines.Add);
+            for (int i = 0; i < 50; i++) log.BirthRefused(a, i + 1, "cap");
+            int counted = log.RefusalThrottle.CountOf("Alpha", capped);
+            var edgeLines = new List<string>();
+            var edge = new HostRefusalLog(edgeLines.Add);
+            edge.RefusalThrottle.SetCountForTest("Alpha", capped, int.MaxValue - 1);
+            for (int i = 0; i < 3; i++) edge.BirthRefused(a, i + 1, "cap");
+            int edgeCount = edge.RefusalThrottle.CountOf("Alpha", capped);
+            AssertTrue(lines.Count == bound && counted == bound && edgeLines.Count == 0 && edgeCount == int.MaxValue - 1,
+                "The refusal count ran on past its last logged repeat (" + counted + " counted for 50 refusals, " + lines.Count +
+                " lines; at the int boundary " + edgeLines.Count + " lines, count " + edgeCount + "): " + string.Join(" | ", edgeLines));
+        }
     }
 }

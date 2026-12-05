@@ -181,6 +181,7 @@ namespace DesktopAICompanion
                 Run("Tick motion BreedFall: breeds as it falls, under the Breeding toggle", TestTickMotionBreedFall);
                 Run("Tick motion Breed variants: BornCount or BornInterval below 1 cannot start", TestTickMotionBreedValidation);
                 Run("Tick host refusals: refused births reach the app's log through a throttle keyed by type and reason", TestTickBirthRefusalsThrottled);
+                Run("Tick host refusals: a refusal's count stops at its last logged repeat, and each type keeps its own", TestTickRefusalCountSaturates);
                 Run("Tick social ScanMove: picks the first offering companion in manager order, once, and reserves nothing", TestTickSocialScanMoveFirst);
                 Run("Tick social ScanMove: exact arrival enters its Behavior, then the target's TargetBehavior, then TargetLook", TestTickSocialScanMoveArrival);
                 Run("Tick social ScanMove: a missing name is reported and leaves its companion as it was", TestTickSocialScanMoveMissing);

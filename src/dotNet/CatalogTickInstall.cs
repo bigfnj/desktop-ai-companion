@@ -360,14 +360,18 @@ namespace DesktopAICompanion
         public Action<string> WriteRace;
     }
 
-    /// <summary>A pending unfinished entry for the pane's local card (design 2.4, amendments A5 and A6).</summary>
-    internal enum CatalogUnfinishedState { Pending, Damaged, SetAside, Tombstone }
+    /// <summary>A pending unfinished entry for the pane's local card (design 2.4, amendments A5 and A6). Leftovers: a folder
+    /// with no record that holds only the record family's own temporary files (N-audit-1201-F-C45, round 2).</summary>
+    internal enum CatalogUnfinishedState { Pending, Damaged, SetAside, Tombstone, Leftovers }
 
     internal sealed class CatalogUnfinished
     {
         public string Id = "";
         public CatalogUnfinishedState State;
         public string Reason = "";
+        /// <summary>What the card was built from (<see cref="CatalogTickInstall.CardToken"/>): its cancel removes nothing
+        /// once the entry is no longer that (N-audit-1201-F-C36, round 2).</summary>
+        public string Token = "";
     }
 
     /// <summary>
@@ -1183,8 +1187,10 @@ namespace DesktopAICompanion
         }
 
         /// <summary>Whether <paramref name="name"/> is the temporary file WriteIfUnchanged makes for a record-family file:
-        /// "." + that file's name + "." + a 32-character lowercase hexadecimal GUID + ".tmp" (CatalogFolder.WriteIfUnchanged).
-        /// Nothing else is: a name of that family in any other shape is not the app's own temporary file.</summary>
+        /// "." + the name a record-family writer passes it (<see cref="IsRecordWriteTarget"/>) + "." + a 32-character
+        /// lowercase hexadecimal GUID + ".tmp" (CatalogFolder.WriteIfUnchanged). Nothing else is: a name of that family in
+        /// any other shape, or for a target no writer uses (".catalog.install.json.notes.&lt;guid&gt;.tmp"), is not the
+        /// app's own temporary file, and stays (N-audit-1201-F-C45, round 2).</summary>
         internal static bool IsRecordTemporary(string name)
         {
             if (name == null || name.Length < 1 + 1 + 1 + 32 + 4 || !name.StartsWith(".", StringComparison.Ordinal) ||
@@ -1198,38 +1204,111 @@ namespace DesktopAICompanion
                 char c = inner[i];
                 if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
             }
-            string target = inner.Substring(0, cut);
-            return !target.StartsWith(".", StringComparison.Ordinal) && IsRecordFamily(target);
+            return IsRecordWriteTarget(inner.Substring(0, cut));
+        }
+
+        /// <summary>The files a set-aside copies a damaged record from (<see cref="SetAside"/>'s file: the record, bl/c's
+        /// record, or the conflict marker; PlanCore offers no other).</summary>
+        private static readonly string[] SetAsideSources = { RecordFileName, UnreleasedRecordFileName, ConflictFileName };
+
+        /// <summary>The name a set-aside keeps the damaged bytes of <paramref name="file"/> under, the <paramref name="n"/>th
+        /// free one: "&lt;file&gt;.damaged", then "&lt;file&gt;.damaged-2" up to "-999".</summary>
+        internal static string SetAsideName(string file, int n)
+        {
+            return file + (n == 1 ? ".damaged" : ".damaged-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
 
         /// <summary>
-        /// Remove the record family's stale temporary files from the entry's folder (N-audit-1201-F-C45), each through
-        /// the handle that proves the bytes it was seen to hold. A record write stopped after it made its temporary file
-        /// leaves one, which the uninstall's test for other files passes over as part of the record family; left there,
-        /// the folder could not be removed with the record, and the entry came back as a damaged card no button cleared.
-        /// Run under the lease, before the record goes: none can be a live write, since every record write holds the
-        /// lease. Null, or why one stays, in which case the record is kept and the next attempt tries again.
+        /// Whether <paramref name="target"/> is a name a record-family writer passes CatalogFolder.WriteIfUnchanged, exactly
+        /// (N-audit-1201-F-C45, round 2). The calls are three: <see cref="RecordGuard.Write"/> writes the record
+        /// (<see cref="RecordFileName"/>) and, before a replace, its intent (<see cref="IntentFileName"/>), and
+        /// <see cref="SetAside"/> copies a damaged record, bl/c's record or the conflict marker to <see cref="SetAsideName"/>.
+        /// The fourth caller, Execute's WriteOne, writes members (animations.xml, catalog.sha256), never this family. A name
+        /// that merely starts like the family (IsRecordFamily) is no writer's target: the app never made its temporary.
         /// </summary>
-        private static string RemoveStaleTemporaries(string libraryRoot, string entry)
+        internal static bool IsRecordWriteTarget(string target)
         {
-            List<string> family = FamilyNames(libraryRoot, entry);
-            if (family == null) return entry + " could not be listed, so the record of what the app installed is kept";
-            var stale = new List<string>();
-            foreach (string name in family) if (IsRecordTemporary(name)) stale.Add(name);
-            if (stale.Count == 0) return null;
-            CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, entry);
+            if (string.IsNullOrEmpty(target)) return false;
+            if (string.Equals(target, RecordFileName, StringComparison.Ordinal) || string.Equals(target, IntentFileName, StringComparison.Ordinal)) return true;
+            foreach (string source in SetAsideSources)
+            {
+                string first = SetAsideName(source, 1);
+                if (string.Equals(target, first, StringComparison.Ordinal)) return true;
+                if (!target.StartsWith(first + "-", StringComparison.Ordinal)) continue;
+                int n;
+                if (int.TryParse(target.Substring(first.Length + 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out n) &&
+                    n >= 2 && n <= CatalogFiles.MaximumKept && string.Equals(target, SetAsideName(source, n), StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// The disposable temporaries of a folder with no record that holds nothing else (N-audit-1201-F-C45, round 2): a
+        /// first record write killed before its rename leaves one, and an uninstall before the fix removed the record and
+        /// left one behind, after which the folder read as damaged and no card could clear it. Each with the hash it holds
+        /// now; null unless the record is absent, every entry in the folder is such a file, and each could be hashed.
+        /// </summary>
+        private static List<TickRemoval> LeftoverTemporaries(string libraryRoot, string entry)
+        {
+            if (ReadRecord(entry, libraryRoot).Status != CatalogRecordStatus.Absent) return null;
+            var found = new List<TickRemoval>();
+            foreach (CatalogListed listed in CatalogFiles.ListFolder(libraryRoot, entry))
+            {
+                string name = listed.Path.Length > entry.Length + 1 ? listed.Path.Substring(entry.Length + 1) : "";
+                if (name.Length == 0 || listed.Folder || listed.Reason.Length > 0 || name.IndexOf('\\') >= 0 || !IsRecordTemporary(name)) return null;
+                CatalogFileObservation seen = CatalogFiles.Observe(MemberPath(libraryRoot, entry, name));
+                if (seen.State != CatalogFileState.Hashed) return null;
+                found.Add(new TickRemoval { Id = entry, Name = name, Sha256 = seen.Hash });
+            }
+            return found.Count > 0 ? found : null;
+        }
+
+        /// <summary>
+        /// Remove the record family's disposable temporaries the survey found (N-audit-1201-F-C45; round 2: decided once,
+        /// in the survey, so the question, the removals and the result agree), each through the handle that proves it
+        /// still holds the bytes the survey saw. A record write stopped after it made its temporary file leaves one; left
+        /// there, the folder could not go with the record. Run under the lease, first: none can be a live write, since
+        /// every record write holds the lease. Null, or why one stays, listed with its reason (and any not reached as it
+        /// is now); then nothing else is removed and the record is kept, so the next attempt tries again.
+        /// </summary>
+        private static string RemoveTemporaries(RemovalSurvey survey, string libraryRoot, TickInstallOutcome outcome)
+        {
+            if (survey.Temporaries.Count == 0) return null;
+            CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, survey.Entry);
             if (open.Result == CatalogActResult.AlreadyAbsent) return null;
-            if (open.Folder == null) return entry + " " + open.Reason;
-            using (CatalogFolder folder = open.Folder)
-                foreach (string name in stale)
+            if (open.Folder == null)
+            {
+                foreach (TickRemoval t in survey.Temporaries)
                 {
-                    CatalogFileObservation seen = folder.Observe(name);
-                    if (seen.State == CatalogFileState.Absent) continue;
-                    if (seen.State != CatalogFileState.Hashed) return entry + "\\" + name + " " + seen;
-                    CatalogAct gone = folder.RemoveIfUnchanged(name, seen.Hash);
-                    if (!gone.Succeeded) return entry + "\\" + name + ": " + gone;
+                    CatalogLeft now = Unreached(libraryRoot, t);
+                    if (now != null) outcome.Left.Add(now);
                 }
-            return null;
+                return survey.Entry + " " + open.Reason;
+            }
+            string stop = null;
+            using (CatalogFolder folder = open.Folder)
+                foreach (TickRemoval t in survey.Temporaries)
+                {
+                    string path = t.Id + "\\" + t.Name;
+                    if (stop != null)
+                    {
+                        CatalogLeft now = Observed(path, t, folder.Observe(t.Name));
+                        if (now != null) outcome.Left.Add(now);
+                        continue;
+                    }
+                    CatalogAct gone = folder.RemoveIfUnchanged(t.Name, t.Sha256);
+                    if (gone.Succeeded) continue;
+                    outcome.Left.Add(gone.Result == CatalogActResult.InUse
+                        ? new CatalogLeft { Path = path, Reason = CatalogLeftReason.InUse }
+                        : gone.Result == CatalogActResult.Changed
+                            ? new CatalogLeft { Path = path, Reason = CatalogLeftReason.Changed }
+                            : gone.Result == CatalogActResult.NotAFile
+                                ? new CatalogLeft { Path = path, Reason = CatalogLeftReason.Link }
+                                : new CatalogLeft { Path = path, Reason = CatalogLeftReason.Unreadable, Detail = gone.Reason });
+                    stop = path + ": " + gone + "; nothing more was removed";
+                }
+            return stop;
         }
 
         // ---- wording (design 2.6) -------------------------------------------------------------------------------------
@@ -1307,7 +1386,8 @@ namespace DesktopAICompanion
             }
             if (!outcome.Complete)
             {
-                var stopped = new StringBuilder("Nothing more was removed: " + (outcome.Refusal ?? outcome.Error) + ".");
+                // A refusal comes before any removal: nothing was removed at all, where an error may stop part way.
+                var stopped = new StringBuilder(outcome.Refusal != null ? "Nothing was removed: " + outcome.Refusal + "." : "Nothing more was removed: " + outcome.Error + ".");
                 AppendLeft(stopped, outcome.Left, libraryRoot);
                 return stopped.ToString();
             }
@@ -1420,10 +1500,13 @@ namespace DesktopAICompanion
         /// <summary>
         /// Classify one folder: each written row whose file still holds the row's hash is a removal (a row whose file is
         /// already gone too, so the row goes); everything else is left with its reason. The entry's record itself is not
-        /// listed: the operation decides about it at the end.
+        /// listed: the operation decides about it at the end. In the entry's own folder a disposable temporary of the
+        /// record family (<see cref="IsRecordTemporary"/>) goes to <paramref name="temporaries"/> with the hash it holds,
+        /// never to <paramref name="left"/>: the operation removes it, so nothing may say it stays (N-audit-1201-F-C45,
+        /// round 2).
         /// </summary>
         private static void Classify(string libraryRoot, string id, CatalogInstallRecord proof, bool isEntry, bool plannedNoRow, bool released,
-            List<TickRemoval> removals, List<CatalogLeft> left, out bool blocked)
+            List<TickRemoval> removals, List<TickRemoval> temporaries, List<CatalogLeft> left, out bool blocked)
         {
             blocked = false;
             var rowsIn = new List<CatalogWrittenRow>();
@@ -1440,6 +1523,11 @@ namespace DesktopAICompanion
                 string name = listed.Path.Substring(id.Length + 1);
                 bool topFile = name.IndexOf('\\') < 0 && !listed.Folder && listed.Reason.Length == 0;
                 if (isEntry && topFile && string.Equals(name, RecordFileName, StringComparison.OrdinalIgnoreCase)) continue;
+                if (isEntry && topFile && temporaries != null && IsRecordTemporary(name))
+                {
+                    CatalogFileObservation temporary = CatalogFiles.Observe(MemberPath(libraryRoot, id, name));
+                    if (temporary.State == CatalogFileState.Hashed) { temporaries.Add(new TickRemoval { Id = id, Name = name, Sha256 = temporary.Hash }); continue; }
+                }
                 string file = id + "/" + name;
                 string provenSha = topFile ? ProvenSha(proof, file) : null;
                 if (provenSha == null)
@@ -1628,7 +1716,7 @@ namespace DesktopAICompanion
                     foreach (CatalogWrittenRow r in rows) if (string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase)) hasRow = true;
                     plan.DropIds.Add(id);
                     bool blocked;
-                    Classify(libraryRoot, id, proof, false, plannedIds.Contains(id) && !hasRow, record.Released.Contains(id), plan.Removals, plan.Left, out blocked);
+                    Classify(libraryRoot, id, proof, false, plannedIds.Contains(id) && !hasRow, record.Released.Contains(id), plan.Removals, null, plan.Left, out blocked);
                     if (blocked) plan.Blocked.Add(id + " could not be read, so the member this update drops cannot be removed");
                 }
             }
@@ -1856,7 +1944,7 @@ namespace DesktopAICompanion
                     return "the record changed while you were deciding, so nothing was set aside and nothing was written";
                 for (int n = 1; n <= CatalogFiles.MaximumKept && kept == null; n++)
                 {
-                    string target = file + (n == 1 ? ".damaged" : ".damaged-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    string target = SetAsideName(file, n);
                     CatalogAct copied = folder.WriteIfUnchanged(target, bytes, new CatalogFileObservation { State = CatalogFileState.Absent }, false, null);
                     if (copied.Result == CatalogActResult.Done) kept = target;
                     else if (copied.Result != CatalogActResult.Changed) return "the damaged record could not be kept aside (" + copied + ")";
@@ -2282,16 +2370,46 @@ namespace DesktopAICompanion
         /// Returns NotCatalog for a folder the rule does not cover: the caller runs master's Uninstall.</summary>
         internal static TickInstallOutcome Uninstall(string id, string display, string libraryRoot, Func<string, bool> ask, CatalogSeams seams)
         {
-            return Remove(id, display, libraryRoot, ask, seams, "uninstall");
+            return Remove(id, display, libraryRoot, ask, seams, "uninstall", null);
         }
 
         /// <summary>Cancel an unfinished install, or Clear a tombstone (design 2.4, A6): the same pipeline as uninstall,
-        /// with no question and no catalog. Damaged or set aside: nothing removed, the card stays. An update left pending
-        /// is refused with <see cref="UpdatePendingText"/>: the companion is still installed, and only Update again or an
-        /// Uninstall, which asks, may change that (N-audit-1201-F-C36).</summary>
-        internal static TickInstallOutcome Cancel(string id, string libraryRoot, CatalogSeams seams)
+        /// with no question and no catalog. Damaged or set aside: nothing removed, the card stays. Bound to the card it
+        /// came from (N-audit-1201-F-C36, round 2): <paramref name="token"/> is that card's
+        /// <see cref="CatalogUnfinished.Token"/>, and an entry that is no longer what the card showed is refused with
+        /// <see cref="StaleCardText"/>. Only an operation still unfinished is finished: an update left pending is refused
+        /// with <see cref="UpdatePendingText"/>, and a record with nothing pending (a completed install) with
+        /// <see cref="InstalledText"/>; the companion is installed, and only an Uninstall, which asks, may remove it.</summary>
+        internal static TickInstallOutcome Cancel(string id, string token, string libraryRoot, CatalogSeams seams)
         {
-            return Remove(id, id, libraryRoot, null, seams, "cancel");
+            return Remove(id, id, libraryRoot, null, seams, "cancel", token);
+        }
+
+        /// <summary>
+        /// What a card of <see cref="UnfinishedInstalls"/> was built from, as it is now (N-audit-1201-F-C36, round 2): the
+        /// entry's record as read (its status and the SHA-256 of its bytes, so the operation it has under way with every
+        /// planned id, replace and written row) and the record-family names in its folder. A cancel compares it under the
+        /// lease before anything else, so a card that outlived what it showed (its install finished or was removed and
+        /// made again by another writer meanwhile, or the folder changed) removes nothing. A state byte for byte the same
+        /// as the one shown is what the card showed, so its cancel goes on.
+        /// </summary>
+        internal static string CardToken(string entryId, string libraryRoot)
+        {
+            return TokenOf(ReadRecord(entryId, libraryRoot), FamilyNames(libraryRoot, entryId));
+        }
+
+        private static string TokenOf(CatalogRecordRead read, List<string> family)
+        {
+            var sb = new StringBuilder();
+            sb.Append(read.Status).Append('|').Append(read.Sha ?? "");
+            if (family == null) sb.Append("|unlisted");
+            else
+            {
+                List<string> names = family.ConvertAll(n => n.ToLowerInvariant());
+                names.Sort(StringComparer.Ordinal);
+                foreach (string name in names) sb.Append('|').Append(name);
+            }
+            return sb.ToString();
         }
 
         /// <summary>Why a cancel removes nothing for an update that did not finish (N-audit-1201-F-C36).</summary>
@@ -2300,23 +2418,51 @@ namespace DesktopAICompanion
             return "an update of “" + entry + "” did not finish and a cancel never uninstalls a companion; Update again finishes the update, and Uninstall removes it";
         }
 
-        private static TickInstallOutcome Remove(string id, string display, string libraryRoot, Func<string, bool> ask, CatalogSeams seams, string operation)
+        /// <summary>Why a cancel removes nothing for an entry with nothing unfinished (N-audit-1201-F-C36, round 2).</summary>
+        internal static string InstalledText(string entry)
+        {
+            return "“" + entry + "” is installed and nothing of it is unfinished, so there is nothing to cancel; Uninstall removes it, and asks first";
+        }
+
+        /// <summary>Why a cancel removes nothing for a card that outlived what it showed (N-audit-1201-F-C36, round 2).</summary>
+        internal static string StaleCardText(string entry)
+        {
+            return "“" + entry + "” changed since its card was shown, so that card's removal no longer applies; the list now shows it as it is";
+        }
+
+        private static TickInstallOutcome Remove(string id, string display, string libraryRoot, Func<string, bool> ask, CatalogSeams seams, string operation,
+            string token)
         {
             var outcome = new TickInstallOutcome { Entry = id };
             IDisposable lease = AcquireLease(libraryRoot);
             if (lease == null) { outcome.Refusal = BusyText; return outcome; }
             try
             {
+                bool cancel = string.Equals(operation, "cancel", StringComparison.Ordinal);
+                // A cancel acts for the card it came from (N-audit-1201-F-C36, round 2), so the entry must still be what
+                // that card showed: looked at under the lease, before recovery changes anything.
+                if (cancel && !string.Equals(CardToken(id, libraryRoot), token, StringComparison.Ordinal))
+                {
+                    outcome.Refusal = StaleCardText(id);
+                    return outcome;
+                }
                 RemovalSurvey survey = SurveyRemoval(id, libraryRoot, seams, outcome, true);
                 if (survey == null) return outcome;
                 // A cancel finishes what an interrupted install or removal started; it never uninstalls a companion an
                 // update left pending (N-audit-1201-F-C36). That record still holds every row of the committed install,
                 // the main file's included, so a cancel would remove the installed companion with no question. Decided
                 // here, under the lease and after recovery, from the record as it is now.
-                if (string.Equals(operation, "cancel", StringComparison.Ordinal) && survey.Record.Pending != null &&
+                if (cancel && survey.Record.Pending != null &&
                     string.Equals(survey.Record.Pending.Operation, "update", StringComparison.Ordinal))
                 {
                     outcome.Refusal = UpdatePendingText(survey.Entry);
+                    return outcome;
+                }
+                // Nor does it remove a companion whose install finished (round 2): only an operation still unfinished, a
+                // tombstone's Clear, or a folder of nothing but the record family's own temporary files.
+                if (cancel && survey.Record.Pending == null && !survey.Record.IsTombstone && !survey.Leftovers)
+                {
+                    outcome.Refusal = InstalledText(survey.Entry);
                     return outcome;
                 }
                 if (ask != null)
@@ -2366,6 +2512,21 @@ namespace DesktopAICompanion
             }
             if (kind.Kind == CatalogKind.Damaged)
             {
+                // A folder with no record and nothing but the record family's own temporary files is not damaged: it is
+                // what a killed first record write, or an uninstall before N-audit-1201-F-C45, left (round 2). Those go,
+                // and the folder with them; anything else beside them keeps it damaged.
+                List<TickRemoval> leftovers = LeftoverTemporaries(libraryRoot, entry);
+                if (leftovers != null)
+                {
+                    var only = new RemovalSurvey { Entry = entry, Read = ReadRecord(entry, libraryRoot), Leftovers = true };
+                    only.Record = new CatalogInstallRecord { Entry = entry };
+                    only.Named.Add(entry);
+                    only.Temporaries.AddRange(leftovers);
+                    var leftSig = new StringBuilder(entry.ToLowerInvariant() + "|leftovers|" + only.Read.Status);
+                    foreach (TickRemoval t in leftovers) leftSig.Append("\nT ").Append(t.Name.ToLowerInvariant()).Append('|').Append(t.Sha256);
+                    only.Signature = leftSig.ToString();
+                    return only;
+                }
                 outcome.Damaged = true;
                 outcome.DamagedReason = kind.Reason;
                 foreach (CatalogListed listed in CatalogFiles.ListFolder(libraryRoot, entry))
@@ -2405,10 +2566,10 @@ namespace DesktopAICompanion
             foreach (string h in survey.Helpers)
             {
                 bool b;
-                Classify(libraryRoot, h, record, false, survey.PlannedNoRow.Contains(h), record.Released.Contains(h), survey.Removals, survey.Before, out b);
+                Classify(libraryRoot, h, record, false, survey.PlannedNoRow.Contains(h), record.Released.Contains(h), survey.Removals, survey.Temporaries, survey.Before, out b);
             }
             bool mainBlocked;
-            Classify(libraryRoot, entry, record, true, survey.PlannedNoRow.Contains(entry), record.Released.Contains(entry), survey.Removals, survey.Before, out mainBlocked);
+            Classify(libraryRoot, entry, record, true, survey.PlannedNoRow.Contains(entry), record.Released.Contains(entry), survey.Removals, survey.Temporaries, survey.Before, out mainBlocked);
             bool mainRemoved = false;
             foreach (TickRemoval r in survey.Removals) if (string.Equals(r.Id, entry, StringComparison.OrdinalIgnoreCase) && r.Name == FileName) mainRemoved = true;
             survey.MainLeft = !mainRemoved && CatalogFiles.Observe(MemberPath(libraryRoot, entry, FileName)).State != CatalogFileState.Absent;
@@ -2417,6 +2578,7 @@ namespace DesktopAICompanion
             sig.Append(entry.ToLowerInvariant()).Append('|').Append(outcome.RoutedFrom ?? "").Append('|').Append(survey.Read.Status).Append('|')
                .Append(survey.Read.Sha).Append('|').Append(survey.Read.Conflict).Append('|').Append(survey.MainLeft);
             foreach (TickRemoval r in survey.Removals) sig.Append("\nR ").Append(r.File.ToLowerInvariant()).Append('|').Append(r.Sha256);
+            foreach (TickRemoval t in survey.Temporaries) sig.Append("\nT ").Append(t.File.ToLowerInvariant()).Append('|').Append(t.Sha256);
             foreach (CatalogLeft l in survey.Before) sig.Append("\nL ").Append(l.Path.ToLowerInvariant()).Append('|').Append(l.Reason).Append('|').Append(l.Detail);
             survey.Signature = sig.ToString();
             return survey;
@@ -2431,8 +2593,13 @@ namespace DesktopAICompanion
             public readonly List<string> Helpers = new List<string>();
             public readonly HashSet<string> PlannedNoRow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             public readonly List<TickRemoval> Removals = new List<TickRemoval>();
+            /// <summary>The record family's disposable temporaries in the entry's folder, with the hash each held when
+            /// surveyed: removed first, never listed as staying (N-audit-1201-F-C45, round 2).</summary>
+            public readonly List<TickRemoval> Temporaries = new List<TickRemoval>();
             public readonly List<CatalogLeft> Before = new List<CatalogLeft>();
             public bool MainLeft;
+            /// <summary>A folder with no record holding only <see cref="Temporaries"/> (round 2): no record to keep or retire.</summary>
+            public bool Leftovers;
             public string Signature = "";
         }
 
@@ -2449,6 +2616,10 @@ namespace DesktopAICompanion
             var guard = new RecordGuard(entry, libraryRoot, read.Observation);
             string stop = guard.Check();
             if (stop != null) { Stopped(outcome, "the record changed while you were deciding; nothing was removed", removals, attempted, libraryRoot); return; }
+            // The record family's own leftovers from a stopped write go first, as the survey found them (N-audit-1201-F-C45,
+            // round 2): the question never listed them as staying, so the result does not either.
+            stop = RemoveTemporaries(survey, libraryRoot, outcome);
+            if (stop != null) { Stopped(outcome, stop, removals, attempted, libraryRoot); return; }
 
             var givenUp = new List<string>();
             if (removals.Count > 0)
@@ -2472,7 +2643,7 @@ namespace DesktopAICompanion
             foreach (string h in survey.Helpers) CatalogFiles.RemoveFolderIfEmpty(libraryRoot, h);
 
             // Amendment A6: the record outlives every folder it names. A tombstone when anything it names survives
-            // (or the entry folder holds more than its record family); removed only when all of them are gone.
+            // (or the entry folder holds anything but the record itself); removed only when all of them are gone.
             var survivors = new List<string>();
             foreach (string n in survey.Named)
                 if (!string.Equals(n, entry, StringComparison.OrdinalIgnoreCase) && FolderExists(libraryRoot, n)) survivors.Add(n);
@@ -2480,7 +2651,10 @@ namespace DesktopAICompanion
             foreach (CatalogListed listed in CatalogFiles.ListFolder(libraryRoot, entry))
             {
                 string name = listed.Path.Length > entry.Length + 1 ? listed.Path.Substring(entry.Length + 1) : "";
-                if (name.Length == 0 || name.IndexOf('\\') >= 0 || !IsRecordFamily(name)) { entryHoldsMore = true; break; }
+                // A record-family file kept beside the record (a set-aside copy, a kept copy, a name no writer makes) keeps
+                // the folder, so it keeps the record too, as a tombstone with its own card (N-audit-1201-F-C45, round 2):
+                // removed with it, the folder read as damaged, a card no button cleared.
+                if (name.Length == 0 || name.IndexOf('\\') >= 0 || !string.Equals(name, RecordFileName, StringComparison.OrdinalIgnoreCase)) { entryHoldsMore = true; break; }
             }
             if (survivors.Count > 0 || entryHoldsMore)
             {
@@ -2498,10 +2672,6 @@ namespace DesktopAICompanion
             }
             else
             {
-                // The record family's own leftovers from a stopped write go with the record, first, so the folder can go
-                // too (N-audit-1201-F-C45); one that stays keeps the record, and with it a card that can finish this.
-                stop = RemoveStaleTemporaries(libraryRoot, entry);
-                if (stop != null) { outcome.Error = stop; return; }
                 if (guard.Expected.State == CatalogFileState.Hashed)
                 {
                     stop = guard.RemoveIfMine();
@@ -2596,7 +2766,9 @@ namespace DesktopAICompanion
         /// <summary>
         /// Entries the pane lists with a local card (design 2.4, A5, A6): an operation under way (any pending
         /// install, update, uninstall or cancel, even while the main file exists, so the retry stays reachable); a
-        /// tombstone; and, with no animations.xml, a damaged record or record-family leftovers (set aside or not).
+        /// tombstone; and, with no animations.xml, a damaged record or record-family leftovers (set aside or not), or a
+        /// folder of nothing but the record family's own temporary files (Leftovers, round 2). Each card carries the
+        /// <see cref="CardToken"/> of what it was built from, which its cancel must still find (N-audit-1201-F-C36).
         /// </summary>
         internal static List<CatalogUnfinished> UnfinishedInstalls(string libraryRoot)
         {
@@ -2605,25 +2777,38 @@ namespace DesktopAICompanion
             {
                 CatalogRecordRead read = ReadRecord(id, libraryRoot);
                 bool mainAbsent = CatalogFiles.Observe(MemberPath(libraryRoot, id, FileName)).State == CatalogFileState.Absent;
+                CatalogUnfinished card = null;
+                List<string> family = null;
                 if (read.Status == CatalogRecordStatus.Valid)
                 {
-                    if (read.Conflict && mainAbsent) found.Add(new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Damaged, Reason = "an interrupted replace left it in conflict" });
-                    else if (read.Record.IsTombstone) found.Add(new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Tombstone });
-                    else if (read.Record.Pending != null) found.Add(new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Pending, Reason = read.Record.Pending.Operation });
-                    continue;
+                    if (read.Conflict && mainAbsent) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Damaged, Reason = "an interrupted replace left it in conflict" };
+                    else if (read.Record.IsTombstone) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Tombstone };
+                    else if (read.Record.Pending != null) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Pending, Reason = read.Record.Pending.Operation };
+                    if (card == null) continue;
+                    family = FamilyNames(libraryRoot, id);
                 }
-                if (!mainAbsent) continue;
-                if (read.Damaged) { found.Add(new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Damaged, Reason = read.Reason }); continue; }
-                List<string> family = FamilyNames(libraryRoot, id);
-                if (family == null) { found.Add(new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Damaged, Reason = "its folder could not be listed" }); continue; }
-                if (family.Count == 0) continue;
-                bool setAside = false;
-                foreach (string name in family) if (name.IndexOf(".damaged", StringComparison.OrdinalIgnoreCase) >= 0) setAside = true;
-                found.Add(new CatalogUnfinished
+                else
                 {
-                    Id = id, State = setAside ? CatalogUnfinishedState.SetAside : CatalogUnfinishedState.Damaged,
-                    Reason = string.Join(", ", family.ToArray()),
-                });
+                    if (!mainAbsent) continue;
+                    family = FamilyNames(libraryRoot, id);
+                    if (read.Damaged) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Damaged, Reason = read.Reason };
+                    else if (family == null) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Damaged, Reason = "its folder could not be listed" };
+                    else if (family.Count == 0) continue;
+                    else if (LeftoverTemporaries(libraryRoot, id) != null)
+                        card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Leftovers, Reason = string.Join(", ", family.ToArray()) };
+                    else
+                    {
+                        bool setAside = false;
+                        foreach (string name in family) if (name.IndexOf(".damaged", StringComparison.OrdinalIgnoreCase) >= 0) setAside = true;
+                        card = new CatalogUnfinished
+                        {
+                            Id = id, State = setAside ? CatalogUnfinishedState.SetAside : CatalogUnfinishedState.Damaged,
+                            Reason = string.Join(", ", family.ToArray()),
+                        };
+                    }
+                }
+                card.Token = TokenOf(read, family);
+                found.Add(card);
             }
             return found;
         }
@@ -2641,11 +2826,13 @@ namespace DesktopAICompanion
                 return left;
             }
             var removals = new List<TickRemoval>();
+            // A disposable temporary is not kept: the Clear removes it (N-audit-1201-F-C45, round 2).
+            var temporaries = new List<TickRemoval>();
             foreach (string id in read.Record.NamedIds())
             {
                 bool blocked;
                 Classify(libraryRoot, id, read.Record, string.Equals(id, entryId, StringComparison.OrdinalIgnoreCase), false,
-                    read.Record.Released.Contains(id), removals, left, out blocked);
+                    read.Record.Released.Contains(id), removals, temporaries, left, out blocked);
             }
             return left;
         }

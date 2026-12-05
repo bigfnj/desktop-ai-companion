@@ -34702,9 +34702,10 @@ CASES += (
         'catalog install: 5 a crash between a write and its row leaves that file unproven: the retry asks exactly one question, naming it',
      )),
     ('bl/c: an unfinished first install is not listed (re-review 4)',
-     # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine).
+     # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine). Re-pointed again by marathon-1201 w2-catalog
+     # round 2: each card is built, then given its token, then listed.
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
-     b'                    else if (read.Record.Pending != null) found.Add(new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Pending, Reason = read.Record.Pending.Operation });\n',
+     b'                    else if (read.Record.Pending != null) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Pending, Reason = read.Record.Pending.Operation };\n',
      b'',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
@@ -34714,11 +34715,16 @@ CASES += (
      # other.
      # Measured again (marathon-1201 tick round three, r3k-blc, the regrade on e5971aba with the commit-4 fixup): a
      # 4-label owner; the legs added since also fail with this mutant.
+     # Measured again (marathon-1201 w2-catalog round 2, r2-mut-blc-rr4): a 6-label owner. A cancel now carries the token
+     # of the card it came from, and with no pending card listed there is none, so the two F-C36 legs that cancel a
+     # pending entry through its card are refused as stale too.
      (
         'tick variant: an interrupted first install is listed locally and cancelled without the catalog',
         'tick variant: an uninstall removes only the members the record names, and one that fails part way is finished by the next',
         'catalog install: R3 a set-aside records the operation it was for: an update of an installed companion, an install of an interrupted download',
         'catalog install: R3 a first install interrupted at its commit stays an install through a set-aside',
+        'catalog install: F-C36 a cancel of an update left pending removes nothing and names Update again',
+        'catalog install: F-C36 a card that outlives what it showed removes nothing: its install finished, or was removed and made again, meanwhile',
      )),
     ('bl/c: a cancel leaves its emptied folder behind (re-review 4)',
      # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine).
@@ -34948,16 +34954,17 @@ CASES += (
     # start this same build as the peer, so a mutant runs in both processes. "bl/c r6:" for one --only.
     ('bl/c r6: lease removed from Cancel and Uninstall',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     # Re-pointed by marathon-1201 w2-catalog round 2: Remove's first statement under the lease is now the cancel's own.
      b'            IDisposable lease = AcquireLease(libraryRoot);\n'
      b'            if (lease == null) { outcome.Refusal = BusyText; return outcome; }\n'
      b'            try\n'
      b'            {\n'
-     b'                RemovalSurvey survey',
+     b'                bool cancel',
      b'            IDisposable lease = new System.IO.MemoryStream();\n'
      b'            if (lease == null) { outcome.Refusal = BusyText; return outcome; }\n'
      b'            try\n'
      b'            {\n'
-     b'                RemovalSurvey survey',
+     b'                bool cancel',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: R3 a peer process's cancel during an install is refused by the library's lease"),
@@ -35292,9 +35299,11 @@ CASES += (
     # removal it never reached, as the app's own file left for the retry. "bl/c r11:" for one --only.
     ('bl/c r11: a stop does not list what it never reached',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
-     # Re-pointed in round five: the unreached rows are observed and added one by one.
+     # Re-pointed in round five: the unreached rows are observed and added one by one. Re-pointed by marathon-1201
+     # w2-catalog round 2 to Stopped's own line (the temporaries' removal adds its unreached files the same way).
+     b'                    CatalogLeft now = Unreached(libraryRoot, r);\n'
      b'                    if (now != null) outcome.Left.Add(now);\n',
-     b'',
+     b'                    CatalogLeft now = Unreached(libraryRoot, r);\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      # Measured again (marathon-1201 tick round five, r5a-r11): a 7-label owner; the stop's report is observed now
@@ -35839,13 +35848,17 @@ CASES += (
      'catalog install: 9 a folder named catalog.sha256 is not a stamp, and not nothing'),
     ("bl/c r5: 10 unfinished entries are recognised only by the record's name",
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
-     b'                if (family.Count == 0) continue;\n'
-     b'                bool setAside = false;\n',
-     b'                if (family.Count >= 0) continue;\n'
-     b'                bool setAside = false;\n',
+     # Re-pointed by marathon-1201 w2-catalog round 2: the folder-only branch is one of the card's else-ifs.
+     b'                    else if (family.Count == 0) continue;\n',
+     b'                    else if (family.Count >= 0) continue;\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
-     'catalog install: 10 an offline cancel over a damaged or set-aside record removes nothing and says so'),
+     # Measured (marathon-1201 w2-catalog round 2, r2-mut-blc-r5-10): a 2-label owner; the leftovers card is one of the
+     # folder-only cards this mutant drops.
+     (
+        'catalog install: 10 an offline cancel over a damaged or set-aside record removes nothing and says so',
+        "catalog install: F-C45 a folder of nothing but a stopped record write's temporary files has a card that removes them and the folder",
+     )),
     ('bl/c r5: S1 LegacyRecord ignores the stamp',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'            if (family == null || family.Count > 0) return rows;\n'
@@ -35997,12 +36010,18 @@ CASES += (
      )),
     ('bl/c r5: A6 Clear ignores what else the entry folder holds',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
-     # Re-pointed in round three: the act moved into ActRemoval.
-     b"                if (name.Length == 0 || name.IndexOf('\\\\') >= 0 || !IsRecordFamily(name)) { entryHoldsMore = true; break; }\n",
+     # Re-pointed in round three: the act moved into ActRemoval. Re-pointed again in marathon-1201 w2-catalog round 2: only
+     # the record itself is the record family's now (N-audit-1201-F-C45); the mutant is unchanged.
+     b"                if (name.Length == 0 || name.IndexOf('\\\\') >= 0 || !string.Equals(name, RecordFileName, StringComparison.OrdinalIgnoreCase)) { entryHoldsMore = true; break; }\n",
      b'                if (name.Length < 0) { entryHoldsMore = true; break; }\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
-     'catalog install: A6 Clear removes the tombstone only when every folder it names is gone'),
+     # Measured (marathon-1201 w2-catalog round 2, r2-mut-blc-r5-a6): a 2-label owner; a kept record-family file is what
+     # else the folder holds, so its tombstone goes too.
+     (
+        'catalog install: A6 Clear removes the tombstone only when every folder it names is gone',
+        'catalog install: F-C45 a record-family file kept beside the record keeps it as a tombstone, with its card, and Clear finishes once it is gone',
+     )),
     ("bl/c r5: A7f an approved file's old bytes are treated as the app's own",
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'                    act = folder.WriteIfUnchanged(w.Name, bytes, w.Observed, w.Proven, hooks);\n',
@@ -38515,7 +38534,7 @@ CASES += (
     ("w2-catalog: F-C36 the card's Uninstall button runs the removal again",
      W2_CATALOG_PANE,
      b"            if (updatePending) remove.Click += delegate { UninstallPet(entryId, entryId); };\n",
-     b"            if (updatePending) remove.Click += delegate { RemoveUnfinished(entryId); };\n",
+     b"            if (updatePending) remove.Click += delegate { RemoveUnfinished(entryId, token); };\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "catalog uninstall (pane): F-C36 an update that did not finish offers the uninstall, which asks"),
     ("w2-catalog: F-C43 the type leaves the screen whenever its folder has any removal",
@@ -38538,10 +38557,11 @@ CASES += (
      b"                        backup.IndexOfAny(new[] { '\\\\', '/', ':' }) < 0;\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: F-C44 an intent naming a backup Windows forbids is a conflict"),
+    # Round 2 moved the cleanup into the survey (Classify routes each disposable temporary to the removals of its own), so
+    # the mutation that leaves them is that routing gone: they are listed as staying and kept.
     ("w2-catalog: F-C45 the uninstall leaves a stopped record write's temporary files again",
      W2_CATALOG_INSTALL,
-     b"                stop = RemoveStaleTemporaries(libraryRoot, entry);\n"
-     b"                if (stop != null) { outcome.Error = stop; return; }\n",
+     b"                    if (temporary.State == CatalogFileState.Hashed) { temporaries.Add(new TickRemoval { Id = id, Name = name, Sha256 = temporary.Hash }); continue; }\n",
      b"",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: F-C45 an uninstall removes a stopped record write's temporary files"),
@@ -38565,6 +38585,70 @@ CASES += (
      "tick variant: a hotspot y of -8 validates under ar-EG"),
 )
 
+# ---- marathon-1201 lane w2-catalog, round 2 ---- Codex C's review of 1654b326 (REQUEST CHANGES) and the lead's decisions:
+# a cancel card bound to what it showed and a cancel of a completed install refused (F-C36); the record family's temporary
+# files told by the exact names its writers use, classified once, a kept record-family file keeping the record as a
+# tombstone, and a folder of nothing but those temporaries cleared by its own card (F-C45). Same naming, same graders.
+CASES += (
+    ("w2-catalog: F-C36 a cancel removes a completed install again",
+     W2_CATALOG_INSTALL,
+     b"                if (cancel && survey.Record.Pending == null && !survey.Record.IsTombstone && !survey.Leftovers)\n"
+     b"                {\n"
+     b"                    outcome.Refusal = InstalledText(survey.Entry);\n"
+     b"                    return outcome;\n"
+     b"                }\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C36 a cancel of a completed install removes nothing and names Uninstall"),
+    ("w2-catalog: F-C36 a cancel card acts on whatever its entry became",
+     W2_CATALOG_INSTALL,
+     b"                if (cancel && !string.Equals(CardToken(id, libraryRoot), token, StringComparison.Ordinal))\n"
+     b"                {\n"
+     b"                    outcome.Refusal = StaleCardText(id);\n"
+     b"                    return outcome;\n"
+     b"                }\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C36 a card that outlives what it showed removes nothing"),
+    ("w2-catalog: F-C36 the unfinished card looks its entry up again at the click",
+     W2_CATALOG_PANE,
+     b"            else remove.Click += delegate { RemoveUnfinished(entryId, token); };\n",
+     b"            else remove.Click += delegate { RemoveUnfinished(entryId, CatalogTickInstall.CardToken(entryId, AppPaths.LibraryPetsDirectory)); };\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): F-C36 a card that outlives what it showed removes nothing"),
+    ("w2-catalog: F-C45 a temporary file of any record-family target passes for the app's own",
+     W2_CATALOG_INSTALL,
+     b"            return IsRecordWriteTarget(inner.Substring(0, cut));\n",
+     b"            string target = inner.Substring(0, cut);\n"
+     b"            return !target.StartsWith(\".\", StringComparison.Ordinal) && IsRecordFamily(target);\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 a temporary file's name for a target no writer uses, with a full GUID, is kept and listed"),
+    ("w2-catalog: F-C45 a disposable temporary is listed as staying and removed anyway",
+     W2_CATALOG_INSTALL,
+     b"                    if (temporary.State == CatalogFileState.Hashed) { temporaries.Add(new TickRemoval { Id = id, Name = name, Sha256 = temporary.Hash }); continue; }\n",
+     b"                    if (temporary.State == CatalogFileState.Hashed) { temporaries.Add(new TickRemoval { Id = id, Name = name, Sha256 = temporary.Hash }); }\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 an uninstall removes a stopped record write's temporary files"),
+    ("w2-catalog: F-C45 a kept record-family file lets the record go and the folder read as damaged",
+     W2_CATALOG_INSTALL,
+     b"                if (name.Length == 0 || name.IndexOf('\\\\') >= 0 || !string.Equals(name, RecordFileName, StringComparison.OrdinalIgnoreCase)) { entryHoldsMore = true; break; }\n",
+     b"                if (name.Length == 0 || name.IndexOf('\\\\') >= 0 || !IsRecordFamily(name)) { entryHoldsMore = true; break; }\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 a record-family file kept beside the record keeps it as a tombstone"),
+    ("w2-catalog: F-C45 a folder of nothing but temporary files reads as damaged again",
+     W2_CATALOG_INSTALL,
+     b"            if (ReadRecord(entry, libraryRoot).Status != CatalogRecordStatus.Absent) return null;\n",
+     b"            if (entry != null) return null;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 a folder of nothing but a stopped record write's temporary files has a card that removes them"),
+    ("w2-catalog: F-C45 the card of a folder of temporary files is worded as another card",
+     W2_CATALOG_PANE,
+     b"                case CatalogUnfinishedState.Leftovers:\n",
+     b"                case (CatalogUnfinishedState)99:\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): F-C45 a folder of nothing but a stopped record write's temporary files has a card that removes them"),
+)
+
 # ---- marathon-1201 lane w2-catalog, tick runtime ---- N-audit-1201-F-C38: refused births reach the host log through
 # a throttle keyed by type and reason. Graded by CoreTests, which compiles TickEnvironment.cs (TickHost, which derives
 # from TickBirthRefusalLog, is graded only by --shimeji-window-selftest). Named "w2-catalog: F-C38 ...".
@@ -38576,19 +38660,43 @@ CASES += (
      b'            if (line != null) _refusalLog("tick companion " + parent.Sid + " (" + parent.Type.Name + "): " + line);\n',
      b'            _refusalLog("tick companion " + parent.Sid + " (" + parent.Type.Name + "): a birth was refused: " + reason);\n',
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
-     "Refused births of a BreedMove at the cap reached the host log unthrottled"),
+     # Measured (w2-catalog round 2, r2-mutate-1): a 2-label owner; the round-2 group's two-types leg also fails, since
+     # with no throttle the first type's repeats all reach the log.
+     (
+        "Refused births of a BreedMove at the cap reached the host log unthrottled",
+        "A refused birth of another type was silenced by the first type's repeats",
+     )),
     ("w2-catalog: F-C38 refused births are throttled by type alone",
      W2_CATALOG_TICK_ENVIRONMENT,
      b'            string line = _refusals.Next(parent.Type.Name, "a birth was refused: " + reason);\n',
      b'            string line = _refusals.Next(parent.Type.Name, "a birth was refused (" + reason + ")");\n',
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
-     "A refused birth of another reason was silenced by the cap's repeats"),
+     # Measured (w2-catalog round 2, r2-mutate-1): a 2-label owner; the round-2 group's two-types leg also fails, since
+     # it reads the other type's line in the logged wording.
+     (
+        "A refused birth of another reason was silenced by the cap's repeats",
+        "A refused birth of another type was silenced by the first type's repeats",
+     )),
     ("w2-catalog: F-C38 the refusal throttle calls a refusal a fault",
      W2_CATALOG_TICK_ENVIRONMENT,
      b'        private readonly TickFaultThrottle _refusals = new TickFaultThrottle("refusal");\n',
      b'        private readonly TickFaultThrottle _refusals = new TickFaultThrottle();\n',
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
      "The line that stops a refusal's repeats does not call it a refusal"),
+    # Round 2 (Codex C's review of 1654b326): the count saturates after the last logged repeat, so it can never wrap and
+    # log the repeats again; and two types on one refusal log keep their own counts.
+    ("w2-catalog: F-C38 a refusal's count runs on past its last logged repeat",
+     W2_CATALOG_TICK_ENVIRONMENT,
+     b"            if (n > Repeats) return null;\n",
+     b"",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "The refusal count ran on past its last logged repeat"),
+    ("w2-catalog: F-C38 the refusal log keys a refusal by its reason alone",
+     W2_CATALOG_TICK_ENVIRONMENT,
+     b'            string line = _refusals.Next(parent.Type.Name, "a birth was refused: " + reason);\n',
+     b'            string line = _refusals.Next("", "a birth was refused: " + reason);\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "A refused birth of another type was silenced by the first type's repeats"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
