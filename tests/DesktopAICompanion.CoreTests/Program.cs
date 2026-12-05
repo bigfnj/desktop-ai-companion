@@ -409,16 +409,25 @@ namespace DesktopAICompanion
                 AssertPathEqual(first.ExecutableDirectory, second.ExecutableDirectory);
                 AssertPathEqual(first.DataRoot, second.DataRoot);
 
-                // Both policy states use private inputs, independent of the harness's environment.
+                // Exercise the resolver with private directory names in both policy states.
                 IList<string> legacy = AppPaths.ResolveLegacySettingsFiles(true, executable, local);
-                AssertEqual(2, legacy.Count, "LegacySettingsFiles did not yield exactly its two anchored candidates.");
+                AssertEqual(2, legacy.Count, "The enabled resolver did not yield exactly its two anchored candidates.");
                 AssertPathEqual(Path.Combine(executable, "DesktopPet.config"), legacy[0]);
                 AssertPathEqual(Path.Combine(local, "DesktopPet", "DesktopPet.config"), legacy[1]);
                 AssertEqual(0, AppPaths.ResolveLegacySettingsFiles(false, executable, local).Count,
                     "An overridden layout must have no legacy candidates.");
 
-                AssertEqual(AppPaths.IsDataRootOverridden ? 0 : 2, AppPaths.LegacySettingsFiles.Count,
-                    "The running application's legacy lookup must follow its data-root policy.");
+                IList<string> current = AppPaths.LegacySettingsFiles;
+                if (AppPaths.IsDataRootOverridden)
+                {
+                    AssertEqual(0, current.Count, "The live getter must return no candidates with a data-root override.");
+                    // Inspect the same process anchors the enabled getter uses. This only forms path strings.
+                    current = AppPaths.ResolveLegacySettingsFiles(true);
+                }
+                string localAppData = Path.GetFullPath(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+                AssertEqual(2, current.Count, "The process lookup did not yield exactly its two anchored candidates.");
+                AssertPathEqual(Path.Combine(AppPaths.ExecutableDirectory, "DesktopPet.config"), current[0]);
+                AssertPathEqual(Path.Combine(localAppData, "DesktopPet", "DesktopPet.config"), current[1]);
             }
             finally
             {

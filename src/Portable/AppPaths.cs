@@ -86,7 +86,12 @@ namespace DesktopAICompanion
         /// </summary>
         public static IList<string> LegacySettingsFiles
         {
-            get { return ResolveLegacySettingsFiles(LegacyMigrationEnabled, ExecutableDirectory, LocalAppData); }
+            get { return ResolveLegacySettingsFiles(LegacyMigrationEnabled); }
+        }
+
+        internal static IList<string> ResolveLegacySettingsFiles(bool migrationEnabled)
+        {
+            return ResolveLegacySettingsFiles(migrationEnabled, ExecutableDirectory, LocalAppData);
         }
 
         internal static IList<string> ResolveLegacySettingsFiles(bool migrationEnabled, string executableDirectory, string localAppData)

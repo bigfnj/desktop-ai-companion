@@ -22,6 +22,7 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -280,14 +281,19 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
     def test_guards_coretests_uses_private_temp_and_data(self):
         harness = self.harness
         with tempfile.TemporaryDirectory(prefix="guard-core-", dir=TESTS) as folder:
+            run_temp = Path(folder) / "run-temp"
+            run_data = Path(folder) / "run-data"
+            run_temp.mkdir()
+            run_data.mkdir()
             caller = {"DESKTOP_AI_COMPANION_DATA_ROOT": str(Path(folder) / "parent")}
+            original_caller = caller.copy()
             seen = []
 
             def capture(command, *, env, **options):
                 private = Path(env["TEMP"])
                 data = Path(env["DESKTOP_AI_COMPANION_DATA_ROOT"])
                 self.assertEqual(env["TMP"], str(private))
-                self.assertEqual(private.parent.parent, Path(folder))
+                self.assertEqual(private.parent.parent, run_temp)
                 self.assertEqual(data.parent, private.parent)
                 self.assertNotEqual(data, private)
                 self.assertTrue(data.is_dir())
@@ -295,14 +301,28 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
                 seen.append(private)
                 return subprocess.CompletedProcess(command, 0, "PASS: synthetic layout\n", "")
 
-            with patch.object(harness, "RUN_TEMP", folder), patch.object(harness, "RUN_DATA", folder), \
+            with patch.object(harness, "RUN_TEMP", str(run_temp)), patch.object(harness, "RUN_DATA", str(run_data)), \
                     patch.object(harness, "CHILD_ENV", caller), \
                     patch.object(harness, "CORETESTS_EXE", __file__), \
                     patch.object(harness.mutation_process, "run_text", side_effect=capture), \
                     patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected real child")):
                 self.assertEqual(harness.coretests(5), ("PASS: synthetic layout\nRESULT=PASS\n", 0))
             self.assertEqual(len(seen), 1)
-            self.assertIn("DESKTOP_AI_COMPANION_DATA_ROOT", caller)
+            self.assertEqual(caller, original_caller)
+
+    def test_guards_legacy_getter_delegates_to_process_anchors(self):
+        from run_codex_tolerant_note_mutations import CSHARP_LITERALS_AND_COMMENTS
+
+        source = Path(self.harness.APPPATHS).read_text(encoding="utf-8-sig")
+        # Ignore comments and quoted examples when locating the live declaration.
+        code = CSHARP_LITERALS_AND_COMMENTS.sub(" ", source)
+        declaration = r"\bpublic\s+static\s+IList\s*<\s*string\s*>\s*LegacySettingsFiles\b"
+        starts = list(re.finditer(declaration, code))
+        self.assertEqual(len(starts), 1, "Expected one live LegacySettingsFiles property.")
+        body = code[starts[0].end():]
+        getter = r"\s*\{\s*get\s*\{\s*return\s+ResolveLegacySettingsFiles\s*\(\s*LegacyMigrationEnabled\s*\)\s*;\s*\}\s*\}"
+        self.assertIsNotNone(re.match(getter, body),
+                             "The complete getter must delegate its policy to the process-anchor overload.")
 
     def test_guards_releases_only_successful_child_scratch(self):
         harness = self.harness
