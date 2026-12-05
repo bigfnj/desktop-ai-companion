@@ -115,7 +115,12 @@ def run_with_private_data(launch, command, marker_temp, *, env=None, **options):
     data_root = tempfile.mkdtemp(prefix="dp-md-", dir=parent)
     result = None
     try:
-        child_env = private_child_environment(os.environ if env is None else env, marker_temp, data_root)
+        base_env = os.environ if env is None else env
+        # A caller's Windows environment may spell the same key with different case.
+        owned = {"TEMP", "TMP", "DESKTOP_AI_COMPANION_DATA_ROOT", "DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT"}
+        inherited = {key: value for key, value in base_env.items() if key.upper() not in owned}
+        child_env = private_child_environment(inherited, marker_temp, data_root)
+        child_env["DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT"] = "1"
         result = launch(command, env=child_env, **options)
         return result
     finally:

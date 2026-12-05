@@ -1454,10 +1454,14 @@ HOST_CSPROJ = os.path.join(ROOT, "src", "DesktopAICompanion_Portable.csproj")
 
 
 def run_text(command, **options):
+    if options.get("env") is None:
+        options["env"] = CHILD_ENV
     return mutation_process.run_with_private_data(mutation_process.run_text, command, RUN_TEMP, **options)
 
 
 def run_bytes(command, **options):
+    if options.get("env") is None:
+        options["env"] = CHILD_ENV
     return mutation_process.run_with_private_data(mutation_process.run_bytes, command, RUN_TEMP, **options)
 
 
@@ -1471,7 +1475,7 @@ def windows_powershell_env():
     the sibling harness, which spawns the same script). The child keeps only the WindowsPowerShell
     entries it inherited and is guaranteed the two system defaults.
     """
-    env = dict(os.environ)
+    env = dict(os.environ if CHILD_ENV is None else CHILD_ENV)
     kept = [p for p in (env.get("PSModulePath") or "").split(os.pathsep)
             if p and "windowspowershell" in p.lower()]
     for default in (os.path.join(env.get("ProgramFiles", r"C:\Program Files"), "WindowsPowerShell", "Modules"),
@@ -1694,27 +1698,26 @@ def main():
         return 2
     # Short on purpose: a self-test's own temp paths sit below this, and one of them (the fortunes
     # VectorCache fallback probe) reaches MAX_PATH once TEMP itself is ~107 characters. Measured 2026-09-29.
-    RUN_TEMP = os.path.join(os.environ.get("TEMP", "."), "dp-mdg-" + uuid.uuid4().hex[:12])
+    run_root = os.path.abspath(os.path.join(os.environ.get("TEMP", "."), "dp-mdg-" + uuid.uuid4().hex[:12]))
+    RUN_TEMP = os.path.join(run_root, "t")
     WPF_RESULT = os.path.join(RUN_TEMP, "dp-wpf-options-selftest.txt")
-    os.makedirs(RUN_TEMP)
-    CHILD_ENV = dict(os.environ)
-    CHILD_ENV["TEMP"] = RUN_TEMP
-    CHILD_ENV["TMP"] = RUN_TEMP
-    # KEPT unless the run was clean (R-060, R-065): a refused baseline's output, every non-FIRED case's
-    # output (keep_output) and whatever a Ctrl+C or a timeout left behind stay readable, and the path is
-    # printed so the leftover is deliberate. The SelfTestScratch sweep inside the child sweeps THIS
-    # directory, and Invoke-SelfTests.ps1's aged dp-* sweep collects a kept one after an hour.
+    os.makedirs(run_root)
     keep = True
     try:
+        os.mkdir(RUN_TEMP)
+        # The launch wrapper gives each child fresh data beside its marker TEMP, both inside this run.
+        CHILD_ENV = mutation_process.private_child_environment(os.environ, RUN_TEMP, os.path.join(run_root, "data"))
+        CHILD_ENV["DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT"] = "1"
         code = score(args)
         keep = code != 0
         return code
     finally:
-        # ...and only when it holds something: a refused --only or a missing exe leaves nothing to read.
-        if keep and any(os.scandir(RUN_TEMP)):
-            print("output kept for inspection: " + RUN_TEMP)
+        # Keep marker output and any sibling data left by a failed child. An empty marker directory is disposable.
+        if keep and (any(name != "t" for name in os.listdir(run_root)) or
+                     (os.path.isdir(RUN_TEMP) and os.listdir(RUN_TEMP))):
+            print("output kept for inspection: " + run_root)
         else:
-            shutil.rmtree(RUN_TEMP, ignore_errors=True)
+            shutil.rmtree(run_root, ignore_errors=True)
 
 
 def failure_line(ln):

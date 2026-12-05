@@ -34,6 +34,7 @@ import unittest
 import uuid
 from unittest.mock import patch
 
+import mutation_caseplan
 import mutation_journal
 from mutation_journal import JournalError, RestoreJournal
 
@@ -47,6 +48,36 @@ def load(name, tests=TESTS):
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def launch_name_resolver(tree, modules):
+    aliases = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for name in node.names:
+                if name.name in modules:
+                    aliases[name.asname or name.name] = name.name
+        elif isinstance(node, ast.ImportFrom) and node.module in modules:
+            for name in node.names:
+                if name.name == "*":
+                    raise AssertionError(f"{node.module}:{node.lineno}: launch primitives must have explicit imports")
+                aliases[name.asname or name.name] = node.module + "." + name.name
+
+    def qualified(node):
+        if isinstance(node, ast.Name):
+            return aliases.get(node.id, node.id)
+        if isinstance(node, ast.Attribute):
+            return qualified(node.value) + "." + node.attr
+        return ""
+
+    return qualified
+
+
+def raw_launch_primitive(name):
+    return (name in {"subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call",
+                     "subprocess.check_output", "subprocess.getoutput", "subprocess.getstatusoutput",
+                     "mutation_process.run_text", "mutation_process.run_bytes", "os.system", "os.popen", "os.startfile"}
+            or name.startswith(("os.spawn", "os.exec", "os.posix_spawn")))
 
 
 # A harmless command with the host's marker contract. The owner of hold controls its exit.
@@ -188,6 +219,15 @@ class RestoreRecordTests(unittest.TestCase):
 
 
 class SiblingChildEnvironmentTests(unittest.TestCase):
+    def exercise_children(self, harness, diagnostics):
+        if diagnostics:
+            self.assertTrue(harness.run_gate()[0])
+            self.assertTrue(harness.run_wpf(False)[0])
+            return ["powershell.exe", "dotnet", harness.EXE]
+        self.assertTrue(harness.build()[0])
+        self.assertEqual(harness.run_selftest()[1], 0)
+        return ["dotnet", harness.EXE]
+
     def check_launches(self, name):
         harness = load(name)
         diagnostics = name == "mutate-diagnostics"
@@ -221,14 +261,7 @@ class SiblingChildEnvironmentTests(unittest.TestCase):
                         patch.object(harness.mutation_process, "run_text", side_effect=capture), \
                         patch.object(harness.mutation_process, "run_bytes", side_effect=capture), \
                         patch.object(subprocess, "Popen", side_effect=AssertionError("real child forbidden")):
-                    if diagnostics:
-                        self.assertTrue(harness.run_gate()[0])
-                        self.assertTrue(harness.run_wpf(False)[0])
-                        expected = ["powershell.exe", "dotnet", harness.EXE]
-                    else:
-                        self.assertTrue(harness.build()[0])
-                        self.assertEqual(harness.run_selftest()[1], 0)
-                        expected = ["dotnet", harness.EXE]
+                    expected = self.exercise_children(harness, diagnostics)
                     self.assertEqual(harness.CHILD_ENV, base)
                 self.assertEqual([program for program, _ in seen], expected)
                 self.assertEqual(len({data for _, data in seen}), len(expected))
@@ -240,6 +273,114 @@ class SiblingChildEnvironmentTests(unittest.TestCase):
 
     def test_agentflow_children_use_private_application_data(self):
         self.check_launches("mutate-agentflow")
+
+    def check_run_pin(self, name, pin):
+        harness = load(name)
+        diagnostics = name == "mutate-diagnostics"
+        with tempfile.TemporaryDirectory(prefix="run-pins-") as folder:
+            outer = Path(folder).resolve()
+            inherited = outer / "caller-data"
+            inherited.mkdir()
+            base = {"TEMP": str(outer), "TMP": str(outer), "DESKTOP_AI_COMPANION_DATA_ROOT": str(inherited),
+                    "DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT": "0"}
+            seen = []
+
+            def check_env(env):
+                self.assertEqual([key for key in env if key.upper() == pin], [pin], pin)
+                if pin == "DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT":
+                    self.assertEqual(env.get(pin), "1", pin)
+                    return
+                self.assertTrue(env.get(pin) and os.path.isabs(env[pin]), pin)
+                data = Path(env[pin]).resolve()
+                marker_temp = Path(harness.RUN_TEMP).resolve()
+                run_root = marker_temp.parent
+                self.assertEqual(run_root.parent, outer, pin)
+                self.assertEqual((env["TEMP"], env["TMP"]), (str(marker_temp), str(marker_temp)), pin)
+                self.assertIn(run_root, data.parents, pin)
+                self.assertFalse(data.is_relative_to(marker_temp) or marker_temp.is_relative_to(data), pin)
+
+            def capture(command, *, env, **options):
+                check_env(env)
+                seen.append((command, env.get("SYNTHETIC_OPTION")))
+                if command[0] == harness.EXE:
+                    marker = harness.WPF_RESULT if diagnostics else harness.MARKER
+                    Path(marker).write_text("RESULT=PASS\n", encoding="utf-8")
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            def metadata(command, **options):
+                self.assertIsNone(harness.RUN_TEMP)
+                self.assertEqual(list(outer.iterdir()), [inherited])
+                self.assertEqual(command, ["git", "-C", harness.REPO, "rev-parse", "--verify", "HEAD"])
+                return subprocess.CompletedProcess(command, 0, "a" * 40, "")
+
+            def score(_):
+                # The child wrapper replaces the base data pin with a fresh directory for each launch.
+                check_env(harness.CHILD_ENV)
+                self.exercise_children(harness, diagnostics)
+                # Grade both launch paths regardless of the child program, including an explicit
+                # conflicting caller environment that supplies a legitimate unrelated override.
+                for launch in (harness.run_text, harness.run_bytes):
+                    command = ["synthetic", launch.__name__]
+                    before = len(seen)
+                    launch(command)
+                    launch(command, env=None)
+                    conflicting = dict(base, SYNTHETIC_OPTION="keep")
+                    conflicting[pin.lower()] = "caller-alias"
+                    launch(command, env=conflicting)
+                    self.assertEqual(seen[before:], [(command, None), (command, None), (command, "keep")])
+                return 0
+
+            with contextlib.ExitStack() as stack:
+                # Model a caller's conflicting defaults without changing the OS process environment.
+                stack.enter_context(patch.object(os, "environ", base))
+                stack.enter_context(patch.object(sys, "argv", [name]))
+                stack.enter_context(patch.object(subprocess, "Popen", side_effect=AssertionError("real child forbidden")))
+                stack.enter_context(patch.object(harness, "journal_path", return_value=str(outer / "journal.json")))
+                git = stack.enter_context(patch.object(mutation_caseplan, "run_text", side_effect=metadata))
+                stack.enter_context(patch.object(harness, "EXE", str(outer / "synthetic-app.exe")))
+                stack.enter_context(patch.object(harness.mutation_process, "run_text", side_effect=capture))
+                stack.enter_context(patch.object(harness.mutation_process, "run_bytes", side_effect=capture))
+                called = stack.enter_context(patch.object(harness, "score", side_effect=score))
+                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                self.assertEqual(harness.main(), 0)
+                called.assert_called_once()
+                self.assertEqual(git.call_count, 0 if diagnostics else 1)
+
+    def test_diagnostics_pins_run_data_root(self):
+        self.check_run_pin("mutate-diagnostics", "DESKTOP_AI_COMPANION_DATA_ROOT")
+
+    def test_diagnostics_pins_no_real_input(self):
+        self.check_run_pin("mutate-diagnostics", "DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT")
+
+    def test_agentflow_pins_run_data_root(self):
+        self.check_run_pin("mutate-agentflow", "DESKTOP_AI_COMPANION_DATA_ROOT")
+
+    def test_agentflow_pins_no_real_input(self):
+        self.check_run_pin("mutate-agentflow", "DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT")
+
+    def test_sibling_harnesses_use_isolated_launch_helpers(self):
+        # Check dormant functions as well as exercised routes. Subprocess aliases and references
+        # passed as callbacks count, even if the target program is computed at runtime.
+        for name in ("mutate-diagnostics.py", "mutate-agentflow.py"):
+            tree = ast.parse((TESTS / name).read_text(encoding="utf-8-sig"), filename=name)
+            qualified = launch_name_resolver(tree, {"subprocess", "mutation_process", "os", "asyncio", "asyncio.subprocess"})
+            private = "mutation_process.run_with_private_data"
+            allowed = set()
+            for fn in tree.body:
+                if isinstance(fn, ast.FunctionDef) and fn.name in ("run_text", "run_bytes"):
+                    for statement in fn.body:
+                        call = statement.value if isinstance(statement, ast.Return) else None
+                        if (isinstance(call, ast.Call) and qualified(call.func) == private and call.args
+                                and qualified(call.args[0]) == "mutation_process." + fn.name):
+                            allowed.update((call.func, call.args[0]))
+
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.Name, ast.Attribute)) or node in allowed:
+                    continue
+                api = qualified(node)
+                launch = raw_launch_primitive(api) or api == private or api.startswith(
+                    ("asyncio.create_subprocess_", "asyncio.subprocess.create_subprocess_"))
+                self.assertFalse(launch, f"{name}:{node.lineno}: route {api} through run_text or run_bytes")
 
     def test_failed_sibling_child_keeps_application_data_for_run_verdict(self):
         harness = load("mutate-agentflow")
@@ -650,25 +791,7 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
 
     def test_guards_launch_primitives_are_confined_to_the_wrappers_and_acl_tools(self):
         tree = ast.parse(Path(self.harness.__file__).read_bytes())
-        modules = {"subprocess", "mutation_process", "os"}
-        aliases = {}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for name in node.names:
-                    if name.name in modules:
-                        aliases[name.asname or name.name] = name.name
-            elif isinstance(node, ast.ImportFrom) and node.module in modules:
-                for name in node.names:
-                    self.assertNotEqual(name.name, "*", "launch primitives must have explicit imports")
-                    aliases[name.asname or name.name] = node.module + "." + name.name
-
-        def qualified(node):
-            if isinstance(node, ast.Name):
-                return aliases.get(node.id, node.id)
-            if isinstance(node, ast.Attribute):
-                return qualified(node.value) + "." + node.attr
-            return ""
-
+        qualified = launch_name_resolver(tree, {"subprocess", "mutation_process", "os"})
         allowed = set()
         acl_operations = []
         for function in tree.body:
@@ -686,12 +809,9 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
                         allowed.add(call.func)
                         acl_operations.append(argv.elts[2].value)
         self.assertCountEqual(acl_operations, ["/deny", "/remove:d"])
-        primitives = {"subprocess." + name for name in
-                      ("run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput")}
-        primitives.update(("mutation_process.run_text", "mutation_process.run_bytes", "os.system", "os.popen", "os.startfile"))
         unexpected = [(node.lineno, qualified(node)) for node in ast.walk(tree)
                       if isinstance(node, (ast.Name, ast.Attribute)) and node not in allowed and
-                      (qualified(node) in primitives or qualified(node).startswith(("os.spawn", "os.exec", "os.posix_spawn")))]
+                      raw_launch_primitive(qualified(node))]
         self.assertEqual(unexpected, [], "guards launches must use run_isolated_child")
 
     @unittest.skipUnless(os.name == "nt", "The hotkey and its named mutex belong to a Windows session.")
