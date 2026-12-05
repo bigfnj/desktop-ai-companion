@@ -87,7 +87,32 @@ namespace DesktopAICompanion.RemembranceModule
         {
             Id = Id,
             Name = "Remembrance",
-            Version = "2.12.2",  // 2.12.2: Nothing changes in what Remembrance does. Its self-test now waits until the
+            Version = "2.13.0",  // 2.13.0: Remembrance can now read Teams' live captions in one layout: new Teams
+                                 //        version 26304 with the captions at the bottom of the meeting window. Reading
+                                 //        them is still off until you turn it on under Sources. The layout's only
+                                 //        marker is its English label "Live Captions", so Teams in another display
+                                 //        language reads as no captions found, and other Teams versions and placements
+                                 //        (top, the side panel, popped out) were not observed: they may read as no
+                                 //        captions found or as a layout Remembrance does not know, and the recording
+                                 //        then follows your usual transcription settings. Each caption is read as the
+                                 //        speaker's name, then the words; that order is a hypothesis from one sample
+                                 //        until it is checked in a real meeting, so the two may appear swapped. While
+                                 //        it reads, Remembrance searches Teams' windows for the captions about every 5
+                                 //        seconds, and at once when those windows change, and it reads captions only
+                                 //        when a search finds exactly one place that matches: when more than one place
+                                 //        looks like captions, or the layouts that found one place read it differently,
+                                 //        it reads none of them and says so in words on the Captions row, the Status
+                                 //        line and in the captions file. Between searches it re-reads only the place
+                                 //        the last search found, and only while Teams' windows are the ones that search
+                                 //        looked in and that place still matches the layout's description of the
+                                 //        captions area; otherwise it searches again at once. A second matching place
+                                 //        that appears while the windows stay the same is noticed at the next search,
+                                 //        within 5 seconds; until then the first place is still read. The script that
+                                 //        describes Teams' caption layout reads and reports the same properties as
+                                 //        before; only its comments and the wording of its warning about sharing its
+                                 //        output changed, and it is not part of the module download (the backlog
+                                 //        marathon of 2026-12-01).
+                                 // 2.12.2: Nothing changes in what Remembrance does. Its self-test now waits until the
                                  //        summary of the transcript it picked has finished, whether it succeeded or
                                  //        failed, before it deletes that transcript, and if the wait runs out it leaves
                                  //        the file in place instead of deleting it. Before, it could take the previous
