@@ -50,13 +50,19 @@ independent of the host and of every other module.
   stale the moment that engine changes, and `Test-ModulePublishFreshness.ps1` fails CI until it is republished.
   (Companion Studio 1.4.18 exists only because the emitter changed under it.)
 - **MINOR** — a new capability the user can see. (Companion Studio 1.5.0: the behaviour timeline.)
-- **MAJOR** — unspent. Reserve it for dropping a setting or changing its meaning.
+- **MAJOR** is for dropping a setting or changing its meaning. Remembrance 2.0.0 took it first: its "Create a
+  folder per capture" checkbox became a choice between a folder per capture and a folder by date. AgentBroker
+  2.0.0 took it next (below).
 
 AgentBroker's 1.10.x series used PATCH for some new capabilities. Version 1.10.9 added Codex chat
 discovery and wake controls. Version 1.10.13 added `inspect_codex_thread` to check a local chat's
 mail and wake capabilities. Version 1.10.15 added the session ID filter, and 1.10.17 added linked message
-corrections. Those versions identify published packages. The next AgentBroker release that adds a
-user-visible capability takes a MINOR bump. [Module release history](../modules/AgentBroker/AgentBrokerModule.cs)
+corrections. Those versions identify published packages. AgentBroker 2.0.0 is MAJOR because it drops a setting
+and changes what another one means: the per-broker attachment list ("Allow or stop attachments", 1.10.5 to
+1.10.17) is no longer read, and while "Allow file attachments with paired brokers" is on, every paired broker
+that has attachments on can send files. The switch still defaults to off. From 2.0.0 on, an AgentBroker release
+that adds a user-visible capability takes a MINOR bump.
+[Module release history](../modules/AgentBroker/AgentBrokerModule.cs)
 
 **The number lives in three places and the gate fails unless they agree**: the source, `modules-dist/modules.json`
 and `catalog.json`. `New-ModulePublish.ps1 -ModuleId <id> -Commit` updates all three in the one order that
