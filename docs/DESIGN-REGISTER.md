@@ -8902,33 +8902,79 @@ Decisions a later reader could take for defects, or re-propose:
   `ModuleHost.Admissions`, the id and permissions the loader read once before Init, published with `Modules` once Init
   returns. A module's `Info` is never asked again by the gate, so a later change of its declared set has no effect until
   the next start, which is what `GetCompanionManager`'s cached grant ("permissions are fixed at load") always assumed.
+  Round 2 (the Codex review of 71ecc188, its second point): the Modules pane's update question, from a row's Update and from
+  Update all, takes its baseline from the same admission (`ModuleHost.AdmittedPermissionsOf` by folder, through the
+  `AdmittedPermissionsOf` seam) and looks the catalog entry up under the admitted id. It read the module's live `Info`, so a
+  module whose reported set grew after admission made an offered build's widening look old, and the next start admitted the
+  wider build unasked. With no admission to read, the baseline is none and the question names every flag. The shared
+  sign-in still needs its own Allow. Not changed: the installed row's sign-in line and its Allow still read the live `Info`.
 - **Reinstall asks against NO baseline (N-audit-1201-F-C02).** A module that failed to load reports no permissions and the
-  installed copy may be several versions behind, so the failed row's Reinstall names every flag the catalog build declares
-  before it downloads (a build declaring nothing is asked nothing, as before). A yes records no grant of the shared
-  sign-in, unlike an update's: the user may have revoked it, and a grant given earlier is kept by the reinstall as it was.
+  installed copy may be several versions behind, so the failed row's Reinstall asks before it downloads about everything
+  the catalog build declares: it names the flags this app knows and counts the names it cannot (a build declaring nothing
+  is asked nothing, as before). A yes records no grant of the shared sign-in, unlike an update's: the user may have revoked
+  it, and a grant given earlier is kept by the reinstall as it was.
 - **An uninstall confirmed during that row's own download wins (N-audit-1201-F-C04).** The download, once staged, is
   discarded unmarked and the status says why. Holding the row's Uninstall instead was refused: it moves the owner's
   Uninstall column (2026-11-02) into a disabled state mid-row, and the user's later press is the clearer intent. An
   uninstall that already waited when Update or Reinstall was pressed still loses to it (F352 and the 2026-10-02 decision
-  above), and the row says so; a declined uninstall now redraws the row so that line is there. Uninstall's question and
-  marker go through `ModulesPaneSeams` (`AskYesNo`, `MarkForRemoval`) for this, so the 2026-10-02 line above that
-  Install, Reinstall and Uninstall keep their direct calls holds for none of the three now (Install and Reinstall moved
-  with N-audit-1106-031).
+  above), and the row says so; an uninstall confirmed and left for the next start (its restart declined) now redraws the
+  row so that line is there. Uninstall's question and marker go through `ModulesPaneSeams` (`AskYesNo`, `MarkForRemoval`)
+  for this, so the 2026-10-02 line above that Install, Reinstall and Uninstall keep their direct calls holds for none of
+  the three now (Install and Reinstall moved with N-audit-1106-031).
+  Round 2 (the review's fourth point): "since the press" is a VERSION of the user's choice, the count of uninstalls of the
+  folder confirmed in this pane, so an uninstall confirmed again during the update that would cancel an earlier one wins
+  too; a removal marked since by another copy of the app still wins as before. The pane owns a folder from an Install,
+  Update or Reinstall press until that attempt publishes or gives up: rows drawn meanwhile hold its buttons, a press on one
+  drawn before is refused, and the rows are drawn again when the attempt ends. Each attempt unpacks into a folder of its own
+  (`<folder>.<32 hex>.attempt`, `PendingModuleUpdates.PrepareAttemptDirectory`) and its cleanup deletes only that; the
+  payload becomes `<folder>.staged` only through `PublishStaged`, one step under the update marker's lease that reads the
+  marker first (one that cannot be read refuses before the staged payload is touched), replaces any older payload and adds
+  the marker line. So two attempts at one folder, in one copy of the app or two, publish one after the other and never into
+  or out of each other. The launch sweep takes an attempt folder a dead process left once it is an hour old.
 - **Names a host cannot name are counted, not refused (N-audit-1201-F-C09).** The floor policy is unchanged (a new flag is
   no reason to raise MinHostVersion, `docs/VERSIONING.md` section 3). The host counts the names it drops
-  (`CatalogModule.UnknownPermissions`); the install row says how many it cannot name, and an update question counts the
-  names beyond the installed copy's own unnamed bits. Refused: a per-flag "since" table enforced over `modules.json`,
-  which would make authors raise the floor for a flag and contradict the policy.
-- **A sign-in forget that could not happen is kept and retried (N-audit-1201-F-C07)** in
-  `<removal marker>.forget-grants`, not in the marker line, which a reinstall of the same id unmarks (F352). Every start
-  retries it under the removal marker's lease until the record reads with no answer for the id; it can only take a grant
-  away, so one given again in the same session may be forgotten at the next start and asked again.
+  (`CatalogModule.UnknownPermissions`); the install row says how many it cannot name. Round 2 (the review's third point):
+  every update question discloses ALL the names its entry declares that this app cannot name, and says it cannot tell
+  whether the installed copy had them (`ModulePermissionConsent.UnknownToDisclose`). The installed copy holds such a flag only
+  as a bit with no name and the catalog only the name, so an equal count of each proves nothing: round 1 subtracted the
+  unnamed bits and asked nothing when one unknown flag replaced another. The cost is a question at every update of a module
+  that declares a flag newer than the app, until the app is updated. Refused: a per-flag "since" table enforced over
+  `modules.json`, which would make authors raise the floor for a flag and contradict the policy.
+- **An uninstall's sign-in revocation is recorded before anything is removed (N-audit-1201-F-C07, revised by round 2, the
+  review's first point).** Round 1 kept a forget that could not happen in `<removal marker>.forget-grants`, written after the
+  marker line and its receipt were retired, so a start that ended in between, or a lost write of that list, left the old
+  Allow with nothing to say it should go, and the store's gate read the grants alone. Now, under the removal marker's lease
+  and before a line's folders are touched, `HostCredentialStore.RecordRevocations` records a revocation of the identity the
+  removal proved, with a generation of its own, in `credentials\sign-in-revocations.json` (beside `grants.json`, under the
+  grants' lock). A line whose revocation cannot be recorded is not removed this start: it stays marked and the loader skips
+  it. While a revocation stands, that id's answer counts for nothing: the store's gate refuses it, the row says not allowed,
+  and the start question asks. An answer the user gives after the revocation was recorded (an Allow, a Revoke, Don't ask
+  again) carries its generation in `grants.json` and counts at once. Every start, before any module loads,
+  `CompleteRevocations` forgets each outstanding id's answer unless it was given over the generation, then clears the entry;
+  a write that fails leaves the entry for a later start, so it can only take an answer away. A revocations file that cannot
+  be read fails closed for every module, as an unreadable `grants.json` does, and the row's way out names both files.
+  Accepted: an uninstall whose folder then cannot go still revokes, so a module the user keeps after all (an update cancels
+  the uninstall) is asked for the sign-in again.
 - **The launch swap needs a module DLL in the payload (N-audit-1201-F-C03)**, asked as the loader will ask it
   (`ModuleHost.FindModuleDll(staged, id)`). Keeping `<id>.replaced` until the new build has loaded once was not done: it
   needs a load-success record across launches, and a build that is well formed but fails to load still has Reinstall.
 - **Restart to apply names the process it replaces (N-audit-1201-F-C29):** `--replaces-process=<pid>:<start ticks>`, and
-  the replacement waits up to ten seconds for it before any removal or swap. The start time keeps a reused id from being
-  waited for; after the bound the launch goes on, and a swap still blocked says why on its row (N-audit-1201-F-V02).
+  the replacement waits up to ten seconds for it before any removal or swap. It waits only when both halves of that
+  identity hold: the sender sent a start time (0 means it could not read its own), the process with that id can have its
+  start time read now, and the two match. A missing, unreadable or different start time skips the wait (round 2, the
+  review's sixth point: round 1 compared nothing for a start time of 0 and waited on whatever process had the id). Even a
+  match is a scheduling hint, never proof of parentage, and the wait neither controls that process nor grants anything.
+  After the bound the launch goes on, and a swap still blocked says why on its row (N-audit-1201-F-V02). Main stores the
+  value through `Program.ReplacesProcessFrom`, which --module-host-selftest hands to the one-shot consumer; the
+  assignment itself, before the `StartUp` that waits, is a source check.
+- **A launch swap reports the state it reached (N-audit-1201-F-V02).** A swap that failed and stays staged says why on the
+  module's row, in place of "applies at the next restart"; a payload refused for holding no module DLL (F-C03) says that.
+  Round 2 (the review's fifth point): once the new copy is in place the swap has succeeded, and a previous copy that will not
+  delete is logged and left to the staging sweep, never reported as a failed update that "stays staged". When the swap and
+  the restore of the installed copy both fail, the module's folder is missing for that start: the notice says so and where
+  the previous copy is, and the pane shows it on a line of its own, since there is no row to carry it; the next start puts
+  the copy back first. A new update, reinstall or install handed over in the same session takes the folder's notice away
+  (`StartUp.SupersedeModuleUpdateNotice`), so a refused payload's notice no longer reads over a fresh staged one.
 
 ## Known ABI gaps
 

@@ -63,7 +63,7 @@ the module and its settings. Published today: **Fortunes**, **AI Brain**, **Comp
 
 A module that fails to load says so, with the reason and a **Reinstall** that keeps its data — rather
 than sitting there claiming it needs a restart forever. Reinstall asks first when the build it would install declares
-any permissions, and names them.
+any permissions: it names the ones this version of the app knows and counts any it cannot name.
 
 Modules also **update in place**, and you no longer have to go looking. Opening the Modules pane already
 shows any installed module with a newer published version, and *Update* keeps your settings, keys and
