@@ -9128,4 +9128,9 @@ Assert-True ([int] $documentedInvariants.Groups[1].Value -eq $assertSiteCount) (
 Write-Host 'PASS: runtime hardening source invariants.'
 # The passing run's half of the PSModulePath restore; the trap at the top is the failing run's (RA-358).
 $env:PSModulePath = $originalModulePath
+# This script reports failure only by throwing. Some checks run a script in process that ends with a deliberate exit
+# code (the F-L03 caption probe's refusals exit 2 and 3), and that code stays in $LASTEXITCODE. build.yml calls this
+# script in process, and the Actions pwsh wrapper ends the step with `exit $LASTEXITCODE`, so a passing run failed
+# master's CI at 14539a50 (run 47533989131). A passing run therefore leaves 0 behind.
+$global:LASTEXITCODE = 0
 
