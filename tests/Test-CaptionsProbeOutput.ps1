@@ -91,27 +91,41 @@ $notice = $localWarning.StartsWith($expectedMarker, [StringComparison]::Ordinal)
     -not $screenedWarning.StartsWith($expectedMarker, [StringComparison]::Ordinal)
 
 # Inspect executable syntax so a warning can name Start-Transcript without registering as a writer.
-$writerType = '^(?:System\.)?IO\.(?:File|StreamWriter)$'
-$writers = $ast.FindAll({
-    param($node)
-    if ($node -is [Management.Automation.Language.FileRedirectionAst]) { return $true }
-    if ($node -is [Management.Automation.Language.TypeExpressionAst] -or $node -is [Management.Automation.Language.TypeConstraintAst]) {
-        return $node.TypeName.FullName -match $writerType
-    }
-    if ($node -is [Management.Automation.Language.CommandAst]) {
-        $cmd = ($node.GetCommandName() -split '\\')[-1]
-        if ($cmd -match '^(?:Out-File|Set-Content|Add-Content|New-Item|Export-.+|Tee-Object|tee|Start-Transcript)$') { return $true }
-        if ($cmd -eq 'New-Object') {
+function Find-ProbeFileWriter([Management.Automation.Language.Ast]$Syntax) {
+    $writerType = '^(?:System\.)?IO\.(?:File(?:Stream|Info)?|StreamWriter)$'
+    $Syntax.FindAll({
+        param($node)
+        if ($node -is [Management.Automation.Language.FileRedirectionAst]) {
+            $target = $node.Location
+            return -not ($target -is [Management.Automation.Language.VariableExpressionAst] -and $target.VariablePath.UserPath -eq 'null')
+        }
+        if ($node -is [Management.Automation.Language.TypeExpressionAst] -or $node -is [Management.Automation.Language.TypeConstraintAst]) {
+            return $node.TypeName.FullName -match $writerType
+        }
+        if ($node -is [Management.Automation.Language.CommandAst]) {
+            $cmd = ($node.GetCommandName() -split '\\')[-1]
+            if ($cmd -match '^(?:Out-File|Set-Content|sc|Add-Content|ac|New-Item|ni|Export-.+|epcsv|epclixml|Tee-Object|tee|Start-Transcript)$') { return $true }
             foreach ($arg in $node.CommandElements) {
-                if ($arg -is [Management.Automation.Language.StringConstantExpressionAst] -and $arg.Value -match $writerType) { return $true }
+                if ($arg -is [Management.Automation.Language.CommandParameterAst] -and
+                    $arg.ParameterName -in @('OutFile', 'RedirectStandardOutput')) { return $true }
+            }
+            if ($cmd -eq 'New-Object') {
+                foreach ($arg in $node.CommandElements) {
+                    if ($arg -is [Management.Automation.Language.StringConstantExpressionAst] -and $arg.Value -match $writerType) { return $true }
+                }
             }
         }
-    }
-    return $false
-}, $true)
+        return $false
+    }, $true)
+}
+$writers = @(Find-ProbeFileWriter $ast)
+# The sink and the discard differ only in whether $null is a filename or the null variable.
+$discard = [scriptblock]::Create('Write-Host value 2>$null').Ast
+$fileNamedNull = [scriptblock]::Create('Write-Host value 2>''$null''').Ast
+$discardRecognized = @(Find-ProbeFileWriter $discard).Count -eq 0 -and @(Find-ProbeFileWriter $fileNamedNull).Count -eq 1
 
 [pscustomobject]@{
     Screening=$screening; Classes=$classes; Framework=$framework; Lengths=$lengths
     RawOptIn=((-not $defaultTokens) -and $explicitTokens); RawSafe=$rawSafe; RawMarked=$rawMarked; Notice=$notice
-    NoFileWriters=($writers.Count -eq 0)
+    NoFileWriters=($writers.Count -eq 0 -and $discardRecognized)
 }

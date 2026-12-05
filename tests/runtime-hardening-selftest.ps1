@@ -8905,7 +8905,7 @@ try {
     $blfPolicy = & (Join-Path $repoRoot 'tests\Test-CaptionsProbeTranscription.ps1') -ProbePath $blfProbePath
 } catch { $blfPolicy = $false; $blfPolicyDetail = ' -- ' + $_.Exception.Message }
 Assert-True ($blfPolicy -is [bool] -and $blfPolicy) (
-    'F-L03 R3 policy: transcription blocks raw output before discovery and screened output remains available' + $blfPolicyDetail)
+    'F-L03 policy: raw output respects shell edition and logging policy before discovery' + $blfPolicyDetail)
 $blfPipelineDetail = ''
 try {
     $blfPipeline = & (Join-Path $repoRoot 'tests\Test-CaptionsProbePrivacy.ps1') -ProbePath $blfProbePath -CheckOutput

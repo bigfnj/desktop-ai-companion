@@ -18,7 +18,10 @@
 # name: ui-boxavery passes the Northstar rule. Unknowns print as <withheld>, once per consecutive class-token run.
 # Read output locally before sharing. Use -ShowTokens only for local selector discovery. It shows unscreened ids and
 # classes, marks the output, and escapes non-printing characters. A manual Start-Transcript copies console output.
-# Policy-enabled transcription blocks -ShowTokens. Share only the selectors you derive from local inspection.
+# Use -ShowTokens in Windows PowerShell (powershell.exe). It refuses raw output if policy enables transcription
+# or logs Microsoft.PowerShell.Utility or Microsoft.PowerShell.Core. These modules handle the rows and can record raw
+# tokens in the event log. PowerShell 7 (pwsh) supports screened output only because its configuration files can also
+# enable logging. Share only derived selectors.
 #   1. Join a meeting in the Teams desktop app (new Teams) and turn on live captions; let people talk.
 #   2. In a PowerShell window:
 #        powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\remembrance\Describe-TeamsCaptions.ps1
@@ -27,7 +30,7 @@
 #   4. Check the output on this computer. With -ShowTokens, share only the derived selectors.
 #
 # Exit 0 = described at least one Teams window. 2 = no window for the selected process. 3 = raw output refused
-# because transcription policy is enabled or could not be checked. 4 = UI Automation failed.
+# because of the PowerShell edition, an applicable logging policy or an unreadable policy. 4 = UI Automation failed.
 
 param(
     # Seconds between the two reads. Long enough for a caption line to grow while someone talks.
@@ -49,28 +52,72 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-function Test-TranscriptionPolicy {
-    foreach ($hive in @('HKCU:', 'HKLM:')) {
-        foreach ($edition in @('Windows\PowerShell', 'PowerShellCore')) {
-            $path = "$hive\SOFTWARE\Policies\Microsoft\$edition\Transcription"
-            try { $key = Get-Item -LiteralPath $path -ErrorAction Stop }
-            catch [System.Management.Automation.ItemNotFoundException] { continue }
-            try {
-                if (1 -eq $key.GetValue('EnableTranscripting', 0)) { return $true }
-            } finally { $key.Close() }
+function Test-ProbePolicyEnabled($Key, [string] $Name) {
+    $value = $Key.GetValue($Name, 0)
+    if ($value -isnot [array]) {
+        if ([string]$value -ceq '0') { return $false }
+        if ([string]$value -ceq '1') { return $true }
+    }
+    throw 'Unrecognized logging policy flag.'
+}
+
+function Test-ProbeModuleLogging($Key) {
+    if (-not (Test-ProbePolicyEnabled $Key 'EnableModuleLogging')) { return $false }
+    # PowerShell takes the module patterns from the registry value names in this subkey.
+    # A ModuleNames value can also name modules directly. Respect a match in either representation.
+    [string[]]$patterns = @()
+    $namesKey = $Key.OpenSubKey('ModuleNames')
+    if ($null -ne $namesKey) {
+        try { $patterns = $namesKey.GetValueNames() } finally { $namesKey.Close() }
+    } else {
+        # OpenSubKey can return null on failure. Confirm the list subkey is absent.
+        if ($Key.GetSubKeyNames() -contains 'ModuleNames') { throw 'The ModuleNames subkey could not be opened.' }
+    }
+    $direct = $Key.GetValue('ModuleNames', $null)
+    if ($null -ne $direct) {
+        if ($direct -isnot [string[]] -and $direct -isnot [string]) { throw 'Unrecognized ModuleNames policy value.' }
+        $patterns += $direct
+    }
+    foreach ($moduleName in @('Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Core')) {
+        foreach ($pattern in $patterns) {
+            if ([string]::Equals($moduleName, $pattern, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+            if ([Management.Automation.WildcardPattern]::ContainsWildcardCharacters($pattern)) {
+                $wildcard = [Management.Automation.WildcardPattern]::new($pattern, [Management.Automation.WildcardOptions]::IgnoreCase)
+                if ($wildcard.IsMatch($moduleName)) { return $true }
+            }
         }
     }
     return $false
 }
 
-if ($ShowTokens) {
-    try { $policyEnabled = Test-TranscriptionPolicy }
-    catch {
-        Write-Host 'Raw tokens could be recorded in a transcript. Transcription policy could not be checked. Run without -ShowTokens for the default screened output.'
-        exit 3
+function Get-ProbeLoggingPolicy([string] $HostEdition) {
+    if ($HostEdition -ne 'Desktop') {
+        return '-ShowTokens requires Windows PowerShell (powershell.exe). PowerShell 7 (pwsh) can also enable logging in configuration files.'
     }
-    if ($policyEnabled) {
-        Write-Host 'PowerShell transcription policy records console output. Raw tokens may contain names. Run without -ShowTokens for the default screened output.'
+    try {
+        foreach ($hive in @('HKCU:', 'HKLM:')) {
+            foreach ($edition in @('Windows\PowerShell', 'PowerShellCore')) {
+                foreach ($section in @('Transcription', 'ModuleLogging')) {
+                    $path = "$hive\SOFTWARE\Policies\Microsoft\$edition\$section"
+                    try { $key = Get-Item -LiteralPath $path -ErrorAction Stop }
+                    catch [System.Management.Automation.ItemNotFoundException] { continue }
+                    try {
+                        if ($section -eq 'Transcription') {
+                            if (Test-ProbePolicyEnabled $key 'EnableTranscripting') { return 'PowerShell transcription policy records console output.' }
+                        } elseif (Test-ProbeModuleLogging $key) {
+                            return 'PowerShell module logging policy can record raw tokens in the event log.'
+                        }
+                    } finally { $key.Close() }
+                }
+            }
+        }
+    } catch { return 'PowerShell transcription or module logging policy could not be checked.' }
+}
+
+if ($ShowTokens) {
+    $policyReason = Get-ProbeLoggingPolicy $PSVersionTable.PSEdition
+    if ($policyReason) {
+        Write-Host ($policyReason + ' Raw tokens may contain names. Run without -ShowTokens for the default screened output.')
         exit 3
     }
 }
