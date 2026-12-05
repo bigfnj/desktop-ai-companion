@@ -8907,7 +8907,14 @@ Decisions a later reader could take for defects, or re-propose:
   `AdmittedPermissionsOf` seam) and looks the catalog entry up under the admitted id. It read the module's live `Info`, so a
   module whose reported set grew after admission made an offered build's widening look old, and the next start admitted the
   wider build unasked. With no admission to read, the baseline is none and the question names every flag. The shared
-  sign-in still needs its own Allow. Not changed: the installed row's sign-in line and its Allow still read the live `Info`.
+  sign-in still needs its own Allow.
+  Round 3 (the review's second point, a consent defect older than this lane): the installed row's sign-in line is bound to
+  the same admission of its folder (`ModulesPaneControl.AdmittedSignIn`). The row is offered when the folder was admitted
+  with `ClaudeCodeSignIn` under a non-empty id; its answer is read and written under that admitted id; and its question
+  names the module by the live `Info`'s name only while that `Info` still answers the admitted id, else by the id. It read
+  the live `Info`: one answering another module's id made Allow and Revoke change THAT module's standing consent, one that
+  dropped the flag hid Revoke while the admitted grant stayed effective, and one that could not be read hid the row. The
+  install cards and a refused catalog entry's line look a loaded module up by its admitted id too.
 - **Reinstall asks against NO baseline (N-audit-1201-F-C02).** A module that failed to load reports no permissions and the
   installed copy may be several versions behind, so the failed row's Reinstall asks before it downloads about everything
   the catalog build declares: it names the flags this app knows and counts the names it cannot (a build declaring nothing
@@ -8923,7 +8930,7 @@ Decisions a later reader could take for defects, or re-propose:
   the three now (Install and Reinstall moved with N-audit-1106-031).
   Round 2 (the review's fourth point): "since the press" is a VERSION of the user's choice, the count of uninstalls of the
   folder confirmed in this pane, so an uninstall confirmed again during the update that would cancel an earlier one wins
-  too; a removal marked since by another copy of the app still wins as before. The pane owns a folder from an Install,
+  too. (That count was this pane's alone and was compared outside any lease; round 3, below, replaces it.) The pane owns a folder from an Install,
   Update or Reinstall press until that attempt publishes or gives up: rows drawn meanwhile hold its buttons, a press on one
   drawn before is refused, and the rows are drawn again when the attempt ends. Each attempt unpacks into a folder of its own
   (`<folder>.<32 hex>.attempt`, `PendingModuleUpdates.PrepareAttemptDirectory`) and its cleanup deletes only that; the
@@ -8931,6 +8938,31 @@ Decisions a later reader could take for defects, or re-propose:
   marker first (one that cannot be read refuses before the staged payload is touched), replaces any older payload and adds
   the marker line. So two attempts at one folder, in one copy of the app or two, publish one after the other and never into
   or out of each other. The launch sweep takes an attempt folder a dead process left once it is an hour old.
+  Round 3 (the review's fifth point): the version is the confirmation's own, durable and the same in every copy of the
+  app. Every confirmation writes the folder's marker line with an operation of its own (`<folder>\t<id>\t<32 hex>`, a new
+  one each time, the same uninstall confirmed twice included), and that line is the confirmation's revision
+  (`PendingModuleRemovals.RevisionOf`). A row's Update or Reinstall reads it at the press and hands it to the publication;
+  `PendingModuleRemovals.PublishUnlessRemovedSince`, holding the removal marker's lease for the whole step, refuses when the
+  folder's line is any other than that one, before anything is handed over, and otherwise publishes and removes the
+  reviewed line. Update all takes no module an uninstall waits for, so it reviews none, and its publication refuses over
+  any line it finds after the download. The promise across copies is exactly this: an uninstall confirmed before a
+  publication takes the removal lease wins over it, and the folder stays marked; one confirmed after that is a later choice
+  of its own, and runs at the next start before the update (removals run first), which then discards the staged copy. A
+  removal write that fails after the hand-over is partial progress: the row and Update all say the update is staged and the
+  uninstall still waits, and that update asks for no restart. Lock order: the removal marker's lease, then the update marker's;
+  nothing takes them the other way round. The pane's own check after the download (round 1's) went: it asked the same
+  question outside the lease.
+- **The last accepted update survives a publication that fails (round 3, the review's sixth point).** `PublishStaged`
+  deleted the payload it superseded before its own move, and wrote the marker in place, so a failed move, a process that
+  ended in between, or a marker write that failed part-way lost an update the user had accepted. Now the earlier payload is
+  set aside as `<folder>.superseded` and deleted only once the new one is in place and the marker names it; the marker is
+  written whole beside itself and swapped over (ModuleKit's `AtomicFile.ReplaceExisting`, which `AtomicFile.TryWriteAllText`
+  uses for the settings files). A failed move or marker write puts the earlier payload back. A set-aside copy left by a
+  process that ended in between is settled by the next publication for that folder, or by the launch that applies its
+  marked update (`RecoverSuperseded`): with nothing staged it goes back, with a payload staged it is deleted. One whose
+  folder is no longer marked goes with the launch's other leftovers once a payload is staged in its place or it is an
+  hour old. Not done
+  here: `MarkForUpdate` and the launch's final rewrite still write the update marker in place (BACKLOG, from round 3's notes).
 - **Names a host cannot name are counted, not refused (N-audit-1201-F-C09).** The floor policy is unchanged (a new flag is
   no reason to raise MinHostVersion, `docs/VERSIONING.md` section 3). The host counts the names it drops
   (`CatalogModule.UnknownPermissions`); the install row says how many it cannot name. Round 2 (the review's third point):
@@ -8955,6 +8987,22 @@ Decisions a later reader could take for defects, or re-propose:
   be read fails closed for every module, as an unreadable `grants.json` does, and the row's way out names both files.
   Accepted: an uninstall whose folder then cannot go still revokes, so a module the user keeps after all (an update cancels
   the uninstall) is asked for the sign-in again.
+  Round 3 (the review's first, third and fourth points). ONE SNAPSHOT: an answer is read from both files under the grants'
+  lock, the lock every writer of either takes, so a completion landing between the two reads cannot make an Allow count
+  that neither committed state counts; when the lock cannot be had the answer is unavailable, never one built from two
+  moments (the gate, the row, the start question and `AnswersReadable` all read it so). ONE OPERATION PER CONFIRMED
+  UNINSTALL: the revocation is recorded under the operation on the uninstall's marker line (above), the same at every
+  attempt, never a fresh generation per attempt. A finished revocation moves to the ledger's `retired` map under its
+  operation, so a replay of the same uninstall, whose marker line outlived the finish (its rewrite failed, or the start
+  ended), records nothing, and an answer the user gave since stands. A line an older app wrote (`<folder>\t<id>`) is given
+  an operation, durably, before its revocation is recorded; when the marker cannot be rewritten that line waits for the next
+  start, with nothing removed. PROVENANCE UNTIL RETIRED: an answer kept over a revocation keeps the generation it was given
+  over until the ledger's write retires the revocation, so a start that ends between the grants write and the ledger's
+  keeps it again; it is let go of at a later write once the revocation is retired. THE MAP IS REQUIRED: a present, versioned
+  ledger whose outstanding map is missing, null or not an object, or whose `retired` map is null or not an object, is
+  damaged: kept byte for byte, never counted as empty, and nothing records or finishes over it. `grants.json` keeps its
+  optional members, as every older app wrote it. The ledger is no longer deleted when nothing is outstanding: it holds
+  the retired operations, at most one per module id.
 - **The launch swap needs a module DLL in the payload (N-audit-1201-F-C03)**, asked as the loader will ask it
   (`ModuleHost.FindModuleDll(staged, id)`). Keeping `<id>.replaced` until the new build has loaded once was not done: it
   needs a load-success record across launches, and a build that is well formed but fails to load still has Reinstall.
@@ -8975,6 +9023,9 @@ Decisions a later reader could take for defects, or re-propose:
   the previous copy is, and the pane shows it on a line of its own, since there is no row to carry it; the next start puts
   the copy back first. A new update, reinstall or install handed over in the same session takes the folder's notice away
   (`StartUp.SupersedeModuleUpdateNotice`), so a refused payload's notice no longer reads over a fresh staged one.
+  Round 3 (the review's seventh point): a notice whose folders could not be inspected after the failure says the app could
+  not check whether the installed copy and the staged update are still in place, and promises no retry; the in-place,
+  folder-missing and refused-payload notices are as they were.
 
 ## Known ABI gaps
 
