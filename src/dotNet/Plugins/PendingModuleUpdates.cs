@@ -52,7 +52,7 @@ namespace DesktopAICompanion.Plugins
         ///
         /// NOT THE PANE'S DOOR (N-audit-1201-F-C04): it empties the one shared "&lt;id&gt;.staged", which is how two attempts at
         /// the same folder erased each other's payload. The Modules pane unpacks into <see cref="PrepareAttemptDirectory"/>
-        /// and hands the result over with <see cref="PublishStaged(string, string)"/>; this stays for the self-tests'
+        /// and hands the result over with <see cref="PublishStaged(string, string, string)"/>; this stays for the self-tests'
         /// fixtures, which stage a payload by hand.
         /// </summary>
         internal static string PrepareStagingDirectory(string moduleId, string stagingRoot)
@@ -74,7 +74,7 @@ namespace DesktopAICompanion.Plugins
         /// folder (a row drawn again mid-download, a stale row in another copy of the app, a marker that could not be read
         /// making the row offer Update again) deleted the payload the first had marked, and either one's failure cleanup
         /// deleted the other's. An attempt owns only this folder, and its cleanup deletes only this folder; the payload
-        /// becomes "&lt;folder&gt;.staged" only under the marker's lease (<see cref="PublishStaged(string, string)"/>), or the
+        /// becomes "&lt;folder&gt;.staged" only under the marker's lease (<see cref="PublishStaged(string, string, string)"/>), or the
         /// install folder itself for a new module. The launch sweep takes one left by a process that died, once it is older
         /// than <see cref="AbandonedStagingAge"/>.
         /// </summary>
@@ -90,12 +90,27 @@ namespace DesktopAICompanion.Plugins
             return attempt;
         }
 
-        /// <summary>The shipped publication of an attempt's payload (N-audit-1201-F-C04): the real marker and staging root,
-        /// then a pending removal of the same folder forgotten, as <see cref="MarkForUpdate(string)"/> does (F352).</summary>
-        internal static void PublishStaged(string folder, string attempt)
+        /// <summary>The shipped publication of an attempt's payload (N-audit-1201-F-C04): the real markers and staging root,
+        /// conditional on the uninstall the press reviewed (<paramref name="reviewedRemoval"/>, PendingModuleRemovals.RevisionOf
+        /// at the press; round 3): a pending removal of the folder is cancelled (F352) only when it is that one, and an uninstall
+        /// confirmed since refuses the publication. See <see cref="PendingModuleRemovals.PublishUnlessRemovedSince"/>.</summary>
+        internal static void PublishStaged(string folder, string attempt, string reviewedRemoval)
         {
-            PublishStaged(folder, attempt, DefaultStagingRoot, FilePath, delegate { Thread.Sleep(MarkerReReadDelayMilliseconds); });
-            PendingModuleRemovals.Unmark(folder);
+            Action pause = delegate { Thread.Sleep(MarkerReReadDelayMilliseconds); };
+            PublishStaged(folder, attempt, reviewedRemoval, DefaultStagingRoot, FilePath, PendingModuleRemovals.FilePath, pause);
+        }
+
+        /// <summary>The shipped publication above with every path the caller's: --module-host-selftest's and the WPF probe's.</summary>
+        internal static void PublishStaged(string folder, string attempt, string reviewedRemoval, string stagingRoot, string markerPath,
+            string removalMarkerPath, Action beforeReRead)
+        {
+            PendingModuleRemovals.PublishUnlessRemovedSince(folder, reviewedRemoval, removalMarkerPath, beforeReRead,
+                delegate { PublishStaged(folder, attempt, stagingRoot, markerPath, beforeReRead); });
+        }
+
+        internal static void PublishStaged(string folder, string attempt, string stagingRoot, string markerPath, Action beforeReRead)
+        {
+            PublishStaged(folder, attempt, stagingRoot, markerPath, beforeReRead, null);
         }
 
         /// <summary>
@@ -103,11 +118,25 @@ namespace DesktopAICompanion.Plugins
         /// step under the update marker's lease (N-audit-1201-F-C04), so two attempts at the same folder, in this copy of the
         /// app or another, publish one after the other and never into each other. Under the lease: the marker is read first
         /// (an unreadable one THROWS before anything is touched, as MarkForUpdate's does, so a payload already staged is never
-        /// replaced over a list that cannot be read); then the payload this one supersedes, if any, goes; the attempt becomes
-        /// "&lt;folder&gt;.staged"; and the folder is added to the marker when it is not named there yet. A marker write that
-        /// fails moves the payload back to the attempt's folder, for the caller's cleanup, and throws.
+        /// replaced over a list that cannot be read); then the attempt becomes "&lt;folder&gt;.staged", and the folder is added
+        /// to the marker when it is not named there yet.
+        ///
+        /// THE LAST ACCEPTED UPDATE SURVIVES A FAILED PUBLICATION (round 3, the review's sixth point). The payload this one
+        /// supersedes was deleted BEFORE the move, so a move that failed, or a process that ended in between, left a marker
+        /// naming a folder with nothing staged, and the next start skipped an update the user had accepted; and the marker
+        /// was written in place, so a write that failed part-way could leave a shortened list. Now the earlier payload is set
+        /// aside as "&lt;folder&gt;.superseded" (<see cref="SupersededDirectory"/>) and deleted only once its replacement and the
+        /// marker are both committed; a failed move or marker write puts it back. One that a process ending part-way left is
+        /// settled by the folder's next publication, or by the launch's swap while the folder is still marked
+        /// (<see cref="RecoverSuperseded"/>: put back when nothing is staged, deleted when a payload is); one whose folder is
+        /// no longer marked is swept at launch once a payload is staged in its place or it is an hour old (SweepStrands).
+        /// The marker is replaced whole: written new beside it, then swapped
+        /// over it (<see cref="ReplaceMarker"/>), so a failed write leaves the earlier list as it was. A failure hands the
+        /// attempt's payload back to its own folder, for the caller's cleanup, and throws. <paramref name="faultForSelfTest"/>:
+        /// --module-host-selftest's way to fail "publish-move" or "publish-marker"; null in the app.
         /// </summary>
-        internal static void PublishStaged(string folder, string attempt, string stagingRoot, string markerPath, Action beforeReRead)
+        internal static void PublishStaged(string folder, string attempt, string stagingRoot, string markerPath, Action beforeReRead,
+            Func<string, Exception> faultForSelfTest)
         {
             ModuleUpdateDirectories.RequireName(folder);
             string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stagingRoot));
@@ -123,20 +152,116 @@ namespace DesktopAICompanion.Plugins
                     throw new IOException("The list of updates waiting for the next start could not be read, so it was left " +
                         "as it was, and so was any update already staged. Try the update again in a moment.");
                 string staged = StagedDirectory(folder, stagingRoot);
+                string superseded = SupersededDirectory(folder, stagingRoot);
+                bool setAside = false;
                 using (var directories = new ModuleUpdateDirectories())
                 {
                     if (!directories.Present(attempt)) throw new DirectoryNotFoundException("The downloaded copy is no longer there.");
-                    directories.DeleteIfPresent(staged);   // a payload staged before, which this one supersedes
-                    directories.Move(attempt, staged);
+                    // An earlier publication that ended part-way is settled first: its committed payload is the one in place.
+                    RecoverSuperseded(directories, folder, stagingRoot, null);
+                    if (directories.Present(staged))
+                    {
+                        directories.Move(staged, superseded);   // the payload this one supersedes, kept until the commit
+                        setAside = true;
+                    }
+                    try
+                    {
+                        Fault(faultForSelfTest, "publish-move");
+                        directories.Move(attempt, staged);
+                    }
+                    catch
+                    {
+                        if (setAside) try { directories.Move(superseded, staged); } catch { }
+                        throw;
+                    }
                 }
-                if (known.Exists(id => string.Equals(id, folder, StringComparison.OrdinalIgnoreCase))) return;
-                known.Add(folder);
-                try { File.WriteAllLines(markerPath, known, new UTF8Encoding(false)); }
-                catch
+                if (!known.Exists(id => string.Equals(id, folder, StringComparison.OrdinalIgnoreCase)))
                 {
-                    try { using (var directories = new ModuleUpdateDirectories()) directories.Move(staged, attempt); } catch { }
-                    throw;
+                    known.Add(folder);
+                    try { ReplaceMarker(markerPath, known, faultForSelfTest); }
+                    catch
+                    {
+                        try
+                        {
+                            using (var directories = new ModuleUpdateDirectories())
+                            {
+                                directories.Move(staged, attempt);
+                                if (setAside) directories.Move(superseded, staged);
+                            }
+                        }
+                        catch { }
+                        throw;
+                    }
                 }
+                // Committed: the replacement is staged and the marker names it. The earlier payload is housekeeping now; one
+                // that will not go is put aside for the next publication or start to settle (RecoverSuperseded).
+                if (setAside)
+                {
+                    try { using (var directories = new ModuleUpdateDirectories()) directories.DeleteIfPresent(superseded); }
+                    catch { }
+                }
+            }
+        }
+
+        /// <summary>Where a publication sets aside the payload it supersedes until its own is committed (round 3).</summary>
+        internal static string SupersededDirectory(string moduleId, string stagingRoot)
+        {
+            return ModuleUpdateDirectories.Child(stagingRoot, moduleId, SupersededSuffix);
+        }
+
+        private const string SupersededSuffix = ".superseded";
+
+        /// <summary>
+        /// Settle a publication that ended part-way (round 3): with nothing staged, the set-aside payload is the last one
+        /// committed, and goes back to "&lt;folder&gt;.staged"; with a payload staged, that one was committed, and the set-aside
+        /// copy goes. Under the update marker's lease, from a publication or the launch. True when something was put back.
+        /// </summary>
+        private static bool RecoverSuperseded(ModuleUpdateDirectories directories, string folder, string stagingRoot, Action<string> log)
+        {
+            string superseded = SupersededDirectory(folder, stagingRoot);
+            if (!directories.Present(superseded)) return false;
+            string staged = StagedDirectory(folder, stagingRoot);
+            if (directories.Present(staged))
+            {
+                directories.DeleteIfPresent(superseded);
+                return false;
+            }
+            directories.Move(superseded, staged);
+            log?.Invoke("put back the update staged for '" + folder + "' that a later download did not finish replacing");
+            return true;
+        }
+
+        /// <summary>
+        /// The update marker REPLACED WHOLE (round 3, the review's sixth point): the list is written to a new file beside the
+        /// marker, flushed, then swapped over it (ModuleKit's AtomicFile, the same write-new-then-replace every settings file
+        /// takes). A write that fails, part-way included, leaves the marker as it was. <paramref name="fault"/>'s "publish-marker"
+        /// fires with the new file opened, and so emptied: the self-test's failure part-way through a write.
+        /// </summary>
+        private static void ReplaceMarker(string markerPath, List<string> lines, Func<string, Exception> fault)
+        {
+            string fresh = markerPath + "." + Guid.NewGuid().ToString("N") + ".new";
+            try
+            {
+                WriteMarkerLines(fresh, lines, fault);
+                if (File.Exists(markerPath))
+                    DesktopAICompanion.ModuleKit.AtomicFile.ReplaceExisting(fresh, markerPath, null, CancellationToken.None);
+                else File.Move(fresh, markerPath);
+            }
+            finally
+            {
+                try { File.Delete(fresh); } catch { }
+            }
+        }
+
+        private static void WriteMarkerLines(string path, List<string> lines, Func<string, Exception> fault)
+        {
+            using (var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
+            {
+                Fault(fault, "publish-marker");
+                foreach (string line in lines) writer.WriteLine(line);
+                writer.Flush();
+                stream.Flush(true);
             }
         }
 
@@ -510,6 +635,8 @@ namespace DesktopAICompanion.Plugins
             string install = ModuleUpdateDirectories.Child(modulesRoot, id, "");
             string staged = StagedDirectory(id, stagingRoot);
             string replaced = ReplacedDirectory(id, stagingRoot);
+            // A publication that ended part-way left the accepted payload set aside (round 3): it is put back first.
+            RecoverSuperseded(directories, id, stagingRoot, log);
             bool hasStaged = directories.Present(staged);
             bool hasBackup = directories.Present(replaced);
             bool installed = directories.Present(install);
@@ -610,6 +737,7 @@ namespace DesktopAICompanion.Plugins
         internal static string FailedSwapNotice(string modulesRoot, string stagingRoot, string id, Exception error)
         {
             bool installed, backup;
+            string reason = SwapFailureReason(error);
             try
             {
                 using (var directories = new ModuleUpdateDirectories())
@@ -618,8 +746,15 @@ namespace DesktopAICompanion.Plugins
                     backup = directories.Present(ReplacedDirectory(id, stagingRoot));
                 }
             }
-            catch { installed = true; backup = false; }
-            string reason = SwapFailureReason(error);
+            catch
+            {
+                // WHAT COULD NOT BE CHECKED IS SAID SO (round 3, the review's seventh point): an inspection that failed assumed
+                // the installed copy was in place and promised the update "stays staged", which nothing had confirmed.
+                return "The update staged for " + id + " could not be applied at this start: " + reason +
+                       " The app could not check whether the installed copy and the staged update are still in place, so it " +
+                       "cannot say whether the next start can try again; if the module is missing or still old after a restart, " +
+                       "update or reinstall it from the catalog.";
+            }
             if (installed)
                 return "The update staged for " + id + " could not be applied at this start: " + reason +
                        " It stays staged, and the next start tries again.";
@@ -663,6 +798,23 @@ namespace DesktopAICompanion.Plugins
                                 ModuleUpdateDirectories.RequireDirectChild(parent, Path.GetFullPath(dir), name);
                                 directories.DeleteIfPresent(Path.GetFullPath(dir));
                                 log?.Invoke("removed an abandoned download folder, '" + name + "'");
+                            }
+                            catch (Exception ex) { log?.Invoke("could not tidy '" + name + "' in the staging folder: " + ex.Message); }
+                            continue;
+                        }
+                        // A payload a publication set aside (round 3): a marked one was settled by its swap above; one left for
+                        // an unmarked folder goes once its replacement is staged, or by age, as an unmarked .staged does.
+                        if (name.EndsWith(SupersededSuffix, StringComparison.OrdinalIgnoreCase))
+                        {
+                            string owner = name.Substring(0, name.Length - SupersededSuffix.Length);
+                            if (keep.Contains(owner)) continue;
+                            try
+                            {
+                                string aside = ModuleUpdateDirectories.Child(stagingRoot, owner, SupersededSuffix);
+                                bool replacedSince = directories.Present(StagedDirectory(owner, stagingRoot));
+                                if (!replacedSince && DateTime.UtcNow - Directory.GetLastWriteTimeUtc(aside) < AbandonedStagingAge) continue;
+                                directories.DeleteIfPresent(aside);
+                                log?.Invoke("removed a set-aside staging folder for '" + owner + "'");
                             }
                             catch (Exception ex) { log?.Invoke("could not tidy '" + name + "' in the staging folder: " + ex.Message); }
                             continue;

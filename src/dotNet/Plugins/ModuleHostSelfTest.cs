@@ -166,6 +166,9 @@ namespace DesktopAICompanion.Plugins
                 ok &= UpdateSwapFailureIsReported(sb);
                 ok &= UpdateAttemptsOwnTheirFolders(sb);
                 ok &= UninstallForgetsGrantLater(sb);
+                ok &= SignInAnswerIsOneSnapshot(sb);
+                ok &= RevocationOperationSurvivesReplay(sb);
+                ok &= PublicationKeepsWhatWasAccepted(sb);
                 ok &= WeeklyScanLeavesStagedOut(sb);
                 ok &= RestartWaitsForReplacedProcess(sb);
             }
@@ -706,6 +709,27 @@ namespace DesktopAICompanion.Plugins
                 ok &= Check(sb, "removal: an unreadable removal marker answers not marked", !heldIsMarked);
                 ok &= Check(sb, "removal: WITNESS the same removal marker readable answers marked for an id it names",
                     PendingModuleRemovals.IsMarked("first", removalHeld));
+
+                // The locked read's own refusal (round 3). The launch's readability probe, before its lease, answers every
+                // hold made before the launch (the check above), so the null check after the locked read was reachable only
+                // by a hold that starts in between: here it starts under the lease, through the seam, after the probe found
+                // the marker readable. The launch must still remove nothing, rewrite nothing and not throw.
+                FileStream lateHold = null;
+                bool lateLaunchThrew = false;
+                IReadOnlyList<string> lateLaunch = null;
+                PendingModuleRemovals.UnderLaunchLeaseForSelfTest = path =>
+                    lateHold = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Write);
+                try { lateLaunch = PendingModuleRemovals.ProcessPending(modulesRoot, removalHeld, dataRoot, stagingRoot, s => sb.AppendLine("  " + s)); }
+                catch (Exception) { lateLaunchThrew = true; }
+                finally
+                {
+                    PendingModuleRemovals.UnderLaunchLeaseForSelfTest = null;
+                    if (lateHold != null) lateHold.Dispose();
+                }
+                ok &= Check(sb, "removal: a marker that turns unreadable under the launch's lease, after its probe, removes nothing, rewrites nothing and does not throw (round 3; held " +
+                    (lateHold != null) + ", threw " + lateLaunchThrew + ", unfinished " + (lateLaunch == null ? "null" : lateLaunch.Count.ToString()) + ")",
+                    lateHold != null && !lateLaunchThrew && lateLaunch != null && lateLaunch.Count == 0 && Directory.Exists(heldModule) &&
+                    MarkerIdsForSelfTest(removalHeld) == "first,second");
 
                 File.WriteAllLines(removalHeld, earlierRemovals);
                 bool removalHeldThrew = false;
@@ -4204,8 +4228,10 @@ namespace DesktopAICompanion.Plugins
                 string refusal = "(none)";
                 using (new FileStream(marker, FileMode.Open, FileAccess.Read, FileShare.None))
                 {
+                    // Any exception, named: round 3's publication puts the payload back when the marker's replacement
+                    // fails, and that failure is not an IOException, so only the refusal's own words prove the refusal.
                     try { PendingModuleUpdates.PublishStaged("demo", third, stagingRoot, marker, null); }
-                    catch (IOException ex) { refusal = ex.Message; }
+                    catch (Exception ex) { refusal = ex.GetType().Name + ": " + ex.Message; }
                 }
                 ok &= Check(sb, "update-attempts: a marker that cannot be read refuses the publication and leaves the staged payload as it was (F-C04; " + refusal + ")",
                     refusal.Contains("could not be read") && ReadOr(Path.Combine(staged, "demo.dll")) == "first" && Directory.Exists(third) &&
@@ -4317,9 +4343,11 @@ namespace DesktopAICompanion.Plugins
                     granted && removed && keptThrough == true && !countedThrough && held.Revocations() == 1);
                 held.Start();
                 bool? recordedAfter = HostCredentialStore.IsGrantRecordedForSelfTest(held.Grants, "aibrain");
+                // Round 3: the finished revocation is RETIRED in the ledger under its operation, not deleted with the file.
+                Dictionary<string, string> heldRetired = HostCredentialStore.RetiredForSelfTest(held.Grants);
                 ok &= Check(sb, "uninstall-grant: a grant the uninstall could not forget is forgotten at a later start (F-C07; recorded " +
-                    recordedAfter + ", revocations " + held.Revocations() + ")",
-                    recordedAfter == false && held.Revocations() == 0 && !File.Exists(held.RevocationsFile));
+                    recordedAfter + ", revocations " + held.Revocations() + ", retired " + (heldRetired == null ? "unreadable" : string.Join(",", heldRetired.Keys)) + ")",
+                    recordedAfter == false && held.Revocations() == 0 && heldRetired != null && heldRetired.ContainsKey("aibrain"));
 
                 // (1) THE REVOCATION'S WRITE IS LOST: its file can be read and not replaced. Nothing of aibrain is removed, so no
                 // proof of the uninstall is retired; it stays marked, is reported, and the launch would not load it. Released,
@@ -4411,6 +4439,312 @@ namespace DesktopAICompanion.Plugins
             {
                 ok = false;
                 sb.AppendLine("EXC (uninstall grant): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// Marathon 1201 round 3, the review's first and fourth points. (1) ONE SNAPSHOT: a sign-in answer is read from
+        /// grants.json and the revocations ledger under the grants' lock, so a completion that lands between the two reads (from
+        /// another thread here, another copy of the app at its start in life) waits for the reader, and an Allow it is about to
+        /// forget never counts against the ledger it has already cleared. (4) A present ledger whose required map is missing or
+        /// null, or whose retired map is null, is unreadable: the gate answers Unavailable, nothing finishes or records over it,
+        /// and it is kept byte for byte. An older grants record without the optional members still reads (the WITNESS).
+        /// </summary>
+        private static bool SignInAnswerIsOneSnapshot(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("module-signin-snapshot");
+            bool ok = true;
+            try
+            {
+                // (1) An Allow under an outstanding revocation it was not given over, and a completion between the reads.
+                string grants = Path.Combine(root, "snapshot", "credentials");
+                HostCredentialStore.SetGrant(grants, "aibrain", true, null);
+                HostCredentialStore.RecordRevocations(grants, new[] { "aibrain" }, null);
+                System.Threading.Thread completion = null;
+                bool completedInside = false;
+                HostCredentialStore.BetweenAnswerReadsForSelfTest = delegate
+                {
+                    HostCredentialStore.BetweenAnswerReadsForSelfTest = null;   // once
+                    completion = new System.Threading.Thread(delegate () { HostCredentialStore.CompleteRevocations(grants, null); }) { IsBackground = true };
+                    completion.Start();
+                    completedInside = completion.Join(1500);
+                };
+                bool readable, granted;
+                try { granted = HostCredentialStore.IsGranted(grants, "aibrain", out readable); }
+                finally { HostCredentialStore.BetweenAnswerReadsForSelfTest = null; }
+                bool joined = completion == null || completion.Join(15000);
+                string got = "granted " + granted + ", readable " + readable + ", completion waited for the reader " + (completion != null && !completedInside) +
+                    ", forgotten after " + (HostCredentialStore.IsGrantRecordedForSelfTest(grants, "aibrain") == false) + ", joined " + joined;
+                ok &= Check(sb, "signin-snapshot: a completion landing between the answer's two reads waits for the reader, and the Allow it forgets never counts (round 3; " +
+                    got + ")",
+                    got == "granted False, readable True, completion waited for the reader True, forgotten after True, joined True");
+
+                // (4) A present, versioned ledger with its required map missing or null, or its retired map null: unreadable,
+                // kept as it is, and nothing finishes or records over it.
+                string damaged = Path.Combine(root, "ledger-damaged", "credentials");
+                HostCredentialStore.SetGrant(damaged, "aibrain", true, null);
+                string ledger = Path.Combine(damaged, HostCredentialStore.RevocationsFileName);
+                var damagedGot = new List<string>();
+                bool allKept = true;
+                foreach (string body in new[] { "{\"schema\":1}", "{\"schema\":1,\"claudeCodeSignIn\":null}",
+                                                "{\"schema\":1,\"claudeCodeSignIn\":{},\"retired\":null}" })
+                {
+                    File.WriteAllText(ledger, body);
+                    bool bodyReadable;
+                    bool bodyGranted = HostCredentialStore.IsGranted(damaged, "aibrain", out bodyReadable);
+                    var gate = new HostCredentialStore(damaged, delegate { return true; }, null);
+                    HostCredentialState state = gate.Read("aibrain", HostCredentialId.ClaudeCodeSignIn).State;
+                    int finished = HostCredentialStore.CompleteRevocations(damaged, null);
+                    bool recorded = HostCredentialStore.RecordRevocations(damaged, new[] { "other" }, null);
+                    bool kept = File.Exists(ledger) && File.ReadAllText(ledger) == body;
+                    allKept &= kept && !bodyReadable && !bodyGranted && state == HostCredentialState.Unavailable && finished == -1 && !recorded;
+                    damagedGot.Add("readable " + bodyReadable + "/gate " + state + "/finish " + finished + "/record " + recorded + "/kept " + kept);
+                }
+                ok &= Check(sb, "revocation-ledger: a present ledger whose map is missing or null is unreadable, and is kept as it is (round 3; " +
+                    string.Join("; ", damagedGot.ToArray()) + ")",
+                    allKept && damagedGot.Count == 3);
+
+                string older = Path.Combine(root, "older-grants", "credentials");
+                Directory.CreateDirectory(older);
+                File.WriteAllText(Path.Combine(older, HostCredentialStore.GrantsFileName), "{\"schema\":1,\"claudeCodeSignIn\":[\"aibrain\"]}");
+                bool olderReadable;
+                bool olderGranted = HostCredentialStore.IsGranted(older, "aibrain", out olderReadable);
+                ok &= Check(sb, "revocation-ledger: WITNESS an older grants record without its optional members still reads (granted " +
+                    olderGranted + ", readable " + olderReadable + ")",
+                    olderGranted && olderReadable);
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (sign-in snapshot): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                HostCredentialStore.BetweenAnswerReadsForSelfTest = null;
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// Marathon 1201 round 3, the review's third point: a superseding answer keeps its provenance through finalization, and
+        /// every attempt at one confirmed uninstall reuses its operation. (a) A finish that ends between the grants write and
+        /// the ledger's keeps a later Allow at the next start. (b) A replay of an uninstall whose marker line outlived a
+        /// successful finish records no new revocation, and an Allow given since stands. (c) A line an older app wrote, with no
+        /// operation, is given one before its revocation is recorded; a marker that cannot be rewritten leaves it for the next
+        /// start, with nothing removed.
+        /// </summary>
+        private static bool RevocationOperationSurvivesReplay(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("module-revocation-replay");
+            bool ok = true;
+            try
+            {
+                // (a) THE LAST BOUNDARY. Both modules removed while grants.json cannot be rewritten: both revocations stand. The
+                // user allows remembrance again, over its revocation. The next start forgets aibrain's, keeps remembrance's, and
+                // ends between its grants write and its ledger write; the start after that must keep remembrance's Allow again.
+                var final = new RemovalGrantFixture(root, "final-boundary");
+                final.InstallGrantAndMark("aibrain");
+                final.InstallGrantAndMark("remembrance");
+                using (new FileStream(final.GrantsFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    final.Start();
+                bool allowedOver = HostCredentialStore.SetGrant(final.Grants, "remembrance", true, null);
+                HostCredentialStore.BetweenFinishWritesForSelfTest = delegate { throw new OperationCanceledException("the start ends here"); };
+                try { final.Start(); }
+                finally { HostCredentialStore.BetweenFinishWritesForSelfTest = null; }
+                string between = "aibrain forgotten " + (HostCredentialStore.IsGrantRecordedForSelfTest(final.Grants, "aibrain") == false) +
+                    ", remembrance counts " + HostCredentialStore.IsGranted(final.Grants, "remembrance") + ", revocations " + final.Revocations();
+                final.Start();
+                string after = "remembrance kept " + HostCredentialStore.IsGranted(final.Grants, "remembrance") + ", recorded " +
+                    HostCredentialStore.IsGrantRecordedForSelfTest(final.Grants, "remembrance") + ", revocations " + final.Revocations();
+                ok &= Check(sb, "uninstall-grant: a finish that ends between the grants write and the ledger's keeps a later Allow at the next start (round 3; allowed " +
+                    allowedOver + "; " + between + "; " + after + ")",
+                    allowedOver && between == "aibrain forgotten True, remembrance counts True, revocations 2" &&
+                    after == "remembrance kept True, recorded True, revocations 0");
+
+                // (b) A REPLAY AFTER A SUCCESSFUL FINISH. The start removes aibrain and finishes its revocation, and the marker's
+                // final rewrite fails: its line outlives the finish. The user allows aibrain again; the replay of the same line
+                // must record nothing, so that Allow stands.
+                var replay = new RemovalGrantFixture(root, "replay");
+                replay.InstallGrantAndMark("aibrain");
+                string line = File.ReadAllLines(replay.Marker)[0];
+                using (new FileStream(replay.Marker, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    replay.Start();
+                Dictionary<string, string> retired = HostCredentialStore.RetiredForSelfTest(replay.Grants);
+                string retiredOp;
+                string first = "line kept " + (File.Exists(replay.Marker) && File.ReadAllLines(replay.Marker)[0] == line) +
+                    ", removed " + !Directory.Exists(Path.Combine(replay.Modules, "aibrain")) +
+                    ", retired under its op " + (retired != null && retired.TryGetValue("aibrain", out retiredOp) &&
+                                                 retiredOp == PendingModuleRemovals.OperationOf(line));
+                bool allowedSince = HostCredentialStore.SetGrant(replay.Grants, "aibrain", true, null);
+                replay.Start();
+                string replayed = "granted " + HostCredentialStore.IsGranted(replay.Grants, "aibrain") + ", recorded " +
+                    HostCredentialStore.IsGrantRecordedForSelfTest(replay.Grants, "aibrain") + ", revocations " + replay.Revocations() +
+                    ", marker " + File.Exists(replay.Marker);
+                ok &= Check(sb, "uninstall-grant: a replay of an uninstall already finished records no new revocation, and an Allow given since stands (round 3; " +
+                    first + "; allowed " + allowedSince + "; " + replayed + ")",
+                    first == "line kept True, removed True, retired under its op True" && allowedSince &&
+                    replayed == "granted True, recorded True, revocations 0, marker False");
+
+                // (c) AN OLDER LINE: "folder\tid", no operation. A marker that cannot be rewritten leaves it whole for the next
+                // start, with nothing removed and no revocation recorded; once it can be, it is given an operation first.
+                var legacy = new RemovalGrantFixture(root, "older-line");
+                InstallRemovalFixture(legacy.Modules, "aibrain");
+                HostCredentialStore.SetGrant(legacy.Grants, "aibrain", true, null);
+                File.WriteAllText(legacy.Marker, "aibrain\taibrain" + Environment.NewLine);
+                using (new FileStream(legacy.Marker, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    legacy.Start();
+                string heldGot = "installed " + Directory.Exists(Path.Combine(legacy.Modules, "aibrain")) + ", marker " +
+                    File.ReadAllText(legacy.Marker).Trim().Replace("\t", "|") + ", revocations " + legacy.Revocations();
+                legacy.Start();
+                Dictionary<string, string> legacyRetired = HostCredentialStore.RetiredForSelfTest(legacy.Grants);
+                string releasedGot = "removed " + !Directory.Exists(Path.Combine(legacy.Modules, "aibrain")) + ", forgotten " +
+                    (HostCredentialStore.IsGrantRecordedForSelfTest(legacy.Grants, "aibrain") == false) + ", retired " +
+                    (legacyRetired != null && legacyRetired.ContainsKey("aibrain"));
+                ok &= Check(sb, "uninstall-grant: an older line is given an operation before its revocation is recorded, and a marker that cannot be rewritten leaves it whole (round 3; " +
+                    heldGot + "; " + releasedGot + ")",
+                    heldGot == "installed True, marker aibrain|aibrain, revocations 0" && releasedGot == "removed True, forgotten True, retired True");
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (revocation replay): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                HostCredentialStore.BetweenFinishWritesForSelfTest = null;
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// Marathon 1201 round 3, the review's fifth, sixth and seventh points, at the host. (5) A publication cancels only the
+        /// uninstall its press reviewed: one confirmed again since (identical contents, a new revision) refuses it with nothing
+        /// handed over; the reviewed one is cancelled (the WITNESS); and a removal write that fails after the hand-over is
+        /// partial progress, the update staged and the uninstall still marked. (6) A publication whose move or marker write
+        /// fails leaves the update accepted before it applicable at the next start. (7) A swap notice whose inspection failed
+        /// says the state could not be confirmed, never that the update stays staged.
+        /// </summary>
+        private static bool PublicationKeepsWhatWasAccepted(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("module-publication-round3");
+            bool ok = true;
+            try
+            {
+                string modulesRoot = Path.Combine(root, "modules"), stagingRoot = Path.Combine(root, "staging");
+                string marker = Path.Combine(root, "pending-module-updates.txt");
+                string removals = Path.Combine(root, "pending-module-removals.txt");
+                string installed = Directory.CreateDirectory(Path.Combine(modulesRoot, "demo")).FullName;
+                File.WriteAllText(Path.Combine(installed, "demo.dll"), "old");
+                Func<string, string> attemptOf = delegate (string text)
+                {
+                    string attempt = PendingModuleUpdates.PrepareAttemptDirectory("demo", stagingRoot);
+                    File.WriteAllText(Path.Combine(attempt, "demo.dll"), text);
+                    return attempt;
+                };
+                string staged = PendingModuleUpdates.StagedDirectory("demo", stagingRoot);
+
+                // (5a) Reviewed, then confirmed again with the same contents (another copy of the app): refused.
+                PendingModuleRemovals.MarkForRemoval("demo", "demo", removals);
+                string reviewed = PendingModuleRemovals.RevisionOf("demo", removals);
+                PendingModuleRemovals.MarkForRemoval("demo", "demo", removals);
+                string confirmedAgain = PendingModuleRemovals.RevisionOf("demo", removals);
+                string refusedAttempt = attemptOf("refused");
+                string refusal = "(published)";
+                try { PendingModuleUpdates.PublishStaged("demo", refusedAttempt, reviewed, stagingRoot, marker, removals, null); }
+                catch (PendingModuleRemovals.RemovalConfirmedSinceException) { refusal = "refused"; }
+                string refusedGot = refusal + ", two revisions " + (reviewed != null && confirmedAgain != null && reviewed != confirmedAgain) +
+                    ", still marked " + (PendingModuleRemovals.RevisionOf("demo", removals) == confirmedAgain) + ", staged " +
+                    PendingModuleUpdates.IsStaged("demo", marker, stagingRoot) + ", attempt kept " + Directory.Exists(refusedAttempt);
+                ok &= Check(sb, "update-removal: an uninstall confirmed again after the update's review refuses the publication, and stays (round 3; " + refusedGot + ")",
+                    refusedGot == "refused, two revisions True, still marked True, staged False, attempt kept True");
+                // Each attempt folder goes only if it is still there: a publication that went through where it must not has
+                // moved it already, and that failure is the check above's, never an abort of the cases after it.
+                if (Directory.Exists(refusedAttempt)) Directory.Delete(refusedAttempt, true);
+
+                // (5b) The revision reviewed is the one cancelled.
+                PendingModuleUpdates.PublishStaged("demo", attemptOf("first"), confirmedAgain, stagingRoot, marker, removals, null);
+                ok &= Check(sb, "update-removal: WITNESS the uninstall the update reviewed is the one it cancels",
+                    !PendingModuleRemovals.IsMarked("demo", removals) && ReadOr(Path.Combine(staged, "demo.dll")) == "first" &&
+                    PendingModuleUpdates.IsStaged("demo", marker, stagingRoot));
+
+                // (5c) Reviewed, and the removal marker's rewrite fails after the hand-over: partial progress.
+                PendingModuleRemovals.MarkForRemoval("demo", "demo", removals);
+                string third = PendingModuleRemovals.RevisionOf("demo", removals);
+                string partial = "(none)";
+                using (new FileStream(removals, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    try { PendingModuleUpdates.PublishStaged("demo", attemptOf("second"), third, stagingRoot, marker, removals, null); }
+                    catch (PendingModuleRemovals.UninstallStillWaitsException ex) { partial = ex.Message; }
+                }
+                string partialGot = "staged " + ReadOr(Path.Combine(staged, "demo.dll")) + ", still marked " + PendingModuleRemovals.IsMarked("demo", removals);
+                ok &= Check(sb, "update-removal: a publication whose uninstall cannot be cancelled is handed over and reported as partial progress (round 3; " +
+                    partialGot + "; " + partial + ")",
+                    partialGot == "staged second, still marked True" && partial.StartsWith("the uninstall waiting for the next start could not be cancelled", StringComparison.Ordinal));
+                PendingModuleRemovals.Unmark("demo", removals);
+
+                // (6a) The move fails: the update accepted before ("second") is put back and applies at the next start.
+                string moveFails = attemptOf("third");
+                string moveRefusal = "(none)";
+                Func<string, Exception> failMove = delegate (string step) { return step == "publish-move" ? new IOException("the move fails here") : null; };
+                try { PendingModuleUpdates.PublishStaged("demo", moveFails, stagingRoot, marker, null, failMove); }
+                catch (IOException ex) { moveRefusal = ex.Message; }
+                string moveGot = "staged " + ReadOr(Path.Combine(staged, "demo.dll")) + ", set aside " +
+                    Directory.Exists(PendingModuleUpdates.SupersededDirectory("demo", stagingRoot)) + ", attempt kept " + Directory.Exists(moveFails) +
+                    ", marked " + PendingModuleUpdates.IsStaged("demo", marker, stagingRoot);
+                if (Directory.Exists(moveFails)) Directory.Delete(moveFails, true);
+                PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, null);
+                ok &= Check(sb, "update-publish: a publication whose move fails leaves the update accepted before it applicable at the next start (round 3; " +
+                    moveGot + "; " + moveRefusal + "; applied " + ReadOr(Path.Combine(installed, "demo.dll")) + ")",
+                    moveGot == "staged second, set aside False, attempt kept True, marked True" && moveRefusal == "the move fails here" &&
+                    ReadOr(Path.Combine(installed, "demo.dll")) == "second");
+
+                // (6b) The marker write fails part-way: "other" was accepted before; "fresh" is a folder the marker does not name
+                // yet, so its publication writes the marker, which must be left whole.
+                string other = Directory.CreateDirectory(Path.Combine(modulesRoot, "other")).FullName;
+                File.WriteAllText(Path.Combine(other, "other.dll"), "old");
+                string otherAttempt = PendingModuleUpdates.PrepareAttemptDirectory("other", stagingRoot);
+                File.WriteAllText(Path.Combine(otherAttempt, "other.dll"), "accepted");
+                PendingModuleUpdates.PublishStaged("other", otherAttempt, stagingRoot, marker, null);
+                Directory.CreateDirectory(Path.Combine(modulesRoot, "fresh"));
+                File.WriteAllText(Path.Combine(modulesRoot, "fresh", "fresh.dll"), "old");
+                string freshAttempt = PendingModuleUpdates.PrepareAttemptDirectory("fresh", stagingRoot);
+                File.WriteAllText(Path.Combine(freshAttempt, "fresh.dll"), "new");
+                Func<string, Exception> failMarker = delegate (string step) { return step == "publish-marker" ? new IOException("the marker write fails here") : null; };
+                string markerRefusal = "(none)";
+                try { PendingModuleUpdates.PublishStaged("fresh", freshAttempt, stagingRoot, marker, null, failMarker); }
+                catch (IOException ex) { markerRefusal = ex.Message; }
+                string markerGot = "marker " + string.Join(",", File.ReadAllLines(marker)) + ", fresh staged " +
+                    Directory.Exists(PendingModuleUpdates.StagedDirectory("fresh", stagingRoot)) + ", attempt kept " + Directory.Exists(freshAttempt);
+                if (Directory.Exists(freshAttempt)) Directory.Delete(freshAttempt, true);
+                PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, null);
+                ok &= Check(sb, "update-publish: a publication whose marker write fails part-way leaves the list as it was, and the update accepted before applies (round 3; " +
+                    markerGot + "; " + markerRefusal + "; other " + ReadOr(Path.Combine(other, "other.dll")) + ")",
+                    markerGot == "marker other, fresh staged False, attempt kept True" && markerRefusal == "the marker write fails here" &&
+                    ReadOr(Path.Combine(other, "other.dll")) == "accepted");
+
+                // (7) A swap that failed for a record whose folders cannot be inspected (a malformed name): no definite outcome.
+                string uncertain = PendingModuleUpdates.FailedSwapNotice(modulesRoot, stagingRoot, "bad.", new IOException("the swap failed"));
+                ok &= Check(sb, "update-report: a swap notice whose inspection failed says the state could not be confirmed (round 3; " + uncertain + ")",
+                    uncertain.Contains("could not check whether the installed copy and the staged update are still in place") &&
+                    !uncertain.Contains("It stays staged") && !uncertain.Contains("folder is missing"));
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (publication round 3): " + ex.GetType().Name + ": " + ex.Message);
             }
             finally
             {

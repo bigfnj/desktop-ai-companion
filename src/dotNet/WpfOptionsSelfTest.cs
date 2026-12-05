@@ -1802,6 +1802,7 @@ namespace DesktopAICompanion
                 // ---- marathon-1201 lane w2-hostmods ----
                 ok &= ModulesPaneHostModsFixes(sb);
                 ok &= ModulesPaneHostModsRound2(sb);
+                ok &= ModulesPaneHostModsRound3(sb);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
 
@@ -4320,9 +4321,12 @@ namespace DesktopAICompanion
             /// answers. Offer fills it with the installed copy's permissions; a case then changes the module's Info to stand for
             /// a set that grew after admission. A folder with no entry answers from its live Info, as every case before had it.</summary>
             internal readonly Dictionary<string, ModulePermissions> AdmittedPermissions = new Dictionary<string, ModulePermissions>(StringComparer.OrdinalIgnoreCase);
-            /// <summary>The id each folder's module was admitted under, for the cases that set one: the AdmittedIdOf seam. Empty
-            /// otherwise, so the seam answers null, as it did when the probe set no AdmittedIdOf at all.</summary>
+            /// <summary>The id each folder's module was admitted under, for the cases that set one: the AdmittedIdOf seam. A folder
+            /// with no entry answers from its live Info's id (round 3), as AdmittedPermissions does from its permissions.</summary>
             internal readonly Dictionary<string, string> AdmittedIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            /// <summary>Runs as each publication begins, before the shipped publication reads the removal marker (round 3): where a
+            /// case stands for another copy of the app confirming an uninstall. Null otherwise.</summary>
+            internal Action<string> BeforePublish;
             /// <summary>Every folder whose update notice the pane let go of (N-audit-1201-F-V02), in order.</summary>
             internal readonly List<string> Superseded = new List<string>();
             internal readonly RemoteCatalog Catalog = new RemoteCatalog();
@@ -4418,9 +4422,17 @@ namespace DesktopAICompanion
                     ModulesRoot = ModulesRoot,
                     StagingRoot = StagingRoot,
                     // An attempt's payload handed to "the next launch" (N-audit-1201-F-C04): the probe's marker and staging root.
-                    PublishStaged = delegate (string folder, string attempt)
+                    // Round 3: the shipped publication whole, with the probe's own markers: conditional on the uninstall the
+                    // press reviewed, which it cancels in the probe's removal marker, never the data folder's.
+                    PublishStaged = delegate (string folder, string attempt, string reviewedRemoval)
                     {
-                        DesktopAICompanion.Plugins.PendingModuleUpdates.PublishStaged(folder, attempt, StagingRoot, Marker, null);
+                        if (BeforePublish != null) BeforePublish(folder);
+                        DesktopAICompanion.Plugins.PendingModuleUpdates.PublishStaged(folder, attempt, reviewedRemoval, StagingRoot, Marker,
+                            RemovalMarker, null);
+                    },
+                    RemovalRevisionOf = delegate (string folder)
+                    {
+                        return DesktopAICompanion.Plugins.PendingModuleRemovals.RevisionOf(folder, RemovalMarker);
                     },
                     SupersedeUpdateNotice = delegate (string folder) { Superseded.Add(folder); UpdateNotices.Remove(folder); },
                     AdmittedPermissionsOf = delegate (string folder)
@@ -4432,10 +4444,16 @@ namespace DesktopAICompanion
                         else Loaded.TryGetValue(folder, out info);
                         return info != null ? info.Permissions : (ModulePermissions?)null;
                     },
+                    // A folder with no entry answers from its live Info's id, as AdmittedPermissionsOf answers from its permissions
+                    // (round 3: the sign-in row is bound to the admission, and the cases before it had a loaded module's Info id).
                     AdmittedIdOf = delegate (string folder)
                     {
                         string admitted;
-                        return AdmittedIds.TryGetValue(folder, out admitted) ? admitted : null;
+                        if (AdmittedIds.TryGetValue(folder, out admitted)) return admitted;
+                        ModuleInfo info;
+                        if (LoadedModules != null) info = DesktopAICompanion.Wpf.ModulesPaneControl.LoadedInfoIn(LoadedModules, folder);
+                        else Loaded.TryGetValue(folder, out info);
+                        return info != null ? info.Id : null;
                     },
                     // The uninstall's marker (N-audit-1201-F-C04): the probe's own, never the data folder's.
                     MarkForRemoval = delegate (string folder, string admitted)

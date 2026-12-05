@@ -2215,14 +2215,12 @@ CASES = (
         b"                        // ff5c1ae9, point 3b: never a fresh read of Info, which a module can change): data and the sign-in\n"
         b"                        // grant go only under that id; a module that was not loaded proves none, and keeps both.\n"
         # Re-pointed by marathon-1201 lane w2-hostmods (N-audit-1201-F-C04): the write goes through the MarkForRemoval seam.
-        # Re-pointed again by round 2 (F-C04): the confirmed choice is versioned once it is marked.
+        # Re-pointed again by round 2 (F-C04): the confirmed choice is versioned once it is marked. And by round 3: the
+        # version is the marker line's own operation, so the pane keeps no count of its own.
         b"                        string admitted = _seams.AdmittedIdOf != null ? _seams.AdmittedIdOf(id) : null;\n"
+        b"                        // A line with an operation of its own (round 3): the confirmation's durable revision, which an update or\n"
+        b"                        // reinstall of this folder in flight compares with the one it reviewed, so this later choice wins over it.\n"
         b"                        _seams.MarkForRemoval(id, admitted ?? \"\");\n"
-        b"                        // The user's choice, versioned once it is marked (N-audit-1201-F-C04): an update or reinstall of this\n"
-        b"                        // folder in flight reads it when it lands, and this later choice wins over it.\n"
-        b"                        int confirmed;\n"
-        b"                        _removalChoices.TryGetValue(id, out confirmed);\n"
-        b"                        _removalChoices[id] = confirmed + 1;\n"
         b"                        return true;\n"
         b"                    },\n"
         b"                    RestartToApply);\n",
@@ -8356,12 +8354,32 @@ CASES = (
      b"            string staged = DesktopAICompanion.Plugins.PendingModuleUpdates.PrepareStagingDirectory(folder, _seams.StagingRoot);\n",
      "lane w2-hostmods: every Modules pane attempt unpacks into a folder of its own"),
     # F-C04: the shipped publication forgets the pending removal first, so a refused publication still undoes the uninstall.
+    # Re-pointed by round 3: the forget is the removal of the line the press reviewed, inside PublishUnlessRemovedSince under
+    # the removal marker's lease; the mutant removes it before the publication runs.
     ("w2-hostmods: the shipped publication forgets a pending removal before it publishes (N-audit-1201-F-C04)",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
+     b"                publish();\n"
+     b"                if (mine.Count == 0) return;\n"
+     b"                try\n"
+     b"                {\n"
+     b"                    marked.RemoveAll(line => string.Equals(FolderOf(line), wanted, StringComparison.OrdinalIgnoreCase));\n"
+     b"                    WriteIds(markerPath, marked);\n"
+     b"                }\n"
+     b"                catch (Exception ex) { throw new UninstallStillWaitsException(ex); }\n",
+     b"                if (mine.Count > 0)\n"
+     b"                {\n"
+     b"                    marked.RemoveAll(line => string.Equals(FolderOf(line), wanted, StringComparison.OrdinalIgnoreCase));\n"
+     b"                    WriteIds(markerPath, marked);\n"
+     b"                }\n"
+     b"                publish();\n"
+     b"                if (mine.Count == 0) return;\n",
+     "lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets"),
+    # Round 3 (the review's fifth point): the shipped publication drops the revision the press reviewed, so it cancels any
+    # uninstall it finds, one confirmed since in another copy of the app included.
+    ("w2-hostmods r3: the shipped publication cancels an uninstall it did not review",
      os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleUpdates.cs"),
-     b"            PublishStaged(folder, attempt, DefaultStagingRoot, FilePath, delegate { Thread.Sleep(MarkerReReadDelayMilliseconds); });\n"
-     b"            PendingModuleRemovals.Unmark(folder);\n",
-     b"            PendingModuleRemovals.Unmark(folder);\n"
-     b"            PublishStaged(folder, attempt, DefaultStagingRoot, FilePath, delegate { Thread.Sleep(MarkerReReadDelayMilliseconds); });\n",
+     b"            PublishStaged(folder, attempt, reviewedRemoval, DefaultStagingRoot, FilePath, PendingModuleRemovals.FilePath, pause);\n",
+     b"            PublishStaged(folder, attempt, PendingModuleRemovals.RevisionOf(folder), DefaultStagingRoot, FilePath, PendingModuleRemovals.FilePath, pause);\n",
      "lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets"),
 
     # ---- lane bl/c r4 ----

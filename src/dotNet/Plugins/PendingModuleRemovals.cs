@@ -143,8 +143,15 @@ namespace DesktopAICompanion.Plugins
             if (marked == null)
                 throw new IOException("The list of uninstalls waiting for the next start could not be read, so it was " +
                     "left as it was. Try the uninstall again in a moment.");
-            string entry = id == null ? f : f + "\t" + id;
-            bool sameRequest = marked.Contains(entry);
+            // EVERY CONFIRMATION IS AN OPERATION OF ITS OWN (N-audit-1201-F-C07 and F-C04, round 3): "<folder>\t<id>\t<op>", the op
+            // new each time, the same uninstall confirmed twice included. The op is what its revocation is recorded under at
+            // every attempt (HostCredentialStore.RecordRevocation), and the line as a whole is the confirmation's revision, which
+            // an update compares with the one it reviewed before it may cancel the uninstall (PublishUnlessRemovedSince).
+            string entry = f + "\t" + (id ?? "") + "\t" + HostCredentialStore.NewOperation();
+            // The receipt of a removal already under way stays for the same request (the same folder and identity), whatever
+            // its op: it is bound to the request, never the op (ReceiptBindingOf).
+            bool sameRequest = marked.Exists(line => string.Equals(FolderOf(line), f, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(ReceiptBindingOf(line), ReceiptBindingOf(entry), StringComparison.Ordinal));
             marked.RemoveAll(line => string.Equals(FolderOf(line), f, StringComparison.OrdinalIgnoreCase));
             marked.Add(entry);
             if (!sameRequest) File.Delete(ModuleRemovalTarget.ReceiptPath(markerPath, f));
@@ -159,7 +166,7 @@ namespace DesktopAICompanion.Plugins
             return tab < 0 ? text : text.Substring(0, tab);
         }
 
-        /// <summary>The identity a marker line proves: the admitted id after the tab, or null when the line names none (a
+        /// <summary>The identity a marker line proves: the admitted id in its second field, or null when the line names none (a
         /// folder-only line from an older app, or an empty id). Pure.</summary>
         internal static string IdentityOf(string line)
         {
@@ -168,8 +175,34 @@ namespace DesktopAICompanion.Plugins
             // A folder-only line is what an older app wrote for EVERY folder, a renamed or unloaded module's included, so it
             // proves no identity (Codex ff5c1ae9, point 3a): the folder may go, its data and grant stay.
             if (tab < 0) return null;
-            string id = text.Substring(tab + 1).Trim();
+            string rest = text.Substring(tab + 1);
+            int second = rest.IndexOf('\t');
+            string id = (second < 0 ? rest : rest.Substring(0, second)).Trim();
             return id.Length == 0 ? null : id;
+        }
+
+        /// <summary>The operation a marker line carries in its third field (round 3), or null for a line an older app wrote
+        /// ("folder" or "folder\tid"). Pure.</summary>
+        internal static string OperationOf(string line)
+        {
+            string text = line ?? "";
+            int first = text.IndexOf('\t');
+            if (first < 0) return null;
+            int second = text.IndexOf('\t', first + 1);
+            if (second < 0) return null;
+            string op = text.Substring(second + 1).Trim();
+            return op.Length == 0 ? null : op;
+        }
+
+        /// <summary>The part of a marker line an uninstall's receipt is bound to (ModuleRemovalTarget.Remove): the request, its
+        /// folder and identity, never its operation. A line an older app wrote is bound as written, so a removal it began
+        /// finishes under this app, and a migrated one ("folder\tid" given its op) keeps the same binding. Pure.</summary>
+        internal static string ReceiptBindingOf(string line)
+        {
+            string text = line ?? "";
+            int first = text.IndexOf('\t');
+            int second = first < 0 ? -1 : text.IndexOf('\t', first + 1);
+            return second < 0 ? text : text.Substring(0, second);
         }
 
         /// <summary>Whether an uninstall of <paramref name="moduleId"/> waits for the next launch. The Modules
@@ -201,6 +234,97 @@ namespace DesktopAICompanion.Plugins
             foreach (string line in marked)
                 if (string.Equals(FolderOf(line), wanted, StringComparison.OrdinalIgnoreCase)) return true;
             return false;
+        }
+
+        /// <summary>What <see cref="RevisionOf(string, string)"/> answers for a marker that cannot be read: never a line, so it
+        /// equals no confirmation, and a publication then refuses over any uninstall it finds (fail closed toward the uninstall).</summary>
+        internal const string UnreadableRevision = "\n(the list of uninstalls could not be read)";
+
+        /// <summary>
+        /// THE CONFIRMATION'S REVISION (N-audit-1201-F-C04 round 3, the review's fifth point): the marker line of
+        /// <paramref name="folder"/>'s uninstall as it stands now, null when none waits, or <see cref="UnreadableRevision"/>.
+        /// Every confirmation writes a line with an operation of its own, so two confirmations of the same uninstall, in this
+        /// copy of the app or another, are two revisions. An update or reinstall reads it at its press and hands it to its
+        /// publication (<see cref="PublishUnlessRemovedSince"/>), which cancels only the uninstall it reviewed. A query outside
+        /// the lease, through the shared read IsMarked uses.
+        /// </summary>
+        internal static string RevisionOf(string folder)
+        {
+            return RevisionOf(folder, FilePath);
+        }
+
+        internal static string RevisionOf(string folder, string markerPath)
+        {
+            if (string.IsNullOrWhiteSpace(folder)) return null;
+            List<string> marked = PendingModuleUpdates.ReadMarkerShared(markerPath, null);
+            if (marked == null) return UnreadableRevision;
+            string wanted = folder.Trim();
+            foreach (string line in marked)
+                if (string.Equals(FolderOf(line), wanted, StringComparison.OrdinalIgnoreCase)) return line;
+            return null;
+        }
+
+        /// <summary>An uninstall of the folder was confirmed after the update or reinstall reviewed it (round 3): nothing was
+        /// handed over, and the uninstall runs at the next start.</summary>
+        internal sealed class RemovalConfirmedSinceException : IOException
+        {
+            internal RemovalConfirmedSinceException(string folder)
+                : base("an uninstall of " + folder + " was confirmed after this download began, so the update was not handed over; " +
+                       "the uninstall still runs at the next start.") { }
+        }
+
+        /// <summary>The update or reinstall WAS handed over, and the uninstall it reviewed could not be cancelled (round 3): the
+        /// partial progress the caller reports, never "couldn't update".</summary>
+        internal sealed class UninstallStillWaitsException : IOException
+        {
+            internal UninstallStillWaitsException(Exception cause) : base(Words(cause.Message), cause) { }
+
+            /// <summary>The words, with <paramref name="cause"/> as the caller can show it: the pane shortens the cause alone, so
+            /// the consequence after it is never the part cut off.</summary>
+            internal static string Words(string cause)
+            {
+                return "the uninstall waiting for the next start could not be cancelled (" + cause + "), so the next start " +
+                       "uninstalls it first and the staged copy is then discarded.";
+            }
+        }
+
+        /// <summary>
+        /// A PUBLICATION THAT CANCELS ONLY WHAT IT REVIEWED (N-audit-1201-F-C04 round 3, the review's fifth point). An update or
+        /// reinstall of <paramref name="folder"/> cancels a pending uninstall of it (F352), and did so unconditionally, after
+        /// the update's own lease was released: an uninstall confirmed in another copy of the app while the download ran, or
+        /// the same uninstall confirmed again, was cancelled with it. Now, under the removal marker's lease for the whole step:
+        /// the folder's line is read; a line other than <paramref name="reviewed"/> (the revision the press read, null when no
+        /// uninstall waited then) is a confirmation made since, and the publication is refused
+        /// (<see cref="RemovalConfirmedSinceException"/>) before anything is handed over; otherwise <paramref name="publish"/>
+        /// runs, and the reviewed line, if any, is removed. A removal write that fails after the publication is partial
+        /// progress (<see cref="UninstallStillWaitsException"/>). A marker that cannot be read refuses before anything is
+        /// handed over. Lock order: the removal marker's lease, then the update marker's (inside <paramref name="publish"/>);
+        /// nothing takes them the other way round.
+        /// </summary>
+        internal static void PublishUnlessRemovedSince(string folder, string reviewed, string markerPath, Action beforeReRead, Action publish)
+        {
+            if (string.IsNullOrWhiteSpace(folder)) throw new InvalidDataException("No module folder was named.");
+            using (Locked(markerPath, "this update was not queued"))
+            {
+                List<string> marked = ReadIdsReReading(markerPath, beforeReRead);
+                if (marked == null)
+                    throw new IOException("The list of uninstalls waiting for the next start could not be read, so this update was " +
+                        "not queued: an uninstall of it may be waiting. Try again in a moment.");
+                string wanted = folder.Trim();
+                List<string> mine = marked.FindAll(line => string.Equals(FolderOf(line), wanted, StringComparison.OrdinalIgnoreCase));
+                if (mine.Exists(line => !string.Equals(line, reviewed, StringComparison.Ordinal)))
+                    throw new RemovalConfirmedSinceException(wanted);
+                publish();
+                if (mine.Count == 0) return;
+                try
+                {
+                    marked.RemoveAll(line => string.Equals(FolderOf(line), wanted, StringComparison.OrdinalIgnoreCase));
+                    WriteIds(markerPath, marked);
+                }
+                catch (Exception ex) { throw new UninstallStillWaitsException(ex); }
+                // The cancelled uninstall's receipt: one left over is deleted by the next confirmation, which is a new request.
+                try { File.Delete(ModuleRemovalTarget.ReceiptPath(markerPath, wanted)); } catch { }
+            }
         }
 
         /// <summary>
@@ -339,6 +463,11 @@ namespace DesktopAICompanion.Plugins
             return unfinished;
         }
 
+        /// <summary>--module-host-selftest's seam: runs under the launch's removal lease, after the readability probe and before
+        /// the locked read, where the self-test makes the marker unreadable so the locked read's own refusal is what answers
+        /// (round 3; the probe answers every hold made before the launch). Null in the app.</summary>
+        internal static Action<string> UnderLaunchLeaseForSelfTest;
+
         private static IReadOnlyList<string> RemovePending(string modulesRoot, string markerPath,
             string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure,
             string grantsDirectory)
@@ -370,6 +499,8 @@ namespace DesktopAICompanion.Plugins
             using (held)
             {
                 var removedNow = new List<string>();
+                Action<string> underLease = UnderLaunchLeaseForSelfTest;
+                if (underLease != null) underLease(markerPath);
                 IReadOnlyList<string> unfinished = ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removedNow, reportFailure,
                     grantsDirectory);
                 if (removed != null) removed.AddRange(removedNow);
@@ -395,6 +526,36 @@ namespace DesktopAICompanion.Plugins
                 return unfinished;
             }
             if (ids.Count == 0) return unfinished;
+            // A LINE AN OLDER APP WROTE GETS ITS OPERATION FIRST, durably (round 3, the review's third point): "folder\tid" with
+            // no op would record a fresh revocation at every attempt, and a replay after its finish would forget an answer
+            // given since. So each such line is given one and the marker rewritten BEFORE any revocation is recorded; when that
+            // write fails, those lines are left for the next start (the uninstall stays marked), and the rest go on. The
+            // receipt binding is unchanged by it (ReceiptBindingOf), so a removal an older app began still finishes.
+            var migrated = new List<string>();
+            var notMigrated = new HashSet<string>(StringComparer.Ordinal);
+            bool needsMigration = false;
+            foreach (string line in ids)
+            {
+                if (IdentityOf(line) != null && OperationOf(line) == null)
+                {
+                    migrated.Add(ReceiptBindingOf(line) + "\t" + HostCredentialStore.NewOperation());
+                    needsMigration = true;
+                }
+                else migrated.Add(line);
+            }
+            if (needsMigration && grantsDirectory != null)
+            {
+                try
+                {
+                    WriteIds(markerPath, migrated);
+                    ids = migrated;
+                }
+                catch (Exception ex)
+                {
+                    log?.Invoke("could not give the older uninstall lines an operation of their own (" + ex.Message + "); they wait for the next start");
+                    foreach (string line in ids) if (IdentityOf(line) != null && OperationOf(line) == null) notMigrated.Add(line);
+                }
+            }
             foreach (string line in ids)
             {
                 // The folder the module was installed in, and the identity its removal proved (N-audit-1106-241, revised
@@ -403,12 +564,22 @@ namespace DesktopAICompanion.Plugins
                 string id = FolderOf(line);
                 string identity = IdentityOf(line);
                 bool installRemoved = false;
+                if (notMigrated.Contains(line))
+                {
+                    unfinished.Add(id);
+                    unfinishedLines.Add(line);
+                    string waits = id + " was not removed: the list of uninstalls waiting for the next start could not be updated.";
+                    log?.Invoke(waits + " The uninstall stays marked for the next start.");
+                    reportFailure?.Invoke(id, waits);
+                    continue;
+                }
                 // THE REVOCATION FIRST (N-audit-1201-F-C07): the identity's answer is recorded as to be forgotten before any
-                // of the line's folders is touched. When that cannot be had, nothing of the line is removed this start: it
-                // stays marked, its module is not loaded (the loader skips what is still being removed), and the next start
-                // tries again. No line's proof is ever retired without its revocation standing.
+                // of the line's folders is touched, under the line's own operation (round 3), the same at every attempt. When
+                // that cannot be had, nothing of the line is removed this start: it stays marked, its module is not loaded (the
+                // loader skips what is still being removed), and the next start tries again. No line's proof is ever retired
+                // without its revocation standing.
                 if (identity != null && grantsDirectory != null &&
-                    !HostCredentialStore.RecordRevocations(grantsDirectory, new[] { identity }, log))
+                    !HostCredentialStore.RecordRevocation(grantsDirectory, identity, OperationOf(line), log))
                 {
                     unfinished.Add(id);
                     unfinishedLines.Add(line);
@@ -422,7 +593,7 @@ namespace DesktopAICompanion.Plugins
                 {
                     // Install folder first, data folder second, in ONE try: a locked install folder must not
                     // cost the user their settings while the module itself survives.
-                    ModuleRemovalTarget.Remove(modulesRoot, id, markerPath, line);
+                    ModuleRemovalTarget.Remove(modulesRoot, id, markerPath, ReceiptBindingOf(line));
                     installRemoved = true;
                     // The data directory's PATH, never the mkdir helper CompanionHost.ModuleDataDir, which creates
                     // the folder it names: a removal must not bring into existence the thing it is about to delete.
@@ -442,6 +613,9 @@ namespace DesktopAICompanion.Plugins
                         if (Directory.Exists(replaced)) Directory.Delete(replaced, true);
                         string staged = PendingModuleUpdates.StagedDirectory(id, stagingRoot);
                         if (Directory.Exists(staged)) Directory.Delete(staged, true);
+                        // ...and a payload a publication had set aside (round 3, PendingModuleUpdates.SupersededDirectory).
+                        string superseded = PendingModuleUpdates.SupersededDirectory(id, stagingRoot);
+                        if (Directory.Exists(superseded)) Directory.Delete(superseded, true);
                     }
                     if (log != null) log("removed pending-uninstalled module '" + id + "'" +
                         (identity == null ? "; its data and sign-in grant were kept, since no loaded module proved which id it was"

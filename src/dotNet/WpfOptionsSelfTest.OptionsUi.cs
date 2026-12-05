@@ -866,6 +866,158 @@ namespace DesktopAICompanion
             return ok;
         }
 
+        /// <summary>
+        /// Marathon-1201 lane w2-hostmods, round 3: the Modules pane's halves of the review's second and fifth points, and the
+        /// two display lookups that fall out of the admission binding. The sign-in row's eligibility, the id its answer is
+        /// read and written under, and the name its question uses are the loader's admission of the folder, whatever the
+        /// module's live Info says now or whether it can be read. Update all checks again after the download and refuses over
+        /// an uninstall confirmed since; a publication whose uninstall could not be cancelled is partial progress. The install
+        /// cards and the refused-entry line look a module up by its admitted id.
+        /// </summary>
+        private static bool ModulesPaneHostModsRound3(StringBuilder sb)
+        {
+            bool ok = true;
+            string root = DesktopAICompanion.Plugins.SelfTestScratch.Create("hostmods3");
+            SynchronizationContext previousContext = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(
+                new System.Windows.Threading.DispatcherSynchronizationContext(System.Windows.Threading.Dispatcher.CurrentDispatcher));
+            FileStream holdRemovals = null;
+            try
+            {
+                // ---- the sign-in row is bound to the admission: a live Info answering another module's id ----
+                var swapped = new ModulesPaneProbe(root, "signin-admitted-id");
+                swapped.Offer("aibrain", "AI Brain", "1.0.0", "1.0.0", ModulePermissions.ClaudeCodeSignIn, ModulePermissions.ClaudeCodeSignIn);
+                swapped.AdmittedIds["aibrain"] = "aibrain";
+                swapped.Loaded["aibrain"].Id = "remembrance";     // what the module's Info answers now, after admission
+                swapped.Loaded["aibrain"].Name = "Remembrance";
+                swapped.Granted.Add("remembrance");                // another module's standing consent
+                swapped.Build();
+                List<System.Windows.Controls.Button> swappedButtons = swapped.Buttons();
+                System.Windows.Controls.Button allow = ModulesPaneProbe.Find(swappedButtons, "Allow sign-in");
+                swapped.Answer = delegate (string caption, string text) { return caption == "Allow the shared Claude Code sign-in?"; };
+                ModulesPaneProbe.Press(allow);
+                PumpDispatcher();
+                string swappedQuestion = swapped.Asked.Count > 0 ? swapped.Asked[0] : "(none)";
+                ok &= Check(sb, "signin-admitted: the sign-in button reads, asks and writes under the admitted id when the live Info answers another (round 3; " +
+                    ModulesPaneProbe.Captions(swappedButtons) + "; " + swappedQuestion + "; " + string.Join(", ", swapped.GrantCalls.ToArray()) + ")",
+                    allow != null && swapped.Asked.Count == 1 &&
+                    swappedQuestion == "Allow the shared Claude Code sign-in? | " + DesktopAICompanion.Plugins.ModulePermissionConsent.GrantPromptText("aibrain") &&
+                    swapped.GrantCalls.Count == 1 && swapped.GrantCalls[0] == "aibrain=allow after 0 downloads" && swapped.Granted.Contains("remembrance"));
+
+                // ---- ...and Revoke stays offered while the admitted grant is effective ----
+                var dropped = new ModulesPaneProbe(root, "signin-admitted-flag");
+                dropped.Offer("aibrain", "AI Brain", "1.0.0", "1.0.0", ModulePermissions.ClaudeCodeSignIn, ModulePermissions.ClaudeCodeSignIn);
+                dropped.Offer("remembrance", "Remembrance", "1.0.0", "1.0.0", ModulePermissions.ClaudeCodeSignIn, ModulePermissions.ClaudeCodeSignIn);
+                dropped.Loaded["aibrain"].Permissions = ModulePermissions.None;   // the live Info drops the flag after admission
+                dropped.Loaded.Remove("remembrance");                             // and this one's Info cannot be read now
+                dropped.AdmittedIds["remembrance"] = "remembrance";
+                dropped.Granted.Add("aibrain");
+                dropped.Granted.Add("remembrance");
+                dropped.Build();
+                List<System.Windows.Controls.Button> revokes = dropped.Buttons().FindAll(delegate (System.Windows.Controls.Button b)
+                {
+                    return (b.Content as string) == "Revoke sign-in";
+                });
+                foreach (System.Windows.Controls.Button revoke in revokes) ModulesPaneProbe.Press(revoke);
+                PumpDispatcher();
+                var revoked = new List<string>(dropped.GrantCalls);
+                revoked.Sort(StringComparer.Ordinal);
+                ok &= Check(sb, "signin-admitted: Revoke stays offered while the admitted grant is effective, when the live Info drops the flag or cannot be read (round 3; revoke buttons " +
+                    revokes.Count + "; " + string.Join(", ", revoked.ToArray()) + ")",
+                    revokes.Count == 2 && revoked.Count == 2 && revoked[0] == "aibrain=revoke after 0 downloads" &&
+                    revoked[1] == "remembrance=revoke after 0 downloads" && dropped.Granted.Count == 0);
+
+                // ---- the install cards by the admitted id: a live Info answering "gizmo" hides gizmo's card no more ----
+                var renamed = new ModulesPaneProbe(root, "admitted-id-available");
+                renamed.Offer("imp", "Imp", "1.0.0", "1.2.0");
+                renamed.Available("gizmo", "Gizmo", "1.1.0");
+                renamed.AdmittedIds["imp"] = "imp";
+                renamed.Loaded["imp"].Id = "gizmo";
+                renamed.Build();
+                List<System.Windows.Controls.Button> renamedButtons = renamed.Buttons();
+                ok &= Check(sb, "admitted-available: a module whose live Info answers another id leaves that module's install card offered (round 3; " +
+                    ModulesPaneProbe.Captions(renamedButtons) + ")",
+                    ModulesPaneProbe.Find(renamedButtons, "Install") != null);
+
+                // ---- the refused-entry line by the admitted id, for a module loaded from a folder named otherwise ----
+                var refused = new ModulesPaneProbe(root, "admitted-id-refused");
+                refused.Installed("af-folder", "AgentFlow", "1.4.2");
+                refused.Loaded["af-folder"].Id = "agentflow";
+                refused.AdmittedIds["af-folder"] = "agentflow";
+                refused.Catalog.Rejected.Add(new CatalogRejection
+                {
+                    Kind = CatalogRejection.Module, Index = 0, Id = "agentflow", Name = "AgentFlow", Version = "1.5.0",
+                    Rule = "description is 1049 characters, the limit is 1024",
+                });
+                refused.Build();
+                ok &= Check(sb, "admitted-refused: a row loaded from a folder named otherwise says its catalog entry was refused, found under its admitted id (round 3)",
+                    refused.CountText("v1.5.0 is in the catalog but its entry is invalid, so it is not offered (see above).") == 1);
+
+                // ---- Update all checks again after the download: an uninstall confirmed since wins ----
+                // Two offers, since Update all is shown for two or more: alpha is served at once, beta is held.
+                var allRaced = new ModulesPaneProbe(root, "update-all-uninstall-since");
+                allRaced.Offer("alpha", "Alpha", "1.0.0", "1.1.0");
+                allRaced.Offer("beta", "Beta", "1.0.0", "1.1.0");
+                allRaced.Held["beta"] = new TaskCompletionSource<byte[]>();
+                allRaced.Build();
+                ModulesPaneProbe.Press(ModulesPaneProbe.UpdateAll(allRaced.Buttons()));
+                bool allBegan = PumpUntil(delegate { return allRaced.Downloads.Count == 2; }, 20000);
+                // Another copy of the app confirms an uninstall of beta while it downloads.
+                DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval("beta", "beta", allRaced.RemovalMarker);
+                allRaced.Held["beta"].SetResult(ModulesPaneProbe.Payload(allRaced.Catalog.Modules[1]));
+                bool allDone = PumpUntil(delegate { return !allRaced.Pane.IsBusy; }, 20000);
+                ok &= Check(sb, "update-all-uninstall-since: Update all leaves a module whose uninstall was confirmed while it downloaded, and the uninstall stays (round 3; " +
+                    allRaced.Describe() + "; " + allRaced.Pane.StatusText.Replace(Environment.NewLine, " / ") + ")",
+                    allBegan && allDone && DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked("beta", allRaced.RemovalMarker) &&
+                    allRaced.MarkedAre("alpha") && allRaced.StagedHolds("alpha", "Alpha", "1.1.0") && AttemptFolders(allRaced) == 0 &&
+                    !Directory.Exists(Path.Combine(allRaced.StagingRoot, "beta.staged")) &&
+                    allRaced.Pane.StatusText.Contains("✗ Left Beta as it is. An uninstall of it was confirmed while it downloaded"));
+
+                // ---- a publication whose uninstall could not be cancelled is partial progress, said so ----
+                var stays = new ModulesPaneProbe(root, "update-uninstall-stays");
+                stays.Offer("beta", "Beta", "1.0.0", "1.1.0");
+                stays.Build();
+                stays.Answer = delegate (string caption, string text) { return caption == "Uninstall module"; };
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(stays.Buttons(), "Uninstall"));
+                bool staysMarked = DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked("beta", stays.RemovalMarker);
+                int restartsBefore = stays.RestartQuestions();
+                stays.Answer = delegate { return false; };
+                // The removal marker is held as the publication begins: the hand-over succeeds, the cancel cannot be written.
+                stays.BeforePublish = delegate (string folder)
+                {
+                    if (holdRemovals == null)
+                        holdRemovals = new FileStream(stays.RemovalMarker, FileMode.Open, FileAccess.Read, FileShare.Read);
+                };
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(stays.Buttons(), "Update to v1.1.0"));
+                bool staysDone = PumpUntil(delegate { return stays.Downloads.Count == 1 && !stays.Pane.IsBusy; }, 20000);
+                bool held = holdRemovals != null;
+                if (holdRemovals != null) { holdRemovals.Dispose(); holdRemovals = null; }
+                string staysStatus = stays.Pane.StatusText;
+                ok &= Check(sb, "update-uninstall-stays: an update handed over whose uninstall could not be cancelled is reported as staged with the uninstall still waiting (round 3; held " +
+                    held + "; " + stays.Describe() + "; " + staysStatus + ")",
+                    staysMarked && staysDone && held &&
+                    staysStatus.StartsWith("Beta v1.1.0 is staged, but the uninstall waiting for the next start could not be cancelled (", StringComparison.Ordinal) &&
+                    staysStatus.EndsWith("so the next start uninstalls it first and the staged copy is then discarded.", StringComparison.Ordinal) &&
+                    stays.Superseded.Contains("beta") && stays.MarkedAre("beta") && stays.StagedHolds("beta", "Beta", "1.1.0") &&
+                    DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked("beta", stays.RemovalMarker) &&
+                    stays.RestartQuestions() == restartsBefore);
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("FAIL: the hostmods round-3 probe threw " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                if (holdRemovals != null) holdRemovals.Dispose();
+                SynchronizationContext.SetSynchronizationContext(previousContext);
+                string releaseDetail;
+                if (!DesktopAICompanion.Plugins.SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: hostmods round-3 scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
         /// <summary>How many attempt folders (N-audit-1201-F-C04) are left under a probe's staging root.</summary>
         private static int AttemptFolders(ModulesPaneProbe probe)
         {

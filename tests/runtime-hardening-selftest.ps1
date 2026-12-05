@@ -2523,9 +2523,11 @@ Assert-True (
     $installExtract -ge 0 -and $installMove -gt $installExtract -and
     $installBody -cnotmatch 'ExtractToDirectoryAsync\(zipStream, installDir'
 ) 'a new module is unpacked into the staging folder and moved into modules/<id> whole, never extracted in place'
+# Three catches each since marathon-1201 lane w2-hostmods round 3: a publication refused over an uninstall confirmed since the
+# press (PendingModuleRemovals.RemovalConfirmedSinceException) discards the attempt's folder too.
 Assert-True (
-    ([regex]::Matches($installBody, 'DiscardStaged\(stagedHere\);')).Count -eq 2 -and
-    ([regex]::Matches($updateBody, 'DiscardStaged\(stagedHere\);')).Count -eq 2 -and
+    ([regex]::Matches($installBody, 'DiscardStaged\(stagedHere\);')).Count -eq 3 -and
+    ([regex]::Matches($updateBody, 'DiscardStaged\(stagedHere\);')).Count -eq 3 -and
     $updateBody -cmatch '"Stopped updating "' -and
     $installBody -cmatch '"Stopped installing "'
 ) 'a cancelled or failed install or update discards its staging folder in both catches and says so'
@@ -9748,16 +9750,24 @@ Assert-True ($w2r2Live -cmatch 'SupersedeUpdateNotice = folder => Program\.Maint
 
 # N-audit-1201-F-C04: every pane attempt unpacks into a folder of its own, never the shared one PrepareStagingDirectory empties,
 # and the shipped publication writes the real marker and staging root BEFORE it forgets a pending removal (F352).
-$w2r2Publish = Get-MethodBody $w2r2Updates 'internal static void PublishStaged(string folder, string attempt)' $w2r2Stops
-$w2r2PublishAt = $w2r2Publish.IndexOf('PublishStaged(folder, attempt, DefaultStagingRoot, FilePath, ')
-$w2r2UnmarkAt = $w2r2Publish.IndexOf('PendingModuleRemovals.Unmark(folder);')
+# Re-pointed by round 3 (the review's fifth point): the shipped publication hands on the revision the press reviewed with the
+# real removal marker, and PublishUnlessRemovedSince refuses over any other, then publishes, then removes the reviewed line, all
+# under the removal marker's lease. The order is the assertion: a refusal after the publication, or a removal before it, fails.
+$w2r2Publish = Get-MethodBody $w2r2Updates 'internal static void PublishStaged(string folder, string attempt, string reviewedRemoval)' $w2r2Stops
+$w2r3Removals = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\PendingModuleRemovals.cs') -Raw)
+$w2r3Guarded = Get-MethodBody $w2r3Removals 'internal static void PublishUnlessRemovedSince(string folder, string reviewed, string markerPath, Action beforeReRead, Action publish)' $w2r2Stops
+$w2r3LeaseAt = $w2r3Guarded.IndexOf('using (Locked(markerPath, ')
+$w2r3RefuseAt = $w2r3Guarded.IndexOf('throw new RemovalConfirmedSinceException(wanted);')
+$w2r2PublishAt = $w2r3Guarded.IndexOf('publish();')
+$w2r2UnmarkAt = $w2r3Guarded.IndexOf('WriteIds(markerPath, marked);')
 Assert-True ($w2r2Pane -cmatch 'PendingModuleUpdates\.PrepareAttemptDirectory\(folder, _seams\.StagingRoot\)' -and
     ([regex]::Matches($w2r2Pane, 'PendingModuleUpdates\.PrepareAttemptDirectory\(module\.Id, _seams\.StagingRoot\)')).Count -eq 2 -and
     $w2r2Pane -cnotmatch 'PrepareStagingDirectory\(') (
     'lane w2-hostmods: every Modules pane attempt unpacks into a folder of its own, never the shared staging folder (N-audit-1201-F-C04)')
-Assert-True ($w2r2PublishAt -ge 0 -and $w2r2UnmarkAt -gt $w2r2PublishAt) (
-    'lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets a pending removal of the folder (N-audit-1201-F-C04)' +
-    " -- publication at $w2r2PublishAt, unmark at $w2r2UnmarkAt")
+Assert-True ($w2r2Publish -cmatch 'PublishStaged\(folder, attempt, reviewedRemoval, DefaultStagingRoot, FilePath, PendingModuleRemovals\.FilePath, pause\);' -and
+    $w2r3LeaseAt -ge 0 -and $w2r3RefuseAt -gt $w2r3LeaseAt -and $w2r2PublishAt -gt $w2r3RefuseAt -and $w2r2UnmarkAt -gt $w2r2PublishAt) (
+    'lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets the pending removal it reviewed, under the removal lease (N-audit-1201-F-C04)' +
+    " -- lease at $w2r3LeaseAt, refusal at $w2r3RefuseAt, publication at $w2r2PublishAt, removal at $w2r2UnmarkAt")
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that

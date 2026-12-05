@@ -18076,6 +18076,10 @@ CASES = (
      "Unmark of a removal marker that cannot be read throws instead of leaving its uninstall in place unseen"),
 
     # ...the launch path dereferences the unreadable answer, which costs the launch every module.
+    # Re-pointed 2026-12-05 (marathon-1201 lane w2-hostmods round 3), graded SURVIVED: since the F-A57 rework the launch's
+    # readability probe runs before the lease and answers the held-marker check first, so this null check after the
+    # locked read was unreachable from it. The check below holds the marker from under the lease, through
+    # PendingModuleRemovals.UnderLaunchLeaseForSelfTest, after the probe found it readable.
     ("host-fixes: a launch dereferences a removal marker it could not read",
      PENDING_REMOVALS,
      b"            if (ids == null)\n"
@@ -18086,7 +18090,7 @@ CASES = (
      b"                // An UNREADABLE marker is not an empty one, and not a reason to fail the launch either\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "a launch that cannot read the removal marker removes nothing, rewrites nothing and does not throw"),
+     "removal: a marker that turns unreadable under the launch's lease, after its probe, removes nothing, rewrites nothing"),
 
     # ...IsMarked answers true for a marker it could not read, so Update all names a module as being uninstalled
     # on no evidence.
@@ -18432,17 +18436,18 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "abi180: start question: never a silent grant"),
+    # Both re-pointed by marathon-1201 lane w2-hostmods round 3: both answers come from one snapshot (TryReadAnswer).
     ("abi180: start question: a module already allowed is asked again",
      os.path.join(REPO, "src", "dotNet", "Plugins", "HostCredentialStore.cs"),
-     b'                if (HostCredentialStore.IsGranted(directory, id) || HostCredentialStore.IsNotAsked(directory, id)) continue;\n',
-     b'                if (HostCredentialStore.IsNotAsked(directory, id)) continue;\n',
+     b'                if (!HostCredentialStore.TryReadAnswer(directory, id, out granted, out notAsked) || granted || notAsked) continue;\n',
+     b'                if (!HostCredentialStore.TryReadAnswer(directory, id, out granted, out notAsked) || notAsked) continue;\n',
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "abi180: start question: asked once for each loaded module declaring ClaudeCodeSignIn with no recorded answer"),
     ("abi180: start question: a recorded no is asked again",
      os.path.join(REPO, "src", "dotNet", "Plugins", "HostCredentialStore.cs"),
-     b'                if (HostCredentialStore.IsGranted(directory, id) || HostCredentialStore.IsNotAsked(directory, id)) continue;\n',
-     b'                if (HostCredentialStore.IsGranted(directory, id)) continue;\n',
+     b'                if (!HostCredentialStore.TryReadAnswer(directory, id, out granted, out notAsked) || granted || notAsked) continue;\n',
+     b'                if (!HostCredentialStore.TryReadAnswer(directory, id, out granted, out notAsked) || granted) continue;\n',
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "abi180: start question: asked once for each loaded module declaring ClaudeCodeSignIn with no recorded answer"),
@@ -32656,7 +32661,24 @@ CASES = (
       "REMOVAL_CLEANUP_DEFERRED",
       "REMOVAL_VERIFIED_CLEANUP_RETRY",
       "abi180: store: an applied uninstall drops that module's grant alone",
-      "abi180: store: WITNESS once the marker can be read the same launch path removes it and drops its grant")),
+      "abi180: store: WITNESS once the marker can be read the same launch path removes it and drops its grant",
+      # Measured 2026-12-05 (marathon-1201 lane w2-hostmods round 3, --only): COLLATERAL with the twelve below, all by the
+      # same cause. A folder-only line proves no identity, so no sign-in revocation is recorded and every uninstall-grant
+      # check that needs one fails (nine of lane w2-hostmods rounds 1 and 2, never run against this row until now, and two
+      # of round 3); and it carries no operation, so two confirmations of one uninstall have the same revision and the
+      # publication cannot see the second (round 3's update-removal check).
+      "uninstall-grant: WITNESS the held record kept the grant's line through the start that removed the module",
+      "uninstall-grant: a grant the uninstall could not forget is forgotten at a later start",
+      "uninstall-grant: an uninstall whose revocation cannot be recorded removes nothing and stays marked",
+      "uninstall-grant: WITNESS released, the next start removes it and forgets its grant",
+      "uninstall-grant: a start that ends between the removal and the forget leaves the old Allow counting for nothing",
+      "uninstall-grant: WITNESS the next start forgets it, with no uninstall left to run",
+      "uninstall-grant: an outstanding revocation makes a readable old Allow count for nothing",
+      "uninstall-grant: WITNESS the same start forgets the Allow nobody gave again, and clears both revocations",
+      "uninstall-grant: the revocation is of the identity the removal proved, never the folder's name",
+      "uninstall-grant: a finish that ends between the grants write and the ledger's keeps a later Allow at the next start",
+      "uninstall-grant: a replay of an uninstall already finished records no new revocation, and an Allow given since stands",
+      "update-removal: an uninstall confirmed again after the update's review refuses the publication, and stays")),
     ("lane bl/d rw2 point 3: an unknown identity is taken to be the folder's (N-audit-1106-241)",
      os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
      b'            return id.Length == 0 ? null : id;\n',
@@ -37685,10 +37707,12 @@ CASES += (
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "uninstall-declined: a declined restart after Uninstall redraws the row with its uninstall line"),
     # Re-pointed by round 2: the check reads the version of the user's choice, and the round-2 reconfirmation case fails too.
+    # Re-pointed by round 3: the pane-side check went, and the publication compares the revision the press reviewed under the
+    # removal lease; the mutant hands it the revision found at landing, so it cancels whatever uninstall it finds (round 0).
     ("w2-hostmods: F-C04 an update landing after an uninstall confirmed during its download unmarks it again",
      W2_PANE,
-     b"                if (UninstalledMeanwhile(folder, choiceAtPress, module, stagedHere)) { stagedHere = null; redraw = true; return; }\n",
-     b"",
+     b"                        string partial = Publish(folder, stagedHere, reviewedRemoval);\n",
+     b"                        string partial = Publish(folder, stagedHere, RemovalRevisionNow(folder));\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      ("uninstall-during-download: an uninstall confirmed while that row's update downloads is kept",
       "uninstall-reconfirmed: an uninstall confirmed again during the update that would cancel the first one wins")),
@@ -37727,10 +37751,11 @@ W2_CREDS = os.path.join(REPO, "src", "dotNet", "Plugins", "HostCredentialStore.c
 CASES += (
     # F-C07 (the review's first point): the revocation must be durable before any proof of the uninstall is retired, an
     # outstanding one must make the old answer count for nothing, and an answer given after it must survive its completion.
+    # Re-pointed by round 3: the revocation is recorded under the marker line's operation (RecordRevocation).
     ("w2-hostmods: F-C07 (r2) an uninstall removes its folder though its revocation could not be recorded",
      PENDING_REMOVALS,
-     b"                    !HostCredentialStore.RecordRevocations(grantsDirectory, new[] { identity }, log))\n",
-     b"                    !HostCredentialStore.RecordRevocations(grantsDirectory, new[] { identity }, log) && identity == null)\n",
+     b"                    !HostCredentialStore.RecordRevocation(grantsDirectory, identity, OperationOf(line), log))\n",
+     b"                    !HostCredentialStore.RecordRevocation(grantsDirectory, identity, OperationOf(line), log) && identity == null)\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      ("uninstall-grant: an uninstall whose revocation cannot be recorded removes nothing and stays marked",
       "uninstall-grant: WITNESS released, the next start removes it and forgets its grant")),
@@ -37739,25 +37764,32 @@ CASES += (
      b"            if (!revocations.TryGetValue(id, out revoked)) return true;\n",
      b"            if (!revocations.TryGetValue(id, out revoked) || id != null) return true;\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     # Round 3 measured a fourth (COLLATERAL): the snapshot fixture's reader reads an Allow under an outstanding revocation,
+     # which this mutant counts. Declared by cause.
      ("uninstall-grant: WITNESS the held record kept the grant's line through the start that removed the module, counting for nothing",
       "uninstall-grant: a start that ends between the removal and the forget leaves the old Allow counting for nothing",
-      "uninstall-grant: an outstanding revocation makes a readable old Allow count for nothing")),
+      "uninstall-grant: an outstanding revocation makes a readable old Allow count for nothing",
+      "signin-snapshot: a completion landing between the answer's two reads waits for the reader")),
+    # Round 3 measured a second label for each of the next two (FIRED-IN-GROUP): both mutants forget the later Allow at the
+    # first finish, which round 3's interrupted-finish fixture runs before its interruption. Declared by cause.
     ("w2-hostmods: F-C07 (r2) the start finishing a revocation forgets an Allow given after it",
      W2_CREDS,
      b"                        bool decidedSince = answeredOver.TryGetValue(id, out over) && string.Equals(over, revocation.Value, StringComparison.Ordinal);\n",
      b"                        bool decidedSince = answeredOver.TryGetValue(id, out over) && over == null;\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     "uninstall-grant: an Allow given after the revocation counts at once and the start that finishes the revocation keeps it"),
+     ("uninstall-grant: an Allow given after the revocation counts at once and the start that finishes the revocation keeps it",
+      "uninstall-grant: a finish that ends between the grants write and the ledger's keeps a later Allow at the next start")),
     ("w2-hostmods: F-C07 (r2) an answer given over an outstanding revocation does not carry its generation",
      W2_CREDS,
      b"                        if (revocations.TryGetValue(id, out revoked)) answeredOver[id] = revoked;\n",
      b"                        if (revocations.TryGetValue(id, out revoked) && revoked == null) answeredOver[id] = revoked;\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     "uninstall-grant: an Allow given after the revocation counts at once and the start that finishes the revocation keeps it"),
+     ("uninstall-grant: an Allow given after the revocation counts at once and the start that finishes the revocation keeps it",
+      "uninstall-grant: a finish that ends between the grants write and the ledger's keeps a later Allow at the next start")),
     ("w2-hostmods: F-C07 (r2) the uninstall revokes the folder's name instead of the identity it proved",
      PENDING_REMOVALS,
-     b"                    !HostCredentialStore.RecordRevocations(grantsDirectory, new[] { identity }, log))\n",
-     b"                    !HostCredentialStore.RecordRevocations(grantsDirectory, new[] { id }, log))\n",
+     b"                    !HostCredentialStore.RecordRevocation(grantsDirectory, identity, OperationOf(line), log))\n",
+     b"                    !HostCredentialStore.RecordRevocation(grantsDirectory, id, OperationOf(line), log))\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      "uninstall-grant: the revocation is of the identity the removal proved, never the folder's name"),
     # F-C01 follow-through (the review's second point): the update question's baseline and catalog id are the admission.
@@ -37773,7 +37805,10 @@ CASES += (
      b"            if (admitted != null) return admitted.Trim().Length > 0 ? admitted.Trim() : folder;\n",
      b"            if (admitted != null && admitted == null) return admitted.Trim().Length > 0 ? admitted.Trim() : folder;\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "admitted-baseline: the row looks its update up under the id the loader admitted"),
+     # Round 3 measured a second (COLLATERAL): the install cards now look a loaded module up through CatalogIdOf too
+     # (DiffNew), so the live id hides the other module's card. Declared by cause.
+     ("admitted-baseline: the row looks its update up under the id the loader admitted",
+      "admitted-available: a module whose live Info answers another id leaves that module's install card offered")),
     ("w2-hostmods: F-C01 (r2) the loader's per-folder admission answers no permissions",
      MODULE_HOST,
      b"                    return l.Permissions;\n",
@@ -37800,10 +37835,12 @@ CASES += (
      "consent-unknown: the question discloses every name this app cannot name"),
     # F-C04 (the review's fourth point): the version of the user's choice, the in-flight owner across redraws, and each
     # attempt's own staging folder, put back one at a time.
+    # Re-pointed by round 3: the version of the choice is the marker line's revision, compared by the publication; the mutant
+    # lets any line through once one was pending at the press, so a confirmation made again loses to the update.
     ("w2-hostmods: F-C04 (r2) an uninstall confirmed again during the update loses to it",
-     W2_PANE,
-     b"            bool confirmedSince = now.Confirmed != atPress.Confirmed;\n",
-     b"            bool confirmedSince = now.Confirmed != atPress.Confirmed && !atPress.Marked;\n",
+     PENDING_REMOVALS,
+     b"                if (mine.Exists(line => !string.Equals(line, reviewed, StringComparison.Ordinal)))\n",
+     b"                if (reviewed == null && mine.Count > 0)\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "uninstall-reconfirmed: an uninstall confirmed again during the update that would cancel the first one wins"),
     ("w2-hostmods: F-C04 (r2) a redraw mid-download offers the row's Update again",
@@ -37856,8 +37893,9 @@ CASES += (
      b"                    throw new IOException(\"The list of updates waiting for the next start could not be read, so it was left \" +\n"
      b"                        \"as it was, and so was any update already staged.",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     ("update-attempts: a marker that cannot be read refuses the publication and leaves the staged payload as it was",
-      "update-attempts: the launch applies the published payload, sweeps an abandoned attempt's folder and keeps a fresh one")),
+     # Round 3 (graded BROKEN, then the fixture fixed): the publication now puts the payload back when the marker's
+     # replacement fails, so the launch check after it no longer fails; the refusal's own words are what this mutant loses.
+     "update-attempts: a marker that cannot be read refuses the publication and leaves the staged payload as it was"),
     ("w2-hostmods: F-C04 (r2) the launch never sweeps an abandoned attempt's folder",
      PENDING_UPDATES,
      b"                        if (name.EndsWith(AttemptSuffix, StringComparison.OrdinalIgnoreCase))\n",
@@ -37895,13 +37933,16 @@ CASES += (
      b"                        if (!shown.Contains(notice.Key) && !string.IsNullOrWhiteSpace(notice.Value) && notice.Key == null)\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "update-folder-missing: an update notice whose module's folder is gone still has a line of its own"),
+    # Re-pointed by round 3: Publish now reports partial progress too. Round 3's partial-progress case reads the same line
+    # (its publication succeeded, so the old notice goes), and fails with it: a second label by cause, not a wider group.
     ("w2-hostmods: F-V02 (r2) a new publication keeps the folder's old notice",
      W2_PANE,
-     b"            _seams.PublishStaged(folder, attempt);\n"
-     b"            if (_seams.SupersedeUpdateNotice != null) _seams.SupersedeUpdateNotice(folder);\n",
-     b"            _seams.PublishStaged(folder, attempt);\n",
+     b"            if (_seams.SupersedeUpdateNotice != null) _seams.SupersedeUpdateNotice(folder);\n"
+     b"            return partial;\n",
+     b"            return partial;\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "update-restaged: a fresh update staged after a refused one replaces the refusal on its row"),
+     ("update-restaged: a fresh update staged after a refused one replaces the refusal on its row",
+      "update-uninstall-stays: an update handed over whose uninstall could not be cancelled is reported as staged with the uninstall still waiting")),
     ("w2-hostmods: F-V02 (r2) the swap's report loses its actionable reason",
      PENDING_UPDATES,
      b"\"the app with this module loaded does that). Close other copies of the app and any program using its files, then restart.\";\n",
@@ -37935,6 +37976,158 @@ CASES += (
      b"                    return null;\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      "restart-wait: the --replaces-process value Main parses reaches the one-shot consumer"),
+)
+
+# ---- marathon-1201 lane w2-hostmods, round 3 ---- the Codex review of c15eb7ef (two HIGH, four MEDIUM, one LOW). Named
+# "w2-hostmods r3: ..." so --only="w2-hostmods r3" runs this round alone and --only=w2-hostmods still runs the whole lane.
+# Every row declares its exact failing labels; none tolerates a group wider than its own label.
+CASES += (
+    # HIGH-1: the sign-in answer is one snapshot of grants.json and the ledger, read under the grants' lock.
+    ("w2-hostmods r3: the answer's two reads are taken without the grants' lock",
+     W2_CREDS,
+     b"                using (IDisposable snapshot = GrantsLock(directory))\n",
+     b"                using (IDisposable snapshot = new System.IO.MemoryStream())\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "signin-snapshot: a completion landing between the answer's two reads waits for the reader"),
+    # MEDIUM-4: a present ledger requires its map; a null retired map is damaged too.
+    ("w2-hostmods r3: a ledger whose map is missing or null reads as one with nothing outstanding",
+     W2_CREDS,
+     b"                if (!(o[GrantsMember] is JsonObject)) return false;   // required: missing, null or not an object is damaged\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "revocation-ledger: a present ledger whose map is missing or null is unreadable, and is kept as it is"),
+    ("w2-hostmods r3: a ledger whose retired map is null reads as one with nothing retired",
+     W2_CREDS,
+     b"                if (o.ContainsKey(RetiredMember) && !(o[RetiredMember] is JsonObject)) return false;\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "revocation-ledger: a present ledger whose map is missing or null is unreadable, and is kept as it is"),
+    # MEDIUM-3: provenance kept through finalization; one operation per confirmed uninstall, reused by every attempt.
+    ("w2-hostmods r3: a finish drops a later answer's provenance before its revocation is retired",
+     W2_CREDS,
+     b"                        finished.Add(id);\n",
+     b"                        if (answeredOver.Remove(id)) changed = true;\n"
+     b"                        finished.Add(id);\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "uninstall-grant: a finish that ends between the grants write and the ledger's keeps a later Allow at the next start"),
+    ("w2-hostmods r3: a replay of a finished uninstall records its revocation again",
+     W2_CREDS,
+     b"                        if (retired.TryGetValue(operation.Key, out done) && string.Equals(done, operation.Value, StringComparison.Ordinal))\n",
+     b"                        if (retired.TryGetValue(operation.Key, out done) && done == null)\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "uninstall-grant: a replay of an uninstall already finished records no new revocation, and an Allow given since stands"),
+    ("w2-hostmods r3: every attempt at one uninstall records a revocation of its own",
+     PENDING_REMOVALS,
+     b"                    !HostCredentialStore.RecordRevocation(grantsDirectory, identity, OperationOf(line), log))\n",
+     b"                    !HostCredentialStore.RecordRevocation(grantsDirectory, identity, null, log))\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "uninstall-grant: a replay of an uninstall already finished records no new revocation, and an Allow given since stands"),
+    ("w2-hostmods r3: an older line's revocation is recorded before the line is given an operation",
+     PENDING_REMOVALS,
+     b"            if (needsMigration && grantsDirectory != null)\n",
+     b"            if (needsMigration && grantsDirectory == null)\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "uninstall-grant: an older line is given an operation before its revocation is recorded"),
+    # MEDIUM-5: a publication cancels only the uninstall it reviewed, and reports partial progress as such.
+    # The throw becomes an empty block, not nothing: deleting the line handed the if the publish() after it, so later
+    # publications with no other line published nothing and four checks failed for that (measured, round 3).
+    ("w2-hostmods r3: a publication cancels an uninstall confirmed after its review",
+     PENDING_REMOVALS,
+     b"                    throw new RemovalConfirmedSinceException(wanted);\n",
+     b"                    { }\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "update-removal: an uninstall confirmed again after the update's review refuses the publication, and stays"),
+    ("w2-hostmods r3: a publication whose uninstall could not be cancelled says it was all done",
+     PENDING_REMOVALS,
+     b"                catch (Exception ex) { throw new UninstallStillWaitsException(ex); }\n",
+     b"                catch (Exception) { }\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "update-removal: a publication whose uninstall cannot be cancelled is handed over and reported as partial progress"),
+    ("w2-hostmods r3: Update all cancels an uninstall confirmed while it downloaded",
+     W2_PANE,
+     b"                                string partial = Publish(folder, stagedHere, null);\n",
+     b"                                string partial = Publish(folder, stagedHere, RemovalRevisionNow(folder));\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "update-all-uninstall-since: Update all leaves a module whose uninstall was confirmed while it downloaded"),
+    ("w2-hostmods r3: the pane reports a publication whose uninstall could not be cancelled as a failed update",
+     W2_PANE,
+     b"            catch (DesktopAICompanion.Plugins.PendingModuleRemovals.UninstallStillWaitsException ex)\n",
+     b"            catch (DesktopAICompanion.Plugins.PendingModuleRemovals.UninstallStillWaitsException ex) when (ex == null)\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "update-uninstall-stays: an update handed over whose uninstall could not be cancelled is reported as staged"),
+    # MEDIUM-6: the last accepted update survives a publication that fails part-way.
+    ("w2-hostmods r3: a publication deletes the update it supersedes before its own move",
+     PENDING_UPDATES,
+     b"                    if (directories.Present(staged))\n"
+     b"                    {\n"
+     b"                        directories.Move(staged, superseded);   // the payload this one supersedes, kept until the commit\n"
+     b"                        setAside = true;\n"
+     b"                    }\n",
+     b"                    directories.DeleteIfPresent(staged);\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "update-publish: a publication whose move fails leaves the update accepted before it applicable at the next start"),
+    ("w2-hostmods r3: the update marker is written in place again",
+     PENDING_UPDATES,
+     b"                    try { ReplaceMarker(markerPath, known, faultForSelfTest); }\n",
+     b"                    try { WriteMarkerLines(markerPath, known, faultForSelfTest); }\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "update-publish: a publication whose marker write fails part-way leaves the list as it was"),
+    # LOW-7: an inspection that failed is said so, never a definite outcome.
+    ("w2-hostmods r3: a swap notice whose inspection failed promises the update stays staged",
+     PENDING_UPDATES,
+     b"            catch\n"
+     b"            {\n"
+     b"                // WHAT COULD NOT BE CHECKED IS SAID SO",
+     b"            catch\n"
+     b"            {\n"
+     b"                installed = true;\n"
+     b"                if (installed) return \"The update staged for \" + id + \" could not be applied at this start: \" + reason + \" It stays staged, and the next start tries again.\";\n"
+     b"                // WHAT COULD NOT BE CHECKED IS SAID SO",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "update-report: a swap notice whose inspection failed says the state could not be confirmed"),
+    # HIGH-2 (a pre-existing consent defect): the sign-in row's eligibility, the id it reads and writes, and the name its
+    # question uses are the loader's admission of the folder. One mutant per binding.
+    ("w2-hostmods r3: the sign-in row is offered from the module's live Info",
+     W2_PANE,
+     b"                try { admitted = _seams.AdmittedPermissionsOf(folder); } catch { admitted = null; }\n"
+     b"            }\n"
+     b"            if (!admitted.HasValue || (admitted.Value & ModulePermissions.ClaudeCodeSignIn) != ModulePermissions.ClaudeCodeSignIn) return false;\n",
+     b"                ModuleInfo live = LoadedInfo(folder); admitted = live != null ? live.Permissions : (ModulePermissions?)null;\n"
+     b"            }\n"
+     b"            if (!admitted.HasValue || (admitted.Value & ModulePermissions.ClaudeCodeSignIn) != ModulePermissions.ClaudeCodeSignIn) return false;\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "signin-admitted: Revoke stays offered while the admitted grant is effective"),
+    ("w2-hostmods r3: the sign-in row reads the answer of the id the live Info answers",
+     W2_PANE,
+     b"                bool? granted = _seams.SignInGranted(grantId);\n",
+     b"                bool? granted = _seams.SignInGranted(info != null ? info.Id : grantId);\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "signin-admitted: the sign-in button reads, asks and writes under the admitted id"),
+    ("w2-hostmods r3: the sign-in button writes the answer under the id the live Info answers",
+     W2_PANE,
+     b"                    signIn.Click += delegate { SetSignInAllowed(grantId, signInName, !allowed); };\n",
+     b"                    signIn.Click += delegate { SetSignInAllowed(info != null ? info.Id : grantId, signInName, !allowed); };\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "signin-admitted: the sign-in button reads, asks and writes under the admitted id"),
+    ("w2-hostmods r3: the sign-in question names the module the live Info answers for",
+     W2_PANE,
+     b"                string.Equals(info.Id.Trim(), grantId, StringComparison.OrdinalIgnoreCase))\n",
+     b"                info.Id != null)\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "signin-admitted: the sign-in button reads, asks and writes under the admitted id"),
+    # The display lookups that fall out of the admission binding: the install cards and the refused-entry line.
+    ("w2-hostmods r3: the install cards count a module as the id its live Info answers",
+     W2_PANE,
+     b"                local.Add(CatalogIdOf(folder, LoadedInfo(folder)));\n",
+     b"                { ModuleInfo live = LoadedInfo(folder); if (live != null && !string.IsNullOrWhiteSpace(live.Id)) local.Add(live.Id.Trim()); }\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "admitted-available: a module whose live Info answers another id leaves that module's install card offered"),
+    ("w2-hostmods r3: the refused-entry line looks the entry up under the folder's name",
+     W2_PANE,
+     b"RefusedEntry(CatalogIdOf(id, info))",
+     b"RefusedEntry(id)",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "admitted-refused: a row loaded from a folder named otherwise says its catalog entry was refused"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

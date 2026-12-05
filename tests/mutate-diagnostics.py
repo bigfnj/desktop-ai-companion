@@ -390,8 +390,8 @@ CASES = [
      "wpf", "the progress names each module as it is fetched"),
     # Re-pointed by lane 1201-pfhost (F-A35): Update all stages and marks the row's folder.
     ("feature/modules-update-all: Update all stops marking what it staged", MODULESPANE,
-     "                                Publish(folder, stagedHere);\n",
-     "",
+     "                                string partial = Publish(folder, stagedHere, null);\n",
+     "                                string partial = null;\n",
      "wpf", "a press stages both through the row's path"),
     ("feature/modules-update-all: Update all asks to restart once per module", MODULESPANE,
      "                                staged.Add(folder);\n",
@@ -474,8 +474,8 @@ CASES = [
      "            if (_checkInFlight)\n",
      "wpf", "pressed while a row's own update is downloading, it starts nothing"),
     ("feature/modules-update-all: the row's own Update stops marking its payload", MODULESPANE,
-     "                    delegate { Publish(folder, stagedHere); return true; },\n",
-     "                    delegate { return true; },\n",
+     "                        string partial = Publish(folder, stagedHere, reviewedRemoval);\n",
+     "                        string partial = null;\n",
      "wpf", "WITNESS the row's own Update still stages its one module"),
 
     # OptionsWindow.cs (the addendum's host fix): carried action messages keyed by card and label, and the
@@ -525,7 +525,7 @@ CASES = [
      "            ShowProblem(CatalogText.ProblemForFailure(new Exception(CatalogText.Reason(failure)), now, _occasion));\n",
      "wpf", "catalog: a catalog reached and refused opens the red panel"),
     ("feature/catalog-insight: the skipped module's row says nothing about its missing update", MODULESPANE,
-     "            CatalogRejection refusedEntry = offer == null && info != null ? RefusedEntry(id) : null;\n",
+     "            CatalogRejection refusedEntry = offer == null && info != null ? RefusedEntry(CatalogIdOf(id, info)) : null;\n",
      "            CatalogRejection refusedEntry = null;\n",
      "wpf", "the skipped module's row says why its update is not offered"),
     ("feature/catalog-insight: Copy details copies the title alone", MODULESPANE,
@@ -1171,12 +1171,12 @@ CASES = [
      "            if (allow && id == null && !_seams.AskYesNo(\n",
      "wpf", "abi180: grant: Allow sign-in asks first"),
     ("abi180: the installed row offers no sign-in button", MODULESPANE,
-     "            if (info != null && _seams.SignInGranted != null &&\n",
-     "            if (info != null && info == null && _seams.SignInGranted != null &&\n",
+     "            if (_seams.SignInGranted != null && AdmittedSignIn(id, out grantId))\n",
+     "            if (_seams.SignInGranted != null && AdmittedSignIn(id, out grantId) && grantId == null)\n",
      "wpf", "abi180: grant: a loaded module declaring ClaudeCodeSignIn says it is not allowed and offers one Allow sign-in"),
     ("abi180: a module not declaring ClaudeCodeSignIn is offered the button too", MODULESPANE,
-     "                (info.Permissions & ModulePermissions.ClaudeCodeSignIn) == ModulePermissions.ClaudeCodeSignIn)\n",
-     "                true)\n",
+     "            if (!admitted.HasValue || (admitted.Value & ModulePermissions.ClaudeCodeSignIn) != ModulePermissions.ClaudeCodeSignIn) return false;\n",
+     "            if (!admitted.HasValue) return false;\n",
      "wpf", "abi180: grant: a loaded module declaring ClaudeCodeSignIn says it is not allowed and offers one Allow sign-in"),
     # ---- lane feature/audit-host ----
     # N-audit-20261029-13 (the 2026-10-29 host audit, A-host-06): the installed row reads the grants record two ways again,
@@ -1225,8 +1225,8 @@ CASES = [
      "                try { }\n",
      "wpf", "install-press: Install forgets a pending uninstall"),
     ("bd-w2-host-1: Reinstall stages without marking it for the next launch", MODULESPANE,
-     "                            Publish(module.Id, stagedHere);   // the next launch swaps the staged copy in\n",
-     "",
+     "                            string partial = Publish(module.Id, stagedHere, reviewedRemoval);\n",
+     "                            string partial = null;\n",
      "wpf", "install-press: Reinstall stages the payload and marks it for the next launch"),
     # ---- burndown/w7-options-ui-1 ----
     # Modules pane rows, burn-down wave 7. "bd-w7-options-ui-1:" for one --only. Each rebuilds the host and runs
@@ -1283,13 +1283,13 @@ CASES = [
      "wpf", "alias-folder: the row stages alpha into a folder named with a space"),
     # A loaded module's own id is listed as a new install again.
     ("pfhost: F-A35 new: a loaded module's own id is offered as a new install again", MODULESPANE,
-     "                if (info != null && !string.IsNullOrWhiteSpace(info.Id)) local.Add(info.Id.Trim());\n",
-     "                if (info != null && info.Id == \"\") local.Add(info.Id.Trim());\n",
+     "                local.Add(CatalogIdOf(folder, LoadedInfo(folder)));\n",
+     "                local.Add(folder);\n",
      "wpf", "alias-folder: alpha loaded from folder beta is offered alpha 2.0, never beta 3.0, and not as a new install"),
     # The sign-in grant is asked under the row's folder, which the store's gate never checks.
     ("bd-w7-options-ui-1: the sign-in grant is keyed by the row's folder (N-audit-1106-257)", MODULESPANE,
-     "                string grantId = string.IsNullOrWhiteSpace(info.Id) ? id : info.Id.Trim();\n",
-     "                string grantId = id;\n",
+     "            grantId = id.Trim();\n",
+     "            grantId = folder;\n",
      "wpf", "renamed-folder: its sign-in row reads the grant recorded under the module's own id"),
     # ---- burndown/w9-host-2 ----
     # Host entries of burn-down wave 9. "bd-w9-host-2:" for one --only. Each rebuilds the host and runs

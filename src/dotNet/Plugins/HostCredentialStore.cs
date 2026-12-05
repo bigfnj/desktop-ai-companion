@@ -679,15 +679,17 @@ namespace DesktopAICompanion.Plugins
         // write refused, a process ended between the removal and the forget. Until it lands, the answer is still in the record,
         // and a module installed later under the same id would read it as its own. So BEFORE an uninstall removes anything
         // (PendingModuleRemovals, under the removal marker's lease), its revocation is recorded HERE, in a file of its own
-        // beside grants.json, one entry per module id with a generation of its own: {"schema":1,"claudeCodeSignIn":
-        // {"aibrain":"<32 hex>"}}. While an entry stands, that id's answer counts for nothing (IsGranted, IsNotAsked and the
-        // store's gate read it as unanswered: fail closed), unless the user answered AFTER the revocation was recorded:
-        // Record writes, beside such an answer, the generation it was given over ("claudeCodeSignInAnsweredOver" in
-        // grants.json). Every start finishes the outstanding entries (CompleteRevocations): an answer given over the entry's
-        // generation is the user's later decision and stays; any other answer for the id is forgotten; then the entry goes. A
-        // file of its own so an uninstall is not held up by a grants.json another program holds, and so the entry survives a
-        // grants.json that cannot be rewritten. Written under the grants' own lock, so a Record and a completion never
-        // interleave.
+        // beside grants.json, one entry per module id carrying the uninstall's OPERATION (round 3: minted when the uninstall
+        // is confirmed and kept on its marker line, so every attempt at it records the same entry): {"schema":1,
+        // "claudeCodeSignIn":{"aibrain":"<32 hex>"},"retired":{...}}. While an entry stands, that id's answer counts for
+        // nothing (IsGranted, IsNotAsked and the store's gate read it as unanswered: fail closed), unless the user answered
+        // AFTER the revocation was recorded: Record writes, beside such an answer, the generation it was given over
+        // ("claudeCodeSignInAnsweredOver" in grants.json). Every start finishes the outstanding entries (CompleteRevocations):
+        // an answer given over the entry's generation is the user's later decision and stays, with that provenance, until the
+        // entry is retired; any other answer for the id is forgotten; then the entry moves to "retired", where a replay of
+        // the same operation finds it and records nothing. A file of its own so an uninstall is not held up by a grants.json
+        // another program holds, and so the entry survives a grants.json that cannot be rewritten. Written AND READ under the
+        // grants' own lock, so a Record, a completion and a reader never interleave.
         internal const string RevocationsFileName = "sign-in-revocations.json";
         private const string AnsweredOverMember = "claudeCodeSignInAnsweredOver";
 
@@ -753,7 +755,24 @@ namespace DesktopAICompanion.Plugins
         /// is false, and every caller then fails closed (the gate answers Unavailable, a Record and an uninstall refuse).</summary>
         private static bool TryReadRevocations(string directory, out Dictionary<string, string> revocations)
         {
+            Dictionary<string, string> retired;
+            return TryReadRevocations(directory, out revocations, out retired);
+        }
+
+        /// <summary>
+        /// The ledger's two maps: the outstanding revocations and, by id, the operation each id's last finished revocation
+        /// carried (<see cref="RetiredMember"/>, N-audit-1201-F-C07 round 3). THE MAP IS REQUIRED (round 3, the review's fourth
+        /// point): a present, versioned ledger whose outstanding map is missing, null or not an object is DAMAGED, never an
+        /// empty one, so the protection its presence stands for is never read as "nothing outstanding", and nothing deletes or
+        /// rewrites it (CompleteRevocations and RecordRevocations both refuse an unreadable ledger). The retired map is the one
+        /// optional member: a ledger with no finished revocation yet need not carry it, and a null or non-object one is damaged
+        /// too. The grants record keeps its own optional members (ReadIds, ReadGenerations), as every older app wrote it.
+        /// </summary>
+        private static bool TryReadRevocations(string directory, out Dictionary<string, string> revocations,
+            out Dictionary<string, string> retired)
+        {
             revocations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            retired = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             string text;
             FileRead read = TryReadShared(RevocationsPath(directory), out text);
             if (read == FileRead.Missing) return true;
@@ -762,10 +781,26 @@ namespace DesktopAICompanion.Plugins
             {
                 var o = JsonNode.Parse(text) as JsonObject;
                 if (o == null || o["schema"] == null || o["schema"].GetValue<int>() != Schema) return false;
-                return ReadGenerations(o[GrantsMember], revocations);
+                if (!(o[GrantsMember] is JsonObject)) return false;   // required: missing, null or not an object is damaged
+                if (o.ContainsKey(RetiredMember) && !(o[RetiredMember] is JsonObject)) return false;
+                return ReadGenerations(o[GrantsMember], revocations) && ReadGenerations(o[RetiredMember], retired);
             }
             catch { return false; }
         }
+
+        /// <summary>The ledger's member naming, by id, the operation of the last revocation finished for it (round 3).</summary>
+        private const string RetiredMember = "retired";
+
+        private static string LedgerJson(Dictionary<string, string> revocations, Dictionary<string, string> retired)
+        {
+            var o = new JsonObject { ["schema"] = Schema, [GrantsMember] = WriteGenerations(revocations) };
+            if (retired.Count > 0) o[RetiredMember] = WriteGenerations(retired);
+            return o.ToJsonString();
+        }
+
+        /// <summary>A new operation identity for one confirmed uninstall (N-audit-1201-F-C07 round 3): what its revocation is
+        /// recorded under, minted once when the uninstall is confirmed and reused by every attempt to process it.</summary>
+        internal static string NewOperation() { return Guid.NewGuid().ToString("N"); }
 
         /// <summary>Whether an answer for <paramref name="id"/> counts: no revocation of it stands, or the answer was given over
         /// the one that does (N-audit-1201-F-C07).</summary>
@@ -777,19 +812,57 @@ namespace DesktopAICompanion.Plugins
         }
 
         /// <summary>The record's answers for one id as they COUNT: both files read, and an answer under an outstanding
-        /// revocation it was not given over read as no answer (N-audit-1201-F-C07). False when either file cannot be read.</summary>
+        /// revocation it was not given over read as no answer (N-audit-1201-F-C07). False when either file cannot be read.
+        ///
+        /// ONE SNAPSHOT (N-audit-1201-F-C07 round 3, the review's first point): both files are read under the grants' lock,
+        /// the lock every writer of either takes (Record, RecordRevocations, CompleteRevocations). Read one after the other
+        /// with no lock, an old grants.json could meet a ledger a completion had cleared in between, and an Allow neither
+        /// committed state would count was counted. When the lock cannot be had the answer is unavailable, never one built
+        /// from two moments. A credentials folder that does not exist is one observation of an empty record, so it needs no
+        /// lock (and the lock would create the folder on a read).</summary>
         private static bool TryReadCountedAnswer(string directory, string id, out bool granted, out bool notAsked)
         {
             granted = false;
             notAsked = false;
             List<string> grants, declined;
             Dictionary<string, string> answeredOver, revocations;
-            if (!TryReadAnswers(directory, out grants, out declined, out answeredOver)) return false;
-            if (!TryReadRevocations(directory, out revocations)) return false;
+            if (!TryReadSnapshot(directory, out grants, out declined, out answeredOver, out revocations)) return false;
             if (!AnswerCounts(id, revocations, answeredOver)) return true;
             granted = Contains(grants, id);
             notAsked = Contains(declined, id);
             return true;
+        }
+
+        /// <summary>--module-host-selftest's seam: runs between the snapshot's two reads, where the self-test interleaves a
+        /// completion from another thread. Null in the app.</summary>
+        internal static Action BetweenAnswerReadsForSelfTest;
+
+        /// <summary>--module-host-selftest's seam: runs in CompleteRevocations between the grants write and the ledger's, where
+        /// the self-test ends the "process" with a throw (the last boundary, round 3). Null in the app.</summary>
+        internal static Action BetweenFinishWritesForSelfTest;
+
+        /// <summary>grants.json and the ledger as ONE committed state (see TryReadCountedAnswer): both read under the grants'
+        /// lock, or false. No credentials folder reads as an empty record, lock-free.</summary>
+        private static bool TryReadSnapshot(string directory, out List<string> grants, out List<string> declined,
+            out Dictionary<string, string> answeredOver, out Dictionary<string, string> revocations)
+        {
+            grants = new List<string>();
+            declined = new List<string>();
+            answeredOver = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            revocations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (!System.IO.Directory.Exists(directory)) return true;
+                using (IDisposable snapshot = GrantsLock(directory))
+                {
+                    if (snapshot == null) return false;
+                    if (!TryReadAnswers(directory, out grants, out declined, out answeredOver)) return false;
+                    Action between = BetweenAnswerReadsForSelfTest;
+                    if (between != null) between();
+                    return TryReadRevocations(directory, out revocations);
+                }
+            }
+            catch { return false; }
         }
 
         /// <summary>The grants' lock, which every write of grants.json and of the revocations takes (N-audit-1201-F-C07).</summary>
@@ -829,29 +902,65 @@ namespace DesktopAICompanion.Plugins
         /// </summary>
         internal static bool RecordRevocations(string directory, IEnumerable<string> moduleIds, Action<string> log)
         {
-            if (string.IsNullOrWhiteSpace(directory)) return false;
-            var ids = new List<string>();
+            var operations = new List<KeyValuePair<string, string>>();
             foreach (string moduleId in moduleIds ?? new string[0])
+                operations.Add(new KeyValuePair<string, string>(moduleId, NewOperation()));
+            return RecordRevocations(directory, operations, log);
+        }
+
+        /// <summary>
+        /// The revocation of one confirmed uninstall under ITS OPERATION (N-audit-1201-F-C07 round 3, the review's third point):
+        /// the identity minted when the uninstall was confirmed and carried on its marker line, so every attempt at processing
+        /// it records the SAME revocation. A fresh generation per attempt let a replay of an uninstall whose marker line
+        /// outlived its finish (the rewrite failed, the start ended) revoke again, and forget an answer the user gave after the
+        /// first finish. So: an operation already finished for the id (the ledger's retired map) records nothing; one already
+        /// outstanding records nothing new; any other is a newer confirmation and stands in its place.
+        /// </summary>
+        internal static bool RecordRevocation(string directory, string moduleId, string operation, Action<string> log)
+        {
+            string op = (operation ?? "").Trim();
+            if (op.Length == 0) op = NewOperation();
+            return RecordRevocations(directory, new[] { new KeyValuePair<string, string>(moduleId, op) }, log);
+        }
+
+        private static bool RecordRevocations(string directory, IEnumerable<KeyValuePair<string, string>> operations, Action<string> log)
+        {
+            if (string.IsNullOrWhiteSpace(directory)) return false;
+            var wanted = new List<KeyValuePair<string, string>>();
+            foreach (KeyValuePair<string, string> operation in operations)
             {
-                string id = (moduleId ?? "").Trim();
-                if (id.Length > 0 && !Contains(ids, id)) ids.Add(id);
+                string id = (operation.Key ?? "").Trim();
+                if (id.Length == 0 || wanted.Exists(w => string.Equals(w.Key, id, StringComparison.OrdinalIgnoreCase))) continue;
+                wanted.Add(new KeyValuePair<string, string>(id, operation.Value));
             }
-            if (ids.Count == 0) return true;
+            if (wanted.Count == 0) return true;
             try
             {
                 System.IO.Directory.CreateDirectory(directory);
                 using (IDisposable lease = GrantsLock(directory))
                 {
                     if (lease == null) { log?.Invoke("the record of sign-in answers to forget could not be locked"); return false; }
-                    Dictionary<string, string> revocations;
-                    if (!TryReadRevocations(directory, out revocations))
+                    Dictionary<string, string> revocations, retired;
+                    if (!TryReadRevocations(directory, out revocations, out retired))
                     {
                         log?.Invoke("the record of sign-in answers to forget could not be read, so it was left as it was");
                         return false;
                     }
-                    foreach (string id in ids) revocations[id] = Guid.NewGuid().ToString("N");
-                    var o = new JsonObject { ["schema"] = Schema, [GrantsMember] = WriteGenerations(revocations) };
-                    if (!WriteWithRetries(RevocationsPath(directory), o.ToJsonString()))
+                    bool changed = false;
+                    foreach (KeyValuePair<string, string> operation in wanted)
+                    {
+                        string done, standing;
+                        if (retired.TryGetValue(operation.Key, out done) && string.Equals(done, operation.Value, StringComparison.Ordinal))
+                        {
+                            log?.Invoke("credentials: the uninstall of '" + operation.Key + "' already forgot its sign-in answer; an answer given since stands");
+                            continue;
+                        }
+                        if (revocations.TryGetValue(operation.Key, out standing) && string.Equals(standing, operation.Value, StringComparison.Ordinal))
+                            continue;
+                        revocations[operation.Key] = operation.Value;
+                        changed = true;
+                    }
+                    if (changed && !WriteWithRetries(RevocationsPath(directory), LedgerJson(revocations, retired)))
                     {
                         log?.Invoke("the record of sign-in answers to forget could not be written");
                         return false;
@@ -869,7 +978,7 @@ namespace DesktopAICompanion.Plugins
         /// <summary>
         /// Finish every outstanding revocation (N-audit-1201-F-C07), at every start before any module loads: under the grants'
         /// lock, an answer the user gave over the revocation's generation stays (their later decision); every other answer for
-        /// the id goes from grants.json; then the entries go from the revocations file. Nothing is done while either file
+        /// the id goes from grants.json; then the entries are retired in the revocations file. Nothing is done while either file
         /// cannot be read, and an entry stays until grants.json holds no answer of the id's that it was not given over, so a
         /// write that fails anywhere is finished at a later start. Can only take an answer away, never give one. Returns how
         /// many revocations still stand (0 when none were outstanding), or -1 when that could not be read.
@@ -877,7 +986,7 @@ namespace DesktopAICompanion.Plugins
         internal static int CompleteRevocations(string directory, Action<string> log)
         {
             if (string.IsNullOrWhiteSpace(directory)) return 0;
-            // No file, no lock: the common start has nothing outstanding and takes nothing.
+            // No file, no lock: a start on a box where no uninstall ever forgot an answer has nothing outstanding and takes nothing.
             string probe;
             if (TryReadShared(RevocationsPath(directory), out probe) == FileRead.Missing) return 0;
             try
@@ -885,17 +994,15 @@ namespace DesktopAICompanion.Plugins
                 using (IDisposable lease = GrantsLock(directory))
                 {
                     if (lease == null) { log?.Invoke("the sign-in answers of uninstalled modules were not forgotten this start: the record could not be locked"); return -1; }
-                    Dictionary<string, string> revocations;
-                    if (!TryReadRevocations(directory, out revocations))
+                    // An unreadable ledger, a damaged one included (round 3, the review's fourth point), is left byte for byte:
+                    // never counted as empty, never deleted.
+                    Dictionary<string, string> revocations, retired;
+                    if (!TryReadRevocations(directory, out revocations, out retired))
                     {
                         log?.Invoke("the record of sign-in answers to forget could not be read; it is tried again at the next start");
                         return -1;
                     }
-                    if (revocations.Count == 0)
-                    {
-                        try { File.Delete(RevocationsPath(directory)); } catch { }
-                        return 0;
-                    }
+                    if (revocations.Count == 0) return 0;   // the retired operations stay: a replay of one must find it
                     List<string> grants, declined;
                     Dictionary<string, string> answeredOver;
                     if (!TryReadAnswers(directory, out grants, out declined, out answeredOver))
@@ -923,24 +1030,32 @@ namespace DesktopAICompanion.Plugins
                             }
                         }
                         else log?.Invoke("credentials: the answer given for '" + id + "' after its uninstall is kept");
-                        if (answeredOver.Remove(id)) changed = true;
+                        // THE PROVENANCE STAYS (round 3, the review's third point): an answer kept here keeps the generation it was
+                        // given over until the revocation is durably retired below, so a start that ends between this write and the
+                        // ledger's finds the answer still given over the entry, and keeps it again. It was removed here, and an
+                        // interruption at the last boundary left the later answer looking like one the revocation must forget.
                         finished.Add(id);
                     }
+                    // Provenance of a revocation already retired (no longer outstanding) is spent: it goes with any write made here.
+                    foreach (string spent in new List<string>(answeredOver.Keys))
+                        if (!revocations.ContainsKey(spent) && answeredOver.Remove(spent)) changed = true;
                     if (changed && !WriteWithRetries(GrantsPath(directory), GrantsJson(grants, declined, answeredOver)))
                     {
                         log?.Invoke("the sign-in answers of " + string.Join(", ", finished) + " could not be forgotten now (the grants " +
                             "record could not be written); they count for nothing until they are, at a later start");
                         return revocations.Count;
                     }
-                    foreach (string id in finished) revocations.Remove(id);
-                    bool cleared;
-                    if (revocations.Count == 0)
+                    Action between = BetweenFinishWritesForSelfTest;
+                    if (between != null) between();
+                    // RETIRED, NOT DELETED (round 3): each finished entry moves to the retired map under its operation, so a
+                    // replay of the same uninstall (RecordRevocation) records nothing, and an answer given after this finish
+                    // stands.
+                    foreach (string id in finished)
                     {
-                        try { File.Delete(RevocationsPath(directory)); cleared = true; }
-                        catch { cleared = false; }
+                        retired[id] = revocations[id];
+                        revocations.Remove(id);
                     }
-                    else cleared = WriteWithRetries(RevocationsPath(directory),
-                        new JsonObject { ["schema"] = Schema, [GrantsMember] = WriteGenerations(revocations) }.ToJsonString());
+                    bool cleared = WriteWithRetries(RevocationsPath(directory), LedgerJson(revocations, retired));
                     if (!cleared)
                         log?.Invoke("the record of sign-in answers to forget could not be cleared; the forgets are done, and are " +
                             "finished again at the next start");
@@ -968,6 +1083,14 @@ namespace DesktopAICompanion.Plugins
         {
             Dictionary<string, string> revocations;
             return TryReadRevocations(directory, out revocations) ? revocations : null;
+        }
+
+        /// <summary>--module-host-selftest: the operation each id's last finished revocation carried, or null when the ledger
+        /// cannot be read (round 3).</summary>
+        internal static Dictionary<string, string> RetiredForSelfTest(string directory)
+        {
+            Dictionary<string, string> revocations, retired;
+            return TryReadRevocations(directory, out revocations, out retired) ? retired : null;
         }
 
         private static bool ReadIds(JsonNode node, List<string> ids)
@@ -1024,13 +1147,25 @@ namespace DesktopAICompanion.Plugins
         }
 
         /// <summary>Whether grants.json and the revocations file can be read now (missing counts): the start question asks
-        /// nothing while either cannot, since an Allow pressed then could not be recorded (Record reads both).</summary>
+        /// nothing while either cannot, since an Allow pressed then could not be recorded (Record reads both). One snapshot,
+        /// under the grants' lock, as every answer is read (round 3).</summary>
         internal static bool AnswersReadable(string directory)
         {
             List<string> grants, notAsked;
-            Dictionary<string, string> revocations;
-            return !string.IsNullOrWhiteSpace(directory) && TryReadAnswers(directory, out grants, out notAsked) &&
-                   TryReadRevocations(directory, out revocations);
+            Dictionary<string, string> answeredOver, revocations;
+            return !string.IsNullOrWhiteSpace(directory) &&
+                   TryReadSnapshot(directory, out grants, out notAsked, out answeredOver, out revocations);
+        }
+
+        /// <summary>Both of one module's answers from ONE snapshot (round 3): whether it is allowed and whether it is not to be
+        /// asked, as they count. False when the record cannot be read now; the start question then asks nothing for it.</summary>
+        internal static bool TryReadAnswer(string directory, string moduleId, out bool granted, out bool notAsked)
+        {
+            granted = false;
+            notAsked = false;
+            string id = (moduleId ?? "").Trim();
+            if (id.Length == 0 || string.IsNullOrWhiteSpace(directory)) return false;
+            return TryReadCountedAnswer(directory, id, out granted, out notAsked);
         }
 
         /// <summary>Record the user's Allow (<paramref name="allowed"/> true) or Revoke for one module; false when the record
@@ -1145,7 +1280,9 @@ namespace DesktopAICompanion.Plugins
                 if (info == null || string.IsNullOrWhiteSpace(info.Id)) continue;
                 if ((info.Permissions & ModulePermissions.ClaudeCodeSignIn) != ModulePermissions.ClaudeCodeSignIn) continue;
                 string id = info.Id.Trim();
-                if (HostCredentialStore.IsGranted(directory, id) || HostCredentialStore.IsNotAsked(directory, id)) continue;
+                // Both answers from one snapshot of the record (round 3), never two reads a completion could fall between.
+                bool granted, notAsked;
+                if (!HostCredentialStore.TryReadAnswer(directory, id, out granted, out notAsked) || granted || notAsked) continue;
                 bool listed = false;
                 foreach (string a in ask) if (string.Equals(a, id, StringComparison.OrdinalIgnoreCase)) listed = true;
                 if (!listed) ask.Add(id);
