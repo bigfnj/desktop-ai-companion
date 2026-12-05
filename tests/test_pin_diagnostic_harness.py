@@ -407,9 +407,46 @@ class PinArtifactWitnessTests(unittest.TestCase):
         with patch.object(self.harness, 'SOURCES', {'codex': relative}):
             with self.assertRaisesRegex(RuntimeError, 'PIN_MUTATED_DEPENDENCY_UNCHANGED',
                                        msg='run_agentbroker_pin_diagnostic_mutations.py: PIN_MUTATED_DEPENDENCY_HASH_REQUIRED'):
-                self.runner.witness(witness)
+                self.runner.witness(witness, self.harness.artifact_snapshot(witness.family))
         self.runner.test.assert_not_called()
         self.assertEqual(source.read_bytes(), b'before')
+
+    def test_noop_after_changed_row_compares_to_healthy_family_build(self):
+        relative = "tools/AgentBroker.Worker/synthetic-input.txt"
+        source = self.root / relative
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"hello")
+        self.runner.original = {relative: b"hello"}
+        self.runner.owned_current = dict(self.runner.original)
+        self.install_fake_sdk()
+        self.runner.build("worker", "healthy")
+        baseline = self.harness.artifact_snapshot("worker")
+        self.runner.test = Mock(side_effect=[
+            {"exitCode": 1, "expectedOutcome": "new_test_failed"},
+            {"exitCode": 0, "assertions": 1},
+            {"exitCode": 1, "expectedOutcome": "new_test_failed"},
+            {"exitCode": 0, "assertions": 1},
+        ])
+        first = self.harness.Witness("changed", "codex", "worker", (), "SyntheticChecks.cs", (("hello", "world"),))
+        second = replace(first, name="noop", replacements=(("hello", "hello "),))
+        build = self.runner.build
+
+        def synthetic_build(family, label):
+            # Both rows rebuild the stand-in. The second source edit emits exactly the healthy bytes.
+            build(family, "healthy" if label == "noop-build" else label)
+
+        self.runner.build = synthetic_build
+        with patch.object(self.harness, "SOURCES", {"codex": relative}):
+            result = self.runner.witness(first, baseline)
+            self.assertEqual(result["verdict"], "FIRED")
+            proof = result["mutatedDependencyProof"]
+            self.assertNotEqual(proof["before"]["sha256"], proof["after"]["sha256"])
+            with self.assertRaisesRegex(RuntimeError, "PIN_MUTATED_DEPENDENCY_UNCHANGED",
+                                        msg="PIN_NOOP_AFTER_CHANGED_ROW_REQUIRES_HEALTHY_BASELINE"):
+                self.runner.witness(second, baseline)
+        self.assertEqual(self.runner.test.call_count, 2)
+        self.assertEqual(source.read_bytes(), b"hello")
+        print("PASS PIN_NOOP_AFTER_CHANGED_ROW_REQUIRES_HEALTHY_BASELINE", flush=True)
 
     def test_completed_file_only_result_keeps_its_reason_and_has_its_own_verdict(self):
         relative = "tools/AgentBroker.Worker/synthetic-input.txt"
@@ -425,7 +462,7 @@ class PinArtifactWitnessTests(unittest.TestCase):
         reason = "synthetic wait timed out before the assertion"
         with patch.object(self.harness, "SOURCES", {"codex": relative}), \
                 patch.object(self.harness, "FILE_ONLY_FAILURES", {candidate.name: reason}):
-            row = self.runner.witness(candidate)
+            row = self.runner.witness(candidate, self.harness.artifact_snapshot(candidate.family))
         self.assertEqual(row["verdict"], "FILE_ONLY")
         self.assertEqual(row["assertionOutcome"], "not_graded")
         self.assertEqual(row["unnamedFailureReason"], reason)

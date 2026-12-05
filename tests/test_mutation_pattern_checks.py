@@ -1207,7 +1207,9 @@ class GuardsScoreCarryOver(ScratchCase):
         self.assertTrue(built)
         self.assertEqual(len(calls), 1, calls)
         self.assertEqual(calls[0][:5], ["dotnet", "build", csproj, "-c", "Release"], calls)
-        self.assertEqual(sorted(arg for arg in calls[0] if arg.startswith("-p:")), sorted(expected), calls)
+        # Compiler process lifetime is orthogonal to the release publication settings.
+        properties = [arg for arg in calls[0] if arg.startswith("-p:") and arg != "-p:UseSharedCompilation=false"]
+        self.assertEqual(sorted(properties), sorted(expected), calls)
 
 
 class HygieneAnchorCheck(ScratchCase):

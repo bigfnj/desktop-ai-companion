@@ -4,7 +4,8 @@ name: agentbroker-repin
 # Claude Code CLI native package from npm (verifying npm's published integrity) and the newest win32-x64 VSIX of the
 # Claude Code and Codex VS Code extensions, checks each OFFLINE with tools/agentbroker/Test-AgentBrokerRepin.ps1
 # (signatures, markers and hashes are read; nothing downloaded is executed), and opens one DRAFT pull request per
-# build that passes every check, unless one is already open for that build. It never merges and never applies a pin:
+# build that passes every check and has no prior pull request. A new draft closes older bot drafts for that product.
+# It never merges and never applies a pin:
 # the owner's merge is the review. Builds with a FAIL or UNPROVEN check go to the run summary only. The Codex desktop
 # app is a Store package this job cannot fetch; it stays a manual re-pin. Every step is runnable locally:
 # tools/agentbroker/Invoke-AgentBrokerRepinCheck.ps1 (see docs/agentbroker-client-compatibility.md).

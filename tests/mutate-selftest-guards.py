@@ -37093,8 +37093,8 @@ CASES += (
      "catalog listing: cancellation without a token clears the selection and shows the failure"),
     ("F-A86: the guards child inherits the calling shell's application data root",
      os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
-     b'        child_env["DESKTOP_AI_COMPANION_DATA_ROOT"] = data_root\n',
-     b'        pass\n',
+     b'        child_env = mutation_process.private_child_environment(base_env, RUN_TEMP, data_root)\n',
+     b'        child_env = dict(base_env, TEMP=RUN_TEMP, TMP=RUN_TEMP)\n',
      None, None, MUTATION_UNITTESTS, None, "test_guards_child_receives_its_private_data_root_before_launch"),
     ("F-A86: the guards child data root is nested inside its marker TEMP",
      os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
@@ -37582,8 +37582,8 @@ def run_isolated_child(launch, command, *, env=None, **options):
         raise RuntimeError("The guards child requires an initialized run scratch directory.")
     if not os.path.isdir(RUN_TEMP):
         raise FileNotFoundError(RUN_TEMP)
-    child_env = dict(base_env)
     if command == [CORETESTS_EXE]:
+        child_env = dict(base_env)
         data_root = tempfile.mkdtemp(prefix="c-", dir=RUN_TEMP)
         child_temp = os.path.join(data_root, "temp")
         child_data = os.path.join(data_root, "data")
@@ -37593,8 +37593,7 @@ def run_isolated_child(launch, command, *, env=None, **options):
         child_env["DESKTOP_AI_COMPANION_DATA_ROOT"] = child_data
     else:
         data_root = tempfile.mkdtemp(prefix="d-", dir=RUN_DATA)
-        child_env["TEMP"] = child_env["TMP"] = RUN_TEMP
-        child_env["DESKTOP_AI_COMPANION_DATA_ROOT"] = data_root
+        child_env = mutation_process.private_child_environment(base_env, RUN_TEMP, data_root)
     result = launch(command, env=child_env, **options)
     if result.returncode == 0:
         finish_run_directory(data_root, False, "child scratch")
@@ -37610,8 +37609,8 @@ def run_bytes(command, **options):
 
 
 def build(csproj):
-    proc = run_text(["dotnet", "build", csproj, "-c", "Release", "--nologo", "-v:quiet"] + list(RELEASE_PUBLICATION_PROPERTIES),
-                    capture_output=True, timeout=1800)
+    command = ["dotnet", "build", csproj, "-c", "Release", "--nologo", "-v:quiet", *RELEASE_PUBLICATION_PROPERTIES]
+    proc = mutation_process.isolated_dotnet_build(run_text, command, env=CHILD_ENV, capture_output=True, timeout=1800)
     return proc.returncode == 0, (proc.stdout or "")
 
 

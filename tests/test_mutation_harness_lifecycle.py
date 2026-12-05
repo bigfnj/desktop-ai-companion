@@ -187,6 +187,61 @@ class RestoreRecordTests(unittest.TestCase):
         self.assertFalse(mutation_journal.repaired_loaded_module(None, sys.modules))
 
 
+class SiblingChildEnvironmentTests(unittest.TestCase):
+    def check_launches(self, name):
+        harness = load(name)
+        diagnostics = name == "mutate-diagnostics"
+        with tempfile.TemporaryDirectory(prefix="mutation-child-") as folder:
+            root = Path(folder).resolve()
+            markers = root / "markers"
+            markers.mkdir()
+            caller = root / "caller"
+            caller.mkdir()
+            marker = markers / ("dp-wpf-options-selftest.txt" if diagnostics else "dp-module-agentflow-selftest.txt")
+            for inherited in ({}, {"DESKTOP_AI_COMPANION_DATA_ROOT": str(caller)}):
+                base = {"TEMP": str(root), "TMP": str(root), **inherited}
+                seen = []
+
+                def capture(command, *, env, **options):
+                    self.assertIn("DESKTOP_AI_COMPANION_DATA_ROOT", env)
+                    data = Path(env["DESKTOP_AI_COMPANION_DATA_ROOT"]).resolve()
+                    self.assertEqual(data.parent, root)
+                    self.assertNotIn(data, [caller, markers])
+                    self.assertTrue(data.is_dir() and not any(data.iterdir()))
+                    self.assertEqual((env["TEMP"], env["TMP"]), (str(markers), str(markers)))
+                    (data / "witness").touch()
+                    seen.append((command[0], data))
+                    if command[0] == harness.EXE:
+                        marker.write_text("RESULT=PASS\n", encoding="utf8")
+                    return subprocess.CompletedProcess(command, 0, "", "")
+
+                with patch.dict(os.environ, base, clear=True), patch.object(harness, "RUN_TEMP", str(markers)), \
+                        patch.object(harness, "CHILD_ENV", dict(base)), \
+                        patch.object(harness, "WPF_RESULT" if diagnostics else "MARKER", str(marker)), \
+                        patch.object(harness.mutation_process, "run_text", side_effect=capture), \
+                        patch.object(harness.mutation_process, "run_bytes", side_effect=capture), \
+                        patch.object(subprocess, "Popen", side_effect=AssertionError("real child forbidden")):
+                    if diagnostics:
+                        self.assertTrue(harness.run_gate()[0])
+                        self.assertTrue(harness.run_wpf(False)[0])
+                        expected = ["powershell.exe", "dotnet", harness.EXE]
+                    else:
+                        self.assertTrue(harness.build()[0])
+                        self.assertEqual(harness.run_selftest()[1], 0)
+                        expected = ["dotnet", harness.EXE]
+                    self.assertEqual(harness.CHILD_ENV, base)
+                self.assertEqual([program for program, _ in seen], expected)
+                self.assertEqual(len({data for _, data in seen}), len(expected))
+                self.assertTrue(all(not data.exists() for _, data in seen))
+                self.assertEqual(list(caller.iterdir()), [])
+
+    def test_diagnostics_children_use_private_application_data(self):
+        self.check_launches("mutate-diagnostics")
+
+    def test_agentflow_children_use_private_application_data(self):
+        self.check_launches("mutate-agentflow")
+
+
 class GuardHarnessLifecycleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -253,6 +308,40 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
                 patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected real child")), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             yield output
+
+    def test_guards_build_completes_with_empty_run_temp(self):
+        harness = self.harness
+        shadow = None
+        remove = shutil.rmtree
+
+        def compiler(command, *, env, **options):
+            nonlocal shadow
+            self.assertEqual(env["DOTNET_CLI_USE_MSBUILD_SERVER"], "0")
+            self.assertEqual(env["MSBUILDDISABLENODEREUSE"], "1")
+            if "-p:UseSharedCompilation=false" not in command and env.get("UseSharedCompilation", "true").lower() != "false":
+                shadow = Path(env["TEMP"], "VBCSCompiler", "AnalyzerAssemblyLoader", "Analyzer.dll")
+                shadow.parent.mkdir(parents=True)
+                shadow.write_bytes(b"synthetic analyzer")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        def remove_unless_held(directory, *args, **kwargs):
+            if shadow and Path(directory) in shadow.parents:
+                raise PermissionError("synthetic compiler still holds " + str(shadow))
+            return remove(directory, *args, **kwargs)
+
+        def score(plan):
+            self.assertTrue(harness.build("synthetic.csproj")[0])
+            return 0
+
+        with tempfile.TemporaryDirectory(prefix="compiler-temp-") as folder, self.synthetic_main(folder, score), \
+                patch.dict(os.environ, {"UseSharedCompilation": "true", "DOTNET_CLI_USE_MSBUILD_SERVER": "1", "MSBUILDDISABLENODEREUSE": "0"}), \
+                patch.object(harness.mutation_process, "run_text", side_effect=compiler) as launched, \
+                patch.object(harness.shutil, "rmtree", side_effect=remove_unless_held), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(harness.main(), 0)
+            self.assertEqual(launched.call_count, 1)
+            residue = [path.name for path in Path(folder).rglob("*")]
+            self.assertEqual(residue, [], "a completed build left a compiler analyzer in its run TEMP")
 
     def test_guards_wpf_data_and_temp_are_apart_in_both_directions(self):
         harness = self.harness

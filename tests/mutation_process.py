@@ -13,6 +13,7 @@ under tests/ on purpose (run_mutation_capture_checks.py:18-20).
 import ctypes
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -96,6 +97,38 @@ def _terminate_and_reap(process):
             process.wait(timeout=_REAP_TIMEOUT)
         except BaseException as error:
             raise CaptureError("mutation capture could not reap its direct child") from error
+
+
+def private_child_environment(base_env, marker_temp, data_root):
+    """Keep fixed-name markers in the run TEMP and all app state in a separately owned tree."""
+    child_env = dict(base_env)
+    child_env["TEMP"] = child_env["TMP"] = os.path.abspath(marker_temp)
+    child_env["DESKTOP_AI_COMPANION_DATA_ROOT"] = data_root
+    return child_env
+
+
+def run_with_private_data(launch, command, marker_temp, *, env=None, **options):
+    if not marker_temp or not os.path.isdir(marker_temp):
+        raise RuntimeError("A mutation child requires an initialized marker directory.")
+    # The WPF catalog checks reject containment in either direction.
+    parent = os.path.dirname(os.path.abspath(marker_temp))
+    data_root = tempfile.mkdtemp(prefix="dp-md-", dir=parent)
+    try:
+        child_env = private_child_environment(os.environ if env is None else env, marker_temp, data_root)
+        return launch(command, env=child_env, **options)
+    finally:
+        try:
+            shutil.rmtree(data_root)
+        except OSError as error:
+            print("SCRATCH CLEANUP FAILED: %s: %s" % (data_root, error), file=sys.stderr)
+
+
+def isolated_dotnet_build(launch, command, *, env=None, **options):
+    """A compiler or MSBuild node that outlives this build can lock the run's TEMP."""
+    build_env = dict(os.environ if env is None else env)
+    build_env["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0"
+    build_env["MSBUILDDISABLENODEREUSE"] = "1"
+    return launch([*command, "-p:UseSharedCompilation=false"], env=build_env, **options)
 
 
 def run_bytes(args, **kwargs):

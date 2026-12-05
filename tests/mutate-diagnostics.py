@@ -34,7 +34,8 @@ import os
 import re
 import shutil
 import subprocess
-from mutation_process import run_bytes, run_text, read_utf8_marker, unwrapped_lines, utf8_stdio
+import mutation_process
+from mutation_process import read_utf8_marker, unwrapped_lines, utf8_stdio
 from mutation_journal import JournalError, RestoreJournal, journal_path, repaired_loaded_module
 from mutation_artefacts import ArtefactWatch
 import sys
@@ -1452,6 +1453,14 @@ CASES = [
 HOST_CSPROJ = os.path.join(ROOT, "src", "DesktopAICompanion_Portable.csproj")
 
 
+def run_text(command, **options):
+    return mutation_process.run_with_private_data(mutation_process.run_text, command, RUN_TEMP, **options)
+
+
+def run_bytes(command, **options):
+    return mutation_process.run_with_private_data(mutation_process.run_bytes, command, RUN_TEMP, **options)
+
+
 def windows_powershell_env():
     """A child environment whose PSModulePath is Windows PowerShell's own.
 
@@ -1559,8 +1568,8 @@ def build_host():
     Configuration alone, so no platform argument is needed, and run_wpf's timestamp assertion is what
     proves the exe was rebuilt.
     """
-    p = run_text(["dotnet", "build", HOST_CSPROJ, "-c", "Release", "--nologo", "-v:quiet"],
-                       cwd=ROOT, capture_output=True, timeout=1800)
+    command = ["dotnet", "build", HOST_CSPROJ, "-c", "Release", "--nologo", "-v:quiet"]
+    p = mutation_process.isolated_dotnet_build(run_text, command, env=CHILD_ENV, cwd=ROOT, capture_output=True, timeout=1800)
     return p.returncode == 0, (p.stdout or "") + (p.stderr or "")
 
 

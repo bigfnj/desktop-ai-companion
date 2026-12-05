@@ -68,6 +68,7 @@ $checks = @(
     @{ Name = 'run_agentbroker_hygiene_mutations.py --check'; Relative = 'tests/run_agentbroker_hygiene_mutations.py'; Summary = '1 witnesses, 0 stale'; Args = @('--check'); New = $true },
     @{ Name = 'run_codex_tolerant_note_mutations.py --check-anchors'; Relative = 'tests/run_codex_tolerant_note_mutations.py'; Summary = '1 witnesses, 0 stale'; Args = @('--check-anchors'); New = $true },
     @{ Name = 'run_agentbroker_pin_diagnostic_mutations.py --check'; Relative = 'tests/run_agentbroker_pin_diagnostic_mutations.py'; Summary = '1 witnesses, 0 stale'; Args = @('--check'); New = $true },
+    @{ Name = 'test_pin_diagnostic_harness.py'; Relative = 'tests/test_pin_diagnostic_harness.py'; Summary = 'PASS PIN_NOOP_AFTER_CHANGED_ROW_REQUIRES_HEALTHY_BASELINE'; New = $true },
     @{ Name = 'test_shimeji_parity_policy.py --check'; Relative = 'tests/test_shimeji_parity_policy.py'; Summary = 'RESULT=PASS'; Args = @('--check'); New = $true },
     # The corpus and parity fixtures use their own checks. The parity pack generator probes Pillow in the real interpreter.
     @{ Name = 'build-corpus.sh --check'; Relative = 'src/Fortunes/build-corpus.sh'; Summary = ''; New = $false },

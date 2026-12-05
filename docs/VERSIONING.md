@@ -52,6 +52,11 @@ independent of the host and of every other module.
 - **MINOR** — a new capability the user can see. (Companion Studio 1.5.0: the behaviour timeline.)
 - **MAJOR** — unspent. Reserve it for dropping a setting or changing its meaning.
 
+AgentBroker's 1.10.x series used PATCH for some new capabilities. Version 1.10.9 added Codex chat
+discovery and wake controls, 1.10.15 added the session ID filter, and 1.10.17 added linked message
+corrections. Those versions identify published packages. The next AgentBroker release that adds a
+user-visible capability takes a MINOR bump. [Module release history](../modules/AgentBroker/AgentBrokerModule.cs)
+
 **The number lives in three places and the gate fails unless they agree**: the source, `modules-dist/modules.json`
 and `catalog.json`. `New-ModulePublish.ps1 -ModuleId <id> -Commit` updates all three in the one order that
 works. The in-app Update button compares the catalog's number against the installed one, so a mismatch either

@@ -1710,14 +1710,15 @@ class Runner:
                            "expectedFailureCheck": expected_check, "failedCheck": outcome.get("failedCheck")})
         return checks
 
-    def witness(self, witness: Witness) -> dict:
+    def witness(self, witness: Witness, healthy_artifacts: dict) -> dict:
         record = {"name": witness.name, "classification": witness.kind, "source": SOURCES[witness.source], "checks": []}
         record["catalogueFailureCheckProvenance"] = witness.failure_check_provenance
         if witness.name in FILE_ONLY_FAILURES:
             record["assertionOutcome"] = "not_graded"
             record["unnamedFailureReason"] = FILE_ONLY_FAILURES[witness.name]
         dependency = mutation_artifact(witness.source)
-        prior_artifact = artifact_snapshot(witness.family)[dependency]
+        # Source is restored between rows, but the family's output still holds the previous row's build.
+        baseline_artifact = healthy_artifacts[dependency]
         relative = SOURCES[witness.source]
         source_before = (ROOT / relative).stat().st_mtime_ns
         self.mutate(witness)
@@ -1728,9 +1729,9 @@ class Runner:
                                             "afterMtimeNs": (ROOT / relative).stat().st_mtime_ns}
             self.build(witness.family, witness.name + "-build")
             changed_artifact = self.built_artifacts[witness.family][dependency]
-            if changed_artifact["sha256"] == prior_artifact["sha256"]:
+            if changed_artifact["sha256"] == baseline_artifact["sha256"]:
                 raise RuntimeError("PIN_MUTATED_DEPENDENCY_UNCHANGED: " + dependency)
-            record["mutatedDependencyProof"] = {"name": dependency, "before": prior_artifact, "after": changed_artifact}
+            record["mutatedDependencyProof"] = {"name": dependency, "before": baseline_artifact, "after": changed_artifact}
             if witness.name == "claude-reporting":
                 record["checks"] = self.claude_reporting_checks(witness)
             else:
@@ -1945,7 +1946,7 @@ def main() -> int:
         runner.healthy("baseline", families, tuple(selected))
         baseline_artifacts = {family: dict(runner.built_artifacts[family]) for family in families}
         for witness in selected:
-            report["witnesses"].append(runner.witness(witness))
+            report["witnesses"].append(runner.witness(witness, baseline_artifacts[witness.family]))
         report["verdict"] = "PASS"
     except BaseException as error:
         failed = True

@@ -338,6 +338,8 @@ Invoke-CheckedChild 'run_codex_tolerant_note_mutations.py --check-anchors' $Pyth
 # rewritten anchor was noticed only by an --apply run, which builds and mutates for an hour.
 Invoke-CheckedChild 'run_agentbroker_pin_diagnostic_mutations.py --check' $PythonExecutable `
     @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_agentbroker_pin_diagnostic_mutations.py'), '--check') '^[1-9][0-9]* witnesses, 0 stale$'
+Invoke-CheckedChild 'test_pin_diagnostic_harness.py' $PythonExecutable `
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'test_pin_diagnostic_harness.py')) '^PASS PIN_NOOP_AFTER_CHANGED_ROW_REQUIRES_HEALTHY_BASELINE$'
 # The parity policy registry build proof and its declaration grammar and CLI isolation units (N-parity-1107-03 C8,
 # N-bd-host-policy-1-03). run-gate.ps1 ran both modes and CI neither, so a change that broke the REGISTRY.json build proof
 # or the grammar passed CI and failed only the local gate. Here, in the runner both the gate and build.yml call, judged by

@@ -232,8 +232,12 @@ runnable here with the same downloads in one invocation:
    the helper's output, the REVIEW checklist and the LIVE checklist in the
    description. An npm CLI and a VS Code extension that ship the same `claude.exe`
    are one build and one pull request (on 2026-10-27 versions 2.1.310 and 2.1.312
-   did). It skips a build whose branch already has an open pull request. Every
-   other build goes to the run summary only.
+   did). An open, closed, or merged pull request records the decision for its build.
+   When the workflow creates a draft, it closes older open bot drafts for the same
+   product and base branch and comments on each with the new pull request number.
+   A retry can finish those closures. Finding a historical draft does not start a
+   sweep of existing pull requests. Different builds of the same version
+   remain available for separate review. Ineligible builds go to the run summary.
 
 It never merges, approves or pushes to the base branch; the owner's merge is the
 review. The workflow has `contents: write` and `pull-requests: write` only, pins
@@ -246,7 +250,7 @@ setting "Allow GitHub Actions to create and approve pull requests" must be on, o
 workflow token starts no other workflow, so the build runs only after the pull
 request is closed and reopened or a commit is pushed to it; and two drafts that
 add to the same list conflict once the first is merged, so close the stale one
-and the next run drafts it again from the new base. A merged re-pin reaches users
+and reconcile any remaining changes by hand. A closed build stays closed. A merged re-pin reaches users
 with the next AgentBroker module publish.
 
 The Codex desktop app is a Microsoft Store package that this check cannot fetch.

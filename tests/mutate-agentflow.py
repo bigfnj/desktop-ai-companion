@@ -31,11 +31,10 @@ plus one more that came from a harness which is no longer in the tree:
   is refused, and a FAIL line under exit 0 and RESULT=PASS is a plumbing fault the gate would
   stay green on, printed as such and never a firing (R-063).
 
-  The self-test child runs with a private TEMP (F418): run_selftest passes CHILD_ENV, which main()
-  points at a per-run folder. The `dotnet build` children do not; build() starts them with this
-  process's own environment, so they use the caller's TEMP (N-audit-1106-394). The per-run folder
-  is removed after a clean run and KEPT, named on the console, after anything else, with every
-  non-FIRED case's whole report under a per-case name (R-060, R-065).
+  Builds and self-tests use the run's marker TEMP. Each child gets a fresh application data
+  directory alongside that TEMP, and builds turn off shared compilation. A clean run removes
+  its marker folder. A failed run reports the folder when it contains evidence, including each
+  non-FIRED case's report (R-060, R-065).
 
     python tests/mutate-agentflow.py [--only=<substring>]
     python tests/mutate-agentflow.py --check-patterns    # every pattern matches its file once; builds nothing
@@ -52,9 +51,9 @@ import os
 import re
 import shutil
 import subprocess
-from mutation_process import run_bytes, run_text, utf8_stdio
+import mutation_process
+from mutation_process import utf8_stdio
 from mutation_journal import JournalError, RestoreJournal, journal_path, repaired_loaded_module
-from mutation_process import run_bytes, run_text
 import sys
 import time
 import uuid
@@ -3497,6 +3496,14 @@ def write(path, text):
         handle.write(text)
 
 
+def run_text(command, **options):
+    return mutation_process.run_with_private_data(mutation_process.run_text, command, RUN_TEMP, **options)
+
+
+def run_bytes(command, **options):
+    return mutation_process.run_with_private_data(mutation_process.run_bytes, command, RUN_TEMP, **options)
+
+
 def build(relaxed=False):
     """Build the MODULE, not the host. Returns True when it compiled.
 
@@ -3523,7 +3530,7 @@ def build(relaxed=False):
     arguments = ["dotnet", "build", CSPROJ, "-c", "Release", "--nologo", "-v:quiet"]
     if relaxed:
         arguments.append("-p:TreatWarningsAsErrors=false")
-    proc = run_text(arguments, capture_output=True, timeout=900)
+    proc = mutation_process.isolated_dotnet_build(run_text, arguments, env=CHILD_ENV, capture_output=True, timeout=900)
     return proc.returncode == 0, proc.stdout or ""
 
 

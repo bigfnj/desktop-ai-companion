@@ -14,7 +14,8 @@
     Pull request phase (-OpenPullRequests): for each eligible build that has no prior pull request (open, closed or merged; matched by its
     branch, agentbroker-repin/<build>), creates that branch from the current commit with the entry merged into
     tools/AgentBroker.Pins/agentbroker-pins.json, pushes it and opens a DRAFT pull request. -DryRun prints the plan and
-    changes nothing. It never merges, approves or pushes to the base branch.
+    changes nothing. A new draft supersedes older open bot drafts for that product. Each receives a comment naming its
+    successor before closure. A retry resumes incomplete closures. Historical draft decisions remain on record.
 
     The Codex desktop app is a Microsoft Store package that this check cannot fetch; it stays a manual re-pin with
     Test-AgentBrokerRepin.ps1 against the installed package.
@@ -64,6 +65,7 @@ $script:ClaudeWrapper = '@anthropic-ai/claude-code'
 $script:ClaudeNative = '@anthropic-ai/claude-code-win32-x64'
 $script:BranchPrefix = 'agentbroker-repin/'
 $script:BotName = 'github-actions[bot]'
+$script:SupersessionMarker = '<!-- agentbroker-repin supersession v1 -->'
 $script:BotEmail = '41898282+github-actions[bot]@users.noreply.github.com'
 
 # ---- Selection rules (pure, fixture-tested) ----
@@ -195,8 +197,7 @@ function Test-WorkflowContract([string]$Text) {
 }
 
 function Test-ScriptNeverMerges([string]$Text) {
-    # This script is what the workflow runs; it may create and push a re-pin branch and open a DRAFT pull request,
-    # nothing more. Comment lines are skipped, so documentation can name what is refused.
+    # This script opens re-pin drafts and closes superseded ones. Comment lines are skipped for the merge and base-push checks.
     $code = (@($Text -split "`r?`n" | Where-Object { $_ -notmatch '^\s*#' }) -join "`n")
     $findings = New-Object 'Collections.Generic.List[string]'
     if ($code -match "(?i)'pr',\s*'(merge|review)'|gh\s+pr\s+(merge|review)") { $findings.Add('it can merge or approve a pull request') }
@@ -370,6 +371,66 @@ function Find-BuildPullRequest([string]$Branch, [string]$Repository, [scriptbloc
     return @($parsed | Where-Object { $_.headRefName -ceq $Branch })
 }
 
+function Get-RepinApiResult([string]$Endpoint, [switch]$Paginate) {
+    $arguments = @('api', $Endpoint)
+    if ($Paginate) { $arguments += @('--paginate', '--slurp') }
+    $json = @(Invoke-Native 'gh' $arguments) -join "`n"
+    $result = ConvertFrom-Json -InputObject $json -NoEnumerate
+    if (-not $Paginate) {
+        if ($result -isnot [pscustomobject]) { throw 'Invalid pull request response for re-pin drafts.' }
+        return $result
+    }
+    if ($result -isnot [array]) { throw 'Invalid paginated GitHub response for re-pin drafts.' }
+    foreach ($page in $result) {
+        if ($page -isnot [array]) { throw 'Invalid page in GitHub response for re-pin drafts.' }
+        foreach ($row in $page) { $row }
+    }
+}
+
+function Get-RepinBranchBuild([string]$Branch) {
+    # Get-BuildId formats these two pin types using PinDocument.ThreePartVersion.
+    $component = '(?:0|[1-9][0-9]{0,8})'
+    if ($Branch -cnotmatch "\Aagentbroker-repin/(?<product>claude-code|codex-vscode)-(?<version>$component(?:\.$component){2})-[0-9a-f]{12}\z") { return }
+    [pscustomobject]@{ Product = $Matches.product; Version = [version]$Matches.version }
+}
+
+function Get-RepinDraftBuild($Pull, [string]$Repository, [string]$Base) {
+    if ($Pull.state -cne 'open' -or $Pull.draft -ne $true -or
+        $null -eq $Pull.user -or $Pull.user.type -cne 'Bot' -or $Pull.user.login -cne $script:BotName -or
+        $Pull.base.ref -cne $Base -or $null -eq $Pull.head.repo -or $Pull.head.repo.full_name -ine $Repository) { return }
+    return Get-RepinBranchBuild $Pull.head.ref
+}
+
+function Close-SupersededRepinDrafts([string]$Branch, [int]$Number, [string]$Repository, [string]$Base) {
+    $api = "repos/$Repository"
+    $current = Get-RepinApiResult "$api/pulls/$Number"
+    $build = Get-RepinDraftBuild $current $Repository $Base
+    # Only a PR opened by the superseding workflow can resume an interrupted cleanup on a dedupe hit.
+    if (-not $build -or $current.head.ref -cne $Branch -or -not ([string]$current.body).Contains($script:SupersessionMarker)) { return }
+    $comment = "Superseded by #$Number, the newer $($build.Product) re-pin draft."
+    $baseQuery = [uri]::EscapeDataString($Base)
+    $open = @(Get-RepinApiResult "$api/pulls?state=open&base=$baseQuery&per_page=100" -Paginate)
+    foreach ($candidate in $open) {
+        $older = Get-RepinDraftBuild $candidate $Repository $Base
+        if (-not $older -or $older.Product -cne $build.Product -or $older.Version -ge $build.Version) { continue }
+        $target = [string]$candidate.number
+        $fresh = Get-RepinApiResult "$api/pulls/$target"
+        if ($fresh.head.ref -cne $candidate.head.ref -or -not (Get-RepinDraftBuild $fresh $Repository $Base)) { continue }
+
+        $comments = @(Get-RepinApiResult "$api/issues/$target/comments?per_page=100" -Paginate)
+        $alreadyCommented = @($comments | Where-Object { $null -ne $_.user -and $_.user.type -ceq 'Bot' -and $_.user.login -ceq $script:BotName -and $_.body -ceq $comment }).Count -gt 0
+        if (-not $alreadyCommented) { Invoke-Native 'gh' @('pr', 'comment', $target, '--repo', $Repository, '--body', $comment) | Out-Null }
+
+        # A maintainer may have taken either draft out of this workflow during enumeration or commenting.
+        $current = Get-RepinApiResult "$api/pulls/$Number"
+        if ($current.head.ref -cne $Branch -or -not (Get-RepinDraftBuild $current $Repository $Base)) { return }
+        $fresh = Get-RepinApiResult "$api/pulls/$target"
+        if ($fresh.head.ref -cne $candidate.head.ref -or -not (Get-RepinDraftBuild $fresh $Repository $Base)) { continue }
+        Invoke-Native 'gh' @('pr', 'close', $target, '--repo', $Repository) | Out-Null
+        Write-Output "Closed re-pin draft #$target as superseded by #$Number."
+    }
+}
+
 function Open-PlannedPullRequests([string]$out, $planned) {
     $gh = Get-Command gh -ErrorAction SilentlyContinue
     $canQuery = $null -ne $gh -and ($env:GH_TOKEN -or -not $DryRun)
@@ -379,24 +440,57 @@ function Open-PlannedPullRequests([string]$out, $planned) {
     $repository = ConvertTo-GitHubRepository ([string]$origin[0])
     $base = (& git -C $script:RepoRoot rev-parse HEAD).Trim()
     $gitAuthReady = $false
-    foreach ($pr in $planned) {
+    # A request can name multiple versions newest first. Establish older drafts before the draft that supersedes them.
+    $ordered = @($planned | Sort-Object -Stable {
+        $build = Get-RepinBranchBuild $_.Branch
+        if (-not $build -or $_.Branch -cne ($script:BranchPrefix + $_.Id)) { throw "Invalid re-pin build branch '$($_.Branch)'." }
+        $build.Version
+    })
+    foreach ($pr in $ordered) {
         $existing = @(if ($canQuery) { Find-BuildPullRequest ([string]$pr.Branch) $repository })
-        if ($existing.Count -gt 0) { Write-Output ("Skipped $($pr.Id): pull request #" + $existing[0].number + ' already records this build; closed decisions are retained.'); continue }
+        if ($existing.Count -gt 0) {
+            Write-Output ("Skipped $($pr.Id): pull request #" + $existing[0].number + ' already records this build; closed decisions are retained.')
+            if (-not $DryRun -and $existing[0].state -ceq 'OPEN') {
+                Close-SupersededRepinDrafts $pr.Branch $existing[0].number $repository $BaseBranch
+            }
+            continue
+        }
         if (-not $DryRun -and -not $gitAuthReady) { Invoke-Native 'gh' @('auth', 'setup-git') | Out-Null; $gitAuthReady = $true }
         $merge = Join-Path $out ('merge-' + $pr.Id)
+        # -MergeEntry requires an empty output. Keep the previous attempt's evidence on a retry.
+        if (Test-Path -LiteralPath $merge) { $merge += '-' + [guid]::NewGuid().ToString('N') }
         & pwsh -NoProfile -File $script:Helper -MergeEntry $pr.EntryFile -OutputDirectory $merge | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "The entry for $($pr.Id) could not be merged into the pin document." }
         $target = Join-Path $script:RepoRoot $script:PinDocumentRelative
         Invoke-Native 'git' @('-C', $script:RepoRoot, 'switch', '--quiet', '--force-create', [string]$pr.Branch, $base) | Out-Null
-        if ($DryRun) { Write-Output ("DRY-RUN: copy " + (Join-Path $merge 'agentbroker-pins.json') + " over $target") }
-        else { Copy-Item -LiteralPath (Join-Path $merge 'agentbroker-pins.json') -Destination $target -Force }
-        Invoke-Native 'git' @('-C', $script:RepoRoot, 'add', '--', $script:PinDocumentRelative) | Out-Null
-        Invoke-Native 'git' @('-C', $script:RepoRoot, '-c', "user.name=$($script:BotName)", '-c', "user.email=$($script:BotEmail)", 'commit', '--quiet',
-            '-m', [string]$pr.Title, '-m', 'Drafted by the scheduled AgentBroker re-pin check; see the pull request for the evidence and the review checklist.') | Out-Null
-        Invoke-Native 'git' @('-C', $script:RepoRoot, 'push', '--force', 'origin', ('HEAD:refs/heads/' + [string]$pr.Branch)) | Out-Null
-        Invoke-Native 'gh' @('pr', 'create', '--repo', $repository, '--draft', '--base', $BaseBranch, '--head', [string]$pr.Branch, '--title', [string]$pr.Title, '--body-file', [string]$pr.BodyFile) |
-            ForEach-Object { Write-Output $_ }
-        Invoke-Native 'git' @('-C', $script:RepoRoot, 'switch', '--quiet', '--detach', $base) | Out-Null
+        $createdRemotely = $false
+        try {
+            if ($DryRun) { Write-Output ("DRY-RUN: copy " + (Join-Path $merge 'agentbroker-pins.json') + " over $target") }
+            else { Copy-Item -LiteralPath (Join-Path $merge 'agentbroker-pins.json') -Destination $target -Force }
+            Invoke-Native 'git' @('-C', $script:RepoRoot, 'add', '--', $script:PinDocumentRelative) | Out-Null
+            Invoke-Native 'git' @('-C', $script:RepoRoot, '-c', "user.name=$($script:BotName)", '-c', "user.email=$($script:BotEmail)", 'commit', '--quiet',
+                '-m', [string]$pr.Title, '-m', 'Drafted by the scheduled AgentBroker re-pin check; see the pull request for the evidence and the review checklist.') | Out-Null
+            Invoke-Native 'git' @('-C', $script:RepoRoot, 'push', '--force', 'origin', ('HEAD:refs/heads/' + [string]$pr.Branch)) | Out-Null
+            $bodyFile = $pr.BodyFile
+            if (-not $DryRun) {
+                $bodyFile = Join-Path $merge 'pull-request.md'
+                [IO.File]::WriteAllText($bodyFile, [IO.File]::ReadAllText($pr.BodyFile) + "`n" + $script:SupersessionMarker + "`n", [Text.UTF8Encoding]::new($false))
+            }
+            Invoke-Native 'gh' @('pr', 'create', '--repo', $repository, '--draft', '--base', $BaseBranch, '--head', [string]$pr.Branch, '--title', [string]$pr.Title, '--body-file', [string]$bodyFile) |
+                ForEach-Object { Write-Output $_ }
+            $createdRemotely = $true
+        } finally {
+            try { Invoke-Native 'git' @('-C', $script:RepoRoot, 'switch', '--quiet', '--detach', $base) | Out-Null }
+            catch {
+                if ($createdRemotely) { throw }
+                Write-Warning "Could not restore detached checkout after draft creation failed: $($_.Exception.Message)"
+            }
+        }
+        if (-not $DryRun) {
+            $created = @(Find-BuildPullRequest $pr.Branch $repository)
+            if ($created.Count -ne 1) { throw "Created the draft for $($pr.Branch) but could not identify it for supersession. Retry the check." }
+            Close-SupersededRepinDrafts $pr.Branch $created[0].number $repository $BaseBranch
+        }
     }
 }
 
@@ -431,6 +525,9 @@ function Invoke-SelfTest {
     Assert $nullRefused 'REPIN_BUILD_HISTORY_NULL: a null response cannot mean an empty decision history'
     $noPrior = @(Find-BuildPullRequest 'agentbroker-repin/synthetic' 'synthetic-owner/synthetic-repo' { param($Arguments) [pscustomobject]@{ ExitCode = 0; Text = '[]' } })
     Assert ($noPrior.Count -eq 0) 'REPIN_BUILD_HISTORY_EMPTY_WITNESS: a real empty array can prove no prior decision'
+
+    . (Join-Path $script:RepoRoot 'tests\AgentBrokerRepinDraftFixtures.ps1')
+    Test-RepinDraftSupersession
 
     Assert ((Test-DownloadUrl 'https://registry.npmjs.org/@anthropic-ai/x/-/x-1.tgz' @('registry.npmjs.org')) -and
         -not (Test-DownloadUrl 'http://registry.npmjs.org/x.tgz' @('registry.npmjs.org')) -and
@@ -494,7 +591,7 @@ function Invoke-SelfTest {
     }
     $self = Get-Content -LiteralPath $PSCommandPath -Raw -Encoding utf8
     $selfFindings = Test-ScriptNeverMerges $self
-    Assert ($selfFindings.Count -eq 0) ('this script only drafts: ' + ($selfFindings -join '; '))
+    Assert ($selfFindings.Count -eq 0) ('the script cannot merge, approve or push to the base branch: ' + ($selfFindings -join '; '))
     $mergeCall = "`nInvoke-Native 'gh' @('pr', '" + "merge', '1')`n"
     $basePush = "`nInvoke-Native 'git' @('pu" + "sh', 'origin', 'HEAD:refs/heads/mas" + "ter')`n"
     Assert ((Test-ScriptNeverMerges ($self + $mergeCall)).Count -gt 0 -and (Test-ScriptNeverMerges ($self + $basePush)).Count -gt 0 -and
