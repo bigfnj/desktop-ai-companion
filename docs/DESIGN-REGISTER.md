@@ -8705,11 +8705,20 @@ Added in the review round (Codex REWORK on cd19c17c, 2026-11-25; the coordinator
   beside the WAV, and the manual action reports failure while preserving the existing transcript.
 - A failed captions write deletes its `.partial`, and the by-date layout reserves the `.partial` name with the rest of a
   capture's names, so one left by a crash is never taken over by the next capture in the same minute.
-- The probe (`tools/remembrance/Describe-TeamsCaptions.ps1`) withholds WHOLE any id or class name with a space, an "@" or
-  more than 64 characters, before it masks digits and GUIDs, prints only known framework ids, and warns at the top and
-  the end that what is left comes from Teams and must be read before it is shared. The cost is known: Chromium's class
-  names are space-separated lists, so the probe gives no class tokens, and a profile leans on AutomationIds, control
-  types and structure.
+- The Teams captions probe (`tools/remembrance/Describe-TeamsCaptions.ps1`, updated for F-L03) screens each AutomationId
+  as a whole and splits each class string on whitespace. By default it masks GUIDs and long digit runs, then prints
+  known structural tokens and tokens whose entire spelling matches a case-sensitive Fluent UI v9 or Northstar rule.
+  Framework IDs are limited to known values or `<other>`. One `<withheld>` replaces an unrecognized
+  AutomationId or a consecutive run of unrecognized class tokens. The placeholder reveals neither the ID length nor
+  which characters it contained. A name can fit either rule. For example, `fui-Avery` and `ui-boxavery` both pass.
+  Review candidate selectors on the meeting computer.
+- Use `-ShowTokens` only for local inspection when the default hides a possible selector. This switch is off by default.
+  It displays raw AutomationIds and class tokens on element rows marked for local reading and escapes nonprinting
+  characters. Warnings appear at the start and end of the report. Share only the selectors derived from the inspection.
+- The probe omits the window root's Name from its cache request. Descendant Names enter memory and can contain the page
+  or meeting title. Even with `-Full` or `-ShowTokens`, a name length is printed only for a descendant that mentions
+  captions, changed, appeared, or sits below a node that mentions captions. Window, TitleBar and Document never show a
+  name length. The reported lengths and child counts can reveal information about speakers and meeting size.
 - `tests/runtime-hardening-selftest.ps1`'s read-only check is TRANSITIVE: it scans every production file under
   `modules/Remembrance` that names UI Automation's client (found by content, so a new helper is covered the day it
   exists), the captions partial and the probe, and refuses every way to get a pattern (the only way to act through UI

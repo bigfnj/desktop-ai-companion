@@ -1,32 +1,28 @@
 #requires -Version 5.1
 #
-# Describes the element structure around Microsoft Teams live captions in a running meeting. Use the output to
-# identify selectors for Remembrance's caption reader (modules\Remembrance\Captions\TeamsCaptionSource.cs).
+# Describes the structure around live captions in Teams. Remembrance's reader needs selectors that distinguish
+# captions from another panel with the same shape, such as meeting chat. Run this probe when identifying a layout.
 #
-# WHAT IT READS. The UI Automation tree of every top-level window that belongs to an ms-teams process (new Teams), read
-# twice, a few seconds apart, through the same managed client the app uses (System.Windows.Automation).
-# The probe reads UI Automation properties and cached child elements.
+# WHAT IT READS. The probe takes two UI Automation property and child-element snapshots of the top-level windows
+# owned by the selected process. It uses no control patterns, focus changes, keyboard or mouse input, or window messages.
+# The root request excludes Name. Descendant Names are read into memory and may include a meeting or page title.
+# No Name, Value or HelpText is printed.
 #
-# WHAT IT PRINTS, to this console only (it writes no file):
-#   - for each element: its control type, AutomationId, class name, framework, live-region setting, child count, whether
-#     it is off screen, and, for descendants only, the LENGTH of its name;
-#   - whether its name, AutomationId or class mentions "caption" (one yes/no, not the text);
-#   - whether its name's length changed, or it appeared, between the two reads (caption text changes as people talk).
-# The window's title is never requested. Descendant Names are read into memory to derive their lengths and the
-# "mentions caption" flag. No Name, Value or HelpText is printed. An AutomationId is screened as one token. A class
-# is split on whitespace and each token is screened separately. Only exact known structural tokens are printed,
-# after masking GUIDs and long digit runs. Unrecognized tokens, including a name with no spaces, are withheld.
-# An AutomationId containing whitespace reports its length. Otherwise an "@" is reported as such, and an ID
-# longer than 64 characters reports its length. Unknown class tokens all print the same placeholder.
-# Review the output on this computer before sharing it.
+# WHAT IT PRINTS. The console shows control structure, counts and caption/change flags. Name lengths appear only
+# for elements that mention captions, changed or appeared, or beneath an element mentioning captions. Window,
+# TitleBar and Document never show a name length. Lengths and counts can describe the meeting's size and speakers.
 #
-# HOW TO USE IT (the owner's step; see lanes\f's report for the full list):
+# AutomationIds are screened whole. Class strings are split on whitespace. After masking GUIDs and long digit runs,
+# only known tokens and complete Fluent v9 or Northstar class spellings pass. A structural-looking token may contain a
+# name: ui-boxavery passes the Northstar rule. Unknowns print as <withheld>, once per consecutive class-token run.
+# Read output locally before sharing. Use -ShowTokens only for local selector discovery. It shows unscreened ids and
+# classes, marks the output, and escapes non-printing characters. Share only the selectors you derive from it.
 #   1. Join a meeting in the Teams desktop app (new Teams) and turn on live captions; let people talk.
 #   2. In a PowerShell window:
 #        powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\remembrance\Describe-TeamsCaptions.ps1
 #      It prints the parts of the tree that mention captions or changed while it watched. -Full prints every element.
-#   3. Repeat with captions in each place Teams offers (bottom, top, the right-side panel, popped out) if you can.
-#   4. Read the output before passing it on: it should hold control types, ids and numbers only.
+#   3. Repeat with captions in each placement you use. Use -ShowTokens locally if a needed selector was withheld.
+#   4. Check the output on this computer. With -ShowTokens, share only the derived selectors.
 #
 # Exit 0 = described at least one Teams window. 2 = no ms-teams window was found. 4 = UI Automation failed.
 
@@ -36,6 +32,8 @@ param(
     [int] $Seconds = 4,
     # Print every element of every Teams window, not only the parts that mention captions or changed.
     [switch] $Full,
+    # Show unscreened identifiers and class tokens on this console for local selector discovery.
+    [switch] $ShowTokens,
     # Walk the raw view (every element) instead of the control view (the default, what assistive technology sees).
     [switch] $RawView,
     # Stop describing a window after this many elements, so a huge tree cannot flood the console.
@@ -52,46 +50,68 @@ Add-Type -AssemblyName UIAutomationTypes
 
 $AE = [System.Windows.Automation.AutomationElement]
 
-# A token can itself be a name. Only these complete selector tokens may be printed. Ordinal comparison keeps
-# case variants and strings containing invisible characters out of the list.
-$KnownIdentifiers = [Collections.Generic.HashSet[string]]::new([string[]]@('fui-Button', 'fui-Text', 'ui-box', 'ListBox', 'caption-text-#', 'caption-text-{guid}'), [StringComparer]::Ordinal)
+# Exact tokens and Fluent component/slot class spellings. \A and \z require the entire token, including its end.
+$KnownIdentifiers = [Collections.Generic.HashSet[string]]::new([string[]]@('ListBox', 'caption-text-#', 'caption-text-{guid}'), [StringComparer]::Ordinal)
 $IdentifierBound = 64
+$FluentTokenPattern = [regex]::new('\A(?:fui-[A-Z][A-Za-z]*(?:__[a-z][A-Za-z]*)?|ui-[a-z]+(?:__[a-z]+)*)\z', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+$KnownFrameworks = [Collections.Generic.HashSet[string]]::new([string[]]@('Chrome', 'DirectUI', 'InternetExplorer', 'Win32', 'WinForm', 'WPF', 'XAML'), [StringComparer]::Ordinal)
+$RawMarker = 'LOCAL READING ONLY. Tokens may contain names. Share only derived selectors. | '
+$ShareWarning = 'READ BEFORE SHARING. Name lengths and counts can describe meeting size and speakers. Review the output locally.'
 
 function Get-ScreenedToken([string] $Text) {
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
     if ($Text.Length -gt $IdentifierBound) { return '<withheld>' }
     $masked = [regex]::Replace($Text, '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}', '{guid}')
     $masked = [regex]::Replace($masked, '\d{6,}', '#')
-    if ($KnownIdentifiers.Contains($masked)) { return $masked }
+    if ($KnownIdentifiers.Contains($masked) -or $FluentTokenPattern.IsMatch($masked)) { return $masked }
     return '<withheld>'
 }
 
-function Get-MaskedIdentifier([string] $Text) {
-    if ([string]::IsNullOrEmpty($Text)) { return '' }
-    # A whole AutomationId keeps its existing diagnostics for whitespace, addresses and excessive length.
-    if ($Text -match '\s') { return '<withheld: has spaces, ' + $Text.Length + ' chars>' }
-    if ($Text.IndexOf('@') -ge 0) { return '<withheld: contains @>' }
-    if ($Text.Length -gt $IdentifierBound) { return '<withheld: ' + $Text.Length + ' chars>' }
-    return Get-ScreenedToken $Text
-}
-
 function Get-MaskedClass([string] $Text) {
+    $previous = ''
     $tokens = foreach ($token in ($Text -split '\s+')) {
-        if ($token.Length -gt 0) { Get-ScreenedToken $token }
+        if ($token.Length -eq 0) { continue }
+        $screened = Get-ScreenedToken $token
+        if ($screened -cne '<withheld>' -or $previous -cne '<withheld>') { $screened }
+        $previous = $screened
     }
     return ($tokens -join ' ')
 }
 
-# The framework ids UI Automation reports for the kinds of window Teams and Windows draw; anything else is withheld.
-$KnownFrameworks = @('Chrome', 'DirectUI', 'InternetExplorer', 'Win32', 'WinForm', 'WPF', 'XAML')
+function ConvertTo-LocalToken([string] $Text) {
+    # Preserve printable Unicode scalars. Escape controls, formatting and direction controls, unassigned/private
+    # characters, unpaired surrogates, and Unicode line/paragraph separators before writing to a console.
+    $line = [Text.StringBuilder]::new($Text.Length)
+    for ($i = 0; $i -lt $Text.Length; $i++) {
+        $width = 1
+        if ([char]::IsSurrogatePair($Text, $i)) { $width = 2 }
+        $category = [Globalization.CharUnicodeInfo]::GetUnicodeCategory($Text, $i)
+        if ($category -in @('Control', 'Format', 'Surrogate', 'PrivateUse', 'OtherNotAssigned', 'LineSeparator', 'ParagraphSeparator')) {
+            $scalar = if ($width -eq 2) { [char]::ConvertToUtf32($Text, $i) } else { [int]$Text[$i] }
+            [void]$line.Append(('\u{0:X4}' -f $scalar))
+        } else {
+            [void]$line.Append($Text, $i, $width)
+        }
+        $i += $width - 1
+    }
+    return $line.ToString()
+}
+
+function Format-ProbeToken([string] $Text, [switch] $Class) {
+    if ($ShowTokens) { return ConvertTo-LocalToken $Text }
+    if ($Class) { return Get-MaskedClass $Text }
+    return Get-ScreenedToken $Text
+}
 
 function Get-KnownFramework([string] $Text) {
     if ([string]::IsNullOrEmpty($Text)) { return '' }
-    if ($KnownFrameworks -ccontains $Text) { return $Text }
+    if ($KnownFrameworks.Contains($Text)) { return $Text }
     return '<other>'
 }
 
-$ShareWarning = 'Only known selector tokens are shown. Read this output on this computer before you share it, and delete any line that holds a ' +
-                "person's name, a meeting's title or anything else from the meeting."
+function Write-SharingNotice {
+    if ($ShowTokens) { Write-Host ($RawMarker + $ShareWarning) } else { Write-Host $ShareWarning }
+}
 
 function Test-MentionsCaption([string] $Text) {
     return (-not [string]::IsNullOrEmpty($Text)) -and ($Text.IndexOf('caption', [StringComparison]::OrdinalIgnoreCase) -ge 0)
@@ -149,7 +169,7 @@ function Read-Window($Window) {
         if ($null -ne $runtime) { $key = (@($runtime) -join '.') }
         $records.Add([pscustomobject]@{
             Depth = $depth; Path = $path; Key = $key; Type = $typeName
-            Id = (Get-MaskedIdentifier $id); Class = (Get-MaskedClass $class)
+            Id = (Format-ProbeToken $id); Class = (Format-ProbeToken $class -Class)
             Framework = (Get-KnownFramework ([string](Get-Cached $element $AE::FrameworkIdProperty)))
             Live = $(if ($null -ne $live) { [string]$live } else { '' })
             Offscreen = [bool](Get-Cached $element $AE::IsOffscreenProperty)
@@ -161,6 +181,44 @@ function Read-Window($Window) {
         }
     }
     return ,$records
+}
+
+# Read-Window returns records in tree order, so each parent's caption-subtree status is known before its children.
+function Format-ProbeRows($Records) {
+    $show = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $mentioned = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($r in $Records) {
+        $slash = $r.Path.LastIndexOf('/')
+        $belowCaption = $slash -ge 0 -and $mentioned.Contains($r.Path.Substring(0, $slash))
+        if ($r.Mentions -or $belowCaption) { [void]$mentioned.Add($r.Path) }
+        if ($Full -or $r.Changed -or $r.New -or $mentioned.Contains($r.Path)) {
+            $path = $r.Path
+            while ($show.Add($path)) {
+                $slash = $path.LastIndexOf('/')
+                if ($slash -lt 0) { break }
+                $path = $path.Substring(0, $slash)
+            }
+        }
+    }
+    foreach ($r in $Records) {
+        if (-not $show.Contains($r.Path)) { continue }
+        $flags = @()
+        if ($r.Mentions) { $flags += 'MENTIONS-CAPTION' }
+        if ($r.Changed) { $flags += 'NAME-LENGTH-CHANGED' }
+        if ($r.New) { $flags += 'APPEARED' }
+        if ($r.Offscreen) { $flags += 'offscreen' }
+        $eligible = $r.Changed -or $r.New -or $mentioned.Contains($r.Path)
+        $showLength = $eligible -and $null -ne $r.NameLength -and $r.Type -cnotin @('Window', 'TitleBar', 'Document')
+        $prefix = if ($ShowTokens) { $RawMarker } else { '' }
+        $line = $prefix + ('  ' * $r.Depth) + $r.Type +
+                $(if ($r.Id.Length) { " id='" + $r.Id + "'" } else { '' }) +
+                $(if ($r.Class.Length) { " class='" + $r.Class + "'" } else { '' }) +
+                $(if ($r.Framework.Length) { ' fw=' + $r.Framework } else { '' }) +
+                $(if ($r.Live.Length -and $r.Live -ne 'Off') { ' live=' + $r.Live } else { '' }) +
+                ' kids=' + $r.Kids + $(if ($showLength) { ' name=' + $r.NameLength + 'ch' }) +
+                $(if ($flags.Count) { ' [' + ($flags -join ' ') + ']' } else { '' })
+        $line
+    }
 }
 
 $teams = @(Get-Process -Name $ProcessName -ErrorAction SilentlyContinue)
@@ -186,9 +244,9 @@ if ($windows.Count -eq 0) {
     exit 2
 }
 
-Write-Host ('READ BEFORE SHARING: ' + $ShareWarning)
+Write-SharingNotice
 Write-Host ($ProcessName + ' top-level windows: ' + $windows.Count + '. View: ' + $(if ($RawView) { 'raw' } else { 'control' }) +
-            '. Reading each twice, ' + $Seconds + ' s apart. Only descendant name lengths are reported.')
+            '. Reading each twice, ' + $Seconds + ' s apart.')
 $first = @{}
 $failed = 0
 for ($w = 0; $w -lt $windows.Count; $w++) {
@@ -208,45 +266,14 @@ for ($w = 0; $w -lt $windows.Count; $w++) {
             elseif ($before[$r.Key] -ne $r.NameLength) { $r.Changed = $true }
         }
     }
-    # The lines to print: everything with -Full; otherwise each element that mentions captions or changed, with the
-    # elements above it (its path) and, for one that mentions captions, everything below it.
-    $show = New-Object 'System.Collections.Generic.HashSet[string]'
-    $subtreeRoots = @()
-    foreach ($r in $second) {
-        if ($Full -or $r.Mentions -or $r.Changed -or $r.New) {
-            $parts = $r.Path.Split('/')
-            for ($p = 1; $p -le $parts.Length; $p++) { [void]$show.Add((($parts[0..($p - 1)]) -join '/')) }
-            if ($r.Mentions) { $subtreeRoots += $r.Path }
-        }
-    }
-    foreach ($r in $second) {
-        foreach ($rootPath in $subtreeRoots) {
-            if ($r.Path.StartsWith($rootPath + '/', [StringComparison]::Ordinal)) { [void]$show.Add($r.Path); break }
-        }
-    }
     $mentions = @($second | Where-Object { $_.Mentions }).Count
     $changed = @($second | Where-Object { $_.Changed -or $_.New }).Count
     Write-Host ''
     Write-Host ('=== window ' + $w + ': ' + $second.Count + ' elements' + $(if ($second.Count -ge $MaxNodes) { ' (stopped at -MaxNodes)' } else { '' }) +
                 ', ' + $mentions + ' mention captions, ' + $changed + ' changed or appeared between the reads ===')
-    foreach ($r in $second) {
-        if (-not $show.Contains($r.Path)) { continue }
-        $flags = @()
-        if ($r.Mentions) { $flags += 'MENTIONS-CAPTION' }
-        if ($r.Changed) { $flags += 'NAME-LENGTH-CHANGED' }
-        if ($r.New) { $flags += 'APPEARED' }
-        if ($r.Offscreen) { $flags += 'offscreen' }
-        $line = ('  ' * $r.Depth) + $r.Type +
-                $(if ($r.Id.Length) { " id='" + $r.Id + "'" } else { '' }) +
-                $(if ($r.Class.Length) { " class='" + $r.Class + "'" } else { '' }) +
-                $(if ($r.Framework.Length) { ' fw=' + $r.Framework } else { '' }) +
-                $(if ($r.Live.Length -and $r.Live -ne 'Off') { ' live=' + $r.Live } else { '' }) +
-                ' kids=' + $r.Kids + $(if ($null -ne $r.NameLength) { ' name=' + $r.NameLength + 'ch' }) +
-                $(if ($flags.Count) { ' [' + ($flags -join ' ') + ']' } else { '' })
-        Write-Host $line
-    }
+    Format-ProbeRows $second | ForEach-Object { Write-Host $_ }
 }
 Write-Host ''
-Write-Host ('READ BEFORE SHARING: ' + $ShareWarning)
+Write-SharingNotice
 if ($failed -eq $windows.Count) { exit 4 }
 exit 0

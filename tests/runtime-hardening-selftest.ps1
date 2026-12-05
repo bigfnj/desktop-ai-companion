@@ -8863,55 +8863,36 @@ Assert-True ($blfFound.Count -eq 0) (
     'lane bl/f: the Teams caption reader only reads properties: no acting pattern, focus, event handler, input or window message in any of ' +
     $blfSources.Count + ' compiled Remembrance sources (self-test code included, linked sources included) or the probe' +
     $(if ($blfFound.Count) { ' -- found ' + ($blfFound -join '; ') } else { '' }))
-# Run the probe's screening functions over invented input, without opening a window.
-$blfMask = [regex]::Match($blfProbe, '(?s)function Get-MaskedIdentifier\(\[string\] \$Text\) \{.*?\n\}').Value
-$blfScreen = [regex]::Match($blfProbe, '(?s)function Get-ScreenedToken\(\[string\] \$Text\) \{.*?\n\}').Value
-$blfMaskClass = [regex]::Match($blfProbe, '(?s)function Get-MaskedClass\(\[string\] \$Text\) \{.*?\n\}').Value
-$blfMaskDef = @([regex]::Match($blfProbe, '(?m)^\$KnownIdentifiers = .+$').Value,
-    [regex]::Match($blfProbe, '\$IdentifierBound = \d+').Value, $blfScreen, $blfMask, $blfMaskClass) -join "`n"
-$blfMasked = @(& { . ([scriptblock]::Create($blfMaskDef))
-    Get-MaskedIdentifier 'someone@example.invalid'
-    Get-MaskedIdentifier 'Avery Example'
-    Get-MaskedIdentifier ('k' * 65)
-    Get-MaskedIdentifier 'caption-text-123456789' })
-$blfSpace = $blfMask.IndexOf("if (`$Text -match '\s') { return '<withheld", [StringComparison]::Ordinal)
-$blfMasking = $blfMask.IndexOf('return Get-ScreenedToken $Text', [StringComparison]::Ordinal)
-Assert-True ($blfMask.Length -gt 0 -and $blfSpace -ge 0 -and $blfMasking -gt $blfSpace -and
-    ($blfMasked -join '|') -ceq '<withheld: contains @>|<withheld: has spaces, 13 chars>|<withheld: 65 chars>|caption-text-#' -and
-    $blfProbe -cmatch 'Id = \(Get-MaskedIdentifier \$id\)' -and
-    $blfProbe -cmatch 'Framework = \(Get-KnownFramework ' -and
-    ([regex]::Matches($blfProbe, [regex]::Escape("Write-Host ('READ BEFORE SHARING: ' + `$ShareWarning)"))).Count -eq 2 -and
-    $blfProbe -cnotmatch '\b(Out-File|Set-Content|Add-Content|New-Item|Export-\w+)\b|\[(System\.)?IO\.File\]') (
-    'lane bl/f: the captions probe withholds an id with a space, an @ or past its bound before masking, warns twice to read it first, and writes no file -- ran: ' +
-    ($blfMasked -join ' | '))
-
-# Name can appear in the cache builder only on the Descendants request. Its scope must exclude Element,
-# and the root properties must come from the separate Element request.
-$blfWindowCache = [regex]::Match($blfProbe, '(?s)function Get-CachedWindow\(\$Window\) \{.*?\n\}').Value
-Assert-True (($blfWindowCache -cmatch '(?m)^\s*\$request\.TreeScope = \[System\.Windows\.Automation\.TreeScope\]::Element\s*$') -and
-    ($blfWindowCache -cmatch '(?m)^\s*\$descendantRequest\.TreeScope = \[System\.Windows\.Automation\.TreeScope\]::Descendants\s*$') -and
-    ([regex]::Matches($blfWindowCache, '\bNameProperty\b').Count -eq 1) -and
-    ($blfWindowCache -cmatch '\$descendantRequest\.Add\(\$AE::NameProperty\)') -and
-    ($blfWindowCache -cmatch '\$root = \$Window\.GetUpdatedCache\(\$request\)') -and
-    ($blfWindowCache -cmatch '\$subtree = \$Window\.GetUpdatedCache\(\$descendantRequest\)') -and
-    ($blfProbe -cmatch 'if \(\$depth -gt 0\) \{ \[string\]\(Get-Cached \$element \$AE::NameProperty\) \}')) (
-    'F-L03 P1: only the descendants request caches Name')
-
-$blfSingleTokens = @(& { . ([scriptblock]::Create($blfMaskDef))
-    Get-MaskedIdentifier 'Avery'
-    Get-MaskedClass 'InventedMeeting'
-    Get-MaskedIdentifier ('ui-' + [char]0x00ad + 'box')
-    Get-MaskedIdentifier 'UI-BOX'
-    Get-MaskedClass 'ui-box'
-    Get-MaskedIdentifier 'caption-text-940000856' })
-Assert-True (($blfSingleTokens -join '|') -ceq '<withheld>|<withheld>|<withheld>|<withheld>|ui-box|caption-text-#') (
-    'F-L03 P2: only exact known identifier tokens can be printed')
-
-$blfMixedClass = & { . ([scriptblock]::Create($blfMaskDef))
-    Get-MaskedClass (" fui-Button  " + ('Z' * 65) + "`tui-box ") }
-Assert-True ($blfMixedClass -ceq 'fui-Button <withheld> ui-box' -and
-    $blfProbe -cmatch 'Class = \(Get-MaskedClass \$class\)') (
+# Run the probe's production cache traversal and output functions against invented data. No real window is opened.
+$blfCacheDetail = ''
+try {
+    $blfCache = & (Join-Path $repoRoot 'tests\Test-CaptionsProbePrivacy.ps1') -ProbePath $blfProbePath
+} catch {
+    $blfCache = $false
+    $blfCacheDetail = ' -- ' + $_.Exception.Message
+}
+Assert-True ($blfCache -is [bool] -and $blfCache -and
+    [regex]::Matches($blfProbe, '\bNameProperty\b', 'IgnoreCase').Count -eq 2 -and
+    [regex]::Matches($blfProbe, '\.\s*TreeScope\s*=', 'IgnoreCase').Count -eq 2 -and
+    $blfProbe -notmatch '\.\s*Current\b(?!\s*\.\s*ProcessId\b)|\bGetCurrentPropertyValue\b|\.\s*Clone\s*\(|-bor\b') (
+    'F-L03 P1: only the descendants request caches Name' + $blfCacheDetail)
+$blfOutput = & (Join-Path $repoRoot 'tests\Test-CaptionsProbeOutput.ps1') -ProbePath $blfProbePath
+Assert-True ($blfOutput.Screening -and $blfProbe -cmatch 'Id = \(Format-ProbeToken \$id\)') (
+    'F-L03 P2: complete screened identifiers alone are displayed')
+Assert-True ($blfOutput.Classes -and $blfProbe -cmatch 'Class = \(Format-ProbeToken \$class -Class\)') (
     'F-L03 P3: each class token is screened in its original order')
+Assert-True ($blfOutput.Framework -and $blfProbe -cmatch 'Framework = \(Get-KnownFramework ') (
+    'F-L03 framework: framework identifiers use ordinal matching')
+Assert-True $blfOutput.RawOptIn 'F-L03 opt-in: unscreened tokens require ShowTokens'
+Assert-True $blfOutput.RawSafe 'F-L03 local output: printable selectors stay literal and controls cannot create a line'
+Assert-True $blfOutput.RawMarked 'F-L03 marker: every unscreened row is marked for local reading'
+Assert-True $blfOutput.Lengths 'F-L03 lengths: only eligible nodes expose lengths in every output mode'
+$blfNotices = [regex]::Matches($blfProbe, '(?m)^Write-SharingNotice\r?$')
+$blfOutputCall = $blfProbe.IndexOf('Format-ProbeRows $second | ForEach-Object { Write-Host $_ }', [StringComparison]::Ordinal)
+Assert-True ($blfOutput.Notice -and $blfNotices.Count -eq 2 -and $blfNotices[0].Index -lt $blfOutputCall -and
+    $blfNotices[1].Index -gt $blfOutputCall -and
+    $blfProbe -notmatch '\b(Out-File|Set-Content|Add-Content|New-Item|Export-\w+)\b|\[(System\.)?IO\.File\]') (
+    'F-L03 notices: warnings bracket console-only output and describe the sharing limits')
 
 # BOTH STOP PATHS FINISH THE CAPTIONS WITH THE TRIM, BEFORE THE AUDIO SAVE (lane bl/f). StopRecording freezes the captions
 # session before it branches, and each branch writes the captions file, cut where the meeting-end trim cuts the audio
