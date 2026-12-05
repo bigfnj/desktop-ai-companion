@@ -1,7 +1,10 @@
 # Shared by the publisher and the committed-payload freshness gate.
 function Get-ModuleSourcePermissionNames([string]$SourceText, [string]$SourceName, [string]$EnumSource) {
     # Remove comments before matching a multiline initializer. The match must reach its boundary so
-    # unfamiliar expressions cannot truncate the permission set shown to the user.
+    # unfamiliar expressions cannot truncate the permission set shown to the user. AgentFlow once
+    # declared eight permissions while its catalog showed four after a comma in a comment. F214
+    # showed that consuming the next initializer field can also drop a real permission.
+    # A partial match on a mixed expression can also understate the consent prompt (RA-187).
     $codeOnly = ($SourceText -split "`n" | ForEach-Object { $_ -replace '//.*$', '' }) -join "`n"
     $permissionsMatch = [regex]::Match($codeOnly, 'Permissions\s*=\s*((?:ModulePermissions\.[A-Za-z_][A-Za-z0-9_]*\s*(?:\|\s*)?)+)(?=\s*[,;}])')
     if (-not $permissionsMatch.Success) {
@@ -10,8 +13,7 @@ function Get-ModuleSourcePermissionNames([string]$SourceText, [string]$SourceNam
               " ModulePermissions.<Name>, because this parser cannot resolve a const or another enum's member." +
               " Refusing to publish a catalog entry that would silently keep, or understate, the permission list."
     }
-    $permissionEnumSource = $EnumSource
-    $permissionEnumBody = [regex]::Match($permissionEnumSource, '(?s)enum ModulePermissions\s*\{(.*?)\r?\n    \}')
+    $permissionEnumBody = [regex]::Match($EnumSource, '(?s)enum ModulePermissions\s*\{(.*?)\r?\n    \}')
     if (-not $permissionEnumBody.Success) { throw 'Could not locate the ModulePermissions enum in src\DesktopAICompanion.Contracts\PluginApi.cs.' }
     $knownPermissions = @([regex]::Matches(
         (($permissionEnumBody.Groups[1].Value -split "`n" | ForEach-Object { $_ -replace '//.*$', '' }) -join "`n"),
@@ -57,7 +59,7 @@ function Read-ModulePayloadVersions([object[]]$Inputs) {
     # File-based .NET 10 uses the SDK already required to build this repository. The package-free
     # reader runs once for all eight DLLs and sends no module code to the runtime loader.
     $requests = @($Inputs | ForEach-Object { $_ | ConvertTo-Json -Compress })
-    $output = @($requests | & dotnet run --file $reader --no-launch-profile)
+    $output = @($requests | & dotnet run --file $reader --no-launch-profile --disable-build-servers '-p:UseSharedCompilation=false')
     if ($LASTEXITCODE -ne 0) { throw "Module payload metadata reader failed (exit $LASTEXITCODE)." }
     foreach ($line in $output) {
         if (-not $line.StartsWith('MODULE_VERSION ', [StringComparison]::Ordinal)) { continue }

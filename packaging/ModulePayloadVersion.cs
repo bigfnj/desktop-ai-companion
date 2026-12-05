@@ -10,23 +10,37 @@ using System.Reflection.PortableExecutable;
 using System.Text.Json;
 
 // Input is one JSON document per line. Only the reviewed reader runs, never code from a module.
-foreach (string? line in ReadLines())
+try
 {
-    var item = JsonSerializer.Deserialize<Input>(line)!;
-    string? version = null, error = null;
-    try { version = ModuleVersion.Read(Convert.FromBase64String(item.Image)); }
-    catch (Exception e) when (e is BadImageFormatException or InvalidDataException or ArgumentException or OverflowException)
-    { error = "Unrecognized module version metadata (" + e.GetType().Name + ")."; }
-    Console.WriteLine("MODULE_VERSION " + JsonSerializer.Serialize(new { item.Id, Version = version, Error = error }));
+    foreach (string line in ReadLines())
+    {
+        var item = JsonSerializer.Deserialize<Input>(line)!;
+        string? version = null, error = null;
+        try { version = ModuleVersion.Read(Convert.FromBase64String(item.Image)); }
+        catch (Exception e) when (e is BadImageFormatException or InvalidDataException or ArgumentException or OverflowException)
+        { error = "Unrecognized module version metadata (" + e.GetType().Name + ")."; }
+        Console.WriteLine("MODULE_VERSION " + JsonSerializer.Serialize(new { item.Id, Version = version, Error = error }));
+    }
+    return 0;
+}
+catch (Exception error)
+{
+    try { Console.Error.WriteLine("MODULE_VERSION_READER_FAILED " + error.GetType().Name); }
+    catch (Exception) { /* Reporting a failure is best effort when stderr is unavailable. */ }
+    return 1;
 }
 
 static IEnumerable<string> ReadLines()
 {
-    while (Console.ReadLine() is { } line) yield return line;
+    // PowerShell can send a UTF-8 preamble even when the native process has an OEM console code page.
+    using var input = new StreamReader(Console.OpenStandardInput(), System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+    while (input.ReadLine() is { } line) yield return line;
 }
 
 record Input(string Id, string Image);
 
+// Recognizes a directly returned ModuleInfo initializer or one stored in a read-only auto-property.
+// Other getter/constructor shapes and nonliteral values are reported as unrecognized.
 static class ModuleVersion
 {
     private static readonly Dictionary<ushort, OpCode> opcodes = typeof(OpCodes).GetFields()

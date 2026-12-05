@@ -29,6 +29,7 @@ $checks = @(
     @{ Name = 'Test-ModulePublishCommit.ps1'; Relative = 'tests/Test-ModulePublishCommit.ps1'; Summary = 'SUMMARY: Test-ModulePublishCommit passed 1 checks.'; New = $true },
     @{ Name = 'Test-ModulePublishCommitCleanup.ps1'; Relative = 'tests/Test-ModulePublishCommitCleanup.ps1'; Summary = 'ModuleCommitCleanupChecks=1'; New = $true },
     @{ Name = 'Test-BuildSdkPin.ps1'; Relative = 'tests/Test-BuildSdkPin.ps1'; Summary = 'BuildSdkPinChecks=1'; New = $true },
+    @{ Name = 'Test-ReleasePublicationRules.ps1'; Relative = 'tests/Test-ReleasePublicationRules.ps1'; CheckMutations = $true; Summary = 'ReleasePublicationMutations=drop-create-draft,publish-before-upload,allow-synthetic-side-branch,omit-ancestry-step,drop-current-tag-exclusion,accept-moved-tag,omit-final-tag-check'; New = $true },
     @{ Name = 'Test-ReleaseNotesRefresh.ps1'; Relative = 'tests/Test-ReleaseNotesRefresh.ps1'; Summary = 'ReleaseNotesChecks=1'; New = $true },
     @{ Name = 'Test-CatalogDeadChild.ps1'; Relative = 'tests/Test-CatalogDeadChild.ps1'; Summary = 'SUMMARY: Test-CatalogDeadChild passed 1 checks; owned children disposed.'; New = $true },
     @{ Name = 'Test-GrantClaudeLocalMcpReadiness.ps1'; Relative = 'tests/Test-GrantClaudeLocalMcpReadiness.ps1'; Summary = 'SUMMARY: Test-GrantClaudeLocalMcpReadiness passed 1 checks; no live policy, CLI or settings access.'; New = $true },
@@ -39,6 +40,7 @@ $checks = @(
     @{ Name = 'Test-CodexEditorProbePreparation.ps1'; Relative = 'tests/Test-CodexEditorProbePreparation.ps1'; Summary = 'PASS: 1 preparation checks; no GUI launched.'; New = $true },
     @{ Name = 'Test-OwnedTestTree.ps1'; Relative = 'tests/Test-OwnedTestTree.ps1'; Summary = 'OwnedTreeChecks=1'; New = $true },
     @{ Name = 'Test-GateDispatchContracts.ps1'; Relative = 'tests/Test-GateDispatchContracts.ps1'; Summary = 'GateDispatchChecks=1'; New = $true },
+    @{ Name = 'Test-HostSelfTestAssertionFloors.ps1'; Relative = 'tests/Test-HostSelfTestAssertionFloors.ps1'; Summary = 'HostMarkerChecks=1'; New = $true },
     @{ Name = 'Test-HarnessOutputContracts.ps1'; Relative = 'tests/Test-HarnessOutputContracts.ps1'; Summary = 'HarnessOutputChecks=1'; New = $true },
     @{ Name = 'Install-LocalAgentBroker.ps1'; Relative = 'tools/agentbroker/Install-LocalAgentBroker.ps1'; Summary = 'PathPolicyChecks=1'; SelfTest = $true; New = $true },
     @{ Name = 'Grant-ClaudeLocalMcpAllowance.ps1'; Relative = 'tools/agentbroker/Grant-ClaudeLocalMcpAllowance.ps1'; Summary = '{"SelfTestPassed":true,"Checks":1,"LiveSettingsReadOrChanged":false,"FixtureCleaned":true}'; SelfTest = $true; New = $true },
@@ -116,8 +118,7 @@ try {
 '@, $utf8)
     foreach ($check in $checks) {
         $path = Join-Path $scratch $check.Relative
-        # Round 5, D15: only the Python stub compares its arguments with a row's Args; the .ps1 and .mjs stubs check -SelfTest
-        # alone, so Args on such a row would pass without proving the runner forwards it. Refused until those stubs compare.
+        # Python rows match their full Args list. PowerShell rows bind and verify their named switches below.
         if ($check.ContainsKey('Args') -and -not $path.EndsWith('.py', [StringComparison]::Ordinal)) {
             throw ('Args is supported for Python checks only: ' + $check.Name)
         }
@@ -174,14 +175,17 @@ if [ "${OFFLINE_DISPATCH_SILENT:-}" != "$name" ]; then echo 'SUMMARY'; fi
         else {
             $stub = @'
 [CmdletBinding()]
-param([switch]$SelfTest, [string]$PythonExecutable = '')
+param([switch]$SelfTest, [switch]$CheckMutations, [string]$PythonExecutable = '')
 $name = 'NAME'
 if ($SelfTest.IsPresent -ne EXPECT_SELF_TEST) { throw 'fixture_arguments_wrong' }
+if ($CheckMutations.IsPresent -ne EXPECT_CHECK_MUTATIONS) { throw 'fixture_check_mutations_wrong' }
 Write-Output ('DISPATCH-WITNESS:' + $name)
 if ([Environment]::GetEnvironmentVariable('OFFLINE_DISPATCH_FAILURE', 'Process') -ceq $name) { throw 'dispatch_synthetic_failure' }
 if ([Environment]::GetEnvironmentVariable('OFFLINE_DISPATCH_SILENT', 'Process') -cne $name) { Write-Output 'SUMMARY' }
 '@
             $stub = $stub.Replace('NAME', $check.Name).Replace('SUMMARY', $check.Summary).Replace('EXPECT_SELF_TEST', $(if ($requiresSelfTest) { '$true' } else { '$false' }))
+            $expectCheckMutations = $check.ContainsKey('CheckMutations') -and $check.CheckMutations
+            $stub = $stub.Replace('EXPECT_CHECK_MUTATIONS', $(if ($expectCheckMutations) { '$true' } else { '$false' }))
         }
         [IO.File]::WriteAllText($path, $stub, $utf8)
     }

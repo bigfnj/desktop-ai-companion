@@ -51,13 +51,15 @@ try {
     $TimeoutSeconds = 15
     $stub = Join-Path $scratch 'write-marker.ps1'
     [IO.File]::WriteAllText($stub, @'
-param([string]$Marker, [int]$Assertions)
+param([string]$Marker, [int]$Assertions, [string]$Status)
 $lines = @(for ($i = 0; $i -lt $Assertions; $i++) { "PASS: fixture check $i" })
+if ($Status -eq 'degraded') { $lines += 'NOTE: DEGRADED: fixture optional check' }
+if ($Status -eq 'skipped') { $lines += '    SKIP: fixture missing dependency' }
 [IO.File]::WriteAllLines($Marker, [string[]]($lines + @('catalog_parse=PASS', 'PASS: ', 'NOTE: PASS: no assertion', 'RESULT=PASS')))
 '@)
     function Invoke-SelfTestChild($ExecutablePath, $Flag, $TimeoutSeconds, $StartOptions, $WarningLogDirectory) {
         if ($Flag -cne '--catalog-selftest') { throw "Unexpected stub flag $Flag." }
-        & $ExecutablePath -NoProfile -NonInteractive -File $stub $markerPath $fixtureAssertions
+        & $ExecutablePath -NoProfile -NonInteractive -File $stub $markerPath $fixtureAssertions $variant
         return [pscustomobject]@{ Exited = $true; ExitCode = $LASTEXITCODE; StopProblem = $null }
     }
     # Project one actual flag loop onto a console stand-in. The aggregate launcher's setup and sweep do not run.
@@ -65,18 +67,31 @@ $lines = @(for ($i = 0; $i -lt $Assertions; $i++) { "PASS: fixture check $i" })
     $SelfTestFlags = [ordered]@{ '--catalog-selftest' = $allFlags['--catalog-selftest'] }
     $markerPath = Join-Path $scratch $SelfTestFlags['--catalog-selftest']
     $case = [scriptblock]::Create($loop.Extent.Text + [Environment]::NewLine + $countCheck.Extent.Text + [Environment]::NewLine + $summary.Extent.Text)
-    foreach ($fixtureAssertions in @(0, 200)) {
+    foreach ($variant in @('empty', 'healthy', 'degraded', 'skipped')) {
+        $fixtureAssertions = if ($variant -eq 'empty') { 0 } else { 200 }
         $gradedCount = 0
         $anyFailure = $false
-        $lines = @(. $case)
-        if ($fixtureAssertions -eq 0) {
+        $outcome = @(. $case 6>&1)
+        $lines = @($outcome | Where-Object { $_ -is [string] })
+        $okLines = @($outcome | Where-Object { $_ -is [Management.Automation.InformationRecord] -and $_.ToString() -cmatch '^\s*ok\s' })
+        if ($variant -eq 'empty') {
             if (-not $anyFailure -or $lines.Count -ne 2 -or
                 $lines[0] -cnotmatch '^SELFTEST-FAILURE: --catalog-selftest \(marker has 0 PASS: assertion lines, minimum [1-9][0-9]*\)$' -or
                 $lines[1] -cne 'SELFTEST-COUNT: 1') {
                 throw 'HOST_VERDICT_ONLY_MARKER_REFUSED: expected one failure naming --catalog-selftest and one graded flag.'
             }
+        } elseif ($variant -eq 'skipped') {
+            if (-not $anyFailure -or $okLines.Count -ne 0 -or $lines.Count -ne 2 -or
+                $lines[0] -cne 'SELFTEST-FAILURE: --catalog-selftest (SKIPPED: SKIP: fixture missing dependency)' -or
+                $lines[1] -cne 'SELFTEST-COUNT: 1') { throw 'HOST_SKIP_REMAINS_FAILURE' }
         } elseif ($anyFailure -or $lines.Count -ne 1 -or $lines[0] -cne 'SELFTEST-COUNT: 1') {
             throw 'HOST_VALID_MARKER_GRADED_ONCE'
+        } else {
+            $status = if ($variant -eq 'degraded') { ' -- DEGRADED (1 leg(s) not exercised here)' } else { '' }
+            $prefix = "  ok    --catalog-selftest$status -- PASS assertions total=200/"
+            if ($okLines.Count -ne 1 -or $okLines[0].ToString() -cnotmatch ('^' + [regex]::Escape($prefix) + '[1-9]\d*$')) {
+                throw "HOST_OK_LINE_REPORTS_ASSERTIONS: $variant"
+            }
         }
         $checks++
     }
@@ -86,12 +101,63 @@ $lines = @(for ($i = 0; $i -lt $Assertions; $i++) { "PASS: fixture check $i" })
     $floors = $tables[0].SafeGetValue()
     $markerFlags = @($SelfTestFlags.Keys | Where-Object { $SelfTestFlags[$_] })
     if ($floors.Count -ne $markerFlags.Count) { throw 'HOST_FLOOR_COVERAGE' }
+    $progressRecords = @(
+        '          simulated_day devenv picks=200 distinct=198 worst_repeat=2 from_smart=131'
+        '          simulated_day excel picks=200 distinct=196 worst_repeat=2 from_smart=145'
+        '          complete=True indexed=1500 of 1500 sawPartial=True sawPartialPick=False monotonic=True ms=827'
+    )
+    function Test-FloorMarker($Flag, [string[]]$Rows, $Expected, $ExpectedCount, $Label) {
+        [IO.File]::WriteAllLines($markerPath, [string[]]($Rows + 'RESULT=PASS'))
+        $counts = ''
+        $verdict = @(Get-HostSelfTestFloorFailure $Flag $markerPath ([ref]$counts))
+        if (($verdict -join '|') -cne $Expected -or $counts -cne " -- PASS assertions $ExpectedCount") {
+            throw "$Label ($Flag): $($verdict -join ' | ') $counts"
+        }
+    }
     foreach ($flag in $markerFlags) {
-        if (-not $floors.ContainsKey($flag) -or $floors[$flag] -lt 1) { throw "HOST_FLOOR_COVERAGE: $flag" }
-        $assertions = @(foreach ($i in 1..$floors[$flag]) { "  PASS: fixture check $i" })
-        [IO.File]::WriteAllLines($markerPath, [string[]]($assertions + 'RESULT=PASS'))
-        if (Get-HostSelfTestFloorFailure $flag $markerPath) { throw "HOST_FLOOR_BOUNDARY: $flag" }
-        $checks++
+        if (-not $floors.ContainsKey($flag)) { throw "HOST_FLOOR_COVERAGE: $flag" }
+        $limits = @($floors[$flag])
+        $minimum = $limits[0]
+        if ($minimum -lt 1) { throw "HOST_FLOOR_COVERAGE: $flag" }
+        $rows = @(foreach ($i in 1..$minimum) { "PASS: fixture check $i" })
+        $short = @($rows | Select-Object -Skip 1)
+        $below = $minimum - 1
+        if ($limits.Count -eq 1) {
+            Test-FloorMarker $flag $rows '' "total=$minimum/$minimum" HOST_FLOOR_BOUNDARY
+            Test-FloorMarker $flag $short "$flag (marker has $below PASS: assertion lines, minimum $minimum)" "total=$below/$minimum" HOST_SHORT_MARKER_REFUSED
+            $checks += 2
+            continue
+        }
+        $engineMinimum = $limits[1]
+        $engine = @(foreach ($i in 1..$engineMinimum) { "    PASS: engine check $i" })
+        if ($flag -ceq '--fortunes-smart-progress-selftest') {
+            $engine = @('    PASS: SmartFortunes.ProgressiveSelfTest (cold-cache progressive warm)')
+        }
+        $shortEngine = @($engine | Select-Object -Skip 1)
+        $shortEngineCount = $engineMinimum - 1
+        $details = @()
+        if ($flag -ceq '--fortunes-smart-progress-selftest') { $details = $progressRecords }
+        $expectedCounts = "wrapper=$minimum/$minimum engine=$engineMinimum/$engineMinimum"
+        Test-FloorMarker $flag ($rows + $engine + $details) '' $expectedCounts HOST_SCOPED_FLOOR_BOUNDARY
+        # One extra check in the other scope preserves the total at the boundary.
+        Test-FloorMarker $flag ($rows + 'PASS: extra wrapper check' + $shortEngine + $details) "$flag (engine has $shortEngineCount PASS: assertion lines, minimum $engineMinimum)" "wrapper=$($minimum + 1)/$minimum engine=$shortEngineCount/$engineMinimum" HOST_SHORT_ENGINE_REFUSED
+        Test-FloorMarker $flag ($short + $engine + '    PASS: extra engine check' + $details) "$flag (wrapper has $below PASS: assertion lines, minimum $minimum)" "wrapper=$below/$minimum engine=$($engineMinimum + 1)/$engineMinimum" HOST_SHORT_WRAPPER_REFUSED
+        $checks += 3
+        if ($flag -in @('--fortunes-engine-selftest', '--aibrain-selftest')) {
+            $tiny = @(foreach ($i in 1..9) { "    PASS: engine check $i" })
+            Test-FloorMarker $flag ($rows + $tiny) "$flag (engine has 9 PASS: assertion lines, minimum $engineMinimum)" "wrapper=$minimum/$minimum engine=9/$engineMinimum" HOST_TRUNCATED_ENGINE_REFUSED
+            $checks++
+        }
+        if ($details.Count) {
+            Test-FloorMarker $flag ($rows + '    PASS: other check' + $details) "$flag (expected one passing SmartFortunes.ProgressiveSelfTest from the engine)" $expectedCounts HOST_PROGRESS_PASS_REQUIRED
+            $checks++
+            foreach ($index in 0..2) {
+                $remaining = @($details | Where-Object { $_ -cne $details[$index] })
+                $expected = @('one simulated_day devenv record', 'one simulated_day excel record', 'one completed warm-progress record')[$index]
+                Test-FloorMarker $flag ($rows + $engine + $remaining) "$flag (expected $expected from the engine)" $expectedCounts HOST_PROGRESS_EVIDENCE_REQUIRED
+                $checks++
+            }
+        }
     }
 } finally {
     [IO.Directory]::Delete($scratch, $true)

@@ -5634,6 +5634,13 @@ CASES = (
         rb"\2\1",
         "F-C15: release.yml publisher hashes the original build artifact",
     ),
+    (
+        "F-C15: a test runner moves into the release job after ZIP creation",
+        RELEASE_YML,
+        re.compile(rb"(?m)^(          \.\\packaging\\New-NuGetPackages\.ps1 -OutputDirectory dist\\nuget)(\r?\n)"),
+        rb"\1\2          python -m unittest\2",
+        "F-C15: release.yml publisher hashes the original build artifact",
+    ),
     # ---- burndown/w5-packaging-ci-1 ----
     # release.yml's test step calls Invoke-OfflineScriptChecks.ps1, which fails without Pillow: the install step goes, loses
     # its throw, drifts from build.yml's pin, or runs while the signing key is still in the store. "bd-w5-packaging-ci-1:"

@@ -58,6 +58,53 @@ function Assert-PublishOrder([string]$Block) {
     }
 }
 
+function Get-PublishTagHelper([string]$Block) {
+    $syntax = Get-Syntax $Block
+    $statements = $syntax.EndBlock.Statements
+    $definition = @($statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'Assert-ReleaseTagCommit' })
+    $call = 'Assert-ReleaseTagCommit $tag $env:BUILD_COMMIT'
+    $early = @($statements | Where-Object { $_.Extent.Text -ceq $call })
+    $create = @($syntax.FindAll({ param($node)
+        $node -is [Management.Automation.Language.CommandAst] -and $node.Extent.Text -clike 'gh release create *'
+    }, $true))
+    $publication = @($statements | Where-Object { $_ -is [Management.Automation.Language.IfStatementAst] -and
+        $_.Clauses[0].Item1.Extent.Text -ceq '-not $existed -or $draft' })
+    if ($definition.Count -ne 1 -or $early.Count -ne 1 -or $create.Count -ne 1 -or $publication.Count -ne 1 -or
+        $definition[0].Extent.StartOffset -ge $early[0].Extent.StartOffset -or
+        $early[0].Extent.StartOffset -ge $create[0].Extent.StartOffset -or
+        @($create[0].CommandElements | ForEach-Object { $_.Extent.Text }) -cnotcontains '--verify-tag') {
+        throw 'RELEASE_TAG_CHECK_WIRING'
+    }
+    $publishSteps = $publication[0].Clauses[0].Item2.Statements
+    if ($publishSteps.Count -lt 2 -or $publishSteps[0].Extent.Text -cne $call -or
+        $publishSteps[1].Extent.Text -cne 'gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false') {
+        throw 'RELEASE_TAG_CHECK_WIRING'
+    }
+    return $definition[0].Extent.Text
+}
+
+function Get-PublishTagFailures([string]$Helper) {
+    $expected = 'a' * 40
+    function gh {
+        if ($args.Count -ne 4 -or $args[0] -cne 'api' -or
+            $args[1] -cne "repos/$env:GITHUB_REPOSITORY/commits/tags%2Fv1.2.3" -or
+            $args[2] -cne '--jq' -or $args[3] -cne '.sha') { throw 'Unexpected tag query in offline fixture.' }
+        $global:LASTEXITCODE = $case.Exit
+        $case.Returned
+    }
+    . ([scriptblock]::Create($Helper))
+    foreach ($case in @(
+        @{ Returned = $expected; Exit = 0; Accept = $true; Name = 'RELEASE_TAG_MATCH_ACCEPTED' }
+        @{ Returned = ('b' * 40); Exit = 0; Accept = $false; Name = 'RELEASE_TAG_MOVE_REFUSED' }
+        @{ Returned = $expected; Exit = 1; Accept = $false; Name = 'RELEASE_TAG_LOOKUP_FAILURE_REFUSED' }
+        @{ Returned = @(); Exit = 0; Accept = $false; Name = 'RELEASE_EMPTY_TAG_REFUSED' }
+    )) {
+        $failure = ''
+        try { Assert-ReleaseTagCommit 'v1.2.3' $expected } catch { $failure = $_.Exception.Message }
+        if (($case.Accept -and $failure) -or (-not $case.Accept -and $failure -cnotlike 'RELEASE_TAG_COMMIT_MISMATCH:*')) { $case.Name }
+    }
+}
+
 function Assert-AncestryOrder([string]$Workflow) {
     $checkout = [regex]::Match($Workflow, '(?ms)^      - name: Check out the tag\n.*?(?=^      - name:)')
     $confirm = Get-Step $Workflow 'Confirm the tag matches ProductVersion.props'
@@ -134,6 +181,7 @@ function Replace-Unique([string]$Text, [string]$Old, [string]$New) {
 function Confirm-Kill([string]$Name, [scriptblock]$Check, [string]$Label) {
     $failures = @(try { & $Check } catch { $_.Exception.Message })
     if ($failures.Count -ne 1 -or $failures[0] -cne $Label) { throw "Unexpected result for $Name. Expected $Label, got [$($failures -join ', ')]." }
+    $killed.Add($Name)
     Write-Output "KILLED $Name $Label"
 }
 
@@ -143,11 +191,15 @@ $prune = $pruneStep.Groups['body'].Value
 if ($pruneStep.Value -cnotmatch '(?m)^          PUBLISHED_TAG: \$\{\{ needs\.release\.outputs\.tag \}\}$') { throw 'RELEASE_PRUNE_CURRENT_INPUT' }
 Assert-PublishOrder $publish
 $helper = Assert-AncestryOrder $workflow
-$failures = @(Get-AncestryFailures $helper) + @(Get-PruneFailures $prune)
+$tagStep = Get-Step $workflow 'Publish the GitHub release'
+if ($tagStep.Value -cnotmatch '(?m)^          BUILD_COMMIT: \$\{\{ needs\.release\.outputs\.commit \}\}$') { throw 'RELEASE_TAG_COMMIT_INPUT' }
+$tagHelper = Get-PublishTagHelper $publish
+$failures = @(Get-AncestryFailures $helper) + @(Get-PruneFailures $prune) + @(Get-PublishTagFailures $tagHelper)
 if ($failures.Count) { throw ($failures -join ', ') }
 Write-Output 'ReleasePublicationRules=PASS'
 
 if ($CheckMutations) {
+    $killed = [Collections.Generic.List[string]]::new()
     $noDraft = Replace-Unique $publish '--draft ' ' '
     Confirm-Kill 'drop-create-draft' { Assert-PublishOrder $noDraft } 'RELEASE_DRAFT_PUBLICATION_ORDER'
     $edit = 'gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false'
@@ -161,4 +213,9 @@ if ($CheckMutations) {
     Confirm-Kill 'omit-ancestry-step' { Assert-AncestryOrder $unwired } 'RELEASE_ANCESTRY_BEFORE_BUILD'
     $noExclusion = Replace-Unique $prune '$_.tagName -cne $PublishedTag' '$true'
     Confirm-Kill 'drop-current-tag-exclusion' { Get-PruneFailures $noExclusion } 'RELEASE_CURRENT_TAG_RETAINED'
+    $moved = Replace-Unique $tagHelper '$resolved[0] -cne $Expected' '$false'
+    Confirm-Kill 'accept-moved-tag' { Get-PublishTagFailures $moved } 'RELEASE_TAG_MOVE_REFUSED'
+    $lastCheck = Replace-Unique $publish "`n            Assert-ReleaseTagCommit `$tag `$env:BUILD_COMMIT`n" "`n"
+    Confirm-Kill 'omit-final-tag-check' { Get-PublishTagHelper $lastCheck } 'RELEASE_TAG_CHECK_WIRING'
+    Write-Output ('ReleasePublicationMutations=' + ($killed -join ','))
 }

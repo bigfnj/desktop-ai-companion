@@ -74,6 +74,9 @@ public class StandIn {
             : "dp-aibrain-selftest.txt";
         var lines = new System.Collections.Generic.List<string>();
         for (int i = 0; i < 8; i++) lines.Add("PASS: stand-in " + i);
+        if (args[0] == "--aibrain-selftest") {
+            for (int i = 0; i < 60; i++) lines.Add("    PASS: stand-in engine " + i);
+        }
         lines.Add("RESULT=PASS");
         File.WriteAllLines(Path.Combine(temp, marker), lines);
         return 0;

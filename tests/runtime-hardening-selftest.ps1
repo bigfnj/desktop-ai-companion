@@ -1966,7 +1966,17 @@ $hardeningOwnSource = Get-Content -LiteralPath $MyInvocation.MyCommand.Path -Raw
 # comment that names it. The pattern is written mid-line on purpose so it cannot match itself.
 $assertSiteCount = ([regex]::Matches($hardeningOwnSource, '(?m)^[ \t]*Assert-True')).Count
 $selfTestsSource = Get-Content -LiteralPath (Join-Path $testsRoot 'Invoke-SelfTests.ps1') -Raw
-$selfTestFlagCount = ([regex]::Matches($selfTestsSource, "(?m)^\s+'--[a-z0-9=-]+'\s+=")).Count
+# The separate per-flag grading floors can contain the same keys. Count only the executable manifest.
+$flagTokens = $null
+$flagErrors = $null
+$runnerSyntax = [Management.Automation.Language.Parser]::ParseInput($selfTestsSource, [ref]$flagTokens, [ref]$flagErrors)
+$declaredFlags = @($runnerSyntax.EndBlock.Statements | Where-Object {
+    $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -ceq '$SelfTestFlags'
+})
+if ($flagErrors.Count -or $declaredFlags.Count -ne 1) { throw 'Expected one top-level self-test flag manifest.' }
+$flagTables = @($declaredFlags[0].Right.FindAll({ param($node) $node -is [Management.Automation.Language.HashtableAst] }, $false))
+if ($flagTables.Count -ne 1) { throw 'Expected one literal self-test flag table.' }
+$selfTestFlagCount = $flagTables[0].KeyValuePairs.Count
 $smokeSource = Get-Content -LiteralPath (Join-Path $repoRoot 'SMOKETEST.md') -Raw
 $readmeSource = Get-Content -LiteralPath (Join-Path $repoRoot 'Readme.md') -Raw
 
@@ -3878,6 +3888,8 @@ function Test-ReleasePublisherIsolation([string]$Workflow) {
     }
     $publisher = $jobs['publish']
     $forbidden = '(?i)(?:\bpip(?:3(?:\.\d+)?)?(?:\.exe)?\b[^\r\n;&|]*\binstall\b|\bdotnet\s+(?:test|vstest)\b|\b(?:pytest|Invoke-Pester)\b|\bpython(?:3)?\s+-m\s+unittest\b|(?:^|[\\/''"\s])tests[\\/]|[\\/](?:Test-|Invoke-.*Checks)\S*\.ps1\b|--[\w-]*self-?tests?\b)'
+    $buildTail = [regex]::Matches($jobs['release'], '(?ms)^      - name: Build Release x64 and the portable ZIP\n.*?^      - name: Save the release assets\n.*?(?=^      - |\z)')
+    if ($buildTail.Count -ne 1 -or $buildTail[0].Value -match $forbidden) { return $false }
     $assetId = 'artifact-ids: ${{ needs.release.outputs.assets }}'
     return ($jobs['release'] -cmatch '(?m)^      assets: \$\{\{ steps\.assets\.outputs\.artifact-id \}\}[ \t]*$' -and
             $jobs['release'] -cmatch '(?m)^        id: assets\n        uses: actions/upload-artifact@[0-9a-f]{40}\b' -and
@@ -7495,8 +7507,8 @@ $w13Runner = Remove-PsLineComments $selfTestsSource
 $w13Unfolded = $w13Runner.IndexOf('$unfolded = @(Select-String -LiteralPath $markerPath', [StringComparison]::Ordinal)
 $w13Scan = $w13Runner.IndexOf('$degraded = @(Select-String -LiteralPath $markerPath -Pattern ''^\s*(\[[^\]]*\]\s*)?(NOTE:\s*)?DEGRADED:'')', [StringComparison]::Ordinal)
 $w13Said = $w13Runner.IndexOf('if ($degraded.Count -gt 0) {', [StringComparison]::Ordinal)
-$w13Verdict = $w13Runner.IndexOf('Write-Host (''  ok    {0} -- DEGRADED ({1} leg(s) not exercised here)'' -f $flag, $degraded.Count)', [StringComparison]::Ordinal)
-$w13Plain = $w13Runner.IndexOf('Write-Host (''  ok    {0}'' -f $flag) -ForegroundColor DarkGray', [StringComparison]::Ordinal)
+$w13Verdict = $w13Runner.IndexOf('Write-Host (''  ok    {0} -- DEGRADED ({1} leg(s) not exercised here){2}'' -f $flag, $degraded.Count, $census)', [StringComparison]::Ordinal)
+$w13Plain = $w13Runner.IndexOf('Write-Host (''  ok    {0}{1}'' -f $flag, $census) -ForegroundColor DarkGray', [StringComparison]::Ordinal)
 Assert-True ($w13Runner.Length -gt 0 -and $w13Unfolded -ge 0 -and $w13Plain -ge 0) (
     'w13-shimeji-host-1: WITNESS Invoke-SelfTests.ps1 was read, grades a FAIL/EXC line under a green exit and prints a plain ok')
 Assert-True ($w13Scan -gt $w13Unfolded -and $w13Said -gt $w13Scan -and $w13Verdict -gt $w13Said -and $w13Plain -gt $w13Verdict) (
@@ -7668,6 +7680,8 @@ $w14RunSection = {
     # text creates it again. The freshness block's inputs: $Mismatched is the block's $mismatched (one name, any case).
     $verdicts = New-Object 'Collections.Generic.List[string]'
     $degraded = @(); $stale = @(); $ids = @('planted')
+    $versionInputs = @()
+    $contractFindings = @()
     . (Join-Path $repoRoot 'packaging\EmbeddedPortablePdb.ps1')
     . ([scriptblock]::Create($w14HelperText))
     $stubLegs = @([pscustomobject]@{ Name = 'stub leg'; Passed = $true; Detail = '' })

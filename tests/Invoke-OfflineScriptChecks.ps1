@@ -273,7 +273,7 @@ $powerShellChecks = @(
     @{ Name = 'Test-ModulePublishCommit.ps1'; Path = (Join-Path $PSScriptRoot 'Test-ModulePublishCommit.ps1'); Args = @(); Summary = '^SUMMARY: Test-ModulePublishCommit passed [1-9][0-9]* checks\.$' },
     @{ Name = 'Test-ModulePublishCommitCleanup.ps1'; Path = (Join-Path $PSScriptRoot 'Test-ModulePublishCommitCleanup.ps1'); Args = @(); Summary = '^ModuleCommitCleanupChecks=[1-9][0-9]*$' },
     @{ Name = 'Test-BuildSdkPin.ps1'; Path = (Join-Path $PSScriptRoot 'Test-BuildSdkPin.ps1'); Args = @(); Summary = '^BuildSdkPinChecks=[1-9][0-9]*$' },
-    @{ Name = 'Test-ReleasePublicationRules.ps1'; Path = (Join-Path $PSScriptRoot 'Test-ReleasePublicationRules.ps1'); Args = @(); Summary = '^ReleasePublicationRules=PASS$' },
+    @{ Name = 'Test-ReleasePublicationRules.ps1'; Path = (Join-Path $PSScriptRoot 'Test-ReleasePublicationRules.ps1'); Args = @('-CheckMutations'); Summary = '^ReleasePublicationMutations=drop-create-draft,publish-before-upload,allow-synthetic-side-branch,omit-ancestry-step,drop-current-tag-exclusion,accept-moved-tag,omit-final-tag-check$' },
     @{ Name = 'Test-ReleaseNotesRefresh.ps1'; Path = (Join-Path $PSScriptRoot 'Test-ReleaseNotesRefresh.ps1'); Args = @(); Summary = '^ReleaseNotesChecks=[1-9][0-9]*$' },
     @{ Name = 'Test-CatalogDeadChild.ps1'; Path = (Join-Path $PSScriptRoot 'Test-CatalogDeadChild.ps1'); Args = @(); Summary = '^SUMMARY: Test-CatalogDeadChild passed [1-9][0-9]* checks; owned children disposed\.$' },
     @{ Name = 'Test-GrantClaudeLocalMcpReadiness.ps1'; Path = (Join-Path $PSScriptRoot 'Test-GrantClaudeLocalMcpReadiness.ps1'); Args = @(); Summary = '^SUMMARY: Test-GrantClaudeLocalMcpReadiness passed [1-9][0-9]* checks; no live policy, CLI or settings access\.$' },

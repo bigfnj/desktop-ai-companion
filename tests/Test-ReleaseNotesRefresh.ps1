@@ -44,6 +44,11 @@ function gh {
     $a = @($args | ForEach-Object { [string]$_ })
     $global:LASTEXITCODE = 0
     if ($a.Count -gt 0 -and $a[0] -ceq 'api') {
+        if (($a -join ' ') -ceq ("api repos/$env:GITHUB_REPOSITORY/commits/tags%2Fv9.9.9 --jq .sha")) {
+            $script:ghTagQueries++
+            if ($script:ghMoveAtLookup -eq $script:ghTagQueries) { return ('b' * 40) }
+            return ('a' * 40)
+        }
         if (($a -join ' ') -cne ('api --paginate repos/' + $env:GITHUB_REPOSITORY + '/releases?per_page=100 --jq .[] | [.tag_name, .draft] | @tsv')) {
             throw ('RELEASE_NOTES_DOUBLE: unexpected releases-list query: ' + ($a -join ' '))
         }
@@ -89,10 +94,11 @@ function gh {
 $parent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
 $scratch = Join-Path $parent ('dac-release-notes-' + [guid]::NewGuid().ToString('N'))
 $savedThumbprint = [Environment]::GetEnvironmentVariable('SIGNING_THUMBPRINT', 'Process')
+$savedBuildCommit = [Environment]::GetEnvironmentVariable('BUILD_COMMIT', 'Process')
 $savedRepository = [Environment]::GetEnvironmentVariable('GITHUB_REPOSITORY', 'Process')
 $checks = 0
 function Invoke-PublishCase([bool]$Exists, [string]$Body, [string]$OldSigning, [string]$NewSigning, [bool]$UploadFails,
-                            [switch]$Resume, [switch]$WrongRemoteName, [switch]$ListFails) {
+                            [switch]$Resume, [switch]$WrongRemoteName, [switch]$ListFails, [int]$MoveAtLookup = 0) {
     if (-not $Resume) {
         $script:ghExists = $Exists; $script:ghDraft = $false; $script:ghBody = $Body
         $script:ghAssets = $(if ($Exists) { $OldSigning } else { '' })
@@ -102,6 +108,7 @@ function Invoke-PublishCase([bool]$Exists, [string]$Body, [string]$OldSigning, [
                 'DesktopAICompanion.Contracts.9.9.9.nupkg', 'DesktopAICompanion.ModuleKit.9.9.9.nupkg')
         }
     }
+    $script:ghTagQueries = 0; $script:ghMoveAtLookup = $MoveAtLookup
     $script:ghWrongName = $WrongRemoteName; $script:ghListFails = $ListFails
     $script:ghNewAssets = $NewSigning; $script:ghUploadFails = $UploadFails; $script:ghCalls.Clear()
     [Environment]::SetEnvironmentVariable('SIGNING_THUMBPRINT', $(if ($NewSigning -ceq 'Signed') { 'ABCDEF0123456789ABCDEF0123456789ABCDEF01' } else { $null }), 'Process')
@@ -114,6 +121,7 @@ try {
     [void][IO.Directory]::CreateDirectory((Join-Path $scratch 'dist\nuget'))
     [IO.File]::WriteAllText((Join-Path $scratch 'dist\nuget\DesktopAICompanion.Contracts.9.9.9.nupkg'), 'synthetic')
     [IO.File]::WriteAllText((Join-Path $scratch 'dist\nuget\DesktopAICompanion.ModuleKit.9.9.9.nupkg'), 'synthetic')
+    $env:BUILD_COMMIT = 'a' * 40
     [Environment]::SetEnvironmentVariable('GITHUB_REPOSITORY', 'example/desktop-ai-companion', 'Process')
     Push-Location -LiteralPath $scratch
     try {
@@ -185,6 +193,15 @@ try {
         if ($wrong.Failure -notlike '*missing expected asset*DesktopAICompanion.ModuleKit.9.9.9.nupkg*' -or
             -not $wrong.Draft -or $wrong.Names.Count -ne 5 -or $wrong.Calls -contains 'publish') { throw 'RELEASE_ASSET_NAMES_VERIFIED' }
         $checks++
+        $moved = Invoke-PublishCase $false '' '' 'Unsigned' $false -MoveAtLookup 1
+        if ($moved.Failure -notlike 'RELEASE_TAG_COMMIT_MISMATCH:*' -or $moved.Exists -or $moved.Calls.Count -ne 0) {
+            throw 'RELEASE_MOVED_TAG_BEFORE_CREATE'
+        }
+        $checks++
+        $lateMove = Invoke-PublishCase $false '' '' 'Unsigned' $false -MoveAtLookup 2
+        if ($lateMove.Failure -notlike 'RELEASE_TAG_COMMIT_MISMATCH:*' -or -not $lateMove.Draft -or
+            $lateMove.Names.Count -ne 5 -or $lateMove.Calls -contains 'publish') { throw 'RELEASE_MOVED_TAG_STAYS_DRAFT' }
+        $checks++
         $unknown = Invoke-PublishCase $false '' '' 'Unsigned' $false -ListFails
         if ($unknown.Failure -notlike 'Could not list releases*' -or $unknown.Exists -or
             ($unknown.Calls -join ',') -cne 'list') { throw 'RELEASE_DRAFT_LOOKUP_FAILS_CLOSED' }
@@ -196,6 +213,8 @@ finally {
     # A variable that was unset is removed again rather than set to an empty string (the null-guard invariant).
     if ($null -eq $savedThumbprint) { Remove-Item -LiteralPath 'Env:SIGNING_THUMBPRINT' -ErrorAction SilentlyContinue }
     else { [Environment]::SetEnvironmentVariable('SIGNING_THUMBPRINT', $savedThumbprint, 'Process') }
+    if ($null -eq $savedBuildCommit) { Remove-Item -LiteralPath 'Env:BUILD_COMMIT' -ErrorAction SilentlyContinue }
+    else { [Environment]::SetEnvironmentVariable('BUILD_COMMIT', $savedBuildCommit, 'Process') }
     if ($null -eq $savedRepository) { Remove-Item -LiteralPath 'Env:GITHUB_REPOSITORY' -ErrorAction SilentlyContinue }
     else { [Environment]::SetEnvironmentVariable('GITHUB_REPOSITORY', $savedRepository, 'Process') }
     $resolved = [IO.Path]::GetFullPath($scratch)

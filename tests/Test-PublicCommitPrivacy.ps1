@@ -1614,7 +1614,8 @@ if ([int]$env:PRIVACY_TEST_EXIT_DELAY_MS -gt 0) {
             $start.RedirectStandardInput = $false
             $start.Environment['PRIVACY_TEST_MARKER'] = $marker
             $start.Environment['PRIVACY_TEST_EXIT_DELAY_MS'] = [string]$DelayMs
-            $start.Environment['PRIVACY_TEST_HOLD_MS'] = if ($DelayMs) { '2000' } else { '18000' }
+            # The slow-start hold outlasts the read bound but expires during the delay if the helper forgets its restart.
+            $start.Environment['PRIVACY_TEST_HOLD_MS'] = if ($DelayMs) { '6000' } else { '18000' }
             $refusal = ''
             $process = [Diagnostics.Process]::Start($start)
             try {
@@ -1656,7 +1657,21 @@ if ([int]$env:PRIVACY_TEST_EXIT_DELAY_MS -gt 0) {
         # The module zip scan's blob read copies stdout's raw bytes (-Bytes), a read of its own: the helper holds stdout.
         Assert-GitCallBound 'BLOB_CALL_STDOUT_AFTER_EXIT_BOUND' -12 'RedirectStandardError' -Bytes
         $count++
-        Assert-GitCallBound 'GIT_CALL_SLOW_FIXTURE_START' -11 'RedirectStandardOutput' -BoundMs 500 -DelayMs 2500
+        Assert-GitCallBound 'GIT_CALL_SLOW_FIXTURE_START' -11 'RedirectStandardOutput' -BoundMs 500 -DelayMs 8000
+        $count++
+        # Exercise the entry point that starts the child and forwards its deadline. The sleeper also exits on its own
+        # if a regression gives it the default 60 seconds, so that failure leaves no helper behind.
+        function Assert-GitEntryBound {
+            $start = Child-Start 'Start-Sleep -Seconds 10'
+            $refusal = ''
+            try { [void](Invoke-IndexedGitProcess $start -TimeoutMilliseconds 1000) }
+            catch { $refusal = $_.Exception.Message }
+            if ($refusal -cne 'The privacy check exceeded its 60-second git bound.') {
+                throw 'Public privacy process self-test failed: GIT_CALL_ENTRY_BOUND did not refuse the short deadline.'
+            }
+            Write-Host 'PASS: GIT_CALL_ENTRY_BOUND'
+        }
+        Assert-GitEntryBound
         $count++
         # And every git call of both modes reaches that bounded boundary: Invoke-IndexedGit, run where a stand-in records
         # the start it is given instead of running it, must hand over its git command line.

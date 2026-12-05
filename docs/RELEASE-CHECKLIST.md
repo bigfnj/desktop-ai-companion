@@ -50,6 +50,11 @@ To cut a release:
    [`template.json`](../templates/desktop-ai-companion-module/.template.config/template.json) to the
    version just released. `release.yml` keeps the three most recent public builds plus the current run's
    release when its tagged commit is older. Drafts are excluded from pruning.
+
+   The ancestry check runs from the workflow stored in the tagged commit, or from the selected
+   ref for a manual dispatch. Earlier commits can carry an older workflow. The repository owner
+   can restrict creation of `v*` tags with a GitHub tag ruleset to cover those commits.
+
    `packaging/Test-ModuleTemplate.ps1` (which `build.yml` runs) refuses a default that is not among the
    three newest `v*` tags, so the first push after the new tag fails until the default moves. Before the
    tag the old default is still among the three, which is why this bump belongs after the tag and not

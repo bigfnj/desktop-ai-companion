@@ -160,29 +160,55 @@ $SelfTestFlags = [ordered]@{
     # folder, because the flags that remain load modules too.
 }
 
-# Conservative floors for the suites' own checks. Result summaries, catalog_parse=PASS and
-# a DEGRADED notice carry no assertion. The two engine flags share one host wrapper.
-function Get-HostSelfTestFloorFailure([string]$Flag, [string]$MarkerPath) {
+# Lower bounds from checks reached on a successful run. A pair sets separate wrapper and engine floors.
+# The OK line reports actual/minimum before cleanup removes the marker.
+function Get-HostSelfTestFloorFailure([string]$Flag, [string]$MarkerPath, [ref]$Census) {
     $floors = @{
         '--catalog-selftest' = 200
-        '--fullscreen-selftest' = 20
-        '--pettyperegistry-selftest' = 20
-        '--hardening-selftest' = 200
-        '--audio-selftest' = 20
+        '--fullscreen-selftest' = 33
+        '--pettyperegistry-selftest' = 59
+        '--hardening-selftest' = 300
+        '--audio-selftest' = 90
         '--module-host-selftest' = 200
-        '--fortunes-selftest' = 12
-        '--fortunes-engine-selftest' = 9
-        '--aibrain-selftest' = 8
+        '--fortunes-selftest' = 16
+        '--fortunes-engine-selftest' = 9, 70
+        '--aibrain-selftest' = 8, 60
         '--petstudio-selftest' = 40
-        '--wpf-options-selftest' = 400
-        '--fortunes-smart-progress-selftest' = 9
-        '--trayquestions-selftest' = 16
+        '--wpf-options-selftest' = 325
+        '--fortunes-smart-progress-selftest' = 9, 1
+        '--trayquestions-selftest' = 48
         '--shimeji-window-selftest' = 300
     }
     if (-not $floors.ContainsKey($Flag)) { return "$Flag (marker has no recorded assertion floor)" }
-    $count = @(Select-String -LiteralPath $MarkerPath -CaseSensitive -Pattern '^\s*(?:\[[^\]]+\]\s*)?PASS:\s*\S').Count
-    $minimum = $floors[$Flag]
-    if ($count -lt $minimum) { return "$Flag (marker has $count PASS: assertion lines, minimum $minimum)" }
+    $lines = [IO.File]::ReadAllLines($MarkerPath)
+    $assertions = @($lines -cmatch '^\s*(?:\[[^\]]+\]\s*)?PASS:\s*\S')
+    $limits = @($floors[$Flag])
+    $minimum = $limits[0]
+    $count = $assertions.Count
+    $scope = 'marker'
+    if ($limits.Count -eq 2) {
+        # Both host wrappers write their own results at column zero and indent the engine report four spaces.
+        $count = @($assertions -cmatch '^PASS:').Count
+        $scope = 'wrapper'
+        $engineCount = @($assertions -cmatch '^ {4,}PASS:').Count
+        $Census.Value = " -- PASS assertions wrapper=$count/$minimum engine=$engineCount/$($limits[1])"
+        if ($engineCount -lt $limits[1]) { return "$Flag (engine has $engineCount PASS: assertion lines, minimum $($limits[1]))" }
+    } else {
+        $Census.Value = " -- PASS assertions total=$count/$minimum"
+    }
+    if ($count -lt $minimum) { return "$Flag ($scope has $count PASS: assertion lines, minimum $minimum)" }
+    if ($Flag -ceq '--fortunes-smart-progress-selftest') {
+        # This engine emits one assertion and folds the two 200-pick days and the final warm-progress record.
+        if (@($lines -ceq '    PASS: SmartFortunes.ProgressiveSelfTest (cold-cache progressive warm)').Count -ne 1) {
+            return "$Flag (expected one passing SmartFortunes.ProgressiveSelfTest from the engine)"
+        }
+        foreach ($app in @('devenv', 'excel')) {
+            $day = "^ {10}simulated_day $app picks=200 distinct=\d+ worst_repeat=\d+ from_smart=\d+$"
+            if (@($lines -cmatch $day).Count -ne 1) { return "$Flag (expected one simulated_day $app record from the engine)" }
+        }
+        $complete = '^ {10}complete=True indexed=[1-9]\d* of [1-9]\d* sawPartial=True sawPartialPick=(?:True|False) monotonic=True ms=\d+$'
+        if (@($lines -cmatch $complete).Count -ne 1) { return "$Flag (expected one completed warm-progress record from the engine)" }
+    }
 }
 
 if (-not (Test-Path -LiteralPath $ExecutablePath)) {
@@ -254,6 +280,7 @@ $anyFailure = $false
 try {
     foreach ($flag in $SelfTestFlags.Keys) {
         $marker = $SelfTestFlags[$flag]
+        $census = ''
         $markerPath = $null
         if ($marker) {
             $markerPath = Join-Path $LogDirectory $marker
@@ -392,7 +419,7 @@ try {
                 $gradedCount++
                 continue
             }
-            $floorFailure = Get-HostSelfTestFloorFailure $flag $markerPath
+            $floorFailure = Get-HostSelfTestFloorFailure $flag $markerPath ([ref]$census)
             if ($floorFailure) {
                 $anyFailure = $true
                 Write-Output ($FailurePrefix + $floorFailure)
@@ -407,14 +434,14 @@ try {
             # skip above, plus the 'NOTE: DEGRADED:' spelling ModuleHostSelfTest writes.
             $degraded = @(Select-String -LiteralPath $markerPath -Pattern '^\s*(\[[^\]]*\]\s*)?(NOTE:\s*)?DEGRADED:')
             if ($degraded.Count -gt 0) {
-                Write-Host ('  ok    {0} -- DEGRADED ({1} leg(s) not exercised here)' -f $flag, $degraded.Count) -ForegroundColor Yellow
+                Write-Host ('  ok    {0} -- DEGRADED ({1} leg(s) not exercised here){2}' -f $flag, $degraded.Count, $census) -ForegroundColor Yellow
                 foreach ($line in $degraded) { Write-Host ('        {0}' -f $line.Line.Trim()) -ForegroundColor Yellow }
                 $gradedCount++
                 continue
             }
         }
 
-        Write-Host ('  ok    {0}' -f $flag) -ForegroundColor DarkGray
+        Write-Host ('  ok    {0}{1}' -f $flag, $census) -ForegroundColor DarkGray
         $gradedCount++
     }
 }

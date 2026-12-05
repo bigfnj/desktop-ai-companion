@@ -1259,8 +1259,127 @@ finally {
     if ([IO.Directory]::Exists($script:rvFakeRoot)) { [IO.Directory]::Delete($script:rvFakeRoot, $true) }
 }
 
+function Test-ModuleReaderManagedFailure([string]$Directory, [string]$ReaderPath, [byte[]]$Dll, [string]$ExpectedVersion) {
+    # Malformed input goes ONLY to this host. Even a reader with its production catch removed is
+    # invoked as a managed method inside an independent catch, never as the process entry point.
+    $hostSource = @'
+using System.Reflection;
+using System.Text.Json;
+
+var output = Console.Out;
+var error = Console.Error;
+using var capturedOutput = new StringWriter();
+using var capturedError = new StringWriter();
+int exitCode;
+try
+{
+    Console.SetOut(capturedOutput);
+    Console.SetError(capturedError);
+    var entry = Assembly.LoadFrom(args[0]).EntryPoint ?? throw new MissingMethodException();
+    var result = entry.Invoke(null, entry.GetParameters().Length == 0 ? null : new object[] { Array.Empty<string>() });
+    exitCode = result is int code ? code : Environment.ExitCode;
+}
+catch (Exception ex)
+{
+    capturedError.WriteLine("TEST_HOST_CAUGHT " + ex.GetBaseException().GetType().Name);
+    exitCode = 93;
+}
+finally
+{
+    Console.SetOut(output);
+    Console.SetError(error);
+}
+output.WriteLine(JsonSerializer.Serialize(new { Stdout = capturedOutput.ToString(), Stderr = capturedError.ToString() }));
+return exitCode;
+'@
+    # Normal SDK projects supply the file app's implicit usings. Only its file-app build directives
+    # are stripped. The second assembly changes one diagnostic literal and retains its real handler.
+    $source = [regex]::Replace([IO.File]::ReadAllText($ReaderPath), '(?m)^#:property [^\r\n]*\r?\n', '')
+    $literal = '"MODULE_VERSION_READER_FAILED '
+    $changed = $source.Replace($literal, '"CONTROL_WRONG_DIAGNOSTIC ')
+    $sources = [ordered]@{ Reader=$source; ChangedReader=$changed; BoundaryHost=$hostSource }
+    foreach ($name in $sources.Keys) {
+        $folder = [IO.Directory]::CreateDirectory((Join-Path $Directory $name)).FullName
+        $references = if ($name -eq 'BoundaryHost') {
+            '<ItemGroup><ProjectReference Include="../Reader/Reader.csproj" ReferenceOutputAssembly="false" /><ProjectReference Include="../ChangedReader/ChangedReader.csproj" ReferenceOutputAssembly="false" /></ItemGroup>'
+        } else { '' }
+        $xml = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>' + $references + '</Project>'
+        [IO.File]::WriteAllText((Join-Path $folder ($name + '.csproj')), $xml)
+        [IO.File]::WriteAllText((Join-Path $folder 'Program.cs'), $sources[$name])
+    }
+    [IO.File]::WriteAllText((Join-Path $Directory 'NuGet.Config'), '<configuration><packageSources><clear /></packageSources></configuration>')
+    $build = @(& dotnet build (Join-Path $Directory 'BoundaryHost/BoundaryHost.csproj') -c Release --disable-build-servers '-p:UseSharedCompilation=false' '-p:NuGetAudit=false' --nologo)
+    if ($LASTEXITCODE -ne 0) { throw ('FRESHNESS_RULES_MODULE_READER_BOUNDARY_BUILD: ' + ($build -join ' ')) }
+
+    $hostDll = Join-Path $Directory 'BoundaryHost/bin/Release/net10.0/BoundaryHost.dll'
+    $requests = @(([pscustomobject]@{ Id='boundary-sample'; Image=[Convert]::ToBase64String($Dll) } | ConvertTo-Json -Compress), '{')
+    function Invoke-ProtectedReader([string]$AssemblyName) {
+        $assembly = Join-Path $Directory "$AssemblyName/bin/Release/net10.0/$AssemblyName.dll"
+        $PSNativeCommandUseErrorActionPreference = $false
+        $output = @($requests | & dotnet $hostDll $assembly)
+        $exit = $LASTEXITCODE
+        if ($output.Count -ne 1) { throw 'The protected reader host did not return exactly one result.' }
+        $streams = $output[0] | ConvertFrom-Json
+        [pscustomobject]@{ Exit=$exit; Stdout=$streams.Stdout; Stderr=$streams.Stderr }
+    }
+    function Test-ReaderFailureResult($Result) {
+        if ($Result.Exit -ne 1 -or $Result.Stderr -cne ("MODULE_VERSION_READER_FAILED JsonException" + [Environment]::NewLine)) { return $false }
+        $lines = @($Result.Stdout -split '\r?\n')
+        if ($lines.Count -ne 2 -or $lines[1] -ne '' -or -not $lines[0].StartsWith('MODULE_VERSION ', [StringComparison]::Ordinal)) { return $false }
+        $row = $lines[0].Substring(15) | ConvertFrom-Json
+        return $row.Id -ceq 'boundary-sample' -and $row.Version -ceq $ExpectedVersion -and $null -eq $row.Error
+    }
+    $baseline = Invoke-ProtectedReader 'Reader'
+    Invoke-Case 'MODULE_READER_MANAGED_FAILURE' 'one valid version precedes a single typed diagnostic and an exit of one for malformed JSON' { Test-ReaderFailureResult $baseline }
+    $wrong = Invoke-ProtectedReader 'ChangedReader'
+    Invoke-Case 'MODULE_READER_MANAGED_FAILURE_CONTROL' 'changing only the protected diagnostic fails the same check and preserves the valid record' {
+        [regex]::Matches($source, [regex]::Escape($literal)).Count -eq 1 -and $wrong.Exit -eq 1 -and $wrong.Stdout -ceq $baseline.Stdout -and
+            $wrong.Stderr -ceq ('CONTROL_WRONG_DIAGNOSTIC JsonException' + [Environment]::NewLine) -and -not (Test-ReaderFailureResult $wrong)
+    }
+}
+
 # A real compiled initializer supplies two different literals for Version and MinHostVersion.
+# Run the production module loop and verdict forwarding together. The fixture supplies the source and ZIP.
+# Git history is empty, and the reader double returns the fact already decoded from that same assembly.
+function Invoke-ModuleContractMain([string]$Body, [string]$SourceVersion, [string]$ManifestFlags) {
+    $RepoRoot = $contractRoot
+    $ids = @('sample')
+    $declaredVersions = @{ sample = $SourceVersion }; $catalogVersions = @{ sample = $SourceVersion }
+    $manifestPermissions = @{ sample = $ManifestFlags }; $catalogPermissions = @{ sample = 'Storage, Network' }
+    $source = "Version = `"$SourceVersion`",`nPermissions = ModulePermissions.Network | ModulePermissions.Storage,"
+    [IO.File]::WriteAllText((Join-Path $RepoRoot 'modules/sample/SampleModule.cs'), $source)
+    function Get-LastCommit { 'HEAD' }
+    function Read-CommittedBlobBytes([string]$Repository, [string]$Spec) {
+        if ($Spec -cne 'HEAD:modules-dist/sample.zip') { throw 'Unexpected fixture blob' }
+        return ,([IO.File]::ReadAllBytes((Join-Path $Repository 'modules-dist/sample.zip')))
+    }
+    function Get-ModuleWatchPathspecs {
+        @{ SourceRelative='modules/sample'; ModulePathspec='modules/sample'; Pathspecs=@('modules/sample'); External=@(); Degraded=@() }
+    }
+    function git { if ($args -notcontains 'log') { throw 'Unexpected fixture git command' } }
+    $LASTEXITCODE = 0
+    function Read-ModulePayloadVersions([object[]]$Inputs) {
+        if ($Inputs.Count -ne 1 -or $Inputs[0].Id -cne 'sample' -or $Inputs[0].Image -cne [Convert]::ToBase64String($moduleDll)) {
+            throw 'Unexpected fixture reader input'
+        }
+        @{ sample = $fact }
+    }
+    . ([scriptblock]::Create($Body)) 6>$null
+    $refusal = Get-ThrownMessage { & $moduleFinalThrow 6>$null }
+    [pscustomobject]@{ Inputs = $versionInputs.Count; Findings = $contractFindings; Refusal = $refusal }
+}
 . (Join-Path $RepoRoot 'packaging\ModulePublishContract.ps1')
+Invoke-Case 'MODULE_READER_NO_BUILD_SERVERS' 'the reader disables build servers and shared compilation in its dotnet invocation' {
+    function dotnet {
+        $options = @($args)
+        if ($options -notcontains '--disable-build-servers' -or $options -notcontains '-p:UseSharedCompilation=false' -or $options -contains '--') {
+            throw 'The reader lost its isolated build options.'
+        }
+        foreach ($line in $input) { 'MODULE_VERSION ' + $line }
+    }
+    $LASTEXITCODE = 0
+    (Read-ModulePayloadVersions @([pscustomobject]@{ Id='sample' })).ContainsKey('sample')
+}
 $contractRoot = Join-Path $tempRoot ('dac-freshness-rules-' + [guid]::NewGuid().ToString('N'))
 try {
     $abi = [IO.Directory]::CreateDirectory((Join-Path $contractRoot 'abi')).FullName
@@ -1299,10 +1418,17 @@ public sealed class Cached : IModule {
     $buildLog = @(& dotnet build $csproj -c Release --disable-build-servers -p:UseSharedCompilation=false -p:NuGetAudit=false --nologo)
     if ($LASTEXITCODE -ne 0) { throw ('FRESHNESS_MODULE_FIXTURE_BUILD: ' + ($buildLog -join ' ')) }
     $moduleDll = [IO.File]::ReadAllBytes((Join-Path $module 'bin/Release/net10.0/sample.dll'))
+    Test-ModuleReaderManagedFailure (Join-Path $contractRoot 'reader-boundary') (Join-Path $RepoRoot 'packaging/ModulePayloadVersion.cs') $moduleDll '1.1.9'
     $sampleZip = New-SyntheticZip @{ 'sample.dll' = $moduleDll }
     $cachedDll = [IO.File]::ReadAllBytes((Join-Path $cached 'bin/Release/net10.0/cached.dll'))
     $cachedZip = New-SyntheticZip @{ 'cached.dll' = $cachedDll }
-    $facts = Read-ModulePayloadVersions @((Get-ModuleZipVersionInput 'sample' $sampleZip), (Get-ModuleZipVersionInput 'cached' $cachedZip))
+    $decoded = @{}
+    Invoke-Case 'MODULE_ZIP_UTF8_BOM' 'a UTF-8 preamble on the native stdin pipe preserves both module requests' {
+        $OutputEncoding = [Text.UTF8Encoding]::new($true)
+        $decoded.Facts = Read-ModulePayloadVersions @((Get-ModuleZipVersionInput 'sample' $sampleZip), (Get-ModuleZipVersionInput 'cached' $cachedZip))
+        $decoded.Facts.Count -eq 2 -and $decoded.Facts['sample'].Version -ceq '1.1.9' -and $decoded.Facts.ContainsKey('cached')
+    }
+    $facts = $decoded.Facts
     $fact = $facts['sample']
     $zipHealthy = { $fact.Version -ceq '1.1.9' -and -not (Get-ModuleZipVersionProblem 'sample' $fact '1.1.9' '1.1.9' '1.1.9') }
     $zipStale = { (Get-ModuleZipVersionProblem 'sample' $fact '1.2.0' '1.2.0' '1.2.0') -clike "modules-dist/sample.zip DLL declares '1.1.9'*" }
@@ -1317,6 +1443,47 @@ public sealed class Cached : IModule {
     Invoke-Case 'MODULE_ZIP_VERSION_CONTROL' 'substituting the source version loses only the stale-zip verdict' {
         . ([scriptblock]::Create((Get-G6Variant $zipComparison '$version = [string]$Fact.Version' '$version = $Source')))
         (Test-G6Leg $zipHealthy) -and -not (Test-G6Leg $zipStale)
+    }
+
+    # Use the entire root-level span, including the module loop's conditions and the one verdict list.
+    $start = @($ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -ceq '$contractFindings' })
+    $end = @($ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.IfStatementAst] -and $_.Clauses[0].Item1.Extent.Text -ceq '$mismatched.Count -gt 0' })
+    if ($start.Count -ne 1 -or $end.Count -ne 1) { throw 'FRESHNESS_RULES_MODULE_MAIN_SPAN' }
+    $body = $mainSource.Substring($start[0].Extent.StartOffset, $end[0].Extent.StartOffset - $start[0].Extent.StartOffset)
+    $moduleFinalThrow = [scriptblock]::Create((Get-FreshnessFinalThrow $mainSource).Statement.Extent.Text)
+    $permissionEnumSource = [IO.File]::ReadAllText((Join-Path $RepoRoot 'src\DesktopAICompanion.Contracts\PluginApi.cs'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $contractRoot 'modules/sample'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $contractRoot 'modules-dist'))
+    [IO.File]::WriteAllBytes((Join-Path $contractRoot 'modules-dist/sample.zip'), $sampleZip)
+    $healthy = Invoke-ModuleContractMain $body '1.1.9' 'Storage, Network'
+    Invoke-Case 'MODULE_MAIN_HEALTHY' 'the matching compiled ZIP and permission sets reach the final throw with an empty list' {
+        $healthy.Findings.Count -eq 0 -and $null -eq $healthy.Refusal
+    }
+    $permissionIssue = "sample permissions differ in modules.json: 'Storage', source 'Network, Storage'."
+    $versionIssue = "modules-dist/sample.zip DLL declares '1.1.9'; source '1.2.0', modules.json '1.2.0', catalog.json '1.2.0'."
+    $actual = Invoke-ModuleContractMain $body '1.2.0' 'Storage'
+    $witnesses = [ordered]@{
+        ZIP_INPUT = { $actual.Inputs -eq 1 }
+        PERMISSIONS = { $actual.Findings -ccontains $permissionIssue }
+        ZIP_FINDING = { $actual.Findings -ccontains $versionIssue }
+        VERDICT = { $actual.Refusal -ceq ($permissionIssue + ' ' + $versionIssue) }
+    }
+    foreach ($wire in $witnesses.Keys) {
+        Invoke-Case ('MODULE_MAIN_' + $wire) 'the actual module loop carries the compiled ZIP and both named discrepancies to the final refusal' $witnesses[$wire]
+    }
+    $remove = @{
+        ZIP_INPUT = '$versionInputs.Add((Get-ModuleZipVersionInput $id $zip))'
+        PERMISSIONS = '                $contractFindings.Add($issue)'
+        ZIP_FINDING = 'if ($issue) { $contractFindings.Add($issue) }'
+        VERDICT = '$verdicts.Add($issue)'
+    }
+    foreach ($wire in $witnesses.Keys) {
+        Invoke-Case ('MODULE_MAIN_' + $wire + '_CONTROL') 'omitting this production wire first fails its own witness' {
+            $variant = Get-G6Variant $body $remove[$wire] ''
+            $actual = Invoke-ModuleContractMain $variant '1.2.0' 'Storage'
+            $firstFailed = $witnesses.Keys | Where-Object { -not (Test-G6Leg $witnesses[$_]) } | Select-Object -First 1
+            $firstFailed -ceq $wire
+        }
     }
 } finally {
     if ([IO.Directory]::Exists($contractRoot)) { Remove-FixtureRepository -Path $contractRoot -Parent $tempRoot }

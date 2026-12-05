@@ -249,7 +249,7 @@ jobs:
           fetch-depth: 0
 
       - name: Download the built release assets for testing
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
         with:
           artifact-ids: ${{ needs.release.outputs.assets }}
           path: dist
@@ -433,7 +433,7 @@ jobs:
           if ($env:ASSET_ID -notmatch '\A[1-9][0-9]*\z') { throw 'Missing or invalid release asset ID.' }
 
       - name: Download the original release assets from the build job
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
         with:
           artifact-ids: ${{ needs.release.outputs.assets }}
           path: dist
@@ -481,6 +481,7 @@ jobs:
           # Through env like the build steps (F002). The notes used to hardcode "Unsigned" while the
           # scaffolding above promised the first signed release needs no workflow edit, so that
           # release's notes would have contradicted its own validly signed MSI (RA-002).
+          BUILD_COMMIT: ${{ needs.release.outputs.commit }}
           SIGNING_THUMBPRINT: ${{ needs.release.outputs.thumbprint }}
         shell: pwsh
         run: |
@@ -489,12 +490,20 @@ jobs:
           $signedWord = if ([string]::IsNullOrWhiteSpace($env:SIGNING_THUMBPRINT)) { 'Unsigned' } else { 'Signed' }
           $notesLine = "$signedWord x64 host binaries and MSI for $tag. The module-author NuGet packages are unsigned. Verify downloads against SHA256SUMS.txt."
           # The authenticated releases list includes drafts. Finish a previous interrupted upload in its existing draft.
+          function Assert-ReleaseTagCommit([string]$Tag, [string]$Expected) {
+            if ($Expected -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Invalid build commit for publication.' }
+            $resolved = @(gh api "repos/$env:GITHUB_REPOSITORY/commits/tags%2F$Tag" --jq '.sha')
+            if ($LASTEXITCODE -ne 0 -or $resolved.Count -ne 1 -or $resolved[0] -cne $Expected) {
+              throw "RELEASE_TAG_COMMIT_MISMATCH: tag $Tag could not be verified at build commit $Expected."
+            }
+          }
+          Assert-ReleaseTagCommit $tag $env:BUILD_COMMIT
           $states = @(gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | [.tag_name, .draft] | @tsv')
           if ($LASTEXITCODE -ne 0) { throw "Could not list releases and drafts (exit $LASTEXITCODE)." }
           $draft = $states -ccontains "$tag`ttrue"
           $existed = $draft -or ($states -ccontains "$tag`tfalse")
           if (-not $existed) {
-            gh release create $tag --repo $env:GITHUB_REPOSITORY --draft `
+            gh release create $tag --repo $env:GITHUB_REPOSITORY --draft --verify-tag `
               --title "Desktop AI Companion $tag" `
               --notes $notesLine
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed (exit $LASTEXITCODE)" }
@@ -551,6 +560,7 @@ jobs:
           }
 
           if (-not $existed -or $draft) {
+            Assert-ReleaseTagCommit $tag $env:BUILD_COMMIT
             gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false
             if ($LASTEXITCODE -ne 0) { throw "Could not publish the verified draft (exit $LASTEXITCODE)." }
           }
@@ -559,7 +569,7 @@ jobs:
       # so any pruned release can be rebuilt from its tag via this workflow's workflow_dispatch, and trimming
       # also limits how many redistribution-unresolved binaries (see THIRD_PARTY_NOTICES.md) are downloadable.
       # Best-effort: a prune failure never fails a release that already published.
-      - name: Prune old releases (keep the 3 most recent; tags retained)
+      - name: Prune old releases (keep the newest three and the current release, retain tags)
         env:
           GH_TOKEN: ${{ github.token }}
           PUBLISHED_TAG: ${{ needs.release.outputs.tag }}
