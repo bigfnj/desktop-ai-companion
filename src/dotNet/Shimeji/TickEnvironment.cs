@@ -428,6 +428,14 @@ namespace DesktopAICompanion.Shimeji
         private readonly Dictionary<string, int> _counts = new Dictionary<string, int>(StringComparer.Ordinal);
         private readonly Dictionary<string, int> _distinctByType = new Dictionary<string, int>(StringComparer.Ordinal);
         private readonly HashSet<string> _distinctLimitReported = new HashSet<string>(StringComparer.Ordinal);
+        private readonly string _what;
+
+        /// <param name="what">What one line reports, as the line that stops its repeats names it: "fault", or "refusal"
+        /// for <see cref="TickBirthRefusalLog"/>, which is not a fault.</param>
+        public TickFaultThrottle(string what = "fault")
+        {
+            _what = string.IsNullOrEmpty(what) ? "fault" : what;
+        }
 
         /// <summary>The text to log for this fault, or null to log nothing.</summary>
         public string Next(string typeName, string message)
@@ -446,7 +454,7 @@ namespace DesktopAICompanion.Shimeji
             if (n == 0) _distinctByType[type] = distinct + 1;
             _counts[key] = ++n;
             if (n <= Repeats) return message;
-            if (n == Repeats + 1) return message + " (repeated; this fault of this type is not logged again)";
+            if (n == Repeats + 1) return message + " (repeated; this " + _what + " of this type is not logged again)";
             return null;
         }
 
@@ -473,6 +481,36 @@ namespace DesktopAICompanion.Shimeji
             if (!message.EndsWith(")", StringComparison.Ordinal)) return message;
             int open = message.LastIndexOf(" (", StringComparison.Ordinal);
             return open < 0 ? message : message.Substring(0, open) + " (...)";
+        }
+    }
+
+    /// <summary>
+    /// The host's log of refused births (N-audit-1201-F-C38): TickHost's ITickObserver.BirthRefused, through a
+    /// <see cref="TickFaultThrottle"/> of its own. Sitting at the companion cap is a breeder's normal state, and Breed
+    /// reports every attempt the cap turns away: a BreedMove or BreedJump at the default BornInterval of 1 tries on every
+    /// 40 ms tick, and one Breed tries BornCount times, which nothing bounds above. Each refusal went straight to the
+    /// diagnostic log, a file write on the UI thread, so a breeding pack at the cap filled the rotating log and pushed
+    /// out the launch's own record, and a large BornCount stalled the companions for seconds. A refusal is the same when
+    /// its type and reason are: the reason is named outside parentheses, so the throttle's identity keeps it, and a cap
+    /// refusal never silences a failed birth. Parity traces are not throttled: they observe every attempt themselves.
+    /// TickHost derives from this class, so the method the app runs is the one CoreTests drives (TickHost, with its
+    /// windows and timer, is compiled into the app alone).
+    /// </summary>
+    internal abstract class TickBirthRefusalLog
+    {
+        private readonly Action<string> _refusalLog;
+        private readonly TickFaultThrottle _refusals = new TickFaultThrottle("refusal");
+
+        /// <param name="log">The diagnostic log (the app's AddDebugInfo); null logs nothing.</param>
+        protected TickBirthRefusalLog(Action<string> log)
+        {
+            _refusalLog = log ?? delegate { };
+        }
+
+        public void BirthRefused(TickMascot parent, int attempt, string reason)
+        {
+            string line = _refusals.Next(parent.Type.Name, "a birth was refused: " + reason);
+            if (line != null) _refusalLog("tick companion " + parent.Sid + " (" + parent.Type.Name + "): " + line);
         }
     }
 }

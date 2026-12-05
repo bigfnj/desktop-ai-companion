@@ -181,7 +181,7 @@ namespace DesktopAICompanion.Shimeji
     /// and position. Births open windows, removals close them. The forms keep their own timers off (FormCompanion tick
     /// mode); their left-button events come back here as tick input.
     /// </summary>
-    internal sealed partial class TickHost : ITickObserver, IDisposable
+    internal sealed partial class TickHost : TickBirthRefusalLog, ITickObserver, IDisposable
     {
         public const int TickMilliseconds = TickPacer.TickMilliseconds;
 
@@ -202,6 +202,7 @@ namespace DesktopAICompanion.Shimeji
         /// <param name="closeForm">Close a companion's window.</param>
         /// <param name="log">The diagnostic log, for faults the engine reports.</param>
         public TickHost(Func<TickHostType, FormCompanion> openForm, Action<FormCompanion> closeForm, Action<string> log)
+            : base(log)
         {
             _openForm = openForm;
             _closeForm = closeForm;
@@ -477,10 +478,7 @@ namespace DesktopAICompanion.Shimeji
 
         public void BehaviourEntered(TickMascot mascot, string from, string to, string cause) { }
         public void BirthRequested(TickMascot parent, TickMascot child, int ordinal, int attempt) { }
-        public void BirthRefused(TickMascot parent, int attempt, string reason)
-        {
-            _log("tick companion " + parent.Sid + " (" + parent.Type.Name + "): a birth was refused (" + reason + ")");
-        }
+        // BirthRefused is TickBirthRefusalLog's (TickEnvironment.cs): throttled by type and reason (N-audit-1201-F-C38).
         public void BirthActivated(TickMascot child) { }
         public void Transformed(TickMascot mascot, string fromImageSet, string toImageSet, string behaviour) { }
         public void DisposeRequested(TickMascot mascot, string reason) { }

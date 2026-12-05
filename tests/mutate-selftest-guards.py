@@ -38565,6 +38565,32 @@ CASES += (
      "tick variant: a hotspot y of -8 validates under ar-EG"),
 )
 
+# ---- marathon-1201 lane w2-catalog, tick runtime ---- N-audit-1201-F-C38: refused births reach the host log through
+# a throttle keyed by type and reason. Graded by CoreTests, which compiles TickEnvironment.cs (TickHost, which derives
+# from TickBirthRefusalLog, is graded only by --shimeji-window-selftest). Named "w2-catalog: F-C38 ...".
+W2_CATALOG_TICK_ENVIRONMENT = os.path.join(REPO, "src", "dotNet", "Shimeji", "TickEnvironment.cs")
+CASES += (
+    ("w2-catalog: F-C38 refused births go to the host log directly again",
+     W2_CATALOG_TICK_ENVIRONMENT,
+     b'            string line = _refusals.Next(parent.Type.Name, "a birth was refused: " + reason);\n'
+     b'            if (line != null) _refusalLog("tick companion " + parent.Sid + " (" + parent.Type.Name + "): " + line);\n',
+     b'            _refusalLog("tick companion " + parent.Sid + " (" + parent.Type.Name + "): a birth was refused: " + reason);\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Refused births of a BreedMove at the cap reached the host log unthrottled"),
+    ("w2-catalog: F-C38 refused births are throttled by type alone",
+     W2_CATALOG_TICK_ENVIRONMENT,
+     b'            string line = _refusals.Next(parent.Type.Name, "a birth was refused: " + reason);\n',
+     b'            string line = _refusals.Next(parent.Type.Name, "a birth was refused (" + reason + ")");\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "A refused birth of another reason was silenced by the cap's repeats"),
+    ("w2-catalog: F-C38 the refusal throttle calls a refusal a fault",
+     W2_CATALOG_TICK_ENVIRONMENT,
+     b'        private readonly TickFaultThrottle _refusals = new TickFaultThrottle("refusal");\n',
+     b'        private readonly TickFaultThrottle _refusals = new TickFaultThrottle();\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "The line that stops a refusal's repeats does not call it a refusal"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this

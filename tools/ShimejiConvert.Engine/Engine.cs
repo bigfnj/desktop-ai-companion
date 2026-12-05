@@ -541,14 +541,11 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
         /// for a test of scans and budgets, has no reason to pay for it (F436, F457).</summary>
         internal static int TranscoderProbes;
 
-        public SoundBaker(string searchRoot)
-            : this(searchRoot, DefaultPerSoundBytes, DefaultTotalBytes, DefaultMaxSounds) { }
-
+        // The (root, image set) constructor is the one production builds, through BakerFactory; the self-tests use the
+        // factories below. The (root) and (root, caps) constructors had no caller left and were removed
+        // (N-audit-1201-F-C54).
         public SoundBaker(string searchRoot, string imageSet)
             : this(searchRoot, DefaultPerSoundBytes, DefaultTotalBytes, DefaultMaxSounds, true, null, imageSet) { }
-
-        public SoundBaker(string searchRoot, int perSoundCap, int totalCap, int maxSounds)
-            : this(searchRoot, perSoundCap, totalCap, maxSounds, true, null) { }
 
         private SoundBaker(string searchRoot, int perSoundCap, int totalCap, int maxSounds,
                            bool probeForFfmpeg, Func<string, byte[]> transcoder, string imageSet = "")

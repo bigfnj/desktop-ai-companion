@@ -295,8 +295,6 @@ namespace DesktopAICompanion.Shimeji
             Release(previewId);
         }
 
-        public bool IsOpen(string previewId) { return previewId != null && _open.ContainsKey(previewId); }
-
         /// <summary>The registry disposed an entry (CompanionTypeRegistry.EntryDisposed): when it was its preview's last, the
         /// preview's record goes (F-A30). Its Animations are null by now, so OpenBornTickPet refuses a birth of it first.</summary>
         public void EntryDisposed(CompanionTypeRegistry.Entry entry)

@@ -14,15 +14,10 @@ namespace DesktopAICompanion.Shimeji
         /// The frame and the region of it the companion's last pose shows (ImagePairs: facing right, the explicit right
         /// frame, else the left frame mirrored). Each frame is drawn at its cell's TOP-LEFT, so the left image is the
         /// cell's top-left (w, h) and an explicit right image its frame's top-left (rw, rh); mirroring the whole cell
-        /// carries the left image to the cell's top-RIGHT, at x = cellWidth - w.
+        /// carries the left image to the cell's top-RIGHT, at x = cellWidth - w. The cell width is each frame's own (a
+        /// paged sheet's cells differ by page, grimoire/06 section 3); on a one-sheet document every frame's is the one
+        /// cell's.
         /// </summary>
-        public static Rectangle Region(TickPoseDef pose, bool right, int cellWidth, out int index, out bool flipped)
-        {
-            return Region(pose, right, frame => cellWidth, out index, out flipped);
-        }
-
-        /// <summary>As above, with each frame's own cell width (a paged sheet's cells differ by page, grimoire/06 section
-        /// 3); on a one-sheet document every frame's is the one cell's.</summary>
         public static Rectangle Region(TickPoseDef pose, bool right, Func<int, int> cellWidth, out int index, out bool flipped)
         {
             if (right && pose.Right >= 0)

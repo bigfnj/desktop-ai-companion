@@ -7671,7 +7671,11 @@ selection and a Transform that cannot enter its behaviour at every attempt, so o
 (512 KB by default) within minutes and push out the launch's own record, which is the part a later fault report needs.
 `TickFaultThrottle` (Shimeji/TickEnvironment.cs) lets the host log a fault, keyed by type and message, three times and a
 fourth time saying it is suppressed, and past 256 distinct faults says so once and stops. Parity traces keep every fault:
-the trace writer is its own observer and a comparison needs them all.
+the trace writer is its own observer and a comparison needs them all. Refused births go through a throttle of their own
+since N-audit-1201-F-C38, keyed by type and reason (`TickBirthRefusalLog`, which TickHost derives from so CoreTests drives
+the method the app runs): a breeder at the companion cap is refused at every attempt, a BreedMove or BreedJump at the
+default BornInterval of 1 on every tick and one Breed BornCount times, and each refusal was a line. Breed's loop itself is
+not capped: it is the parity-witnessed path of policy:birth-cap, which records every decision it makes.
 
 **The clock is the source's wall clock, not a 40 ms timer.** The real-app pack smoke timed an egg's 75-tick hatch at
 about 3.5 s, not 3.0 s. Measured on this box, a WinForms timer set to 40 ms fires every 46.9 ms (64 firings in 3001 ms):

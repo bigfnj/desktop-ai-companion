@@ -285,6 +285,9 @@ namespace DesktopAICompanion
             }
         }
 
+        /// <summary>The id the plan writes <paramref name="key"/>'s companion file under, or null. Serves the variant
+        /// self-test (CatalogTickVariantSelfTest's id checks), not the product: kept so those checks read the plan rather
+        /// than rebuild its id rule (N-audit-1201-F-C54).</summary>
         public string IdOf(string key)
         {
             foreach (TickWrite w in Writes)

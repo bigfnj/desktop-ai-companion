@@ -862,5 +862,101 @@ namespace DesktopAICompanion
                 }
             }
         }
+
+        // ---- the app's log of refused births (N-audit-1201-F-C38)
+
+        /// <summary>TickBirthRefusalLog as the app's TickHost is one: TickHost derives from it and takes its
+        /// ITickObserver.BirthRefused from it, so this drives the very method the app runs.</summary>
+        private sealed class HostRefusalLog : TickBirthRefusalLog
+        {
+            public HostRefusalLog(Action<string> log) : base(log) { }
+        }
+
+        /// <summary>An observer that hands every refusal the world reports to the app's refusal log, counting them, and
+        /// ignores the rest.</summary>
+        private sealed class RefusalsToHostLog : ITickObserver
+        {
+            private readonly TickBirthRefusalLog _host;
+            public readonly List<string> Reported = new List<string>();
+            public RefusalsToHostLog(TickBirthRefusalLog host) { _host = host; }
+            public void BirthRefused(TickMascot parent, int attempt, string reason) { Reported.Add(reason); _host.BirthRefused(parent, attempt, reason); }
+            public void BehaviourEntered(TickMascot mascot, string from, string to, string cause) { }
+            public void BirthRequested(TickMascot parent, TickMascot child, int ordinal, int attempt) { }
+            public void BirthActivated(TickMascot child) { }
+            public void Transformed(TickMascot mascot, string fromImageSet, string toImageSet, string behaviour) { }
+            public void DisposeRequested(TickMascot mascot, string reason) { }
+            public void Disposed(TickMascot mascot) { }
+            public void RandomDrawn(TickMascot mascot, string site, double value, string purpose) { }
+            public void ScriptDrawn(TickMascot mascot, TickType owner, ScriptProgram program, int k, double value) { }
+            public void Fault(TickMascot mascot, string message, TickFaultCause cause, string via) { }
+            public void Muted(TickMascot mascot, string clip, TickAction activation, TickParamRead read) { }
+            public void MuteReadNoEvent(TickMascot mascot, TickAction activation, TickParamRead read) { }
+            public void Sound(TickMascot mascot, string clip, string op) { }
+            public void ScanTargeted(TickMascot mascot, string affordance, TickMascot target) { }
+            public void Interacted(TickMascot mascot, IReadOnlyList<TickMascot> with) { }
+            public void WindowMoved(TickMascot mascot, TickRect from, TickRect to) { }
+            public void WindowMinimized(TickMascot mascot) { }
+            public void Dragged(TickMascot mascot, string op) { }
+            public void Hotspot(TickMascot mascot, string op, string behaviour) { }
+        }
+
+        private static void TestTickBirthRefusalsThrottled()
+        {
+            int bound = TickFaultThrottle.Repeats + 1;
+            // A BreedMove at the default BornInterval of 1 under a cap of 1: it tries a birth on every tick, walking from 640
+            // towards TargetX 0 at 4 px a tick (160 ticks), and the cap turns each try away. 100 ticks reach the app's log
+            // as at most Repeats + 1 lines. WITNESS first: the world did report a refusal on every one of those ticks.
+            TickType walker = MotionType("Walk", MAct(30, "Walk", "Embedded", "BreedMove", "Floor", BirthParams(null, 10, TParam("TargetX", "0")),
+                MVar(null, false, TPose(0, 1, -4))));
+            var walkLines = new List<string>();
+            var walkSeen = new RefusalsToHostLog(new HostRefusalLog(walkLines.Add));
+            var walk = new TickWorld(new TickDesk(), new TickTape(), new TickSwitches(), walkSeen);
+            walk.AddType(walker);
+            walk.MaximumCompanions = 1;
+            walk.Start();
+            walk.CreateAtStart("m1", walker, new TickPoint(640, 680), false, "Walk");
+            for (int i = 0; i < 100; i++) walk.StepOnce();
+            AssertTrue(walkSeen.Reported.Count == 100 && walkSeen.Reported.TrueForAll(r => r == "cap"),
+                "WITNESS the BreedMove at the cap did not try a birth on each of 100 ticks: " + walkSeen.Reported.Count + " refusals reported.");
+            AssertTrue(walkLines.Count == bound && walkLines[0].StartsWith("tick companion m1 (Alpha): a birth was refused", StringComparison.Ordinal)
+                    && walkLines[0].Contains("cap"),
+                "Refused births of a BreedMove at the cap reached the host log unthrottled (" + walkLines.Count + " lines for "
+                + walkSeen.Reported.Count + " refusals): " + string.Join(" | ", walkLines.GetRange(0, Math.Min(walkLines.Count, bound + 1))));
+            AssertTrue(walkLines[bound - 1].EndsWith("(repeated; this refusal of this type is not logged again)", StringComparison.Ordinal),
+                "The line that stops a refusal's repeats does not call it a refusal: " + walkLines[bound - 1]);
+
+            // One Breed of BornCount 10000 at the same cap, on its penultimate tick: 10000 tries in one frame, the same bound.
+            TickType thrower = TickType.Compile("Alpha", TickDoc(
+                TRoute(TEdge(10, 1), TEdge(11, 0)),
+                TBeh(10, "Throw", "Throw", 1, null),
+                TBeh(11, "Stand", "Stand", 0, null),
+                TAct(30, "Throw", "Embedded", "Breed",
+                    new[] { TParam("BornX", "40"), TParam("BornY", "0"), TParam("BornMascot", "Alpha"), TParam("BornBehavior", "Stand"), TParam("BornCount", "10000") },
+                    TPose(0, 1), TPose(1, 1)),
+                TAct(31, "Stand", "Stay", null, new[] { TParam("Duration", "50") }, TPose(0, 1))));
+            var breedLines = new List<string>();
+            var breedSeen = new RefusalsToHostLog(new HostRefusalLog(breedLines.Add));
+            var breed = new TickWorld(new TickDesk(), new TickTape(), new TickSwitches(), breedSeen);
+            breed.AddType(thrower);
+            breed.MaximumCompanions = 1;
+            breed.Start();
+            breed.CreateAtStart("m1", thrower, new TickPoint(640, 680), false, "Throw");
+            breed.StepOnce();
+            breed.StepOnce();
+            AssertTrue(breedSeen.Reported.Count == 10000,
+                "WITNESS the Breed of BornCount 10000 at the cap did not try 10000 births in its frame: " + breedSeen.Reported.Count + " refusals reported.");
+            AssertTrue(breedLines.Count == bound,
+                "Refused births of one Breed of BornCount 10000 reached the host log unthrottled (" + breedLines.Count + " lines).");
+
+            // Keyed by type AND reason: a failed birth (a BornBehavior the child does not have) is logged under its own count,
+            // after the cap's repeats are spent.
+            var mixedLines = new List<string>();
+            var mixed = new HostRefusalLog(mixedLines.Add);
+            var parent = new TickMascot(breed, "m9", thrower);
+            for (int i = 0; i < 2 * bound; i++) mixed.BirthRefused(parent, i + 1, "cap");
+            mixed.BirthRefused(parent, 2 * bound + 1, "error");
+            AssertTrue(mixedLines.Count == bound + 1 && mixedLines[bound] == "tick companion m9 (Alpha): a birth was refused: error",
+                "A refused birth of another reason was silenced by the cap's repeats: " + string.Join(" | ", mixedLines));
+        }
     }
 }
