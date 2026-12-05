@@ -39,6 +39,7 @@ $parent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
 $fixture = Join-Path $parent ('dac-module-commit-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory((Join-Path $fixture 'modules-dist'))
 $checks = 0
+$checksFailed = $false
 try {
     $null = Invoke-Git @('-C', $fixture, 'init', '-q') 'init synthetic repository'
     $null = Invoke-Git @('-C', $fixture, 'config', 'user.name', 'bigfnj') 'configure synthetic identity'
@@ -146,21 +147,44 @@ try {
     [void][IO.Directory]::CreateDirectory($retryFixture)
     $held = [IO.File]::Open((Join-Path $retryFixture 'held'), 'CreateNew', 'Write', 'None')
     try {
+        $retryCount = [ref]0
         $removed = & {
             function Start-Sleep([int]$Milliseconds) {
+                $retryCount.Value++
                 $held.Dispose()
                 Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds
             }
             Remove-ModuleCommitFixture $retryFixture $fixture
         }
-        if (-not $removed -or (Test-Path -LiteralPath $retryFixture)) {
-            throw 'MODULE_COMMIT_CLEANUP_RETRY: the fixture remained after the held file could be released.'
+        if (-not $removed -or $retryCount.Value -lt 1 -or (Test-Path -LiteralPath $retryFixture)) {
+            throw 'MODULE_COMMIT_CLEANUP_RETRY: expected a retry followed by removal of the fixture.'
         }
         $checks++
     } finally { $held.Dispose() }
+
+    # An ownership refusal happens before deletion and must never enter the retry loop.
+    $refusal = $null
+    try {
+        & {
+            function Start-Sleep([int]$Milliseconds) { throw 'Unexpected retry of an ownership refusal.' }
+            $null = Remove-ModuleCommitFixture $retryFixture $parent
+        }
+    } catch { $refusal = $_.Exception.Message }
+    if ($refusal -cne 'OwnedTestTree.ps1: owned_test_parent_mismatch') {
+        throw 'MODULE_COMMIT_CLEANUP_SCOPE: a wrong parent must be refused immediately.'
+    }
+    $checks++
+} catch {
+    $checksFailed = $true
+    throw
 } finally {
-    if (-not (Remove-ModuleCommitFixture $fixture $parent)) {
-        Write-Warning -WarningAction Continue ("MODULE_COMMIT_CLEANUP_FAILED: sharing violation persisted for two seconds. Retained: " + $fixture)
+    try {
+        if (-not (Remove-ModuleCommitFixture $fixture $parent)) {
+            Write-Warning -WarningAction Continue ("MODULE_COMMIT_CLEANUP_FAILED: sharing violation persisted for two seconds. Retained: " + $fixture)
+        }
+    } catch {
+        if (-not $checksFailed) { throw }
+        Write-Warning -WarningAction Continue ("MODULE_COMMIT_CLEANUP_FAILED: " + $_.Exception.Message + ". Retained: " + $fixture)
     }
 }
 Write-Output ('SUMMARY: Test-ModulePublishCommit passed ' + $checks + ' checks.')

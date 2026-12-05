@@ -1,0 +1,113 @@
+#requires -Version 5.1
+# Exercise the real checker as a child so an exception in its finally must preserve the actual process verdict.
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'OwnedTestTree.ps1')
+$checker = Join-Path $PSScriptRoot 'Test-ModulePublishCommit.ps1'
+$edition = (Get-Process -Id $PID).Path
+$parent = [IO.Path]::GetTempPath()
+$scratch = Join-Path $parent ('dac-commit-cleanup-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($scratch)
+$failed = $true
+try {
+    # This publisher makes the checker's genuine first commit-path assertion fail, without running Git.
+    $fakeRepo = Join-Path $scratch 'failed-publisher'
+    $packaging = [IO.Directory]::CreateDirectory((Join-Path $fakeRepo 'packaging'))
+    [IO.File]::WriteAllText((Join-Path $packaging.FullName 'New-ModulePublish.ps1'), @'
+function Invoke-Git {}
+function Invoke-ModulePayloadCommit { return $false }
+function Get-UncommittedPayloadPaths {}
+'@)
+    $worker = Join-Path $scratch 'run.ps1'
+    [IO.File]::WriteAllText($worker, {
+        param($CheckerPath, $Publisher, $PrivateTemp, $Receipt, $Mode)
+        $ErrorActionPreference = 'Stop'
+        $env:TEMP = $PrivateTemp
+        $env:TMP = $PrivateTemp
+        $probe = @{ File = $null; Held = $null; Clock = $null }
+        $result = @{ Warnings = @(); Summaries = @(); Error = ''; ReturnedFalse = $false; Elapsed = 0 }
+        # Interpose only on the top-level repository's foreign.txt, at the first actual deletion.
+        # All other calls, including cleanup of the checker's transient-lock fixture, use the real cmdlet.
+        function Remove-Item {
+            [CmdletBinding()] param([string]$LiteralPath, [switch]$Force)
+            $directory = [IO.Path]::GetDirectoryName($LiteralPath)
+            if ([IO.Path]::GetFileName($LiteralPath) -ceq 'foreign.txt' -and [IO.Path]::GetDirectoryName($directory) -ieq $PrivateTemp) {
+                if (-not $probe.File) {
+                    $probe.File = $LiteralPath
+                    if ($Mode -ceq 'refuse') { throw 'synthetic non-sharing cleanup refusal' }
+                    $probe.Held = [IO.File]::Open($LiteralPath, 'Open', 'Read', 'None')
+                    $probe.Clock = [Diagnostics.Stopwatch]::StartNew()
+                }
+                if ($probe.Clock.ElapsedMilliseconds -gt 10000) { throw 'Persistent lock exceeded the ten-second test limit.' }
+            }
+            Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters
+        }
+        try {
+            . $CheckerPath -RepoRoot $Publisher 3>&1 | ForEach-Object {
+                if ($_ -is [Management.Automation.WarningRecord]) { $result.Warnings += $_.Message }
+                elseif ($_ -cmatch '^SUMMARY:') { $result.Summaries += [string]$_ }
+            }
+            if ($probe.Clock) {
+                $result.Elapsed = $probe.Clock.ElapsedMilliseconds
+                # The handle stays open through child exit. Observe the helper's actual Boolean return too.
+                $probe.Clock.Restart()
+                $removed = Remove-ModuleCommitFixture ([IO.Path]::GetDirectoryName($probe.File)) $PrivateTemp
+                $result.ReturnedFalse = $removed -is [bool] -and -not $removed
+            }
+        } catch {
+            $result.Error = $_.Exception.Message
+            throw
+        } finally {
+            if ($probe.Clock -and -not $result.Elapsed) { $result.Elapsed = $probe.Clock.ElapsedMilliseconds }
+            $result.File = $probe.File
+            [IO.File]::WriteAllText($Receipt, ($result | ConvertTo-Json -Compress))
+        }
+    }.ToString())
+    $checks = 0
+    foreach ($scenario in @('hold-green', 'hold-failed', 'refuse-failed', 'refuse-green')) {
+        $privateTemp = [IO.Directory]::CreateDirectory((Join-Path $scratch $scenario)).FullName
+        $receipt = Join-Path $scratch ($scenario + '.json')
+        $green = $scenario.EndsWith('-green')
+        $publisher = if ($green) { Split-Path -Parent $PSScriptRoot } else { $fakeRepo }
+        $mode = if ($scenario.StartsWith('refuse-')) { 'refuse' } else { 'hold' }
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $output = @(& $edition -NoProfile -ExecutionPolicy Bypass -File $worker $checker $publisher $privateTemp $receipt $mode 2>&1)
+            $code = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $previous }
+        if (-not [IO.File]::Exists($receipt)) { throw ('Cleanup fixture child did not report: ' + ($output -join ' ')) }
+        $result = [IO.File]::ReadAllText($receipt) | ConvertFrom-Json
+        $path = if ($result.File) { [IO.Path]::GetDirectoryName($result.File) } else { '' }
+        $retained = $result.File -and [IO.Directory]::Exists($path) -and [IO.File]::Exists($result.File)
+        if ($scenario -ceq 'refuse-green') {
+            if (-not $retained -or $code -ne 1 -or $result.Error -cne 'synthetic non-sharing cleanup refusal' -or
+                $result.Warnings.Count -ne 0 -or $result.Summaries.Count -ne 0) {
+                throw ('MODULE_COMMIT_CLEANUP_GREEN_REFUSAL: exit ' + $code + ' ' + [IO.File]::ReadAllText($receipt))
+            }
+            Write-Output ('PASS ' + $scenario + ' exit=' + $code + ' warnings=0')
+            $checks++
+            continue
+        }
+        $reason = if ($mode -ceq 'hold') { 'sharing violation persisted for two seconds' } else { 'synthetic non-sharing cleanup refusal' }
+        $warning = 'MODULE_COMMIT_CLEANUP_FAILED: ' + $reason + '. Retained: ' + $path
+        $reported = $result.Warnings.Count -eq 1 -and $result.Warnings[0] -ceq $warning
+        $verdict = if ($green) {
+            $code -eq 0 -and $result.Error -ceq '' -and $result.Summaries.Count -eq 1 -and
+                $result.Summaries[0] -cmatch '^SUMMARY: Test-ModulePublishCommit passed [1-9][0-9]* checks\.$' -and $result.ReturnedFalse
+        } else {
+            $code -eq 1 -and $result.Error -clike 'MODULE_COMMIT_OWNS_PATHS:*' -and $result.Summaries.Count -eq 0
+        }
+        if ($mode -ceq 'hold') {
+            if (-not ($retained -and $reported -and $verdict) -or $result.Elapsed -lt 2000 -or $result.Elapsed -gt 10000) {
+                throw ('MODULE_COMMIT_CLEANUP_PERSISTENT: ' + $scenario + ' exit ' + $code + ' ' + [IO.File]::ReadAllText($receipt))
+            }
+        } elseif (-not ($retained -and $reported -and $verdict)) {
+            throw ('MODULE_COMMIT_CLEANUP_ORIGINAL_FAILURE: exit ' + $code + ' ' + [IO.File]::ReadAllText($receipt))
+        }
+        Write-Output ('PASS ' + $scenario + ' exit=' + $code + ' warnings=' + $result.Warnings.Count + ' cleanupMs=' + $result.Elapsed)
+        $checks++
+    }
+    $failed = $false
+} finally { Complete-OwnedTestTree $scratch $parent $failed }
+Write-Output "ModuleCommitCleanupChecks=$checks"

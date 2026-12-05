@@ -133,14 +133,6 @@ CASES = (
         os.path.join(TESTS, "Test-ModulePublishCommit.ps1"), "desktop",
         "MODULE_COMMIT_GUARD_MANIFEST",
     ),
-    (
-        "1201-fl06: module publish fixture cleanup gives up on its first sharing violation",
-        os.path.join(TESTS, "Test-ModulePublishCommit.ps1"),
-        b"            if ($remaining -le 0) { return $false }\n",
-        b"            return $false\n",
-        os.path.join(TESTS, "Test-ModulePublishCommit.ps1"), "desktop",
-        "MODULE_COMMIT_CLEANUP_RETRY",
-    ),
     # F-A5 rework (Codex A's review of 1e8527b1): the publisher's guard assignment loses its @(...) again, so none or one
     # uncommitted path reaches $status.Count as $null or a lone string and throws under StrictMode Latest. Both editions.
     (
@@ -226,6 +218,35 @@ CASES = (
         os.path.join(TESTS, "Test-ReleaseNotesRefresh.ps1"), "desktop",
         "RELEASE_NOTES_ONLY_EXAMPLE_PREPENDED",
     ),
+) + tuple(
+    # F-L06 uses Windows file sharing and depends on how each PowerShell edition surfaces cleanup errors.
+    ("1201-fl06: %s (%s)" % (description, edition), os.path.join(TESTS, "Test-ModulePublishCommit.ps1"),
+     old, new, os.path.join(TESTS, checker), edition, label)
+    for description, old, new, checker, label in (
+        ("cleanup gives up on its first sharing violation",
+         b"            if ($remaining -le 0) { return $false }\n", b"            return $false\n",
+         "Test-ModulePublishCommit.ps1", "MODULE_COMMIT_CLEANUP_RETRY"),
+        ("cleanup claims success after a sleep without removing the fixture",
+         b"            Start-Sleep -Milliseconds ([int][Math]::Min([long]100, $remaining))\n",
+         b"            Start-Sleep -Milliseconds ([int][Math]::Min([long]100, $remaining))\n            return $true\n",
+         "Test-ModulePublishCommit.ps1", "MODULE_COMMIT_CLEANUP_RETRY"),
+        ("cleanup throws when its retry deadline expires",
+         b"            if ($remaining -le 0) { return $false }\n", b"            if ($remaining -le 0) { throw }\n",
+         "Test-ModulePublishCommitCleanup.ps1", "MODULE_COMMIT_CLEANUP_PERSISTENT"),
+        ("cleanup cuts the sharing deadline to a tenth of a second",
+         b"            $remaining = 2000 - $clock.ElapsedMilliseconds\n", b"            $remaining = 100 - $clock.ElapsedMilliseconds\n",
+         "Test-ModulePublishCommitCleanup.ps1", "MODULE_COMMIT_CLEANUP_PERSISTENT"),
+        ("cleanup retries ownership and other non-sharing errors",
+         b"            if ($cause -isnot [IO.IOException] -or $cause.HResult -ne -2147024864) { throw }\n", b"",
+         "Test-ModulePublishCommit.ps1", "MODULE_COMMIT_CLEANUP_SCOPE"),
+        ("a cleanup refusal replaces the failing check",
+         b"    $checksFailed = $true\n", b"    $checksFailed = $false\n",
+         "Test-ModulePublishCommitCleanup.ps1", "MODULE_COMMIT_CLEANUP_ORIGINAL_FAILURE"),
+        ("a cleanup refusal is swallowed after the checks passed",
+         b"        if (-not $checksFailed) { throw }\n", b"",
+         "Test-ModulePublishCommitCleanup.ps1", "MODULE_COMMIT_CLEANUP_GREEN_REFUSAL"),
+    )
+    for edition in ("desktop", "pwsh")
 )
 
 
