@@ -15470,7 +15470,16 @@ CASES = (
      b'            ? endpoint + ", check clocks" : endpoint) + (view.Attachments?.AllowedBrokers.Contains(peer.BrokerId) == true ? ", attachments allowed" : "");\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
-     'ATTACHMENTS_OLDER_WORKER_FIELDS_IGNORED'),
+     'ATTACHMENTS_OLDER_WORKER_LIST'),
+    # Review round (finding 6): an older worker still enforces its own allow list, and File attachments says so. The
+    # mutant drops the hint, so the ordinary On text claims what that worker does not grant.
+    ('broker-pane: attachments: an older worker list goes unmentioned',
+     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.Attachments.cs"),
+     b'        if (view is not null && snapshot is not null && OlderWorkerList(view, snapshot)) return AttachmentsOlderWorkerText;\n',
+     b'',
+     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
+     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
+     'ATTACHMENTS_OLDER_WORKER_LIST'),
     # ---- lane P, AgentBroker 1.10.5 (PANE-TEXT) ----
     # Short static text, the Claude wake-up consent beside its switch, the compact client summary and the embedded offline
     # guide, graded through --module-selftest=agentbroker (AgentBrokerPaneTextChecks.cs). Each case puts back what the design

@@ -13,6 +13,7 @@ internal static partial class AttachmentFederationChecks
     private static async Task RoundSixAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
     {
         await AbandonWaitsForAdmissionAsync(scratch, identity, check);
+        await PairingRaceKeepsAdmittedAsync(scratch, identity, check);
         await OneTextRaceAsync(scratch, identity, check);
         await DropKeepsNewerReservationAsync(scratch, identity, check);
     }

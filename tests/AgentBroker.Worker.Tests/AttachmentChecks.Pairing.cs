@@ -74,8 +74,12 @@ internal static partial class AttachmentChecks
             fromOlderWorker = JsonSerializer.Deserialize<AttachmentsView>(olderWorker, ControlProtocol.Json);
         }
         catch (JsonException) { }
-        check(olderPaneReads && fromOlderWorker is { Enabled: true, PolicyUnreadable: true, PolicyUnsaved: true, InboxFiles: 1 },
-            "ATTACHMENT_VIEW_SHAPE_BOTH_WAYS: an older pane reads this worker's status and sees every paired broker allowed while attachments are on, and this protocol still reads an older worker's allow list, unreadable list and unsaved change");
+        // While off the view names nobody, so an older pane marks no Paired row allowed when only received files keep the view
+        // visible (LocalControlServer.AttachmentsSnapshot).
+        bool offNamesNone = new AttachmentStore(fixture.Attachments!.DataDirectory, fixture.Store, false).View() is { Enabled: false } offView &&
+            offView.AllowedBrokers.Length == 0;
+        check(olderPaneReads && offNamesNone && fromOlderWorker is { Enabled: true, PolicyUnreadable: true, PolicyUnsaved: true, InboxFiles: 1 },
+            "ATTACHMENT_VIEW_SHAPE_BOTH_WAYS: an older pane reads this worker's status and sees every paired broker allowed while attachments are on and none while off, and this protocol still reads an older worker's allow list, unreadable list and unsaved change");
     }
 
     // (e) A sidecar that 1.10.5 to 1.10.17 kept, naming another broker and held open with no sharing, is neither read nor changed:

@@ -51,8 +51,9 @@ public sealed record ApprovalPromptView(string State, int? VisiblePromptCount, D
 // gone, but the shape is unchanged in both directions, because both readers disallow unmapped members. A module that
 // predates the lane reads this worker's view: AllowedBrokers is every paired broker while Enabled (none while off), which
 // is what pairing grants, PolicyUnreadable is false and PolicyUnsaved is absent. This module reads an older worker's view
-// and ignores AllowedBrokers, PolicyUnreadable and PolicyUnsaved; that worker still enforces its own list until it
-// restarts, which can only refuse more than the pane says, never admit more.
+// without error; it never shows the list on a Paired row, but when the view differs from that (another set of brokers, an
+// unreadable list or an unsaved change) the File attachments row says the running broker is older and keeps its own list
+// until it restarts. Such a worker can only refuse more than pairing grants, never admit more.
 public sealed record AttachmentsView(bool Enabled, Guid[] AllowedBrokers, int InboxFiles, long InboxBytes, string? ReadmePath,
     bool PolicyUnreadable,
     // Round 2 (F-6): the quarantine could not hold a received file (its folder is not a plain local NTFS folder).

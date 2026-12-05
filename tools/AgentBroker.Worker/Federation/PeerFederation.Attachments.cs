@@ -75,9 +75,13 @@ public sealed partial class PeerFederation
     internal int AttachmentDeferralCount { get { lock (attachmentGate) return firstPull.Count; } }
     // F-8 evidence: linked cancellation sources created for pulls and not yet disposed.
     internal int AttachmentLinkedSourcesLive;
-    // Test seam (round 2b), null in production: runs inside the admission gate after the F-1 recheck and before the allow
-    // check and store.Accept, so a check can put a sweep or an allow removal exactly there.
+    // Test seam (round 2b), null in production: runs inside the admission gate after the F-1 recheck and before the pairing
+    // check and store.Accept, so a check can put a sweep, a revoke or a new pairing exactly there.
     internal Action? BeforeAdmission { get; set; }
+    // Test seam (lane attach-pairing), null in production: runs once right before the attachment gate looks the caller's
+    // pairing up, after the route authenticated the forward, so a check can revoke the pairing in that window
+    // (ATTACHMENT_UNPAIRED_AT_GATE_REFUSED).
+    internal Action? BeforeAttachmentGate { get; set; }
     // Test seam (round 6, DECISIONS 119), null in production: runs once right before GetOrStartPull, after RequireOneText, so a
     // check can hold one forward there while a forward of the same message ID with another text passes RequireOneText too
     // (S-019, item 17). Nothing else can pause a forward in that window.
@@ -159,6 +163,7 @@ public sealed partial class PeerFederation
         // for it, any other text under the ID from the same broker, another envelope or plain text, is refused.
         if (attachments is not null) RequireOneText(key, textSha256, attachments);
         if (parse == AttachmentParse.NotEnvelope) return Results.Json(store.Accept(message, caller, principal), Json);
+        BeforeAttachmentGate?.Invoke();
         var peer = store.Peers().SingleOrDefault(candidate => candidate.BrokerId == caller);
         // R3, before anything else. Lane attach-pairing (the owner's decision of 2026-12-04): pairing itself grants file
         // permission, so a paired broker may send files whenever attachments are on in this running broker. Off here, or a
@@ -185,21 +190,22 @@ public sealed partial class PeerFederation
                 // sweep takes for each received folder too, so nothing can delete the files between the recheck and the
                 // admission; and a pairing revoked during the pull refuses the message here.
                 MessageReceipt? admitted = null;
-                bool present, allowed, otherText;
+                bool present, paired, otherText;
                 lock (attachments.AdmissionGate)
                 {
                     present = envelope!.Attachments.All(entry => attachments.HasVerified(caller, message.Id, entry));
                     BeforeAdmission?.Invoke();
                     // Round 6 (S-018, item 10): another forward of this message may have admitted it while this one waited for
-                    // the gate. The R0 test again, before the pairing check: the store's idempotent path answers this forward
-                    // too (after a revoke it answers unpaired_peer), and the admitted folder stays.
+                    // the gate. The R0 test again: a known message goes to the store's idempotent path whatever the pairing check
+                    // says (its receipt while paired, unpaired_peer after a revoke), and the admitted folder stays
+                    // (ATTACHMENT_PAIRING_RACE_KEEPS_ADMITTED).
                     bool known = store.FindReceipt(message.Id) is not null;
-                    allowed = known || StillPaired(peer!);
+                    paired = StillPaired(peer!);
                     // Round 7 (S-019 residue, DECISIONS 127): the admitted text is the envelope the folder's manifest records. A
                     // text that passed RequireOneText before the first text's pull or manifest existed, and got here after that
                     // pull's state was dropped or cleaned up, meets the first text's manifest now and is refused.
                     otherText = !known && attachments.ReceivedEnvelopeSha256(caller, message.Id) is { } recorded && recorded != textSha256;
-                    if (known || present && allowed && !otherText)
+                    if (known || present && paired && !otherText)
                     {
                         try { admitted = store.Accept(message, caller, principal); }
                         catch (BrokerException)
@@ -214,7 +220,7 @@ public sealed partial class PeerFederation
                     Finish(key, state, attachments);
                     return Results.Json(admitted, Json);
                 }
-                if (!allowed)
+                if (!paired)
                 {
                     Abandon(key, attachments);
                     throw new BrokerException(AttachmentCodes.RefusedByPolicy, "This broker no longer accepts attachments from that broker.");
@@ -248,7 +254,9 @@ public sealed partial class PeerFederation
     }
 
     // Lane attach-pairing: the pairing a forward started under is still the store's: the same broker, pinned certificate and
-    // PairedAt (an endpoint refresh keeps the pairing). A revoke, or a revoke and a new pairing since, ends it.
+    // PairedAt (an endpoint refresh keeps the pairing). A revoke, a new pairing of the same certificate (a later PairedAt,
+    // ATTACHMENT_REPAIRED_BEFORE_ADMISSION) or a revoke and a pairing under another certificate (ATTACHMENT_RECERTIFIED_BEFORE_ADMISSION)
+    // ends it.
     private bool StillPaired(PeerTrust pairing) =>
         store.Peers().SingleOrDefault(candidate => candidate.BrokerId == pairing.BrokerId) is { } current &&
         current.PairedAt == pairing.PairedAt && current.CertificateSha256.Equals(pairing.CertificateSha256, StringComparison.OrdinalIgnoreCase);

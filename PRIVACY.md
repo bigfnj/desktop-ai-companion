@@ -213,6 +213,9 @@ DesktopAICompanion sends data only when a network feature is used:
   Turning the switch on or off
   takes effect in the broker when it next starts; saving stops a broker the module started, but not one it found
   already running. Pairing is the permission: there is no separate choice per broker, and revoking a pairing ends it.
+  After updating from an AgentBroker version between 1.10.5 and 1.10.17, every paired broker can send files here while
+  the switch is on, including a broker you never allowed, or stopped, on the Brokers card: that list is no longer read. The switch
+  still defaults to off; revoke a broker's pairing, or turn the switch off, if it should not send files.
   Nothing goes to any other computer or service.
 
 Remote AI endpoints must use HTTPS. Plain HTTP is accepted only for the local loopback computer.

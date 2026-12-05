@@ -44,6 +44,13 @@ public sealed partial class AgentBrokerModule : IModule
     {
         Id = "agentbroker",
         Name = "AgentBroker",
+        // Release note for the next version step (lane attach-pairing bumps nothing; move this under the new Version):
+        // File attachments: pairing is now the permission. After this update, while "Allow file attachments with paired
+        //        brokers" is on, every paired broker that has attachments on can send files here, including a broker that
+        //        was never allowed, or was stopped, with "Allow or stop attachments" in versions 1.10.5 to 1.10.17: that list
+        //        is no longer read, and the action is gone. The switch still defaults to off. To keep a broker from sending
+        //        files, revoke its pairing or turn the switch off. A 1.10.5 to 1.10.17 worker still running under the new
+        //        pane keeps its own list until it restarts, and File attachments says so.
         Version = "1.10.17", // Corrections: the send tool takes a new optional amendsMessageId, so an earlier message can be corrected by a
                              //        new message with its own messageId, text, deadline and receipt, from the same exact sender to the same
                              //        exact recipient; without a conversationId it joins the earlier message's conversation, and the earlier

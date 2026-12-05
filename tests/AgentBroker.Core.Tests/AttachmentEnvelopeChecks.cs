@@ -2,12 +2,11 @@ using System.Text.Json;
 using AgentBroker.Core;
 
 // Lane F (1.10.5): the attachments envelope is plain message text with a strict shape. Each label names the rule a
-// mutation of AttachmentEnvelope must break. No file, path or store is touched here.
+// mutation of AttachmentEnvelope must break. Only the pairing-cap check at the end opens a store, in its own folder under root.
 internal static class AttachmentEnvelopeChecks
 {
     public static int Run(string root)
     {
-        _ = root;
         int passed = 0;
         void Check(bool condition, string label)
         {
@@ -105,6 +104,26 @@ internal static class AttachmentEnvelopeChecks
         Check(AttachmentCodes.IsAdmissionCode(AttachmentCodes.FetchPending) && AttachmentCodes.IsAdmissionCode(AttachmentCodes.Mismatch) &&
             !AttachmentCodes.IsAdmissionCode(AttachmentCodes.SourceInvalid) && !AttachmentCodes.IsAdmissionCode("recipient_unavailable"),
             "ATTACHMENT_ADMISSION_CODES: only the peer admission codes travel in a 409 body");
+
+        // Lane attach-pairing (review finding 4): pairing is the attachment permission, so the pairing cap is the bound on the
+        // brokers that may send files, and the Worker's attachment tables are sized for it (AttachmentStore's MaximumPullStates
+        // and MaximumDeferrals). A store of its own under root.
+        using (var store = new BrokerStore(Path.Combine(root, "attachments-pairing-cap")))
+        {
+            int cap = new BrokerLimits().MaximumPeers;
+            PeerTrust Peer(int i) => new(Guid.NewGuid(), "Synthetic paired broker " + i, "https://192.0.2." + (i + 1) + "/",
+                new string('a', 62) + i.ToString("x2"), DateTimeOffset.UnixEpoch.AddDays(i));
+            var peers = Enumerable.Range(0, cap).Select(Peer).ToList();
+            foreach (var peer in peers) store.AuthorizePeer(peer);
+            string? refused = null;
+            try { store.AuthorizePeer(Peer(cap)); }
+            catch (BrokerException error) { refused = error.Code; }
+            bool pairedAgain = true;
+            try { store.AuthorizePeer(peers[^1] with { PairedAt = peers[^1].PairedAt.AddSeconds(1) }); }
+            catch (BrokerException) { pairedAgain = false; }
+            Check(cap == 32 && refused == "peer_limit" && pairedAgain && store.Peers().Count == cap,
+                "ATTACHMENT_SENDERS_BOUNDED_BY_PAIRING_CAP: pairing is the attachment permission, so the 32-pairing cap bounds the brokers that may send files: a 33rd pairing is refused peer_limit and leaves 32, and pairing one of the 32 again still works");
+        }
         return passed;
     }
 }

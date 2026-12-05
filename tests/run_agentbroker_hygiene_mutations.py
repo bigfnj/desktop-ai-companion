@@ -968,7 +968,35 @@ ATTACHMENT_WITNESSES = (
     # The view's AllowedBrokers stops naming the paired brokers, so an older pane would show none of them as able to send.
     Witness("attachment-pairing-view-shape", "tools/AgentBroker.Worker/Attachments/AttachmentStore.cs", "worker", ATTACHMENT_GROUP,
             (("Enabled ? store.Peers().Select(peer => peer.BrokerId).ToArray() : []", "Array.Empty<Guid>()", 1),),
-            "ATTACHMENT_VIEW_SHAPE_BOTH_WAYS: an older pane reads this worker's status and sees every paired broker allowed while attachments are on, and this protocol still reads an older worker's allow list, unreadable list and unsaved change"),
+            "ATTACHMENT_VIEW_SHAPE_BOTH_WAYS: an older pane reads this worker's status and sees every paired broker allowed while attachments are on and none while off, and this protocol still reads an older worker's allow list, unreadable list and unsaved change"),
+    # Lane attach-pairing, review round. Finding 1: StillPaired's two clauses, one re-pair case each.
+    Witness("attachment-r2b-repair-pairedat", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
+            (("        current.PairedAt == pairing.PairedAt && current.CertificateSha256.Equals(pairing.CertificateSha256, StringComparison.OrdinalIgnoreCase);",
+              "        true && current.CertificateSha256.Equals(pairing.CertificateSha256, StringComparison.OrdinalIgnoreCase);", 1),),
+            "ATTACHMENT_REPAIRED_BEFORE_ADMISSION: the same broker and certificate paired again after the files arrived but before admission refuse the message attachments_refused_by_policy and keep nothing"),
+    Witness("attachment-r2b-repair-certificate", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
+            (("        current.PairedAt == pairing.PairedAt && current.CertificateSha256.Equals(pairing.CertificateSha256, StringComparison.OrdinalIgnoreCase);",
+              "        current.PairedAt == pairing.PairedAt && true;", 1),),
+            "ATTACHMENT_RECERTIFIED_BEFORE_ADMISSION: a revoke and a pairing under another certificate after the files arrived but before admission refuse the message attachments_refused_by_policy and keep nothing"),
+    # Finding 2: the in-gate R0 test, retargeted from attachment-r6-r0-before-allow to a re-pair between two forwards'
+    # admissions; finding 3: with `known ||` gone from the pairing check, its use in the admission condition is killable too.
+    Witness("attachment-r6-r0-before-pairing", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
+            (("                    bool known = store.FindReceipt(message.Id) is not null;", "                    bool known = false;", 1),),
+            "ATTACHMENT_PAIRING_RACE_KEEPS_ADMITTED: the same broker paired again after one forward admitted a message and before another forward of it reaches the pairing check: the other forward answers the admitted receipt and the files stay"),
+    Witness("attachment-r6-known-admits", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
+            (("                    if (known || present && paired && !otherText)", "                    if (present && paired && !otherText)", 1),),
+            "ATTACHMENT_PAIRING_RACE_KEEPS_ADMITTED: the same broker paired again after one forward admitted a message and before another forward of it reaches the pairing check: the other forward answers the admitted receipt and the files stay"),
+    # Finding 8: the gate's unpaired half (reached through the BeforeAttachmentGate seam) and the view's off half.
+    Witness("attachment-gate-unpaired", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
+            ((GATE_LINE, "        if (attachments is not { Enabled: true })\n", 1),),
+            "ATTACHMENT_UNPAIRED_AT_GATE_REFUSED: a pairing revoked after the route authenticated the forward and before the attachment gate looks it up is refused attachments_refused_by_policy, with no file request and nothing kept"),
+    Witness("attachment-view-off-names-none", "tools/AgentBroker.Worker/Attachments/AttachmentStore.cs", "worker", ATTACHMENT_GROUP,
+            (("Enabled ? store.Peers().Select(peer => peer.BrokerId).ToArray() : []", "store.Peers().Select(peer => peer.BrokerId).ToArray()", 1),),
+            "ATTACHMENT_VIEW_SHAPE_BOTH_WAYS: an older pane reads this worker's status and sees every paired broker allowed while attachments are on and none while off, and this protocol still reads an older worker's allow list, unreadable list and unsaved change"),
+    # Finding 4: the pairing cap is the bound on who may send files.
+    Witness("attachment-pairing-cap", "src/AgentBroker.Core/BrokerStore.cs", "core", ATTACHMENT_GROUP,
+            (("            if (peers.Count >= limits.MaximumPeers) Fail(\"peer_limit\");", "            if (peers.Count > limits.MaximumPeers) Fail(\"peer_limit\");", 1),),
+            "ATTACHMENT_SENDERS_BOUNDED_BY_PAIRING_CAP: pairing is the attachment permission, so the 32-pairing cap bounds the brokers that may send files: a 33rd pairing is refused peer_limit and leaves 32, and pairing one of the 32 again still works"),
     # Check e: the store reads the retired sidecar again when one exists, as the retired AttachmentPolicy constructor did.
     Witness("attachment-pairing-retired-sidecar", "tools/AgentBroker.Worker/Attachments/AttachmentStore.cs", "worker", ATTACHMENT_GROUP,
             (("        TryResolveDirectory();\n        TryRecount();\n",
@@ -1306,13 +1334,13 @@ ATTACHMENT_R2B_WITNESSES = (
              ("                if (existing.TextSha256 != textSha256)\n                    throw new BrokerException(AttachmentCodes.EnvelopeInvalid, \"A different text was sent under a message ID whose attachments are pending.\");\n", "", 1)),
             'ATTACHMENT_ONE_ENVELOPE_PER_ID: a second submission of the same message ID with a different envelope during its pull is refused attachment_envelope_invalid; the original is admitted'),
     Witness('attachment-r2b-pairing-abandon', 'tools/AgentBroker.Worker/Federation/PeerFederation.Attachments.cs', 'network', ATTACHMENT_GROUP,
-            (('                if (!allowed)\n                {\n                    Abandon(key, attachments);\n                    throw new BrokerException(AttachmentCodes.RefusedByPolicy, "This broker no longer accepts attachments from that broker.");\n                }\n', '', 1),),
+            (('                if (!paired)\n                {\n                    Abandon(key, attachments);\n                    throw new BrokerException(AttachmentCodes.RefusedByPolicy, "This broker no longer accepts attachments from that broker.");\n                }\n', '', 1),),
             'ATTACHMENT_REVOKED_BEFORE_ADMISSION: a pairing revoked after the files arrived but before admission refuses the message attachments_refused_by_policy and keeps nothing'),
     Witness('attachment-r2b-stale-defer', 'tools/AgentBroker.Worker/Federation/PeerFederation.Attachments.cs', 'network', ATTACHMENT_GROUP,
             # Round 6 moved the stale branch to the end of the Verified case. The mutant now drops the recheck from the admission
             # condition, so a stale Verified admits without its file (the old mutant returned a null receipt); the same label
             # catches it.
-            (('                    if (known || present && allowed && !otherText)\n', '                    if (known || allowed && !otherText)\n', 1),),
+            (('                    if (known || present && paired && !otherText)\n', '                    if (known || paired && !otherText)\n', 1),),
             'ATTACHMENT_STALE_VERIFIED_REPULLS: a verified pull whose files were removed before admission pulls again; the message is never admitted without its files'),
     Witness('attachment-r2b-linked-count', 'tools/AgentBroker.Worker/Federation/PeerFederation.Attachments.cs', 'network', ATTACHMENT_GROUP,
             (('            Interlocked.Increment(ref AttachmentLinkedSourcesLive);\n', '', 1),),
@@ -1350,7 +1378,7 @@ ATTACHMENT_R2B_WITNESSES = (
             "ATTACHMENT_REVOKED_MID_BODY: a pairing revoked while the file's body is arriving publishes nothing and answers attachments_refused_by_policy"),
     # Lane attach-pairing, check b (was attachment-r2b-allow-before-admission): the pairing check at admission is dropped.
     Witness("attachment-r2b-pairing-before-admission", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
-            (("                    allowed = known || StillPaired(peer!);", "                    allowed = true;", 1),),
+            (("                    paired = StillPaired(peer!);", "                    paired = true;", 1),),
             "ATTACHMENT_REVOKED_BEFORE_ADMISSION: a pairing revoked after the files arrived but before admission refuses the message attachments_refused_by_policy and keeps nothing"),
     Witness("attachment-r2b-defer-mapping", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
             (("                case ReserveResult.Defer:\n                    return null;\n", "", 1),),
@@ -2223,8 +2251,11 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 127, ("worker", ("--waiti
                    # checks, plus ATTACHMENT_VIEW_SHAPE_BOTH_WAYS, ATTACHMENT_PEER_CHOICE_RETIRED and ATTACHMENT_RETIRED_SIDECAR_IGNORED)
                    # and Network 81 (eight allow-list check runs retired; ATTACHMENT_PAIRING_ADMITS, ATTACHMENT_OFF_REFUSED and
                    # ATTACHMENT_REVOKED_BEFORE_ADMISSION added).
-                   ("core", ("--attachments-only",)): 64, ("worker", ("--attachments-only",)): 90,
-                   ("network", ("--attachments-only",)): 81,
+                   # Review round: Core 65 (ATTACHMENT_SENDERS_BOUNDED_BY_PAIRING_CAP) and Network 85
+                   # (ATTACHMENT_REPAIRED_BEFORE_ADMISSION, ATTACHMENT_RECERTIFIED_BEFORE_ADMISSION, ATTACHMENT_UNPAIRED_AT_GATE_REFUSED,
+                   # ATTACHMENT_PAIRING_RACE_KEEPS_ADMITTED).
+                   ("core", ("--attachments-only",)): 65, ("worker", ("--attachments-only",)): 90,
+                   ("network", ("--attachments-only",)): 85,
                    ("network", ATTACHMENT_LIFECYCLE_GROUP): 22, ("network", ATTACHMENT_FINISH_GROUP): 17}
 # 1.10.6 lane N round 2 (028 :1416-1419), derived from the frozen test source, to be measured by the window's healthy
 # baselines: 18 check( calls in RuntimeLifecycleChecks.DiscoveryTrace.cs, 9 in NativeStageEventChecks.cs, SendAdvisoryChecks'

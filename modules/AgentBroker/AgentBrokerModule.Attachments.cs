@@ -31,12 +31,14 @@ public sealed partial class AgentBrokerModule
     internal const string AttachmentStorageWarning = "An attachment folder is unavailable. Check write access, local NTFS storage and links inside the attachments folder.";
     internal const string AttachmentsWaitingText = "On in settings, but no running broker reports attachments on (see Status).";
     internal const string AttachmentsStillOnText = "Off in settings, but the running broker still sends files and may accept them from paired brokers until it restarts.";
+    internal const string AttachmentsOlderWorkerText = "On, but the running broker is an older version that accepts files only from the paired brokers allowed on it before this update, until it restarts.";
 
     // At most two sentences and 280 characters (ATTACHMENTS_INFO_ROW_TEXT), like every static pane explanation. Round 2
     // (F-13): On or Off is what the RUNNING broker reports (snapshot Attachments.Enabled), and the setting only explains a
-    // difference, because a standby worker or a pending restart can disagree with it. Lane attach-pairing: an older worker's
-    // AllowedBrokers, PolicyUnreadable and PolicyUnsaved are deliberately not read (ATTACHMENTS_OLDER_WORKER_FIELDS_IGNORED);
-    // such a worker still enforces its own list until it restarts, which can only refuse more than this row says.
+    // difference, because a standby worker or a pending restart can disagree with it. Lane attach-pairing: a 1.10.5 to 1.10.17
+    // worker still enforces its own allow list until it restarts. This worker always reports every paired broker in
+    // AllowedBrokers while on, with PolicyUnreadable false and PolicyUnsaved absent, so a view that differs from that is an
+    // older worker, and the row says so (ATTACHMENTS_OLDER_WORKER_LIST); the Paired rows never show the list.
     internal string AttachmentsText()
     {
         const string caps = "Up to 4 files, 8 MiB each, 16 MiB per message";
@@ -48,12 +50,19 @@ public sealed partial class AgentBrokerModule
         if (!settings.AttachmentsEnabled) return AttachmentsStillOnText;
         if (!running)
             return AttachmentsWaitingText + " " + caps + "; files accepted from a paired broker are quarantined and marked as downloaded from the internet.";
+        if (view is not null && snapshot is not null && OlderWorkerList(view, snapshot)) return AttachmentsOlderWorkerText;
 
         int files = view?.InboxFiles ?? 0;
         string size = ((view?.InboxBytes ?? 0) / (1024.0 * 1024.0)).ToString("0.#", CultureInfo.InvariantCulture);
         return "On: every paired broker with attachments on may send files here. " + caps + "; " + files.ToString(CultureInfo.InvariantCulture) +
             (files == 1 ? " received file" : " received files") + " (" + size + " MiB) quarantined and marked as downloaded from the internet.";
     }
+
+    // A running view that is not this version's (every paired broker allowed, nothing unreadable or unsaved) comes from an
+    // older worker that still enforces its own allow list.
+    private static bool OlderWorkerList(AttachmentsView view, BrokerSnapshot status) =>
+        view.PolicyUnreadable || view.PolicyUnsaved == true ||
+        !view.AllowedBrokers.Order().SequenceEqual(status.Paired.Select(peer => peer.BrokerId).Order());
 
     // The README the worker writes when attachments are on, under this module's own storage, which is the only place the
     // host lets RevealsPath open. The path is built here, never taken from the worker.
@@ -67,7 +76,7 @@ public sealed partial class AgentBrokerModule
 
     // Lane F module checks, through the real Init, pane, ListCard and worker argument builder. Each label has a killing
     // mutation recorded in the lane F commit; lane attach-pairing retired the per-broker allow checks (its commit lists them)
-    // and added ATTACHMENTS_OLDER_WORKER_FIELDS_IGNORED.
+    // and added ATTACHMENTS_OLDER_WORKER_LIST.
     private static void RunAttachmentChecks(Action<bool, string> check, TestDispatcher dispatcher)
     {
         var defaults = BrokerSettings.Read(new TestHost().SettingsFor(Id));
@@ -104,22 +113,27 @@ public sealed partial class AgentBrokerModule
 
             // Lane attach-pairing: this worker reports every paired broker in AllowedBrokers while attachments are on. An older
             // worker's view names only the brokers its owner allowed, and can say its list is unreadable or a change unsaved;
-            // none of that may reach the rows or the File attachments text, and no action offers a per-broker choice.
-            var onView = view with { Attachments = new AttachmentsView(true, [a.BrokerId, b.BrokerId], 2, 3 * 1024 * 1024, null, false) };
+            // none of that reaches the rows and no action offers a per-broker choice, but File attachments says that worker
+            // keeps its own list until it restarts (review finding 6).
+            var onView = view with { Attachments = new AttachmentsView(true, [b.BrokerId, a.BrokerId], 2, 3 * 1024 * 1024, null, false) };
             module.ApplyStatus(new(true, false, "standby", onView));
             string on = module.AttachmentsText();
             string[] details = PairedDetails();
-            module.ApplyStatus(new(true, false, "standby", onView with
+            string[] OlderView(AttachmentsView older)
             {
-                Attachments = new AttachmentsView(true, [a.BrokerId], 2, 3 * 1024 * 1024, null, true, PolicyUnsaved: true)
-            }));
-            string olderOn = module.AttachmentsText();
-            string[] olderDetails = PairedDetails();
+                module.ApplyStatus(new(true, false, "standby", onView with { Attachments = older }));
+                return [module.AttachmentsText(), .. PairedDetails()];
+            }
+            string[] fewer = OlderView(new AttachmentsView(true, [a.BrokerId], 2, 3 * 1024 * 1024, null, false));
+            string[] unreadable = OlderView(new AttachmentsView(true, [a.BrokerId, b.BrokerId], 2, 3 * 1024 * 1024, null, true));
+            string[] unsaved = OlderView(new AttachmentsView(true, [a.BrokerId, b.BrokerId], 2, 3 * 1024 * 1024, null, false, PolicyUnsaved: true));
             module.ApplyStatus(new(true, false, "standby", onView));
-            check(details.Length == 2 && olderDetails.SequenceEqual(details, StringComparer.Ordinal) && olderOn == on &&
+            check(details.Length == 2 && on.StartsWith("On: every paired broker", StringComparison.Ordinal) &&
+                new[] { fewer, unreadable, unsaved }.All(older => older[0] == AttachmentsOlderWorkerText && older.Skip(1).SequenceEqual(details, StringComparer.Ordinal)) &&
+                AttachmentsOlderWorkerText.Length <= 280 &&
                 details.All(detail => !detail.Contains("attachment", StringComparison.OrdinalIgnoreCase)) &&
                 card.Actions.All(action => !action.Label.Contains("attachment", StringComparison.OrdinalIgnoreCase)),
-                "ATTACHMENTS_OLDER_WORKER_FIELDS_IGNORED: pairing is the permission, so no Brokers action or Paired row offers a per-broker attachments choice, and an older worker's allow list, unreadable list and unsaved change alter neither the rows nor the File attachments text");
+                "ATTACHMENTS_OLDER_WORKER_LIST: pairing is the permission, so no Brokers action or Paired row offers a per-broker attachments choice; an older worker's allow list, unreadable list or unsaved change leaves the rows alone, and File attachments says that worker keeps its own list until it restarts");
 
             module.ApplyStatus(new(true, false, "standby", onView with { Attachments = onView.Attachments! with { QuarantineUnavailable = true } }));
             string storageText = pane.Load()["attachments"];
