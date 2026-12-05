@@ -1316,6 +1316,7 @@ namespace DesktopAICompanion
                 new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.RecordDamaged, "the app's record of what it installed, which is damaged: R"),
                 new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.CannotShow, "the app cannot show it wrote it, because its record is damaged"),
                 new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.NotYetRemoved, "written by the app and still as it wrote it, not removed yet because the removal stopped first; running it again removes it if it is still unchanged"),
+                new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.Unrecognised, "named like one of the app's record files, but the app has no record of where it came from"),
             };
             var s4Wrong = new List<string>();
             foreach (KeyValuePair<CatalogLeftReason, string> pair in s4)
@@ -1684,6 +1685,7 @@ namespace DesktopAICompanion
                   c45Near.Complete && File.Exists(nearMiss) && File.ReadAllText(nearMiss) == "not the app's" && !File.Exists(mainFile));
 
             AuditSlice5Round2(check, f, plan, run, faultAt, yes, fresh, clear, reset);
+            AuditSlice5Round3(check, f, plan, run, faultAt, yes, clear, reset);
             clear();
         }
 
@@ -1756,7 +1758,9 @@ namespace DesktopAICompanion
             // ---- F-C45: a temporary file's name for a target no writer uses -------------------------------------------------
             // A full lowercase GUID and the record family's prefix, but a target none of the writers passes: a notes file beside
             // the record, a kept copy, a set-aside's first copy spelled "-1", a second one spelled with a leading zero. Each
-            // stays as it was, and the question and the result both list it.
+            // stays as it was, and the question and the result both list it, round 3: as a name the app has no record of,
+            // never as an interrupted write's or a set-aside (N-audit-1201-F-C45, Codex C's review of 5bf825a6).
+            string oddReason = " (" + CatalogTickInstall.LeftText(CatalogLeftReason.Unrecognised, null) + ")";
             reset();
             var oddNames = new List<string>
             {
@@ -1774,9 +1778,10 @@ namespace DesktopAICompanion
             {
                 string path = Path.Combine(mainDir, name), shown = EntryId + "\\" + name;
                 if (!File.Exists(path) || File.ReadAllText(path) != "not the app's: " + name) oddWrong.Add(name + " not kept as it was");
-                else if (oddAsked == null || oddAsked.IndexOf(shown + " (", StringComparison.Ordinal) < 0) oddWrong.Add(name + " not in the question");
-                else if (!odd.Left.Exists(l => string.Equals(l.Path, shown, StringComparison.OrdinalIgnoreCase)) || oddResult.IndexOf(shown + " (", StringComparison.Ordinal) < 0)
-                    oddWrong.Add(name + " not in the result");
+                else if (oddAsked == null || oddAsked.IndexOf(shown + oddReason, StringComparison.Ordinal) < 0) oddWrong.Add(name + " not in the question as unrecognised");
+                else if (!odd.Left.Exists(l => string.Equals(l.Path, shown, StringComparison.OrdinalIgnoreCase) && l.Reason == CatalogLeftReason.Unrecognised) ||
+                         oddResult.IndexOf(shown + oddReason, StringComparison.Ordinal) < 0)
+                    oddWrong.Add(name + " not in the result as unrecognised");
             }
             check("catalog install: F-C45 a temporary file's name for a target no writer uses, with a full GUID, is kept and listed in the question and the result (" +
                   (odd.Error ?? odd.Refusal ?? "finished") + (oddWrong.Count == 0 ? "" : "; " + string.Join("; ", oddWrong.ToArray())) + ")",
@@ -1830,6 +1835,237 @@ namespace DesktopAICompanion
                   (leftCard == null ? "no card" : leftCard.State + " " + leftCard.Reason) + "; " + (leftRemoved.Error ?? leftRemoved.Refusal ?? (leftRemoved.Damaged ? "damaged" : "removed")) +
                   "; WITNESS " + (mixedCard == null ? "no card" : mixedCard.State.ToString()) + ")",
                   leftGone && mixedKept);
+            clear();
+        }
+
+        /// <summary>
+        /// Round 3 of audit slice 5's catalog half (Codex C's review of 5bf825a6, the lead's rulings R3-1 to R3-7): a card's
+        /// token binds the card it displays, and a stale card is refused before any recovery (F-C36); the record proven
+        /// absent carried into the removal of a folder of temporaries, an early stop listing them, a set-aside copy's
+        /// spelling, the held folder the temporaries are read through, a temporary that could not be read, and one changed
+        /// while the question was open (F-C45). Each leg starts from a known library.
+        /// </summary>
+        private static void AuditSlice5Round3(Action<string, bool> check, RuleFixture f, Func<CatalogTickVariant, TickInstallPlan> plan,
+            Func<TickInstallPlan, Dictionary<string, byte[]>, CatalogSeams, TickInstallOutcome> run, Func<string, CatalogSeams> faultAt,
+            Func<string, bool> yes, Action clear, Action reset)
+        {
+            string library = f.Library;
+            string mainDir = Path.Combine(library, EntryId);
+            string mainFile = Path.Combine(mainDir, "animations.xml");
+            string helperFile = Path.Combine(library, HelperId, "animations.xml");
+            string recordFile = Path.Combine(mainDir, CatalogTickInstall.RecordFileName);
+            string intentFile = Path.Combine(mainDir, CatalogTickInstall.IntentFileName);
+            Func<CatalogUnfinished> cardNow = delegate
+            { return CatalogTickInstall.UnfinishedInstalls(library).Find(u => string.Equals(u.Id, EntryId, StringComparison.OrdinalIgnoreCase)); };
+            Func<CatalogUnfinished, string> named = delegate (CatalogUnfinished card) { return card == null ? "no card" : card.State.ToString(); };
+            Func<CatalogUnfinished, CatalogSeams, TickInstallOutcome> click = delegate (CatalogUnfinished card, CatalogSeams s)
+            { return CatalogTickInstall.Cancel(EntryId, card == null ? null : card.Token, library, s); };
+            Func<TickInstallOutcome, string> said = delegate (TickInstallOutcome o)
+            { return o.Refusal ?? o.Error ?? (o.Damaged ? "damaged" : o.Complete ? "removed" : "not complete"); };
+            // Every file under the library with its SHA-256, in order: what a leg that must change nothing compares.
+            Func<string> files = delegate
+            {
+                var all = new List<string>();
+                foreach (string path in Directory.GetFiles(library, "*", SearchOption.AllDirectories))
+                    all.Add(path.Substring(library.Length + 1) + "=" + CompanionProvenance.HashFile(path));
+                all.Sort(StringComparer.OrdinalIgnoreCase);
+                return string.Join("; ", all.ToArray());
+            };
+            Func<string, string> temporary = delegate (string target) { return "." + target + "." + Guid.NewGuid().ToString("N") + ".tmp"; };
+            string stale = CatalogTickInstall.StaleCardText(EntryId);
+
+            // ---- F-C36: a destructive card whose entry now shows another card --------------------------------------------
+            // (a) A folder of nothing but a record write's temporary file has the Remove them card; a note then lands beside
+            // it, and the entry's card is Damaged, which only shows what stays. (b) A first install crashed right after the
+            // record replace that followed its main file's write: every file it wrote is in the record, the replace's intent
+            // and backup are still there and the main file is present, so its card is the unfinished install's; the main file
+            // is then removed by hand, and the entry's card is Damaged. Each card shown first removes nothing and recovers
+            // nothing (its intent and backup stay), and says the entry changed.
+            clear();
+            Directory.CreateDirectory(mainDir);
+            File.WriteAllText(Path.Combine(mainDir, temporary(CatalogTickInstall.RecordFileName)), "{ a first record write stopped");
+            CatalogUnfinished leftoversCard = cardNow();
+            File.WriteAllText(Path.Combine(mainDir, "notes.txt"), "mine");
+            string noteBefore = files();
+            TickInstallOutcome noteClick = click(leftoversCard, null);
+            CatalogUnfinished noteNow = cardNow();
+            bool noteKept = leftoversCard != null && leftoversCard.State == CatalogUnfinishedState.Leftovers && noteNow != null &&
+                noteNow.State == CatalogUnfinishedState.Damaged && noteClick.Refusal == stale && noteClick.Removed.Count == 0 && files() == noteBefore;
+            clear();
+            bool mainWritten = false;
+            run(plan(f.Variant), f.Bytes, new CatalogSeams
+            {
+                Fault = delegate (string step)
+                {
+                    if (step == "record:after-write:" + EntryId) mainWritten = true;
+                    else if (mainWritten && step == "replace:after:" + CatalogTickInstall.RecordFileName) throw new IOException("injected crash after the record's replace");
+                },
+            });
+            CatalogUnfinished pendingCard = cardNow();
+            bool replaceLeft = File.Exists(intentFile) && Directory.GetFiles(mainDir, ".*.replaced").Length == 1 && File.Exists(mainFile) && File.Exists(helperFile);
+            if (File.Exists(mainFile)) File.Delete(mainFile);
+            string mainGoneBefore = files();
+            TickInstallOutcome mainGoneClick = click(pendingCard, null);
+            CatalogUnfinished mainGoneNow = cardNow();
+            bool mainGoneKept = pendingCard != null && pendingCard.State == CatalogUnfinishedState.Pending && replaceLeft && mainGoneNow != null &&
+                mainGoneNow.State == CatalogUnfinishedState.Damaged && mainGoneClick.Refusal == stale && mainGoneClick.Removed.Count == 0 && files() == mainGoneBefore;
+            check("catalog install: F-C36 a destructive card whose entry now shows another card removes nothing and recovers nothing (" +
+                  named(leftoversCard) + " to " + named(noteNow) + ": " + said(noteClick) + " | " + named(pendingCard) + (replaceLeft ? "" : " without its replace") +
+                  " to " + named(mainGoneNow) + ": " + said(mainGoneClick) + ")",
+                  noteKept && mainGoneKept);
+
+            // ---- F-C36: a stale card is refused before any recovery ---------------------------------------------------------
+            // The card of a first install stopped at its commit; a retry then crashes right after its first record replace,
+            // leaving that replace's intent and backup. The old card is refused before anything is settled: the intent and the
+            // backup stay, and every file is as it was.
+            clear();
+            run(plan(f.Variant), f.Bytes, faultAt("commit"));
+            CatalogUnfinished committedCard = cardNow();
+            run(plan(f.Variant), f.Bytes, faultAt("replace:after:" + CatalogTickInstall.RecordFileName));
+            bool retryLeft = File.Exists(intentFile) && Directory.GetFiles(mainDir, ".*.replaced").Length == 1;
+            string retryBefore = files();
+            TickInstallOutcome retryClick = click(committedCard, null);
+            check("catalog install: F-C36 a stale card is refused before any recovery: an unsettled record replace keeps its intent and backup (" +
+                  named(committedCard) + "; " + (retryLeft ? "intent and backup left" : "no replace left") + "; " + said(retryClick) + ")",
+                  committedCard != null && retryLeft && retryClick.Refusal == stale && retryClick.Removed.Count == 0 && files() == retryBefore);
+
+            // ---- F-C45: a record restored after the temporaries were surveyed ---------------------------------------------
+            // A folder of nothing but record writes' temporary files, removed through its card. Between the survey that proved
+            // the record absent and the removal, another program (a sync, a restore) puts a valid record back. The removal
+            // stops: the record keeps its exact bytes, no temporary is touched, and each is listed as not reached.
+            reset();
+            byte[] restored = File.ReadAllBytes(recordFile);
+            clear();
+            Directory.CreateDirectory(mainDir);
+            var restoreTemps = new List<string> { temporary(CatalogTickInstall.RecordFileName), temporary(CatalogTickInstall.IntentFileName) };
+            foreach (string name in restoreTemps) File.WriteAllText(Path.Combine(mainDir, name), "{ a record write stopped: " + name);
+            CatalogUnfinished restoreCard = cardNow();
+            TickInstallOutcome restoreOut = click(restoreCard, new CatalogSeams
+            {
+                Fault = delegate (string step) { if (step == "leftovers:surveyed:" + EntryId) File.WriteAllBytes(recordFile, restored); },
+            });
+            var restoreWrong = new List<string>();
+            if (!File.Exists(recordFile) || CompanionProvenance.HashFile(recordFile) != CompanionProvenance.HashBytes(restored))
+                restoreWrong.Add("the restored record is not as it was put back");
+            foreach (string name in restoreTemps)
+            {
+                string path = Path.Combine(mainDir, name);
+                if (!File.Exists(path) || File.ReadAllText(path) != "{ a record write stopped: " + name) restoreWrong.Add(name + " was touched");
+                else if (!restoreOut.Left.Exists(l => string.Equals(l.Path, EntryId + "\\" + name, StringComparison.OrdinalIgnoreCase) && l.Reason == CatalogLeftReason.NotYetRemoved))
+                    restoreWrong.Add(name + " is not listed as not reached");
+            }
+            string restoreText = CatalogTickInstall.CancelText(EntryId, restoreOut, library);
+            check("catalog install: F-C45 a record restored after the temporaries were surveyed stops their removal: the record keeps its bytes, no temporary is touched, and each is listed as not reached (" +
+                  named(restoreCard) + "; " + said(restoreOut) + (restoreWrong.Count == 0 ? "" : "; " + string.Join("; ", restoreWrong.ToArray())) + ")",
+                  restoreCard != null && restoreCard.State == CatalogUnfinishedState.Leftovers && !restoreOut.Complete && restoreOut.Error != null &&
+                  restoreOut.Removed.Count == 0 && restoreWrong.Count == 0 &&
+                  restoreText.IndexOf(CatalogTickInstall.LeftText(CatalogLeftReason.NotYetRemoved, null), StringComparison.Ordinal) >= 0);
+
+            // ---- F-C45: a set-aside copy's temporary in the spelling its directory entry has ----------------------------------
+            // bl/c's record spelled "Catalog.Pack.json" is set aside under that spelling (PlanCore copies the directory entry's
+            // name): every temporary file the writers make doing it is the app's own, and a folder holding only its copy's
+            // temporary is cleared by its card. The suffix, the number and the GUID stay exact, and the record's own copy keeps
+            // its constant's spelling: a near miss of each is not the app's. A conflict marker in any case is.
+            clear();
+            Directory.CreateDirectory(mainDir);
+            File.WriteAllText(Path.Combine(mainDir, "Catalog.Pack.json"), "{ a schema-2 record }");
+            var made = new List<string>();
+            Func<string, string, string> priorTempSeam = CatalogFiles.TempPathSeam;
+            CatalogFiles.TempPathSeam = delegate (string folder, string name) { made.Add(name); return Path.Combine(folder, name); };
+            TickInstallPlan mixed = plan(f.Variant);
+            var mixedOut = new TickInstallOutcome();
+            try { CatalogTickInstall.Ask(ref mixed, delegate { return plan(f.Variant); }, library, "Tick pet", yes, mixedOut); }
+            finally { CatalogFiles.TempPathSeam = priorTempSeam; }
+            string copyTemporary = made.Find(n => n.StartsWith(".Catalog.Pack.json.damaged.", StringComparison.Ordinal));
+            List<string> unrecognised = made.FindAll(n => !CatalogTickInstall.IsRecordTemporary(n));
+            string guid = Guid.NewGuid().ToString("N");
+            var nearMisses = new List<string>
+            {
+                ".Catalog.Install.json.damaged." + guid + ".tmp", ".Catalog.Pack.json.DAMAGED." + guid + ".tmp", ".Catalog.Pack.json.damaged-02." + guid + ".tmp",
+                ".Catalog.Pack.json.damaged-1." + guid + ".tmp", ".Catalog.Pack.json.damaged." + guid.ToUpperInvariant() + ".tmp", ".Catalog.Pack.json.notes." + guid + ".tmp",
+            };
+            List<string> passed = nearMisses.FindAll(CatalogTickInstall.IsRecordTemporary);
+            bool anyCaseMarker = CatalogTickInstall.IsRecordTemporary("." + CatalogTickInstall.SetAsideName("CATALOG.INSTALL.JSON.CONFLICT", 3) + "." + guid + ".tmp");
+            bool copyCleared = false;
+            if (copyTemporary != null)
+            {
+                clear();
+                Directory.CreateDirectory(mainDir);
+                File.WriteAllText(Path.Combine(mainDir, copyTemporary), "{ a set-aside copy stopped");
+                CatalogUnfinished copyCard = cardNow();
+                TickInstallOutcome copyOut = click(copyCard, null);
+                copyCleared = copyCard != null && copyCard.State == CatalogUnfinishedState.Leftovers && copyOut.Complete && !Directory.Exists(mainDir);
+            }
+            check("catalog install: F-C45 a set-aside copy's temporary in the spelling its directory entry has is the app's own, and the suffix, number and GUID stay exact (" +
+                  (mixedOut.SetAsideAs ?? "not set aside") + "; made " + string.Join(", ", made.ToArray()) +
+                  (unrecognised.Count == 0 ? "" : "; not recognised " + string.Join(", ", unrecognised.ToArray())) +
+                  (passed.Count == 0 ? "" : "; near misses passed " + string.Join(", ", passed.ToArray())) + ")",
+                  mixedOut.SetAsideAs != null && copyTemporary != null && unrecognised.Count == 0 && passed.Count == 0 && anyCaseMarker && copyCleared);
+
+            // ---- F-C45: the temporaries' surveys read each one through the held entry folder ------------------------------------
+            // While a survey reads a temporary file, the entry's folder is held, so another program cannot move it away and put
+            // something else at its path. Tried from both surveys: the card's (a folder of nothing but temporaries) and an
+            // uninstall's (a temporary beside the record, at its question and again after it).
+            var moves = new List<string>();
+            Action<string> tryMove = delegate (string id)
+            {
+                string from = Path.Combine(library, id), to = Path.Combine(library, id + "-moved");
+                try { Directory.Move(from, to); moves.Add(id + " moved"); Directory.Move(to, from); }
+                catch (IOException) { moves.Add(id + " held"); }
+                catch (UnauthorizedAccessException) { moves.Add(id + " held"); }
+            };
+            clear();
+            Directory.CreateDirectory(mainDir);
+            File.WriteAllText(Path.Combine(mainDir, temporary(CatalogTickInstall.RecordFileName)), "{ a first record write stopped");
+            CatalogUnfinished heldCard;
+            CatalogTickInstall.TemporaryHeldSeam = tryMove;
+            try { heldCard = cardNow(); }
+            finally { CatalogTickInstall.TemporaryHeldSeam = null; }
+            int cardSurveys = moves.Count;
+            reset();
+            File.WriteAllText(Path.Combine(mainDir, temporary(CatalogTickInstall.RecordFileName)), "{ a record write stopped");
+            TickInstallOutcome heldOut;
+            CatalogTickInstall.TemporaryHeldSeam = tryMove;
+            try { heldOut = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null); }
+            finally { CatalogTickInstall.TemporaryHeldSeam = null; }
+            check("catalog install: F-C45 the temporaries' surveys read each one through the held entry folder, which cannot be moved meanwhile (" +
+                  string.Join(", ", moves.ToArray()) + "; " + named(heldCard) + "; " + said(heldOut) + ")",
+                  cardSurveys > 0 && moves.Count > cardSurveys && moves.TrueForAll(m => m == EntryId + " held") &&
+                  heldCard != null && heldCard.State == CatalogUnfinishedState.Leftovers && heldOut.Complete && !Directory.Exists(mainDir));
+
+            // ---- F-C45: a genuine temporary that could not be read ---------------------------------------------------------------
+            // Held by another program through the uninstall: listed as in use, in the question and the result, never as an
+            // interrupted write's leftover, and it stays.
+            reset();
+            string busyTemp = Path.Combine(mainDir, temporary(CatalogTickInstall.RecordFileName));
+            File.WriteAllText(busyTemp, "{ a record write stopped");
+            string busyShown = EntryId + "\\" + Path.GetFileName(busyTemp) + " (" + CatalogTickInstall.LeftText(CatalogLeftReason.InUse, null) + ")";
+            string busyAsked = null;
+            TickInstallOutcome busyOut;
+            using (new FileStream(busyTemp, FileMode.Open, FileAccess.Read, FileShare.None))
+                busyOut = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, delegate (string q) { busyAsked = q; return true; }, null);
+            string busyResult = CatalogTickInstall.ResultText("Tick pet", busyOut, library);
+            check("catalog install: F-C45 a genuine temporary that could not be read is listed as it was observed, in use, in the question and the result, and stays (" +
+                  said(busyOut) + "; " + CatalogTickInstall.LeftList(busyOut.Left).Replace("\n", " ") + ")",
+                  busyOut.Complete && File.Exists(busyTemp) && busyAsked != null && busyAsked.IndexOf(busyShown, StringComparison.Ordinal) >= 0 &&
+                  busyResult.IndexOf(busyShown, StringComparison.Ordinal) >= 0 &&
+                  busyOut.Left.Exists(l => l.Reason == CatalogLeftReason.InUse && string.Equals(l.Path, EntryId + "\\" + Path.GetFileName(busyTemp), StringComparison.OrdinalIgnoreCase)));
+
+            // ---- F-C45: a temporary changed while the uninstall's question was open -----------------------------------------------
+            // The question was about two temporaries as they were; the second (in the order they are removed) changes while it
+            // is open. Nothing is removed: not the changed one, and not the first, which the question showed as going.
+            reset();
+            string firstTemp = Path.Combine(mainDir, "." + CatalogTickInstall.RecordFileName + "." + new string('0', 32) + ".tmp");
+            string secondTemp = Path.Combine(mainDir, "." + CatalogTickInstall.IntentFileName + "." + new string('f', 32) + ".tmp");
+            File.WriteAllText(firstTemp, "{ a record write stopped");
+            File.WriteAllText(secondTemp, "{ an intent write stopped");
+            TickInstallOutcome changedOut = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library,
+                delegate (string q) { File.WriteAllText(secondTemp, "{ changed while the question was open"); return true; }, null);
+            check("catalog install: F-C45 a temporary changed while the uninstall's question was open removes nothing, the other temporary included (" +
+                  said(changedOut) + ")",
+                  !changedOut.Complete && changedOut.Removed.Count == 0 && changedOut.Error != null &&
+                  changedOut.Error.IndexOf("changed while you were deciding", StringComparison.Ordinal) >= 0 &&
+                  File.Exists(firstTemp) && File.ReadAllText(firstTemp) == "{ a record write stopped" && File.Exists(mainFile) && File.Exists(helperFile));
             clear();
         }
     }

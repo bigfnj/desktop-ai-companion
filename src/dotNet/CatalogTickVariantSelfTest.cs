@@ -245,6 +245,29 @@ namespace DesktopAICompanion
             return map;
         }
 
+        /// <summary>The synthetic two-member pack (a main member and Helper_B) under <paramref name="entryId"/>, built as
+        /// <see cref="Library"/> builds its own, for the pane's legs (WpfOptionsSelfTest, N-audit-1201-F-C36 round 3).
+        /// Null, with no bytes, when the bundled pet does not parse.</summary>
+        internal static CatalogCompanion SyntheticPet(string entryId, out Dictionary<string, byte[]> bytes)
+        {
+            bytes = null;
+            XmlData.RootNode classic;
+            string error;
+            if (!CompanionXmlValidator.TryParse(Properties.Resources.animations, out classic, out error)) return null;
+            var utf8 = new UTF8Encoding(false);
+            var members = new List<KeyValuePair<string, byte[]>>
+            {
+                new KeyValuePair<string, byte[]>(MainKey, utf8.GetBytes(Doc(classic, MainKey, "main", PackId))),
+                new KeyValuePair<string, byte[]>(HelperKey, utf8.GetBytes(Doc(classic, HelperKey, "helper", PackId))),
+            };
+            bytes = BytesOf(members);
+            return new CatalogCompanion
+            {
+                Id = entryId, Name = entryId, Url = PetUrlBase + entryId + "/animations.xml", Sha256 = new string('d', 64), Bytes = 9,
+                Tick = VariantOf("1.13.0", PackId, members),
+            };
+        }
+
         private static string Hash(string root, string id)
         {
             return CompanionProvenance.HashFile(Path.Combine(root, id, "animations.xml"));

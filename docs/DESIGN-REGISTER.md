@@ -8841,16 +8841,26 @@ Decisions a later reader could take for defects:
   stopped record write's temporary files go with the record (N-audit-1201-F-C45): `.<target>.<32 lowercase hex>.tmp`,
   the shape WriteIfUnchanged makes, where the target is exactly a name a record-family writer passes it
   (`IsRecordWriteTarget`: the record and its intent from RecordGuard.Write, and SetAside's copy of the record, bl/c's
-  record or the conflict marker, `SetAsideName`'s `.damaged` then `.damaged-2` to `-999`, compared ordinally); a name
-  that only starts like the family (`.catalog.install.json.notes.<guid>.tmp`) is no writer's and stays, listed. They are
+  record or the conflict marker, `SetAsideName`'s `.damaged` then `.damaged-2` to `-999`); a name
+  that only starts like the family (`.catalog.install.json.notes.<guid>.tmp`) is no writer's and stays, listed, its
+  reason saying the app has no record of where it came from. The record's own copy is compared ordinally, since its
+  writer passes the constant; bl/c's record and the conflict marker are set aside in the spelling their directory entry
+  has (PlanCore copies it), so `IsSetAsideCopy` takes their stem in any case and keeps the suffix, the number and the
+  GUID exact (round 3, Codex C's review of 5bf825a6). Each temporary is hashed through its entry folder opened, checked
+  and held (`ObserveHeld`), never by path after the listing let go of it, and one that could not be read is listed as it
+  was observed (in use, unreadable or a link), never as a finished write's leftover. They are
   classified once, in the survey, so the question never lists one as staying, they are part of what the question is
   bound to, and the result does not list them either: the removal takes them first, each through the handle that proves
-  the bytes the survey saw, and one that cannot go is listed and stops the removal with the record kept. After the
+  the bytes the survey saw, and one that cannot go is listed and stops the removal with the record kept. A stop before
+  any removal (the record changed while the question was open) lists every temporary it never reached, each as it is
+  now. After the
   removals anything in the entry folder but the record itself keeps the record, a tombstone releasing the entry, so a
   record-family file kept there (a set-aside copy, a kept copy, a name no writer makes) shows the tombstone's card,
   never a damaged one no button clears. A folder with no record and nothing but those temporary files (a first record
   write killed before its rename, or an uninstall from before this rule) has its own card, which removes them and the
-  folder; anything else beside them keeps the folder damaged. A type leaves the screen only when
+  folder; anything else beside them keeps the folder damaged. That removal expects the record to be absent, as the
+  survey proved it, and never reads it a second time: a record another program puts back between the survey and the
+  removal stops it, keeping that record's bytes and every temporary (round 3). A type leaves the screen only when
   its folder's animations.xml is among the removals, so an uninstall that keeps an edited main file, as its question
   says, keeps its companions running (N-audit-1201-F-C43). A cancel (the unfinished card's Remove what it left) finishes
   an interrupted install or removal and clears a tombstone; it never uninstalls a companion an update left pending, whose
@@ -8861,7 +8871,13 @@ Decisions a later reader could take for defects:
   id, replace and written row, and the record-family names in the folder), and Cancel compares it under the lease before
   recovery; a card that outlived what it showed (its install finished, or was removed and made again, meanwhile)
   removes nothing and says so. A state byte for byte the same as the one shown is what the card showed, so its cancel
-  goes on (round 2 of F-C36, Codex C's review of 1654b326).
+  goes on (round 2 of F-C36, Codex C's review of 1654b326). The token also binds the state the card shows (round 3):
+  it is that state, then the record and its family, and an entry with no card has the token `NoCard`. A destructive
+  button whose entry now shows another card (Remove what it left on a folder that became damaged, and so on) is refused
+  as stale before any recovery, so an unsettled record replace keeps its intent and backup. The Damaged and SetAside
+  cards' Show what stays is read-only: it lists what stays (`CatalogTickInstall.Staying`, the entry's folder and every
+  folder its readable record names, without Reconcile), and calls neither Cancel nor RemoveUnfinished, takes nothing
+  off the screen and writes nothing.
 - QUESTIONS REMAIN FOR TWO THINGS ONLY: replacing a file the app cannot show it wrote (one question naming every such
   file with what was observed in it; the yes is bound to those observations and the old bytes are kept as
   `<name>.kept-<n>`), and setting a damaged record aside (bound to the record's bytes; a record that is unreadable is

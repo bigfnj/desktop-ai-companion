@@ -170,6 +170,10 @@ namespace DesktopAICompanion
         /// cancel never reached: the next attempt removes it if it is still unchanged (Codex B's reviews of d489e9b7 and
         /// e7e08e36).</summary>
         NotYetRemoved,
+        /// <summary>A record-family name no writer of the app makes (a near miss of a temporary, a set-aside copy or a kept
+        /// copy): nothing says where it came from, so it is not attributed to an interrupted write or a set-aside
+        /// (N-audit-1201-F-C45, round 3).</summary>
+        Unrecognised,
     }
 
     /// <summary>One file or folder left in the library, by its path relative to the library ("fox\notes.txt").</summary>
@@ -1230,17 +1234,53 @@ namespace DesktopAICompanion
         {
             if (string.IsNullOrEmpty(target)) return false;
             if (string.Equals(target, RecordFileName, StringComparison.Ordinal) || string.Equals(target, IntentFileName, StringComparison.Ordinal)) return true;
+            return IsSetAsideCopy(target);
+        }
+
+        /// <summary>
+        /// Whether <paramref name="name"/> is a name <see cref="SetAside"/> keeps a damaged record under:
+        /// <see cref="SetAsideName"/> of one of <see cref="SetAsideSources"/>, ".damaged" or ".damaged-2" to "-999", the
+        /// suffix and the number exactly as SetAsideName writes them. The record is set aside under its constant's spelling
+        /// (PlanCore names it); bl/c's record and the conflict marker under the spelling their directory entry has, which
+        /// PlanCore copies from the listing, matched ignoring case (N-audit-1201-F-C45, round 3: a mixed-case legacy record's
+        /// copy left a writer's temporary no card cleared). The conflict marker's own rename to ".damaged" uses the constant.
+        /// </summary>
+        internal static bool IsSetAsideCopy(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
             foreach (string source in SetAsideSources)
             {
-                string first = SetAsideName(source, 1);
-                if (string.Equals(target, first, StringComparison.Ordinal)) return true;
-                if (!target.StartsWith(first + "-", StringComparison.Ordinal)) continue;
+                StringComparison spelling = string.Equals(source, RecordFileName, StringComparison.Ordinal) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+                if (name.Length <= source.Length || !string.Equals(name.Substring(0, source.Length), source, spelling)) continue;
+                string spelled = name.Substring(0, source.Length);
+                string first = SetAsideName(spelled, 1);
+                if (string.Equals(name, first, StringComparison.Ordinal)) return true;
+                if (!name.StartsWith(first + "-", StringComparison.Ordinal)) continue;
                 int n;
-                if (int.TryParse(target.Substring(first.Length + 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out n) &&
-                    n >= 2 && n <= CatalogFiles.MaximumKept && string.Equals(target, SetAsideName(source, n), StringComparison.Ordinal))
+                if (int.TryParse(name.Substring(first.Length + 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out n) &&
+                    n >= 2 && n <= CatalogFiles.MaximumKept && string.Equals(name, SetAsideName(spelled, n), StringComparison.Ordinal))
                     return true;
             }
             return false;
+        }
+
+        /// <summary>Whether <paramref name="name"/> is a record-family file the app's writers make besides the record and a
+        /// set-aside copy: the intent and the conflict marker, a kept copy of a displaced record (KeepAs), a record write's
+        /// temporary file (<see cref="IsRecordTemporary"/>) or its backup ("." + the record + "." + a 32-character lowercase
+        /// hexadecimal GUID + ".replaced"). What a stop leaves of a write (N-audit-1201-F-C45, round 3).</summary>
+        private static bool IsWriterRecordFile(string name)
+        {
+            if (string.Equals(name, IntentFileName, StringComparison.OrdinalIgnoreCase) || string.Equals(name, ConflictFileName, StringComparison.OrdinalIgnoreCase)) return true;
+            if (name.StartsWith(RecordFileName + ".kept-", StringComparison.OrdinalIgnoreCase) && IsKeptName(name)) return true;
+            if (IsRecordTemporary(name)) return true;
+            string prefix = "." + RecordFileName + ".";
+            if (!IsBackupName(name) || !name.StartsWith(prefix, StringComparison.Ordinal) || name.Length != prefix.Length + 32 + ".replaced".Length) return false;
+            for (int i = prefix.Length; i < prefix.Length + 32; i++)
+            {
+                char c = name[i];
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+            }
+            return true;
         }
 
         /// <summary>
@@ -1257,11 +1297,37 @@ namespace DesktopAICompanion
             {
                 string name = listed.Path.Length > entry.Length + 1 ? listed.Path.Substring(entry.Length + 1) : "";
                 if (name.Length == 0 || listed.Folder || listed.Reason.Length > 0 || name.IndexOf('\\') >= 0 || !IsRecordTemporary(name)) return null;
-                CatalogFileObservation seen = CatalogFiles.Observe(MemberPath(libraryRoot, entry, name));
+                CatalogFileObservation seen = ObserveHeld(libraryRoot, entry, name);
                 if (seen.State != CatalogFileState.Hashed) return null;
                 found.Add(new TickRemoval { Id = entry, Name = name, Sha256 = seen.Hash });
             }
             return found.Count > 0 ? found : null;
+        }
+
+        /// <summary>Self-test only, null in the product: called by <see cref="ObserveHeld"/> with the entry id while the
+        /// entry's folder is held and before the file is read, so a leg can try to move the folder there.</summary>
+        internal static Action<string> TemporaryHeldSeam;
+
+        /// <summary>What <paramref name="name"/> in the library folder <paramref name="id"/> holds, read through that folder
+        /// opened, checked and HELD (CatalogFiles.OpenFolder: under the held library root, not a link, unable to be renamed or
+        /// removed while held) with the file required to sit in it (CatalogFolder.Observe). The temporaries' surveys read
+        /// through it (N-audit-1201-F-C45, round 3): a path-only look after the listing let go of the folder could read a
+        /// file outside the entry. A folder that cannot be held is observed as such: absent, a link, in use or unreadable.</summary>
+        private static CatalogFileObservation ObserveHeld(string libraryRoot, string id, string name)
+        {
+            CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, id);
+            if (open.Folder == null)
+            {
+                if (open.Result == CatalogActResult.AlreadyAbsent) return new CatalogFileObservation { State = CatalogFileState.Absent };
+                if (open.Result == CatalogActResult.NotAFile) return new CatalogFileObservation { State = CatalogFileState.NotAFile, Reason = CatalogFiles.LinkReason };
+                return new CatalogFileObservation { State = CatalogFileState.Unreadable, Reason = open.Reason, InUse = open.Result == CatalogActResult.InUse };
+            }
+            using (CatalogFolder folder = open.Folder)
+            {
+                Action<string> seam = TemporaryHeldSeam;
+                if (seam != null) seam(id);
+                return folder.Observe(name);
+            }
         }
 
         /// <summary>
@@ -1330,6 +1396,7 @@ namespace DesktopAICompanion
                 case CatalogLeftReason.Link: return "a folder or a link, not a file the app wrote";
                 case CatalogLeftReason.RecordDamaged: return "the app's record of what it installed, which is damaged: " + (detail ?? "");
                 case CatalogLeftReason.NotYetRemoved: return "written by the app and still as it wrote it, not removed yet because the removal stopped first; running it again removes it if it is still unchanged";
+                case CatalogLeftReason.Unrecognised: return "named like one of the app's record files, but the app has no record of where it came from";
                 default: return "the app cannot show it wrote it, because its record is damaged";
             }
         }
@@ -1470,11 +1537,13 @@ namespace DesktopAICompanion
             else if (listed.Reason.Length > 0) { left.Reason = CatalogLeftReason.Unreadable; left.Detail = listed.Reason; }
             else if (IsRecordFamily(name))
             {
-                if (name.IndexOf(".damaged", StringComparison.OrdinalIgnoreCase) >= 0 || name.IndexOf(".set-aside", StringComparison.OrdinalIgnoreCase) >= 0)
-                    left.Reason = CatalogLeftReason.SetAside;
+                // Said only of a name a writer of the app makes (N-audit-1201-F-C45, round 3): a near miss of one is
+                // evidence of neither a set-aside nor an interrupted write, and is said to have no known origin.
+                if (IsSetAsideCopy(name)) left.Reason = CatalogLeftReason.SetAside;
                 else if (name.StartsWith(UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase))
                 { left.Reason = CatalogLeftReason.RecordDamaged; left.Detail = "it was written by an unreleased build"; }
-                else left.Reason = CatalogLeftReason.PartialWrite;
+                else if (IsWriterRecordFile(name)) left.Reason = CatalogLeftReason.PartialWrite;
+                else left.Reason = CatalogLeftReason.Unrecognised;
             }
             else if (IsKeptName(name)) left.Reason = CatalogLeftReason.YourCopy;
             else if (name.StartsWith(".", StringComparison.Ordinal) &&
@@ -1525,8 +1594,18 @@ namespace DesktopAICompanion
                 if (isEntry && topFile && string.Equals(name, RecordFileName, StringComparison.OrdinalIgnoreCase)) continue;
                 if (isEntry && topFile && temporaries != null && IsRecordTemporary(name))
                 {
-                    CatalogFileObservation temporary = CatalogFiles.Observe(MemberPath(libraryRoot, id, name));
+                    CatalogFileObservation temporary = ObserveHeld(libraryRoot, id, name);
                     if (temporary.State == CatalogFileState.Hashed) { temporaries.Add(new TickRemoval { Id = id, Name = name, Sha256 = temporary.Hash }); continue; }
+                    // One that could not be read stays with what was observed (round 3), never as a finished write's leftover.
+                    if (temporary.State != CatalogFileState.Absent)
+                    {
+                        left.Add(temporary.State == CatalogFileState.NotAFile
+                            ? new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.Link }
+                            : temporary.InUse
+                                ? new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.InUse }
+                                : new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.Unreadable, Detail = temporary.Reason });
+                        continue;
+                    }
                 }
                 string file = id + "/" + name;
                 string provenSha = topFile ? ProvenSha(proof, file) : null;
@@ -2391,12 +2470,19 @@ namespace DesktopAICompanion
         /// planned id, replace and written row) and the record-family names in its folder. A cancel compares it under the
         /// lease before anything else, so a card that outlived what it showed (its install finished or was removed and
         /// made again by another writer meanwhile, or the folder changed) removes nothing. A state byte for byte the same
-        /// as the one shown is what the card showed, so its cancel goes on.
+        /// as the one shown is what the card showed, so its cancel goes on. Round 3: the token is the card's as
+        /// <see cref="UnfinishedInstalls"/> builds it now, so it binds the state the card displays and the action that
+        /// goes with it; an entry that now shows another card (an unfinished install whose main file went, so its card is
+        /// Damaged; a folder of temporaries that gained a note) or none refuses the card it was. NoCard when none is listed.
         /// </summary>
         internal static string CardToken(string entryId, string libraryRoot)
         {
-            return TokenOf(ReadRecord(entryId, libraryRoot), FamilyNames(libraryRoot, entryId));
+            CatalogUnfinished card = UnfinishedInstalls(libraryRoot).Find(u => string.Equals(u.Id, entryId, StringComparison.OrdinalIgnoreCase));
+            return card == null ? NoCard : card.Token;
         }
+
+        /// <summary>The token of an entry no card lists (a completed install, a plain folder).</summary>
+        internal const string NoCard = "no card";
 
         private static string TokenOf(CatalogRecordRead read, List<string> family)
         {
@@ -2518,7 +2604,11 @@ namespace DesktopAICompanion
                 List<TickRemoval> leftovers = LeftoverTemporaries(libraryRoot, entry);
                 if (leftovers != null)
                 {
-                    var only = new RemovalSurvey { Entry = entry, Read = ReadRecord(entry, libraryRoot), Leftovers = true };
+                    Step(seams, "leftovers:surveyed:" + entry);
+                    // The record as LeftoverTemporaries proved it: absent (round 3). Read again here, a record another program
+                    // restored meanwhile became what the RecordGuard expects, and the removal took it as its own.
+                    var proven = new CatalogRecordRead { Status = CatalogRecordStatus.Absent };
+                    var only = new RemovalSurvey { Entry = entry, Read = proven, Leftovers = true };
                     only.Record = new CatalogInstallRecord { Entry = entry };
                     only.Named.Add(entry);
                     only.Temporaries.AddRange(leftovers);
@@ -2615,7 +2705,18 @@ namespace DesktopAICompanion
             var attempted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var guard = new RecordGuard(entry, libraryRoot, read.Observation);
             string stop = guard.Check();
-            if (stop != null) { Stopped(outcome, "the record changed while you were deciding; nothing was removed", removals, attempted, libraryRoot); return; }
+            if (stop != null)
+            {
+                Stopped(outcome, "the record changed while you were deciding; nothing was removed", removals, attempted, libraryRoot);
+                // The record family's temporaries are not among the removals (the survey keeps them apart), so a stop this
+                // early lists them itself, each as it is now (N-audit-1201-F-C45, round 3).
+                foreach (TickRemoval t in survey.Temporaries)
+                {
+                    CatalogLeft unreached = Unreached(libraryRoot, t);
+                    if (unreached != null) outcome.Left.Add(unreached);
+                }
+                return;
+            }
             // The record family's own leftovers from a stopped write go first, as the survey found them (N-audit-1201-F-C45,
             // round 2): the question never listed them as staying, so the result does not either.
             stop = RemoveTemporaries(survey, libraryRoot, outcome);
@@ -2807,7 +2908,7 @@ namespace DesktopAICompanion
                         };
                     }
                 }
-                card.Token = TokenOf(read, family);
+                card.Token = card.State + "|" + TokenOf(read, family);
                 found.Add(card);
             }
             return found;
@@ -2833,6 +2934,39 @@ namespace DesktopAICompanion
                 bool blocked;
                 Classify(libraryRoot, id, read.Record, string.Equals(id, entryId, StringComparison.OrdinalIgnoreCase), false,
                     read.Record.Released.Contains(id), removals, temporaries, left, out blocked);
+            }
+            return left;
+        }
+
+        /// <summary>
+        /// What stays of a damaged or set-aside entry, for its card's "Show what stays" (N-audit-1201-F-C36, round 3): every
+        /// file in the entry's folder and, when its record can be read, in every folder that record names, the proven files
+        /// of an operation left unresolved included, each with its reason. READ ONLY: no lease, no recovery (Reconcile), no
+        /// removal, no record written, no type taken off the screen. The card's text promises the app removes none of these;
+        /// the button that shows them must not be the one that removes them (the round-2 card called Cancel, whose recovery
+        /// settled the replace and removed a proven helper).
+        /// </summary>
+        internal static List<CatalogLeft> Staying(string entryId, string libraryRoot)
+        {
+            var left = new List<CatalogLeft>();
+            CatalogEntryKind kind = KindOf(entryId, libraryRoot);
+            CatalogRecordRead read = ReadRecord(entryId, libraryRoot);
+            var ids = new List<string> { entryId };
+            if (read.Status == CatalogRecordStatus.Valid)
+                foreach (string id in read.Record.NamedIds())
+                    if (!ids.Exists(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase))) ids.Add(id);
+            foreach (string id in ids)
+            {
+                bool isEntry = string.Equals(id, entryId, StringComparison.OrdinalIgnoreCase);
+                foreach (CatalogListed listed in CatalogFiles.ListFolder(libraryRoot, id))
+                {
+                    string name = listed.Path.Length > id.Length + 1 ? listed.Path.Substring(id.Length + 1) : "";
+                    if (isEntry && (string.Equals(name, RecordFileName, StringComparison.OrdinalIgnoreCase) || string.Equals(name, ConflictFileName, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(name, UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase)))
+                        left.Add(new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.RecordDamaged, Detail = kind.Reason });
+                    else if (listed.Reason.Length > 0 || (isEntry && IsRecordFamily(name))) left.Add(LeftFor(listed.Path, name, listed, false, false));
+                    else left.Add(new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.CannotShow });
+                }
             }
             return left;
         }

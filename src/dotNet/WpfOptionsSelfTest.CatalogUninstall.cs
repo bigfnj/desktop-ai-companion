@@ -118,6 +118,7 @@ namespace DesktopAICompanion
             const string partial = "dp-wpf-cat-partial", plain = "dp-wpf-cat-plain", setError = "dp-wpf-cat-seterror";
             const string keptOnScreen = "dp-wpf-cat-kept-on-screen", goneFromScreen = "dp-wpf-cat-gone-from-screen", updating = "dp-wpf-cat-updating";
             const string outlived = "dp-wpf-cat-outlived", remade = "dp-wpf-cat-remade", leftovers = "dp-wpf-cat-leftovers";
+            const string showReplace = "dp-wpf-cat-show-replace", showNote = "dp-wpf-cat-show-note";
             var created = new List<string>();
             var informed = new List<string>();
             Type paneType = typeof(DesktopAICompanion.Wpf.CompanionsPaneControl);
@@ -390,6 +391,83 @@ namespace DesktopAICompanion
                     (leftoversCard == null ? "no card" : string.Join(", ", leftoversButtons.ToArray())) + "; " + status.Text + ")",
                     leftoversWorded && leftoversButtons.Count == 1 && leftoversButtons[0] == "Remove them" && !Directory.Exists(leftoversDir) &&
                     unfinishedCard(leftovers) == null);
+
+                // N-audit-1201-F-C36, round 3 (Codex C's review of 5bf825a6): a damaged card's Show what stays, clicked for real,
+                // lists what stays and changes nothing anywhere in the library: no file, hash, record or companion on the screen.
+                // (a) A first install crashed right after the record replace that recorded its helper: the helper is written and
+                // proven, the replace's intent and backup are still there, and the main file was never written, so the card is
+                // Damaged. (b) A folder with a record write's temporary file and a note has a Damaged card; the note is then moved
+                // out of the library, so the folder holds only the temporary, and the card shown first is clicked.
+                Func<string> libraryFiles = delegate
+                {
+                    var all = new List<string>();
+                    foreach (string path in Directory.GetFiles(library, "*", SearchOption.AllDirectories))
+                        all.Add(path.Substring(library.Length + 1) + "=" + CompanionProvenance.HashFile(path));
+                    all.Sort(StringComparer.OrdinalIgnoreCase);
+                    return string.Join("; ", all.ToArray());
+                };
+                var showScreened = new List<string>();
+                DesktopAICompanion.Wpf.CompanionsPaneControl.RemoveFromScreenSeam = delegate (string id) { showScreened.Add(id); };
+                Dictionary<string, byte[]> packBytes;
+                CatalogCompanion packPet = CatalogTickVariantSelfTest.SyntheticPet(showReplace, out packBytes);
+                string packHelper = null;
+                TickInstallOutcome packStop = null;
+                if (packPet != null)
+                {
+                    TickInstallPlan packPlan = CatalogTickInstall.PlanInstall(packPet, packPet.Tick, library, null, true);
+                    created.Add(Path.Combine(library, showReplace));
+                    foreach (TickWrite w in packPlan.Writes)
+                        if (!string.Equals(w.Id, showReplace, StringComparison.OrdinalIgnoreCase)) { packHelper = w.Id; created.Add(Path.Combine(library, w.Id)); }
+                    packStop = CatalogTickInstall.Execute(packPlan, packBytes, CatalogConsent.To(packPlan), library, null, new CatalogSeams
+                    {
+                        Fault = delegate (string step) { if (step == "replace:after:" + CatalogTickInstall.RecordFileName) throw new IOException("injected crash after the record's replace"); },
+                    });
+                }
+                string replaceDir = Path.Combine(library, showReplace);
+                bool replaceLeft = packStop != null && !packStop.Complete && packHelper != null && File.Exists(Path.Combine(library, packHelper, "animations.xml")) &&
+                    !File.Exists(Path.Combine(replaceDir, "animations.xml")) && File.Exists(Path.Combine(replaceDir, CatalogTickInstall.IntentFileName)) &&
+                    Directory.Exists(replaceDir) && Directory.GetFiles(replaceDir, ".*.replaced").Length == 1;
+                string replaceBackup = replaceLeft ? Path.GetFileName(Directory.GetFiles(replaceDir, ".*.replaced")[0]) : "no backup";
+                reload.Invoke(pane, null);
+                FrameworkElement replaceCard = unfinishedCard(showReplace);
+                List<string> replaceButtons = ButtonsIn(replaceCard);
+                string replaceBefore = libraryFiles();
+                informed.Clear();
+                Button replaceAction = FirstButton(replaceCard);
+                if (replaceAction != null) replaceAction.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                string replaceShown = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                bool replaceSame = libraryFiles() == replaceBefore;
+                bool replaceListed = packHelper != null && replaceShown.IndexOf(packHelper + "\\animations.xml (", StringComparison.Ordinal) >= 0 &&
+                    replaceShown.IndexOf(showReplace + "\\" + CatalogTickInstall.IntentFileName + " (", StringComparison.Ordinal) >= 0 &&
+                    replaceShown.IndexOf(showReplace + "\\" + replaceBackup + " (", StringComparison.Ordinal) >= 0 &&
+                    replaceShown.IndexOf(showReplace + "\\" + CatalogTickInstall.RecordFileName + " (", StringComparison.Ordinal) >= 0;
+                string noteDir = Path.Combine(library, showNote), noteAway = Path.Combine(Path.GetDirectoryName(library), showNote + "-notes.txt");
+                string noteTemp = "." + CatalogTickInstall.RecordFileName + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                Directory.CreateDirectory(noteDir);
+                created.Add(noteDir);
+                File.WriteAllText(Path.Combine(noteDir, noteTemp), "{ a first record write stopped");
+                File.WriteAllText(Path.Combine(noteDir, "notes.txt"), "mine");
+                reload.Invoke(pane, null);
+                FrameworkElement noteCard = unfinishedCard(showNote);
+                List<string> noteButtons = ButtonsIn(noteCard);
+                File.Move(Path.Combine(noteDir, "notes.txt"), noteAway);
+                string noteBefore = libraryFiles();
+                informed.Clear();
+                Button noteAction = FirstButton(noteCard);
+                if (noteAction != null) noteAction.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                string noteShown = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                bool noteSame = libraryFiles() == noteBefore;
+                DesktopAICompanion.Wpf.CompanionsPaneControl.RemoveFromScreenSeam = null;
+                ok &= Check(sb, "catalog uninstall (pane): F-C36 Show what stays changes nothing and lists what stays: a proven helper beside an unsettled record replace, and a temporary whose note was moved away (" +
+                    (packPet == null ? "no synthetic pack" : replaceLeft ? "replace left" : "no replace left: " + (packStop == null ? "not run" : packStop.Error ?? "complete")) +
+                    "; " + string.Join(", ", replaceButtons.ToArray()) + "; " + (replaceSame ? "unchanged" : "CHANGED") + " | " + string.Join(", ", noteButtons.ToArray()) +
+                    "; " + (noteSame ? "unchanged" : "CHANGED") + "; taken off the screen: " + string.Join(", ", showScreened.ToArray()) + ")",
+                    replaceLeft && replaceCard != null && replaceButtons.Count == 1 && replaceButtons[0] == "Show what stays" && replaceSame && replaceListed &&
+                    replaceShown.IndexOf("The app removes none of these files.", StringComparison.Ordinal) == 0 &&
+                    CatalogTickInstall.UnfinishedInstalls(library).Exists(u => u.Id == showReplace && u.State == CatalogUnfinishedState.Damaged) &&
+                    noteCard != null && noteButtons.Count == 1 && noteButtons[0] == "Show what stays" && noteSame &&
+                    noteShown.IndexOf(showNote + "\\" + noteTemp + " (", StringComparison.Ordinal) >= 0 && File.Exists(Path.Combine(noteDir, noteTemp)) &&
+                    showScreened.Count == 0);
 
                 // A plain folder's uninstall refused because another instance holds the library's lease leaves the type's
                 // companions on the screen; admitted, it takes them off before the folder goes.

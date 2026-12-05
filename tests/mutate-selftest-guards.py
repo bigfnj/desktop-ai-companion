@@ -20392,12 +20392,22 @@ CASES = (
      CORETESTS_CSPROJ, CORETESTS_DLL,
      CORETESTS, None, 'A Transform during the arrival left the startup behaviour pending'),
     # Repeated identical engine faults reach the host's log three times, then once as suppressed (TickFaultThrottle).
-    ('shimeji-host: fault throttle logs a repeated fault every time',
+    # Retitled by marathon-1201 w2-catalog round 3 (Codex C's review of 5bf825a6): since round 2 the count saturates
+    # above Repeats and an earlier gate returns null there, so this widened condition only changes the fourth line; the
+    # fifth and later repeats stay silent.
+    ('shimeji-host: fault throttle logs the fourth repeat as itself instead of saying the rest are suppressed',
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickEnvironment.cs"),
      b'            if (n <= Repeats) return message;\n',
      b'            if (n <= Repeats || n > 0) return message;\n',
      CORETESTS_CSPROJ, CORETESTS_DLL,
-     CORETESTS, None, 'A repeated fault was not logged three times and then once as suppressed'),
+     # Measured (marathon-1201 w2-catalog round 3, r3-rerun-throttle-20330): a 3-label owner. The changing-value leg
+     # still logs four lines, but its fourth is the fault again instead of the line saying it is not logged again; and
+     # refused births share this throttle, so their stopping line no longer says it stops a refusal.
+     CORETESTS, None, (
+        'A repeated fault was not logged three times and then once as suppressed',
+        'A fault whose message ends with a changing value was counted as a new fault each time',
+        "The line that stops a refusal's repeats does not call it a refusal",
+     )),
     ('shimeji-host: fault throttle has no distinct limit',
      os.path.join(REPO, "src", "dotNet", "Shimeji", "TickEnvironment.cs"),
      b'            if (!_counts.TryGetValue(key, out n) && distinct >= DistinctLimit)\n',
@@ -34715,9 +34725,11 @@ CASES += (
      # other.
      # Measured again (marathon-1201 tick round three, r3k-blc, the regrade on e5971aba with the commit-4 fixup): a
      # 4-label owner; the legs added since also fail with this mutant.
-     # Measured again (marathon-1201 w2-catalog round 2, r2-mut-blc-rr4): a 6-label owner. A cancel now carries the token
-     # of the card it came from, and with no pending card listed there is none, so the two F-C36 legs that cancel a
-     # pending entry through its card are refused as stale too.
+     # Measured again (marathon-1201 w2-catalog round 2, r2-mut-blc-rr4): a 6-label owner. The two F-C36 labels fail for
+     # different reasons (reworded in round 3 from Codex C's review of 5bf825a6). The update-left-pending leg fails on its
+     # list assertion alone: its direct cancel computes the entry's current token at the click, which matches, and still
+     # refuses the pending update by name. The outlives leg fails because no pending card is listed for it to keep and
+     # click later.
      (
         'tick variant: an interrupted first install is listed locally and cancelled without the catalog',
         'tick variant: an uninstall removes only the members the record names, and one that fails part way is finished by the next',
@@ -34736,12 +34748,23 @@ CASES += (
      "--catalog-selftest", "dp-catalog-selftest.txt",
      # Measured (marathon-1201 tick round two): a 5-label owner; every label below fails with this mutant and no
      # other.
+     # Measured again (marathon-1201 w2-catalog round 3, r3-rerun-blc-34335, on Codex C's finding): a 12-label owner.
+     # Seven legs added by w2-catalog rounds 2 and 3 also require the emptied entry folder to go: the update-left-pending
+     # WITNESS, the temporaries' removal, the outlived card's WITNESS, the kept record-family file's Clear, the Leftovers
+     # card, the set-aside spelling's clear and the held folder's uninstall.
      (
         'tick variant: an interrupted first install is listed locally and cancelled without the catalog',
         "tick variant: an interrupted update then an uninstall removes the update's own member",
         'tick variant: an uninstall removes only the members the record names, and one that fails part way is finished by the next',
         "catalog install: A1 a member card's uninstall routes to its main entry and uninstalls the pack under the rule",
         "catalog install: A6 Clear removes the tombstone only when every folder it names is gone, the entry's own record family aside",
+        'catalog install: F-C36 WITNESS an uninstall, which asks, removes a companion an update left pending',
+        "catalog install: F-C45 an uninstall removes a stopped record write's temporary files",
+        'catalog install: F-C36 a card that outlives what it showed removes nothing',
+        'catalog install: F-C45 a record-family file kept beside the record keeps it as a tombstone',
+        "catalog install: F-C45 a folder of nothing but a stopped record write's temporary files has a card that removes them",
+        "catalog install: F-C45 a set-aside copy's temporary in the spelling its directory entry has",
+        "catalog install: F-C45 the temporaries' surveys read each one through the held entry folder",
      )),
     ('bl/c: a same-pack folder this entry did not install is no longer a conflict (review 1, 4)',
      # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine). A same-pack folder is now reported (Shadowed), never planned.
@@ -35743,7 +35766,18 @@ CASES += (
      b'                if (isEntry && topFile && IsRecordFamily(name)) continue;\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
-     'catalog install: 1 an uninstall keeps the main file edited during its question, a sidecar in a member folder and a set-aside record'),
+     # Measured (marathon-1201 w2-catalog round 3, r3-rerun-blc-35346, on Codex C's finding): a 7-label owner. Skipping
+     # every record-family name before classification skips the record writes' temporaries and the family files kept
+     # beside the record, so six F-C45 legs fail with the original one.
+     (
+        'catalog install: 1 an uninstall keeps the main file edited during its question, a sidecar in a member folder and a set-aside record',
+        "catalog install: F-C45 an uninstall removes a stopped record write's temporary files",
+        "catalog install: F-C45 a temporary file's name for a target no writer uses, with a full GUID, is kept and listed",
+        'catalog install: F-C45 a record-family file kept beside the record keeps it as a tombstone',
+        "catalog install: F-C45 the temporaries' surveys read each one through the held entry folder",
+        'catalog install: F-C45 a genuine temporary that could not be read',
+        "catalog install: F-C45 a temporary changed while the uninstall's question was open",
+     )),
     ('bl/c r5: 2 ProvenSha also reads the planned ids',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'            foreach (CatalogWrittenRow row in record.Written)\n'
@@ -35896,9 +35930,14 @@ CASES += (
      "--catalog-selftest", "dp-catalog-selftest.txt",
      # Measured (marathon-1201 tick round two): a 2-label owner; every label below fails with this mutant and no
      # other.
+     # Measured again (marathon-1201 w2-catalog round 3, r3-rerun-blc-35495, on Codex C's finding): a 4-label owner. A
+     # folder with no record holding only temporary files reads NotCatalog before the removal can reach Leftovers, so
+     # the Leftovers card and the record-restored leg fail too.
      (
         'catalog install: 10 an offline cancel over a damaged or set-aside record removes nothing and says so',
         'catalog install: S2 WITNESS a plain folder is NotCatalog, and one holding only a set-aside record is not',
+        "catalog install: F-C45 a folder of nothing but a stopped record write's temporary files has a card that removes them",
+        'catalog install: F-C45 a record restored after the temporaries were surveyed stops their removal',
      )),
     ('bl/c r5: S3 a drop removes a file that changed since the app wrote it',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
@@ -38564,7 +38603,14 @@ CASES += (
      b"                    if (temporary.State == CatalogFileState.Hashed) { temporaries.Add(new TickRemoval { Id = id, Name = name, Sha256 = temporary.Hash }); continue; }\n",
      b"",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C45 an uninstall removes a stopped record write's temporary files"),
+     # Measured (w2-catalog round 3, r3-mutate-1): a 3-label owner. With no temporary routed to the removals, the held
+     # folder's uninstall leaves them (and the folder), and a temporary changed during the question is no longer part of
+     # what the question was bound to, so the uninstall goes on.
+     (
+        "catalog install: F-C45 an uninstall removes a stopped record write's temporary files",
+        "catalog install: F-C45 the temporaries' surveys read each one through the held entry folder",
+        "catalog install: F-C45 a temporary changed while the uninstall's question was open",
+     )),
     ("w2-catalog: F-C45 a record-family name with any hexadecimal tail passes for a temporary file",
      W2_CATALOG_INSTALL,
      b"            if (cut <= 0 || inner.Length - cut - 1 != 32) return false;\n",
@@ -38609,7 +38655,13 @@ CASES += (
      b"                }\n",
      b"",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C36 a card that outlives what it showed removes nothing"),
+     # Measured (w2-catalog round 3, r3-mutate-1): a 3-label owner. Round 3's two destructive-card legs need the same
+     # check: with it gone, a card whose entry now shows another state acts, and recovery settles the replace first.
+     (
+        "catalog install: F-C36 a card that outlives what it showed removes nothing",
+        "catalog install: F-C36 a destructive card whose entry now shows another card",
+        "catalog install: F-C36 a stale card is refused before any recovery",
+     )),
     ("w2-catalog: F-C36 the unfinished card looks its entry up again at the click",
      W2_CATALOG_PANE,
      b"            else remove.Click += delegate { RemoveUnfinished(entryId, token); };\n",
@@ -38622,7 +38674,12 @@ CASES += (
      b"            string target = inner.Substring(0, cut);\n"
      b"            return !target.StartsWith(\".\", StringComparison.Ordinal) && IsRecordFamily(target);\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C45 a temporary file's name for a target no writer uses, with a full GUID, is kept and listed"),
+     # Measured (w2-catalog round 3, r3-mutate-1): a 2-label owner. Round 3's set-aside spelling leg holds near misses
+     # (a bad suffix, number or GUID) that must not pass for temporaries; any record-family target lets them.
+     (
+        "catalog install: F-C45 a temporary file's name for a target no writer uses, with a full GUID, is kept and listed",
+        "catalog install: F-C45 a set-aside copy's temporary in the spelling its directory entry has",
+     )),
     ("w2-catalog: F-C45 a disposable temporary is listed as staying and removed anyway",
      W2_CATALOG_INSTALL,
      b"                    if (temporary.State == CatalogFileState.Hashed) { temporaries.Add(new TickRemoval { Id = id, Name = name, Sha256 = temporary.Hash }); continue; }\n",
@@ -38640,13 +38697,120 @@ CASES += (
      b"            if (ReadRecord(entry, libraryRoot).Status != CatalogRecordStatus.Absent) return null;\n",
      b"            if (entry != null) return null;\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C45 a folder of nothing but a stopped record write's temporary files has a card that removes them"),
+     # Measured (w2-catalog round 3, r3-mutate-1): a 5-label owner. Four round-3 legs start from a Leftovers card or
+     # clear one (the destructive card, the record restored meanwhile, the set-aside spelling, the held folder), and
+     # with no Leftovers state each folder reads as damaged.
+     (
+        "catalog install: F-C45 a folder of nothing but a stopped record write's temporary files has a card that removes them",
+        "catalog install: F-C36 a destructive card whose entry now shows another card",
+        "catalog install: F-C45 a record restored after the temporaries were surveyed stops their removal",
+        "catalog install: F-C45 a set-aside copy's temporary in the spelling its directory entry has",
+        "catalog install: F-C45 the temporaries' surveys read each one through the held entry folder",
+     )),
     ("w2-catalog: F-C45 the card of a folder of temporary files is worded as another card",
      W2_CATALOG_PANE,
      b"                case CatalogUnfinishedState.Leftovers:\n",
      b"                case (CatalogUnfinishedState)99:\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "catalog uninstall (pane): F-C45 a folder of nothing but a stopped record write's temporary files has a card that removes them"),
+)
+
+# ---- marathon-1201 lane w2-catalog, round 3 ---- Codex C's review of 5bf825a6 (REQUEST CHANGES) and the lead's rulings:
+# "Show what stays" is read-only and the card token binds the card's displayed state (F-C36); the absence the leftovers
+# survey proved is what the removal expects, an early stop lists the temporaries it never reached, a set-aside copy's
+# temporary is told in the spelling its directory entry has, the temporaries are read through the held entry folder, and
+# a name the app has no record of says so (F-C45). The last two rows are the witnesses Codex C asked for: the card's
+# freshness check moved after recovery, and a temporary changed during the confirmation. Same naming, same graders.
+CASES += (
+    ("w2-catalog: F-C36 Show what stays cancels the entry again",
+     W2_CATALOG_PANE,
+     b"            else if (showOnly) remove.Click += delegate { ShowStaying(entryId); };\n",
+     b"            else if (showOnly) remove.Click += delegate { RemoveUnfinished(entryId, token); };\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): F-C36 Show what stays changes nothing and lists what stays"),
+    ("w2-catalog: F-C36 the card token no longer binds the state the card shows",
+     W2_CATALOG_INSTALL,
+     b'                card.Token = card.State + "|" + TokenOf(read, family);\n',
+     b"                card.Token = TokenOf(read, family);\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C36 a destructive card whose entry now shows another card removes nothing and recovers nothing"),
+    ("w2-catalog: F-C45 the leftovers removal reads the record a second time",
+     W2_CATALOG_INSTALL,
+     b"                    var proven = new CatalogRecordRead { Status = CatalogRecordStatus.Absent };\n",
+     b"                    var proven = ReadRecord(entry, libraryRoot);\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 a record restored after the temporaries were surveyed stops their removal"),
+    ("w2-catalog: F-C45 an early stop no longer lists the temporaries it never reached",
+     W2_CATALOG_INSTALL,
+     b"                    if (unreached != null) outcome.Left.Add(unreached);\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 a record restored after the temporaries were surveyed stops their removal"),
+    ("w2-catalog: F-C45 a set-aside copy's temporary is told only in the constant's spelling",
+     W2_CATALOG_INSTALL,
+     b"                StringComparison spelling = string.Equals(source, RecordFileName, StringComparison.Ordinal) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;\n",
+     b"                StringComparison spelling = StringComparison.Ordinal;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 a set-aside copy's temporary in the spelling its directory entry has"),
+    ("w2-catalog: F-C45 the temporaries are read by path after the entry folder is let go",
+     W2_CATALOG_INSTALL,
+     b"            using (CatalogFolder folder = open.Folder)\n"
+     b"            {\n"
+     b"                Action<string> seam = TemporaryHeldSeam;\n"
+     b"                if (seam != null) seam(id);\n"
+     b"                return folder.Observe(name);\n"
+     b"            }\n",
+     b"            open.Folder.Dispose();\n"
+     b"            {\n"
+     b"                Action<string> seam = TemporaryHeldSeam;\n"
+     b"                if (seam != null) seam(id);\n"
+     b"                return CatalogFiles.Observe(MemberPath(libraryRoot, id, name));\n"
+     b"            }\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 the temporaries' surveys read each one through the held entry folder"),
+    ("w2-catalog: F-C45 a record-family name the app has no record of is called a stopped write's leftover",
+     W2_CATALOG_INSTALL,
+     b"                else left.Reason = CatalogLeftReason.Unrecognised;\n",
+     b"                else left.Reason = CatalogLeftReason.PartialWrite;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 a temporary file's name for a target no writer uses"),
+    ("w2-catalog: F-C45 a genuine temporary that could not be read is called a stopped write's leftover",
+     W2_CATALOG_INSTALL,
+     b"                    if (temporary.State != CatalogFileState.Absent)\n",
+     b"                    if (temporary.State == (CatalogFileState)99)\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 a genuine temporary that could not be read"),
+    ("w2-catalog: F-C36 WITNESS the card's freshness is checked after recovery",
+     W2_CATALOG_INSTALL,
+     b"                if (cancel && !string.Equals(CardToken(id, libraryRoot), token, StringComparison.Ordinal))\n"
+     b"                {\n"
+     b"                    outcome.Refusal = StaleCardText(id);\n"
+     b"                    return outcome;\n"
+     b"                }\n"
+     b"                RemovalSurvey survey = SurveyRemoval(id, libraryRoot, seams, outcome, true);\n",
+     b"                RemovalSurvey survey = SurveyRemoval(id, libraryRoot, seams, outcome, true);\n"
+     b"                if (cancel && !string.Equals(CardToken(id, libraryRoot), token, StringComparison.Ordinal))\n"
+     b"                {\n"
+     b"                    outcome.Refusal = StaleCardText(id);\n"
+     b"                    return outcome;\n"
+     b"                }\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (w2-catalog round 3, r3-mutate-1): a 3-label owner. Checked after recovery, the retry's unsettled replace
+     # is settled back to what the committed card showed, so that card's cancel goes on and removes the install; a
+     # pending card whose main file went is recovered before it is refused; and a record restored during the leftovers
+     # survey is answered as a stale card instead of stopping at the record guard with each temporary listed as not
+     # reached.
+     (
+        "catalog install: F-C36 a stale card is refused before any recovery",
+        "catalog install: F-C36 a destructive card whose entry now shows another card",
+        "catalog install: F-C45 a record restored after the temporaries were surveyed stops their removal",
+     )),
+    ("w2-catalog: F-C45 WITNESS a temporary changed during the confirmation goes unnoticed",
+     W2_CATALOG_INSTALL,
+     b"            foreach (TickRemoval t in survey.Temporaries) sig.Append(\"\\nT \").Append(t.File.ToLowerInvariant()).Append('|').Append(t.Sha256);\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 a temporary changed while the uninstall's question was open"),
 )
 
 # ---- marathon-1201 lane w2-catalog, tick runtime ---- N-audit-1201-F-C38: refused births reach the host log through

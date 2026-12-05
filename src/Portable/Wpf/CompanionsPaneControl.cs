@@ -296,7 +296,12 @@ namespace DesktopAICompanion.Wpf
             // The removal is the card's own: it carries what the card was built from, so a card that outlived it (the
             // install finished, or was removed and made again, meanwhile) removes nothing (N-audit-1201-F-C36, round 2).
             string token = unfinished.Token;
+            // A damaged or set-aside record's card removes none of its files, as its text says, so its button only shows what
+            // stays (N-audit-1201-F-C36, round 3): never the removal, whose recovery settles a replace and removes the proven
+            // files of an operation left pending.
+            bool showOnly = unfinished.State == CatalogUnfinishedState.Damaged || unfinished.State == CatalogUnfinishedState.SetAside;
             if (updatePending) remove.Click += delegate { UninstallPet(entryId, entryId); };
+            else if (showOnly) remove.Click += delegate { ShowStaying(entryId); };
             else remove.Click += delegate { RemoveUnfinished(entryId, token); };
             sp.Children.Add(remove);
             if (unfinished.State == CatalogUnfinishedState.Tombstone)
@@ -310,6 +315,14 @@ namespace DesktopAICompanion.Wpf
                 sp.Children.Add(show);
             }
             return new Border { BorderBrush = Brushes.OrangeRed, BorderThickness = new Thickness(1), Margin = new Thickness(4), Padding = new Thickness(6), Width = 224, Child = sp };
+        }
+
+        /// <summary>What stays of a damaged or set-aside entry, every file with its reason (CatalogTickInstall.Staying), read
+        /// only: nothing is removed, recovered, written or taken off the screen, and the card stays as it is.</summary>
+        private void ShowStaying(string entryId)
+        {
+            Inform("What stays", "The app removes none of these files. They stay in your companion library:\n" +
+                CatalogTickInstall.LeftList(CatalogTickInstall.Staying(entryId, AppPaths.LibraryPetsDirectory)));
         }
 
         /// <summary>Cancel an unfinished operation, or Clear a tombstone, locally and with no catalog: the same rule as an
