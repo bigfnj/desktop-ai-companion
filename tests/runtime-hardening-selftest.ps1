@@ -8863,28 +8863,55 @@ Assert-True ($blfFound.Count -eq 0) (
     'lane bl/f: the Teams caption reader only reads properties: no acting pattern, focus, event handler, input or window message in any of ' +
     $blfSources.Count + ' compiled Remembrance sources (self-test code included, linked sources included) or the probe' +
     $(if ($blfFound.Count) { ' -- found ' + ($blfFound -join '; ') } else { '' }))
-# THE PROBE WITHHOLDS BEFORE IT MASKS, AND WRITES NOTHING. Its output is meant to leave the owner's machine, so an id or
-# class with a space, an "@" or past the bound is withheld whole BEFORE the digit and GUID masking, every printed id and
-# class goes through that function, a framework id through the known list, the warning to read it first is printed at
-# the top and the end, and the script writes no file. BEHAVIOURAL, not only textual (second review): the probe's own
-# function is run here on synthetic identifiers, an address among them.
+# Run the probe's screening functions over invented input, without opening a window.
 $blfMask = [regex]::Match($blfProbe, '(?s)function Get-MaskedIdentifier\(\[string\] \$Text\) \{.*?\n\}').Value
-$blfMaskDef = [regex]::Match($blfProbe, '\$IdentifierBound = \d+').Value + "`n" + $blfMask
+$blfScreen = [regex]::Match($blfProbe, '(?s)function Get-ScreenedToken\(\[string\] \$Text\) \{.*?\n\}').Value
+$blfMaskClass = [regex]::Match($blfProbe, '(?s)function Get-MaskedClass\(\[string\] \$Text\) \{.*?\n\}').Value
+$blfMaskDef = @([regex]::Match($blfProbe, '(?m)^\$KnownIdentifiers = .+$').Value,
+    [regex]::Match($blfProbe, '\$IdentifierBound = \d+').Value, $blfScreen, $blfMask, $blfMaskClass) -join "`n"
 $blfMasked = @(& { . ([scriptblock]::Create($blfMaskDef))
     Get-MaskedIdentifier 'someone@example.invalid'
     Get-MaskedIdentifier 'Avery Example'
     Get-MaskedIdentifier ('k' * 65)
     Get-MaskedIdentifier 'caption-text-123456789' })
 $blfSpace = $blfMask.IndexOf("if (`$Text -match '\s') { return '<withheld", [StringComparison]::Ordinal)
-$blfMasking = $blfMask.IndexOf('[regex]::Replace($Text,', [StringComparison]::Ordinal)
+$blfMasking = $blfMask.IndexOf('return Get-ScreenedToken $Text', [StringComparison]::Ordinal)
 Assert-True ($blfMask.Length -gt 0 -and $blfSpace -ge 0 -and $blfMasking -gt $blfSpace -and
     ($blfMasked -join '|') -ceq '<withheld: contains @>|<withheld: has spaces, 13 chars>|<withheld: 65 chars>|caption-text-#' -and
-    $blfProbe -cmatch 'Id = \(Get-MaskedIdentifier \$id\); Class = \(Get-MaskedIdentifier \$class\)' -and
+    $blfProbe -cmatch 'Id = \(Get-MaskedIdentifier \$id\)' -and
     $blfProbe -cmatch 'Framework = \(Get-KnownFramework ' -and
     ([regex]::Matches($blfProbe, [regex]::Escape("Write-Host ('READ BEFORE SHARING: ' + `$ShareWarning)"))).Count -eq 2 -and
     $blfProbe -cnotmatch '\b(Out-File|Set-Content|Add-Content|New-Item|Export-\w+)\b|\[(System\.)?IO\.File\]') (
-    'lane bl/f: the captions probe withholds an id or class with a space, an @ or past its bound before masking, warns twice to read it first, and writes no file -- ran: ' +
+    'lane bl/f: the captions probe withholds an id with a space, an @ or past its bound before masking, warns twice to read it first, and writes no file -- ran: ' +
     ($blfMasked -join ' | '))
+
+# Name can appear in the cache builder only on the Descendants request. Its scope must exclude Element,
+# and the root properties must come from the separate Element request.
+$blfWindowCache = [regex]::Match($blfProbe, '(?s)function Get-CachedWindow\(\$Window\) \{.*?\n\}').Value
+Assert-True (($blfWindowCache -cmatch '(?m)^\s*\$request\.TreeScope = \[System\.Windows\.Automation\.TreeScope\]::Element\s*$') -and
+    ($blfWindowCache -cmatch '(?m)^\s*\$descendantRequest\.TreeScope = \[System\.Windows\.Automation\.TreeScope\]::Descendants\s*$') -and
+    ([regex]::Matches($blfWindowCache, '\bNameProperty\b').Count -eq 1) -and
+    ($blfWindowCache -cmatch '\$descendantRequest\.Add\(\$AE::NameProperty\)') -and
+    ($blfWindowCache -cmatch '\$root = \$Window\.GetUpdatedCache\(\$request\)') -and
+    ($blfWindowCache -cmatch '\$subtree = \$Window\.GetUpdatedCache\(\$descendantRequest\)') -and
+    ($blfProbe -cmatch 'if \(\$depth -gt 0\) \{ \[string\]\(Get-Cached \$element \$AE::NameProperty\) \}')) (
+    'F-L03 P1: only the descendants request caches Name')
+
+$blfSingleTokens = @(& { . ([scriptblock]::Create($blfMaskDef))
+    Get-MaskedIdentifier 'Avery'
+    Get-MaskedClass 'InventedMeeting'
+    Get-MaskedIdentifier ('ui-' + [char]0x00ad + 'box')
+    Get-MaskedIdentifier 'UI-BOX'
+    Get-MaskedClass 'ui-box'
+    Get-MaskedIdentifier 'caption-text-940000856' })
+Assert-True (($blfSingleTokens -join '|') -ceq '<withheld>|<withheld>|<withheld>|<withheld>|ui-box|caption-text-#') (
+    'F-L03 P2: only exact known identifier tokens can be printed')
+
+$blfMixedClass = & { . ([scriptblock]::Create($blfMaskDef))
+    Get-MaskedClass (" fui-Button  " + ('Z' * 65) + "`tui-box ") }
+Assert-True ($blfMixedClass -ceq 'fui-Button <withheld> ui-box' -and
+    $blfProbe -cmatch 'Class = \(Get-MaskedClass \$class\)') (
+    'F-L03 P3: each class token is screened in its original order')
 
 # BOTH STOP PATHS FINISH THE CAPTIONS WITH THE TRIM, BEFORE THE AUDIO SAVE (lane bl/f). StopRecording freezes the captions
 # session before it branches, and each branch writes the captions file, cut where the meeting-end trim cuts the audio
