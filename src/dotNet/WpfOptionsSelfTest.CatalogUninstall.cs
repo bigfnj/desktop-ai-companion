@@ -119,7 +119,7 @@ namespace DesktopAICompanion
             const string keptOnScreen = "dp-wpf-cat-kept-on-screen", goneFromScreen = "dp-wpf-cat-gone-from-screen", updating = "dp-wpf-cat-updating";
             const string outlived = "dp-wpf-cat-outlived", remade = "dp-wpf-cat-remade", leftovers = "dp-wpf-cat-leftovers";
             const string showReplace = "dp-wpf-cat-show-replace", showNote = "dp-wpf-cat-show-note";
-            const string showAside = "dp-wpf-cat-show-aside", showMarker = "dp-wpf-cat-show-marker";
+            const string showAside = "dp-wpf-cat-show-aside", showMarker = "dp-wpf-cat-show-marker", showStale = "dp-wpf-cat-show-stale";
             var created = new List<string>();
             var informed = new List<string>();
             Type paneType = typeof(DesktopAICompanion.Wpf.CompanionsPaneControl);
@@ -398,7 +398,10 @@ namespace DesktopAICompanion
                 // (a) A first install crashed right after the record replace that recorded its helper: the helper is written and
                 // proven, the replace's intent and backup are still there, and the main file was never written, so the card is
                 // Damaged. (b) A folder with a record write's temporary file and a note has a Damaged card; the note is then moved
-                // out of the library, so the folder holds only the temporary, and the card shown first is clicked.
+                // out of the library, so the folder holds only the temporary, and the card shown first is clicked. Round 5 (Codex
+                // D's review of c0e7552f): that card outlived what it showed (the folder is a Leftovers folder now), so its Show
+                // what stays labels nothing with it: it says the entry changed, the pane lists the folder again as it is, and the
+                // temporary stays.
                 Func<string> libraryFiles = delegate
                 {
                     var all = new List<string>();
@@ -483,16 +486,17 @@ namespace DesktopAICompanion
                 if (noteAction != null) noteAction.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                 string noteShown = informed.Count > 0 ? informed[informed.Count - 1] : "";
                 bool noteSame = libraryFiles() == noteBefore;
-                ok &= Check(sb, "catalog uninstall (pane): F-C36 Show what stays changes nothing and lists what stays: a proven helper beside an unsettled record replace, and a temporary whose note was moved away (" +
+                ok &= Check(sb, "catalog uninstall (pane): F-C36 Show what stays changes nothing and lists what stays: a proven helper beside an unsettled record replace; a temporary whose note was moved away says its card changed (" +
                     (packPet == null ? "no synthetic pack" : replaceLeft ? "replace left" : "no replace left: " + (packStop == null ? "not run" : packStop.Error ?? "complete")) +
                     "; " + string.Join(", ", replaceButtons.ToArray()) + "; " + (replaceSame ? "unchanged" : "CHANGED") + " | " + string.Join(", ", noteButtons.ToArray()) +
                     "; " + (noteSame ? "unchanged" : "CHANGED") + "; taken off the screen: " + string.Join(", ", showScreened.ToArray()) +
-                    "; shown: " + replaceShown.Replace("\n", " ") + " | changed: " + changedShown.Replace("\n", " ") + ")",
+                    "; shown: " + replaceShown.Replace("\n", " ") + " | changed: " + changedShown.Replace("\n", " ") + " | note: " + noteShown.Replace("\n", " ") + ")",
                     replaceLeft && replaceCard != null && replaceButtons.Count == 1 && replaceButtons[0] == "Show what stays" && replaceSame && replaceListed &&
                     changedListed && replaceShown.IndexOf("The app removes none of these files.", StringComparison.Ordinal) == 0 &&
                     CatalogTickInstall.UnfinishedInstalls(library).Exists(u => u.Id == showReplace && u.State == CatalogUnfinishedState.Damaged) &&
                     noteCard != null && noteButtons.Count == 1 && noteButtons[0] == "Show what stays" && noteSame &&
-                    noteShown.IndexOf(showNote + "\\" + noteTemp + because(CatalogLeftReason.PartialWrite, null), StringComparison.Ordinal) >= 0 &&
+                    noteShown == CatalogTickInstall.ShowStaleText(showNote) && !cardGrid.Children.Contains(noteCard) &&
+                    CatalogTickInstall.UnfinishedInstalls(library).Exists(u => u.Id == showNote && u.State == CatalogUnfinishedState.Leftovers) &&
                     File.Exists(Path.Combine(noteDir, noteTemp)) && showScreened.Count == 0);
 
                 // Round 4 (Codex C's review of da4236e3): a genuine SetAside card, a set-aside record copy and a note in a folder
@@ -546,6 +550,37 @@ namespace DesktopAICompanion
                     markerWorded && markerSame && markerShown.IndexOf("The app removes none of these files.", StringComparison.Ordinal) == 0 &&
                     markerShown.IndexOf(showMarker + "\\" + mixedMarker + because(CatalogLeftReason.RecordDamaged, CatalogTickInstall.ConflictProblem), StringComparison.Ordinal) >= 0 &&
                     showScreened.Count == 0);
+
+                // Round 5 (Codex D's review of c0e7552f): the Damaged card of a record in conflict (its main file gone), clicked
+                // after the conflict cleared. Its Show what stays labels nothing with what the card said (the record damaged,
+                // its files kept while it is in conflict): it says the entry changed since the card was shown, and the pane
+                // lists it again. Nothing changes on disk, and nothing is taken off the screen.
+                string staleDir = Path.Combine(library, showStale);
+                string staleInstalled = install(showStale);
+                File.WriteAllText(Path.Combine(staleDir, CatalogTickInstall.ConflictFileName), "{ conflict }");
+                File.Delete(Path.Combine(staleDir, "animations.xml"));
+                reload.Invoke(pane, null);
+                FrameworkElement staleCard = unfinishedCard(showStale);
+                bool staleWorded = staleCard != null && TextOf(staleCard).Exists(t =>
+                    t.IndexOf("“" + showStale + "” is damaged (" + CatalogTickInstall.ConflictProblem + ").", StringComparison.Ordinal) >= 0);
+                File.Delete(Path.Combine(staleDir, CatalogTickInstall.ConflictFileName));
+                string staleBefore = libraryFiles();
+                var staleScreened = new List<string>();
+                DesktopAICompanion.Wpf.CompanionsPaneControl.RemoveFromScreenSeam = delegate (string id) { staleScreened.Add(id); };
+                informed.Clear();
+                Button staleAction = FirstButton(staleCard);
+                if (staleAction != null) staleAction.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                DesktopAICompanion.Wpf.CompanionsPaneControl.RemoveFromScreenSeam = null;
+                string staleShown = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                bool staleSame = libraryFiles() == staleBefore;
+                ok &= Check(sb, "catalog uninstall (pane): R5 a conflict card clicked after the conflict cleared says the entry changed, and labels nothing with what the card said (" +
+                    (staleInstalled ?? "installed") + "; " + (staleCard == null ? "no card" : string.Join(" ", TextOf(staleCard).ToArray())) + "; " + (staleSame ? "unchanged" : "CHANGED") +
+                    "; shown: " + staleShown.Replace("\n", " ") + "; taken off the screen: " + string.Join(", ", staleScreened.ToArray()) + ")",
+                    staleInstalled == null && staleWorded && staleAction != null && staleShown == CatalogTickInstall.ShowStaleText(showStale) &&
+                    staleShown.IndexOf(CatalogTickInstall.LeftText(CatalogLeftReason.RecordDamaged, ""), StringComparison.Ordinal) < 0 &&
+                    staleShown.IndexOf(CatalogTickInstall.LeftText(CatalogLeftReason.ProvenInConflict, null), StringComparison.Ordinal) < 0 &&
+                    staleSame && staleScreened.Count == 0 && !cardGrid.Children.Contains(staleCard) &&
+                    !CatalogTickInstall.UnfinishedInstalls(library).Exists(u => u.Id == showStale));
 
                 // A plain folder's uninstall refused because another instance holds the library's lease leaves the type's
                 // companions on the screen; admitted, it takes them off before the folder goes.

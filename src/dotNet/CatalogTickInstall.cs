@@ -910,13 +910,24 @@ namespace DesktopAICompanion
         /// there; null when it cannot be listed.</summary>
         internal static List<string> FamilyNames(string libraryRoot, string id)
         {
+            return FamilyNames(libraryRoot, id, null);
+        }
+
+        /// <summary><see cref="FamilyNames(string, string)"/>, with <paramref name="files"/> (when given) receiving the
+        /// names among them that are plain files: not a folder, not a link, nothing the listing could not read. Only a
+        /// plain file is a record the app set aside (N-audit-1201-F-C45, round 5: an empty folder of that name made the
+        /// card say the app set a record aside).</summary>
+        internal static List<string> FamilyNames(string libraryRoot, string id, HashSet<string> files)
+        {
             var names = new List<string>();
             foreach (CatalogListed listed in CatalogFiles.ListFolder(libraryRoot, id))
             {
                 if (listed.Reason.Length > 0 && string.Equals(listed.Path, id, StringComparison.OrdinalIgnoreCase)) return null;
                 string rest = listed.Path.Length > id.Length + 1 ? listed.Path.Substring(id.Length + 1) : "";
                 if (rest.IndexOf('\\') >= 0) continue;
-                if (IsRecordFamily(rest)) names.Add(rest);
+                if (!IsRecordFamily(rest)) continue;
+                names.Add(rest);
+                if (files != null && !listed.Folder && listed.Reason.Length == 0) files.Add(rest);
             }
             return names;
         }
@@ -953,7 +964,15 @@ namespace DesktopAICompanion
         {
             if (!SecureDownload.IsSafeId(id) || string.IsNullOrEmpty(libraryRoot))
                 return new CatalogEntryKind { Kind = CatalogKind.NotCatalog, Entry = id ?? "" };
-            CatalogRecordRead own = ReadRecord(id, libraryRoot);
+            return KindOfRead(id, libraryRoot, ReadRecord(id, libraryRoot));
+        }
+
+        /// <summary><see cref="KindOf"/> from a read of the folder's own record the caller already made, so what it
+        /// decides and what the caller says of that record come from ONE read (N-audit-1201-F-C36, round 5: the removal
+        /// survey and Show what stays each read the record again, and a record that changed in between gave a heading and
+        /// a list from two different records). The id is a safe id under a library root.</summary>
+        private static CatalogEntryKind KindOfRead(string id, string libraryRoot, CatalogRecordRead own)
+        {
             if (own.Status == CatalogRecordStatus.Valid)
             {
                 // One wording for the conflict, the card's (N-audit-1201-F-C45, round 4: KindOf said "an interrupted replace
@@ -1387,6 +1406,19 @@ namespace DesktopAICompanion
         /// file outside the entry. A folder that cannot be held is observed as such: absent, a link, in use or unreadable.</summary>
         private static CatalogFileObservation ObserveHeld(string libraryRoot, string id, string name)
         {
+            return ObserveHeldIn(libraryRoot, id, name, TemporaryHeldSeam);
+        }
+
+        /// <summary>Self-test only, null in the product: called by Show what stays with a folder's id after the listing
+        /// let go of that folder and before a file its record proves is read again (N-audit-1201-F-C36, round 5), so a leg
+        /// can swap the folder there. Its own seam: <see cref="TemporaryHeldSeam"/> stays its callers'.</summary>
+        internal static Action<string> ProofReadSeam;
+
+        /// <summary><see cref="ObserveHeld"/>'s read, with the seam a caller names (or none) called while the folder is
+        /// held and before the file is read. Show what stays' proof reads go through it with none (round 5: they read by
+        /// path after the listing let go of the folder, and a folder swapped meanwhile was read outside the library).</summary>
+        private static CatalogFileObservation ObserveHeldIn(string libraryRoot, string id, string name, Action<string> seam)
+        {
             CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, id);
             if (open.Folder == null)
             {
@@ -1396,7 +1428,6 @@ namespace DesktopAICompanion
             }
             using (CatalogFolder folder = open.Folder)
             {
-                Action<string> seam = TemporaryHeldSeam;
                 if (seam != null) seam(id);
                 return folder.Observe(name);
             }
@@ -1626,8 +1657,10 @@ namespace DesktopAICompanion
             else if (IsRecordFamily(name))
             {
                 // Said only of a name a writer of the app makes (N-audit-1201-F-C45, round 3): a near miss of one is
-                // evidence of neither a set-aside nor an interrupted write, and is said to have no known origin.
-                if (IsSetAsideCopy(name)) left.Reason = CatalogLeftReason.SetAside;
+                // evidence of neither a set-aside nor an interrupted write, and is said to have no known origin. Round 5:
+                // and only of a file; the writers make no folder of the family, so a folder of such a name is a folder.
+                if (listed.Folder) left.Reason = CatalogLeftReason.Link;
+                else if (IsSetAsideCopy(name)) left.Reason = CatalogLeftReason.SetAside;
                 else if (string.Equals(name, UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase))
                 { left.Reason = CatalogLeftReason.RecordDamaged; left.Detail = UnreleasedProblem; }
                 else if (IsWriterRecordFile(name)) left.Reason = CatalogLeftReason.PartialWrite;
@@ -2043,6 +2076,15 @@ namespace DesktopAICompanion
 
         internal static string SetAsideQuestion(TickInstallPlan plan, string display)
         {
+            // A record that reads whole still shows which files the app wrote (N-audit-1201-F-C36, round 5: the question said
+            // the app cannot tell, of the plan built from a record in conflict). Setting it aside is what stops it counting:
+            // the copy is kept, the fresh record proves none of the files the old one did, and any conflict marker goes aside.
+            if (plan.Record != null && plan.Record.Status == CatalogRecordStatus.Valid && plan.Record.Conflict)
+                return "The record of what the app installed for “" + display + "” reads whole, but " + plan.RecordProblem + ". It still " +
+                    "shows which files the app wrote, but while it is in conflict the app changes nothing.\n\n" +
+                    "Set the record aside (it is kept beside the files as " + plan.SetAsideFile + ".damaged) and go on? The app then starts " +
+                    "a fresh record that shows none of the files the old one did, and any conflict marker beside it is set aside too. Every file " +
+                    "stays where it is; any the app can then not show it wrote is named before it is replaced, and none is removed.";
             return "The record of what the app installed for “" + display + "” is damaged: " + plan.RecordProblem + ". The app " +
                 "cannot tell which of its files it wrote, so it changes nothing while that record is in use.\n\n" +
                 "Set the record aside (it is kept beside the files as " + plan.SetAsideFile + ".damaged) and go on? Every file stays " +
@@ -2670,15 +2712,19 @@ namespace DesktopAICompanion
             CatalogEntryKind kind = KindOf(id, libraryRoot);
             if (kind.Kind == CatalogKind.NotCatalog) { outcome.NotCatalog = true; return null; }
             string entry = kind.Kind == CatalogKind.Member ? kind.Entry : id;
-            if (kind.Kind == CatalogKind.Member) { outcome.RoutedFrom = id; outcome.Entry = entry; kind = KindOf(entry, libraryRoot); }
+            if (kind.Kind == CatalogKind.Member) { outcome.RoutedFrom = id; outcome.Entry = entry; }
             // An unresolved replace is settled first (amendments A2, A7); the durable conflict marker is never settled
             // here. What is damaged after that removes nothing.
             if (reconcile && !HasConflictMarker(entry, libraryRoot))
             {
                 string unsettled = Reconcile(entry, libraryRoot, seams, outcome.Left);
                 if (unsettled != null) { outcome.Error = unsettled; return null; }
-                kind = KindOf(entry, libraryRoot);
             }
+            // ONE read of the record decides what the entry is, and a damaged outcome's flag, reason and list
+            // (N-audit-1201-F-C36, round 5: the flag and the list each read it again, and a record that changed in between
+            // gave a heading and a list from two different records).
+            CatalogRecordRead entryRead = ReadRecord(entry, libraryRoot);
+            kind = KindOfRead(entry, libraryRoot, entryRead);
             if (kind.Kind == CatalogKind.Damaged)
             {
                 // A folder with no record and nothing but the record family's own temporary files is not damaged: it is
@@ -2700,28 +2746,20 @@ namespace DesktopAICompanion
                     only.Signature = leftSig.ToString();
                     return only;
                 }
+                Step(seams, "survey:damaged:" + entry);
                 outcome.Damaged = true;
                 outcome.DamagedReason = kind.Reason;
                 // A record that reads whole is damaged only by an unresolved replace (KindOf), and still proves which files
-                // the app wrote in every folder it names: the list is Show what stays' list (N-audit-1201-F-C36, round 4:
-                // every other file was called one the app cannot show it wrote, and other folders unidentifiable).
-                bool recordReadable = ReadRecord(entry, libraryRoot).Status == CatalogRecordStatus.Valid;
-                if (recordReadable)
-                {
-                    outcome.RecordInConflict = true;
-                    outcome.Left.AddRange(Staying(entry, libraryRoot));
-                }
-                else
-                    foreach (CatalogListed listed in CatalogFiles.ListFolder(libraryRoot, entry))
-                    {
-                        string name = listed.Path.Length > entry.Length + 1 ? listed.Path.Substring(entry.Length + 1) : "";
-                        if (string.Equals(name, RecordFileName, StringComparison.OrdinalIgnoreCase) || string.Equals(name, ConflictFileName, StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(name, UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase))
-                            outcome.Left.Add(new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.RecordDamaged, Detail = kind.Reason });
-                        else if (IsRecordFamily(name)) outcome.Left.Add(LeftFor(listed.Path, name, listed, false, false));
-                        else outcome.Left.Add(new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.CannotShow });
-                    }
-                outcome.StillInstalled = CatalogFiles.Observe(MemberPath(libraryRoot, entry, FileName)).State == CatalogFileState.Hashed;
+                // the app wrote in every folder it names (N-audit-1201-F-C36, round 4: every other file was called one the
+                // app cannot show it wrote, and other folders unidentifiable). The list is Show what stays' list for every
+                // damaged record (round 5: one rule per item), from the read the flag and the reason came from.
+                outcome.RecordInConflict = entryRead.Status == CatalogRecordStatus.Valid;
+                List<CatalogLeft> stays = StayingOf(entry, libraryRoot, entryRead, kind);
+                // What recovery kept above is in that list as it is now: listed once (round 5: twice, its line from the
+                // recovery and again from the list).
+                outcome.Left.RemoveAll(l => stays.Exists(s => string.Equals(s.Path, l.Path, StringComparison.OrdinalIgnoreCase)));
+                outcome.Left.AddRange(stays);
+                outcome.StillInstalled = MainStillThere(libraryRoot, entry);
                 return null;
             }
 
@@ -2793,6 +2831,10 @@ namespace DesktopAICompanion
             CatalogInstallRecord record = survey.Record;
             CatalogRecordRead read = survey.Read;
             List<TickRemoval> removals = survey.Removals;
+            // What recovery kept before the survey (a helper's copy as KeepAs made it) is in the survey's list as it was
+            // surveyed: listed once, as the damaged branch lists it (N-audit-1201-F-C45, round 5: an uninstall that went on
+            // listed it twice, the recovery's line and the survey's).
+            outcome.Left.RemoveAll(l => survey.Before.Exists(b => string.Equals(b.Path, l.Path, StringComparison.OrdinalIgnoreCase)));
             outcome.Left.AddRange(survey.Before);
             // Each planned removal reached is noted, so a stop lists the ones it never reached (Codex B's review of d489e9b7).
             var attempted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -2872,11 +2914,27 @@ namespace DesktopAICompanion
                     stop = guard.RemoveIfMine();
                     if (stop != null) { outcome.Error = stop; return; }
                 }
-                CatalogFiles.RemoveFolderIfEmpty(libraryRoot, entry);
+                Step(seams, "removal:emptying:" + entry);
+                CatalogAct folderGone = CatalogFiles.RemoveFolderIfEmpty(libraryRoot, entry);
+                Step(seams, "removal:last-look:" + entry);
                 // The last look decides the result (N-audit-1201-F-C45, round 4): a record that appeared after the survey
                 // found none is not the app's to remove, and the listing above passed over it by its name, so the folder
                 // stayed while the result said it was done. It is reported as it is now, and the operation is not complete.
-                CatalogFileObservation last = CatalogFiles.Observe(RecordPath(entry, libraryRoot));
+                // Round 5: looked at through the entry's folder held, the record required to sit in it; a folder that
+                // cannot be held (a link, in use, unreadable) is reported as the folder, and nothing in it is read.
+                CatalogFolderOpen refused;
+                bool folderThere;
+                CatalogFileObservation last = LastLook(libraryRoot, entry, out refused, out folderThere);
+                if (refused != null)
+                {
+                    outcome.Left.Add(refused.Result == CatalogActResult.NotAFile
+                        ? new CatalogLeft { Path = entry, Reason = CatalogLeftReason.Link }
+                        : refused.Result == CatalogActResult.InUse
+                            ? new CatalogLeft { Path = entry, Reason = CatalogLeftReason.InUse }
+                            : new CatalogLeft { Path = entry, Reason = CatalogLeftReason.Unreadable, Detail = refused.Reason });
+                    outcome.Error = FolderStaysText(entry, refused.Result == CatalogActResult.NotAFile ? LinkNowText : refused.Reason);
+                    return;
+                }
                 if (last.State != CatalogFileState.Absent)
                 {
                     string recordPath = entry + "\\" + RecordFileName;
@@ -2890,9 +2948,39 @@ namespace DesktopAICompanion
                     outcome.Error = RecordAppearedText(entry);
                     return;
                 }
+                // Round 5: the folder's removal decides the result too (its answer was dropped, and a clear reported done
+                // with the folder still there). A folder still there with no record (a file arrived after the listing, or its
+                // removal was refused) is reported with what is in it and why, and the operation is not complete.
+                if (folderThere)
+                {
+                    bool removed = folderGone.Result == CatalogActResult.Done || folderGone.Result == CatalogActResult.AlreadyAbsent;
+                    string why = removed ? "it was made again after the app removed it" : folderGone.Reason;
+                    int before = outcome.Left.Count;
+                    foreach (CatalogListed listed in CatalogFiles.ListFolder(libraryRoot, entry))
+                    {
+                        string name = listed.Path.Length > entry.Length + 1 ? listed.Path.Substring(entry.Length + 1) : "";
+                        outcome.Left.Add(LeftFor(listed.Path, name, listed, false, false));
+                    }
+                    if (outcome.Left.Count == before)
+                        outcome.Left.Add(folderGone.Result == CatalogActResult.InUse
+                            ? new CatalogLeft { Path = entry, Reason = CatalogLeftReason.InUse }
+                            : new CatalogLeft { Path = entry, Reason = CatalogLeftReason.Unreadable, Detail = why });
+                    outcome.Error = FolderStaysText(entry, why);
+                    return;
+                }
             }
-            outcome.StillInstalled = CatalogFiles.Observe(MemberPath(libraryRoot, entry, FileName)).State == CatalogFileState.Hashed;
+            outcome.StillInstalled = MainStillThere(libraryRoot, entry);
             outcome.Complete = true;
+        }
+
+        /// <summary>Whether the companion <paramref name="entry"/> is still installed after a removal: its main file a plain
+        /// file in the entry's own folder, read through that folder held (N-audit-1201-F-C45, round 5). The host loads a pet
+        /// only through a folder chain with no link in it and only from a file that is no link (FormCompanion.ReadBoundedPetXml,
+        /// CompanionXmlValidator.TryOpenLocalXmlFile), so a path read through a folder swapped for a link called a companion
+        /// installed that the host will not load.</summary>
+        private static bool MainStillThere(string libraryRoot, string entry)
+        {
+            return ObserveHeldIn(libraryRoot, entry, FileName, null).State == CatalogFileState.Hashed;
         }
 
         /// <summary>Why a removal is not complete when a record appeared in its entry's folder after its survey
@@ -2900,6 +2988,38 @@ namespace DesktopAICompanion
         internal static string RecordAppearedText(string entry)
         {
             return "a record of what the app installed appeared in " + entry + " while this was under way, and the app leaves it";
+        }
+
+        /// <summary>Why a removal is not complete when its entry's folder is still there at the last look, with
+        /// <paramref name="why"/> (N-audit-1201-F-C45, round 5).</summary>
+        internal static string FolderStaysText(string entry, string why)
+        {
+            return "the folder " + entry + " is still there (" + why + "), and the app leaves it as it is";
+        }
+
+        /// <summary>Why an entry's folder that became a link stays (round 5): the app never follows one.</summary>
+        internal const string LinkNowText = "it is a link now, and the app does not follow it";
+
+        /// <summary>
+        /// The last look of a removal at its entry (N-audit-1201-F-C45, rounds 4 and 5): the record as it is now, read
+        /// through the entry's folder opened and HELD with the record required to sit in it, as
+        /// <see cref="ObserveHeld"/> reads the temporaries (a path-only look followed a folder swapped for a link and read
+        /// a record outside the library). A folder gone is Absent. A folder that cannot be held (a link, in use,
+        /// unreadable) is returned in <paramref name="refused"/>, and none of its files is read.
+        /// <paramref name="folderThere"/> says the folder was there, held.
+        /// </summary>
+        private static CatalogFileObservation LastLook(string libraryRoot, string entry, out CatalogFolderOpen refused, out bool folderThere)
+        {
+            refused = null;
+            folderThere = false;
+            CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, entry);
+            if (open.Folder == null)
+            {
+                if (open.Result != CatalogActResult.AlreadyAbsent) refused = open;
+                return new CatalogFileObservation { State = CatalogFileState.Absent };
+            }
+            folderThere = true;
+            using (CatalogFolder folder = open.Folder) return folder.Observe(RecordFileName);
         }
 
         /// <summary>A stopped uninstall or cancel: why, and every planned removal it never reached, as it is on disk NOW
@@ -3012,7 +3132,8 @@ namespace DesktopAICompanion
                 else
                 {
                     if (!mainAbsent) continue;
-                    family = FamilyNames(libraryRoot, id);
+                    var familyFiles = new HashSet<string>(StringComparer.Ordinal);
+                    family = FamilyNames(libraryRoot, id, familyFiles);
                     if (read.Damaged) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Damaged, Reason = read.Reason };
                     else if (family == null) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Damaged, Reason = "its folder could not be listed" };
                     else if (family.Count == 0) continue;
@@ -3022,8 +3143,9 @@ namespace DesktopAICompanion
                     {
                         // Set aside only when a copy is named as SetAside names one (N-audit-1201-F-C45, round 4: any name
                         // holding ".damaged" made the card say the app set a record aside), and worded as KindOf words it.
+                        // Round 5: and only as a plain file; a folder of that name is no record the app set aside.
                         bool setAside = false;
-                        foreach (string name in family) if (IsSetAsideCopy(name)) setAside = true;
+                        foreach (string name in family) if (IsSetAsideCopy(name) && familyFiles.Contains(name)) setAside = true;
                         card = new CatalogUnfinished
                         {
                             Id = id, State = setAside ? CatalogUnfinishedState.SetAside : CatalogUnfinishedState.Damaged,
@@ -3071,9 +3193,45 @@ namespace DesktopAICompanion
         /// </summary>
         internal static List<CatalogLeft> Staying(string entryId, string libraryRoot)
         {
-            var left = new List<CatalogLeft>();
-            CatalogEntryKind kind = KindOf(entryId, libraryRoot);
+            if (!SecureDownload.IsSafeId(entryId) || string.IsNullOrEmpty(libraryRoot)) return new List<CatalogLeft>();
+            // One read of the record decides what the entry is and what each line says of it (round 5).
             CatalogRecordRead read = ReadRecord(entryId, libraryRoot);
+            return StayingOf(entryId, libraryRoot, read, KindOfRead(entryId, libraryRoot, read));
+        }
+
+        /// <summary>Show what stays for the card that showed <paramref name="token"/> (N-audit-1201-F-C36, round 5): null
+        /// when the entry is no longer what that card showed, looked at once the list is built, so neither a card that
+        /// outlived its state nor a change while the list was read labels the entry with what the card said (a conflict
+        /// cleared since: the record was called damaged with no reason, and its files kept while it is in conflict). Read
+        /// only, like the list.</summary>
+        internal static List<CatalogLeft> StayingFor(string entryId, string token, string libraryRoot)
+        {
+            List<CatalogLeft> left = Staying(entryId, libraryRoot);
+            return StillShows(entryId, token, libraryRoot) ? left : null;
+        }
+
+        /// <summary>Whether the entry's card is still the one that showed <paramref name="token"/>.</summary>
+        private static bool StillShows(string entryId, string token, string libraryRoot)
+        {
+            return string.Equals(CardToken(entryId, libraryRoot), token, StringComparison.Ordinal);
+        }
+
+        /// <summary>What Show what stays says for a card that outlived what it showed (round 5).</summary>
+        internal static string ShowStaleText(string entry)
+        {
+            return "“" + entry + "” changed since its card was shown, so what that card said no longer applies; the list now shows it as it is";
+        }
+
+        /// <summary>
+        /// What stays of the entry <paramref name="entryId"/>, from ONE read of its record and the kind that read gives
+        /// (N-audit-1201-F-C36, round 5): Show what stays' list and a damaged uninstall's list, every item by one rule
+        /// (<see cref="StayingItem"/>). Empty unless that kind is Damaged: a list of what stays of a damaged entry says
+        /// nothing true of one that is not.
+        /// </summary>
+        private static List<CatalogLeft> StayingOf(string entryId, string libraryRoot, CatalogRecordRead read, CatalogEntryKind kind)
+        {
+            var left = new List<CatalogLeft>();
+            if (kind.Kind != CatalogKind.Damaged) return left;
             bool valid = read.Status == CatalogRecordStatus.Valid;
             var ids = new List<string> { entryId };
             var plannedNoRow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -3091,28 +3249,62 @@ namespace DesktopAICompanion
                 foreach (CatalogListed listed in CatalogFiles.ListFolder(libraryRoot, id))
                 {
                     string name = listed.Path.Length > id.Length + 1 ? listed.Path.Substring(id.Length + 1) : "";
-                    if (isEntry && (string.Equals(name, RecordFileName, StringComparison.OrdinalIgnoreCase) || string.Equals(name, ConflictFileName, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(name, UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase)))
-                        left.Add(new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.RecordDamaged, Detail = kind.Reason });
-                    else if (listed.Reason.Length > 0 || (isEntry && IsRecordFamily(name))) left.Add(LeftFor(listed.Path, name, listed, false, false));
-                    else if (!valid) left.Add(new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.CannotShow });
+                    CatalogLeft item = StayingItem(listed, name, isEntry, read);
+                    if (item != null) { left.Add(item); continue; }
+                    // A record that reads whole proves what it proves while its operation is unresolved (N-audit-1201-F-C36,
+                    // round 4: every file it names was called one the app cannot show it wrote, "because its record is
+                    // damaged"). A file its row proves is said to be the app's only while it still holds the row's bytes;
+                    // any other is said to be what the uninstall would call it.
+                    string provenSha = name.IndexOf('\\') < 0 && !listed.Folder ? ProvenSha(read.Record, id + "/" + name) : null;
+                    if (provenSha == null) left.Add(LeftFor(listed.Path, name, listed, plannedNoRow.Contains(id), read.Record.Released.Contains(id)));
                     else
                     {
-                        // A record that reads whole proves what it proves while its operation is unresolved (N-audit-1201-F-C36,
-                        // round 4: every file it names was called one the app cannot show it wrote, "because its record is
-                        // damaged"). A file its row proves is said to be the app's only while it still holds the row's bytes;
-                        // any other is said to be what the uninstall would call it.
-                        string provenSha = name.IndexOf('\\') < 0 && !listed.Folder ? ProvenSha(read.Record, id + "/" + name) : null;
-                        if (provenSha == null) left.Add(LeftFor(listed.Path, name, listed, plannedNoRow.Contains(id), read.Record.Released.Contains(id)));
-                        else
-                        {
-                            CatalogLeft now = ProvenStaying(listed.Path, provenSha, CatalogFiles.Observe(MemberPath(libraryRoot, id, name)));
-                            if (now != null) left.Add(now);
-                        }
+                        // Read again through the folder held, the file required to sit in it (round 5): the listing let go of
+                        // the folder, and a path read followed a folder swapped for a link and hashed a file outside the
+                        // library as this one.
+                        Action<string> beforeProof = ProofReadSeam;
+                        if (beforeProof != null) beforeProof(id);
+                        CatalogLeft now = ProvenStaying(listed.Path, provenSha, ObserveHeldIn(libraryRoot, id, name, null));
+                        if (now != null) left.Add(now);
                     }
                 }
             }
             return left;
+        }
+
+        /// <summary>
+        /// Why one listed item of a damaged entry stays when its name, its type or the listing decides it; null when only
+        /// a record that reads whole can (N-audit-1201-F-C45, round 5: one rule for Show what stays and a damaged
+        /// uninstall, which gave a link or an unreadable item "cannot show" and every record-family file the folder's one
+        /// reason). In the entry's own folder: the record itself, a plain file, damaged as <paramref name="read"/> says
+        /// (<see cref="RecordProblemOf"/>); a stand-in for it (bl/c's record, the conflict marker), a plain file, damaged as
+        /// its own name says; then anything the listing could not read, and every other record-family name, as LeftFor
+        /// says (a folder of such a name is a folder). With no record that reads whole, any other file is one the app
+        /// cannot show it wrote.
+        /// </summary>
+        private static CatalogLeft StayingItem(CatalogListed listed, string name, bool isEntry, CatalogRecordRead read)
+        {
+            bool plain = !listed.Folder && listed.Reason.Length == 0;
+            if (isEntry && plain && string.Equals(name, RecordFileName, StringComparison.OrdinalIgnoreCase))
+            {
+                string problem = RecordProblemOf(read);
+                if (problem != null) return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.RecordDamaged, Detail = problem };
+            }
+            if (isEntry && plain && IsRecordStandIn(name))
+                return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.RecordDamaged, Detail = StandInProblem(name) };
+            if (listed.Reason.Length > 0 || (isEntry && IsRecordFamily(name))) return LeftFor(listed.Path, name, listed, false, false);
+            if (read.Status != CatalogRecordStatus.Valid) return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.CannotShow };
+            return null;
+        }
+
+        /// <summary>What is wrong with the record as <paramref name="read"/> found it: its own damage, or the conflict of one
+        /// that reads whole; null when that read found nothing wrong with it (absent, or whole with no conflict), and a
+        /// record file listed then has no known origin.</summary>
+        private static string RecordProblemOf(CatalogRecordRead read)
+        {
+            if (read.Damaged) return read.Reason;
+            if (read.Status == CatalogRecordStatus.Valid && read.Conflict) return ConflictProblem;
+            return null;
         }
 
         /// <summary>A file a valid record's row proves the app wrote, as Show what stays finds it now (N-audit-1201-F-C36,

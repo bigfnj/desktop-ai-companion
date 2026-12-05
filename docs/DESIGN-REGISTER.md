@@ -8894,7 +8894,21 @@ Decisions a later reader could take for defects:
   show it wrote. An uninstall or cancel that meets such a record removes nothing, as before, and lists that same list,
   every folder the record names included; its text says the record reads whole and still shows which files the app
   wrote, never that the app cannot tell or that other folders cannot be identified. The conflict has one wording, "an
-  interrupted replace left it in conflict", on the card, in KindOf, in a plan and in an uninstall's reason.
+  interrupted replace left it in conflict", on the card, in KindOf, in a plan and in an uninstall's reason. Round 5
+  (Codex D's review of c0e7552f): Show what stays reads a file its row proves through that file's folder opened,
+  checked and held, as the temporaries are read, and a removal's last look reads the record through the entry's folder
+  the same way, so a link put there meanwhile is listed as a link, never followed; a folder that cannot be opened then
+  is reported as itself (a link, in use or unreadable), and the removal is not complete. Show what stays compares the
+  card's token after it has built its list: a card that outlived its state lists nothing under that card's label, says
+  the entry changed, and the pane shows the entry as it is now. A damaged survey's flag, its reason and its list come
+  from one read of the record. A removal that empties a folder it then cannot remove (another program wrote into it)
+  reports the folder with what is in it and why it stays, and is not complete. Each record-family file gets its line
+  from its own name and type, by one rule for Show what stays and every damaged uninstall: a stand-in only as a plain
+  file, a folder named like any of them as a folder, and the listing's reason kept. The set-aside question for a record
+  that reads whole but is in conflict says so, and says what consenting changes. A copy the uninstall's recovery kept
+  is listed once, whether the uninstall then stops (damaged) or goes on. An uninstall says a companion is still
+  installed only of a main file read through the entry's own folder held, since the host loads a pet only through a
+  folder chain with no link in it.
 - QUESTIONS REMAIN FOR TWO THINGS ONLY: replacing a file the app cannot show it wrote (one question naming every such
   file with what was observed in it; the yes is bound to those observations and the old bytes are kept as
   `<name>.kept-<n>`), and setting a damaged record aside (bound to the record's bytes; a record that is unreadable is

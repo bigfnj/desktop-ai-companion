@@ -8451,8 +8451,10 @@ CASES = (
         os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
         # Re-pointed by marathon-1201's tick lane, round two: the entry folder goes in Remove (uninstall and cancel).
         # Re-pointed again in round three: the act moved into ActRemoval (one indent less).
-        b'                CatalogFiles.RemoveFolderIfEmpty(libraryRoot, entry);\n',
-        b'                Directory.Delete(CompanionProvenance.SafeLibraryDirectory(entry, libraryRoot), true);\n',
+        # Re-pointed in w2-catalog round 5: the removal's answer is kept for the last look.
+        b'                CatalogAct folderGone = CatalogFiles.RemoveFolderIfEmpty(libraryRoot, entry);\n',
+        b'                Directory.Delete(CompanionProvenance.SafeLibraryDirectory(entry, libraryRoot), true);\n'
+        b'                CatalogAct folderGone = CatalogFiles.Act(CatalogActResult.Done, null, "");\n',
         'lane bl/c r4: the catalog install looks at a file only by opening it',
     ),
     (
