@@ -8894,6 +8894,42 @@ Decisions a later reader could take for defects:
   cursor (the first version's `ReadElementContentAsString` skipped a `<pack>` written straight after `</features>`);
   Test-ContentCatalogIntegrity.ps1 checks a compact, an indented and a reordered header on every run.
 
+#### marathon-1201 lane w2-hostmods (audit slice 2, 2026-12-04)
+
+Decisions a later reader could take for defects, or re-propose:
+
+- **The permission gate answers from the admission (N-audit-1201-F-C01).** `CompanionHost.ModuleDeclares` reads
+  `ModuleHost.Admissions`, the id and permissions the loader read once before Init, published with `Modules` once Init
+  returns. A module's `Info` is never asked again by the gate, so a later change of its declared set has no effect until
+  the next start, which is what `GetCompanionManager`'s cached grant ("permissions are fixed at load") always assumed.
+- **Reinstall asks against NO baseline (N-audit-1201-F-C02).** A module that failed to load reports no permissions and the
+  installed copy may be several versions behind, so the failed row's Reinstall names every flag the catalog build declares
+  before it downloads (a build declaring nothing is asked nothing, as before). A yes records no grant of the shared
+  sign-in, unlike an update's: the user may have revoked it, and a grant given earlier is kept by the reinstall as it was.
+- **An uninstall confirmed during that row's own download wins (N-audit-1201-F-C04).** The download, once staged, is
+  discarded unmarked and the status says why. Holding the row's Uninstall instead was refused: it moves the owner's
+  Uninstall column (2026-11-02) into a disabled state mid-row, and the user's later press is the clearer intent. An
+  uninstall that already waited when Update or Reinstall was pressed still loses to it (F352 and the 2026-10-02 decision
+  above), and the row says so; a declined uninstall now redraws the row so that line is there. Uninstall's question and
+  marker go through `ModulesPaneSeams` (`AskYesNo`, `MarkForRemoval`) for this, so the 2026-10-02 line above that
+  Install, Reinstall and Uninstall keep their direct calls holds for none of the three now (Install and Reinstall moved
+  with N-audit-1106-031).
+- **Names a host cannot name are counted, not refused (N-audit-1201-F-C09).** The floor policy is unchanged (a new flag is
+  no reason to raise MinHostVersion, `docs/VERSIONING.md` section 3). The host counts the names it drops
+  (`CatalogModule.UnknownPermissions`); the install row says how many it cannot name, and an update question counts the
+  names beyond the installed copy's own unnamed bits. Refused: a per-flag "since" table enforced over `modules.json`,
+  which would make authors raise the floor for a flag and contradict the policy.
+- **A sign-in forget that could not happen is kept and retried (N-audit-1201-F-C07)** in
+  `<removal marker>.forget-grants`, not in the marker line, which a reinstall of the same id unmarks (F352). Every start
+  retries it under the removal marker's lease until the record reads with no answer for the id; it can only take a grant
+  away, so one given again in the same session may be forgotten at the next start and asked again.
+- **The launch swap needs a module DLL in the payload (N-audit-1201-F-C03)**, asked as the loader will ask it
+  (`ModuleHost.FindModuleDll(staged, id)`). Keeping `<id>.replaced` until the new build has loaded once was not done: it
+  needs a load-success record across launches, and a build that is well formed but fails to load still has Reinstall.
+- **Restart to apply names the process it replaces (N-audit-1201-F-C29):** `--replaces-process=<pid>:<start ticks>`, and
+  the replacement waits up to ten seconds for it before any removal or swap. The start time keeps a reused id from being
+  waited for; after the bound the launch goes on, and a swap still blocked says why on its row (N-audit-1201-F-V02).
+
 ## Known ABI gaps
 
 Add the verb when the module that needs it is written — see `handoff.md`'s host contract. None of
