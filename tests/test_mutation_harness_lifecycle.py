@@ -76,7 +76,8 @@ def launch_name_resolver(tree, modules):
 def raw_launch_primitive(name):
     return (name in {"subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call",
                      "subprocess.check_output", "subprocess.getoutput", "subprocess.getstatusoutput",
-                     "mutation_process.run_text", "mutation_process.run_bytes", "os.system", "os.popen", "os.startfile"}
+                     "mutation_process.run_text", "mutation_process.run_bytes", "mutation_caseplan.run_text",
+                     "os.system", "os.popen", "os.startfile"}
             or name.startswith(("os.spawn", "os.exec", "os.posix_spawn")))
 
 
@@ -295,6 +296,8 @@ class SiblingChildEnvironmentTests(unittest.TestCase):
                 marker_temp = Path(harness.RUN_TEMP).resolve()
                 run_root = marker_temp.parent
                 self.assertEqual(run_root.parent, outer, pin)
+                for key in ("TEMP", "TMP"):
+                    self.assertEqual([actual for actual in env if actual.upper() == key], [key], key)
                 self.assertEqual((env["TEMP"], env["TMP"]), (str(marker_temp), str(marker_temp)), pin)
                 self.assertIn(run_root, data.parents, pin)
                 self.assertFalse(data.is_relative_to(marker_temp) or marker_temp.is_relative_to(data), pin)
@@ -314,8 +317,6 @@ class SiblingChildEnvironmentTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 0, "a" * 40, "")
 
             def score(_):
-                # The child wrapper replaces the base data pin with a fresh directory for each launch.
-                check_env(harness.CHILD_ENV)
                 self.exercise_children(harness, diagnostics)
                 # Grade both launch paths regardless of the child program, including an explicit
                 # conflicting caller environment that supplies a legitimate unrelated override.
@@ -324,7 +325,7 @@ class SiblingChildEnvironmentTests(unittest.TestCase):
                     before = len(seen)
                     launch(command)
                     launch(command, env=None)
-                    conflicting = dict(base, SYNTHETIC_OPTION="keep")
+                    conflicting = dict(base, tEmP="caller-temp", tMp="caller-tmp", SYNTHETIC_OPTION="keep")
                     conflicting[pin.lower()] = "caller-alias"
                     launch(command, env=conflicting)
                     self.assertEqual(seen[before:], [(command, None), (command, None), (command, "keep")])
@@ -363,7 +364,7 @@ class SiblingChildEnvironmentTests(unittest.TestCase):
         # passed as callbacks count, even if the target program is computed at runtime.
         for name in ("mutate-diagnostics.py", "mutate-agentflow.py"):
             tree = ast.parse((TESTS / name).read_text(encoding="utf-8-sig"), filename=name)
-            qualified = launch_name_resolver(tree, {"subprocess", "mutation_process", "os", "asyncio", "asyncio.subprocess"})
+            qualified = launch_name_resolver(tree, {"subprocess", "mutation_process", "mutation_caseplan", "os", "asyncio", "asyncio.subprocess"})
             private = "mutation_process.run_with_private_data"
             allowed = set()
             for fn in tree.body:
@@ -392,11 +393,13 @@ class SiblingChildEnvironmentTests(unittest.TestCase):
             old_time = time.time() - 2 * 3600
             os.utime(control, (old_time, old_time))
             for mode in ("nonzero", "timeout"):
-                existing = set(markers.iterdir())
                 seen = []
 
                 def fail(command, *, env, **options):
+                    self.assertTrue("DESKTOP_AI_COMPANION_DATA_ROOT" in env,
+                                    "failed child must receive DESKTOP_AI_COMPANION_DATA_ROOT")
                     data = Path(env["DESKTOP_AI_COMPANION_DATA_ROOT"])
+                    self.assertEqual(data.parent, markers.parent)
                     self.assertFalse(data.is_relative_to(markers))
                     (data / "state.txt").write_text(mode, encoding="utf-8")
                     seen.append(data)
@@ -413,18 +416,37 @@ class SiblingChildEnvironmentTests(unittest.TestCase):
                     else:
                         self.assertEqual(harness.run_bytes(["synthetic"]).returncode, 7)
                 self.assertEqual(len(seen), 1)
-                added = set(markers.iterdir()) - existing
-                self.assertEqual(len(added), 1, "failed child state was discarded")
-                retained = added.pop()
-                self.assertFalse(seen[0].exists())
-                self.assertTrue((retained / "state.txt").is_file(), "failed child state was discarded")
-                self.assertEqual((retained / "state.txt").read_text(encoding="utf-8"), mode)
+                retained = seen[0]
+                state = retained / "state.txt"
+                self.assertTrue(state.is_file(), "failed child state must remain at its original path")
                 self.assertIn(str(retained), messages.getvalue())
                 os.utime(retained, (old_time, old_time))
-                # Match the name and one-hour age checks in SelfTestScratch.SweepOldRoots.
-                cutoff = time.time() - 3600
-                sweep_candidates = {p for p in markers.glob("dp-*") if p.is_dir() and p.stat().st_mtime <= cutoff}
-                self.assertEqual(sweep_candidates, {control}, "failed child evidence is eligible for the host scratch sweep")
+
+                def next_child(command, *, env, **options):
+                    self.assertTrue("DESKTOP_AI_COMPANION_DATA_ROOT" in env,
+                                    "next child must receive DESKTOP_AI_COMPANION_DATA_ROOT")
+                    data = Path(env["DESKTOP_AI_COMPANION_DATA_ROOT"])
+                    temp = Path(env["TEMP"])
+                    self.assertEqual(temp, markers)
+                    self.assertEqual(Path(env["TMP"]), markers)
+                    self.assertEqual(data.parent, markers.parent)
+                    self.assertNotEqual(data, retained)
+                    self.assertFalse(data.is_relative_to(temp) or temp.is_relative_to(data))
+                    self.assertEqual(list(data.iterdir()), [])
+                    self.assertEqual(set(temp.iterdir()), {control}, "later marker TEMP contains earlier child data")
+                    # Model SelfTestScratch.SweepOldRoots inside the next child's actual TEMP.
+                    cutoff = time.time() - 3600
+                    candidates = {p for p in temp.glob("dp-*") if p.is_dir() and p.stat().st_mtime <= cutoff}
+                    self.assertEqual(candidates, {control})
+                    seen.append(data)
+                    return subprocess.CompletedProcess(command, 0)
+
+                with patch.object(harness, "RUN_TEMP", str(markers)), \
+                        patch.object(harness.mutation_process, "run_bytes", side_effect=next_child):
+                    self.assertEqual(harness.run_bytes(["synthetic-next"]).returncode, 0)
+                self.assertEqual(len(seen), 2)
+                self.assertFalse(seen[1].exists(), "successful child data must be removed")
+                self.assertEqual(state.read_text(encoding="utf-8"), mode)
 
 
 class GuardHarnessLifecycleTests(unittest.TestCase):
@@ -791,7 +813,7 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
 
     def test_guards_launch_primitives_are_confined_to_the_wrappers_and_acl_tools(self):
         tree = ast.parse(Path(self.harness.__file__).read_bytes())
-        qualified = launch_name_resolver(tree, {"subprocess", "mutation_process", "os"})
+        qualified = launch_name_resolver(tree, {"subprocess", "mutation_process", "mutation_caseplan", "os"})
         allowed = set()
         acl_operations = []
         for function in tree.body:

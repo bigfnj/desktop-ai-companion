@@ -33,8 +33,8 @@ plus one more that came from a harness which is no longer in the tree:
 
   Builds and self-tests use the run's marker TEMP. Each child gets a fresh application data
   directory alongside that TEMP, and builds turn off shared compilation. A clean run removes
-  its marker folder. A failed run reports the folder when it contains evidence, including each
-  non-FIRED case's report (R-060, R-065).
+  the entire run directory. A failed run prints that directory's path when it contains marker
+  output or child data. Each non-FIRED case has its own report in the marker directory (R-060, R-065).
 
     python tests/mutate-agentflow.py [--only=<substring>]
     python tests/mutate-agentflow.py --check-patterns    # every pattern matches its file once; builds nothing
@@ -3629,8 +3629,7 @@ def unhealthy(report, code):
 
 def keep_report(index, name, report):
     """A non-FIRED case's WHOLE report under a per-case name (R-060, R-065): every case rewrites the
-    one marker, so a kept directory alone would hold only the last case's. main() keeps RUN_TEMP when
-    the run is not clean and prints its path."""
+    one marker. On failure main() prints the enclosing run directory. Its t subdirectory holds this report."""
     slug = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-")[:60]
     with io.open(os.path.join(RUN_TEMP, "case-%03d-%s.txt" % (index, slug)), "w", encoding="utf-8") as handle:
         handle.write(report)
@@ -3714,8 +3713,7 @@ def main():
     stopped = repair_stranded_mutant()
     if stopped is not None:
         return stopped
-    # Short on purpose: a self-test's own temp paths sit below this, and one of them (the fortunes
-    # VectorCache fallback probe) reaches MAX_PATH once TEMP itself is ~107 characters. Measured 2026-09-29.
+    # The short run name and one-letter marker directory leave room for nested self-test paths.
     run_root = os.path.abspath(os.path.join(os.environ.get("TEMP", "."), "dp-maf-" + uuid.uuid4().hex[:12]))
     RUN_TEMP = os.path.join(run_root, "t")
     MARKER = os.path.join(RUN_TEMP, "dp-module-agentflow-selftest.txt")
@@ -3723,7 +3721,7 @@ def main():
     keep = True
     try:
         os.mkdir(RUN_TEMP)
-        # The launch wrapper gives each child fresh data beside its marker TEMP, both inside this run.
+        # These are fallback pins. The launch wrapper replaces the data path with a fresh sibling of marker TEMP.
         CHILD_ENV = mutation_process.private_child_environment(os.environ, RUN_TEMP, os.path.join(run_root, "data"))
         CHILD_ENV["DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT"] = "1"
         code = score(plan)
@@ -3735,7 +3733,10 @@ def main():
                      (os.path.isdir(RUN_TEMP) and os.listdir(RUN_TEMP))):
             print("markers kept for inspection: " + run_root)
         else:
-            shutil.rmtree(run_root, ignore_errors=True)
+            try:
+                shutil.rmtree(run_root)
+            except OSError as error:
+                print(f"SCRATCH CLEANUP FAILED: {run_root}: {error}", file=sys.stderr)
 
 
 def check_patterns():

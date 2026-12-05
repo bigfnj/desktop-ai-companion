@@ -23,9 +23,9 @@ Usage:  %TOOLBOX_PYTHON% tests/mutate-diagnostics.py [--fast] [--only=<substring
         Any other argument is a refusal too (exit 2, N-shimeji-tests-01): an unknown flag, the sibling
         harnesses' --shard included, used to be ignored and the whole mutating suite ran.
 
-The per-run TEMP is removed after a clean run and KEPT, named on the console, after anything else,
-with every non-FIRED case's whole output under a per-case name (R-060, R-065): it used to go in every
-outcome, so a WRONG or BROKEN verdict survived only as a 200-character console summary.
+A clean run removes the entire run directory. A failed run prints that directory's path when it
+contains marker output or child data. Its t subdirectory holds the full output of each non-FIRED
+case under a separate name (R-060, R-065).
 """
 
 import argparse
@@ -1555,8 +1555,7 @@ def saw_doc_count_drift(text):
 
 
 def keep_output(index, name, text):
-    """A non-FIRED case's WHOLE output under a per-case name (R-060, R-065); main() keeps RUN_TEMP when
-    the run is not clean and prints its path."""
+    """Keep a non-FIRED case's full output in t under the run directory main() prints on failure (R-060, R-065)."""
     slug = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-")[:60]
     with io.open(os.path.join(RUN_TEMP, "case-%03d-%s.txt" % (index, slug)), "w", encoding="utf-8") as handle:
         handle.write(text)
@@ -1696,8 +1695,7 @@ def main():
     if repaired_loaded_module(repaired, sys.modules):
         print("STOPPED: this run loaded that file as the mutant; run the harness again")
         return 2
-    # Short on purpose: a self-test's own temp paths sit below this, and one of them (the fortunes
-    # VectorCache fallback probe) reaches MAX_PATH once TEMP itself is ~107 characters. Measured 2026-09-29.
+    # The short run name and one-letter marker directory leave room for nested self-test paths.
     run_root = os.path.abspath(os.path.join(os.environ.get("TEMP", "."), "dp-mdg-" + uuid.uuid4().hex[:12]))
     RUN_TEMP = os.path.join(run_root, "t")
     WPF_RESULT = os.path.join(RUN_TEMP, "dp-wpf-options-selftest.txt")
@@ -1705,7 +1703,7 @@ def main():
     keep = True
     try:
         os.mkdir(RUN_TEMP)
-        # The launch wrapper gives each child fresh data beside its marker TEMP, both inside this run.
+        # These are fallback pins. The launch wrapper replaces the data path with a fresh sibling of marker TEMP.
         CHILD_ENV = mutation_process.private_child_environment(os.environ, RUN_TEMP, os.path.join(run_root, "data"))
         CHILD_ENV["DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT"] = "1"
         code = score(args)
@@ -1717,7 +1715,10 @@ def main():
                      (os.path.isdir(RUN_TEMP) and os.listdir(RUN_TEMP))):
             print("output kept for inspection: " + run_root)
         else:
-            shutil.rmtree(run_root, ignore_errors=True)
+            try:
+                shutil.rmtree(run_root)
+            except OSError as error:
+                print(f"SCRATCH CLEANUP FAILED: {run_root}: {error}", file=sys.stderr)
 
 
 def failure_line(ln):

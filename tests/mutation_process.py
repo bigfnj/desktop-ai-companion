@@ -128,12 +128,8 @@ def run_with_private_data(launch, command, marker_temp, *, env=None, **options):
             if result is not None and result.returncode == 0:
                 shutil.rmtree(data_root)
             else:
-                # The child has finished. Keep its state with this run's other evidence
-                # until the sibling harness decides whether the complete run was clean.
-                # SelfTestScratch.SweepOldRoots enumerates dp-* in every later child's TEMP.
-                evidence = os.path.join(marker_temp, "kept-" + os.path.basename(data_root))
-                os.rename(data_root, evidence)
-                print("child data kept for run verdict: " + evidence, file=sys.stderr)
+                # Keep its original sibling directory until the harness grades the complete run.
+                print("child data kept for run verdict: " + data_root, file=sys.stderr)
         except OSError as error:
             print("SCRATCH CLEANUP FAILED: %s: %s" % (data_root, error), file=sys.stderr)
 
