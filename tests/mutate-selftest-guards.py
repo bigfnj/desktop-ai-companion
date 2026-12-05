@@ -34730,6 +34730,9 @@ CASES += (
      # list assertion alone: its direct cancel computes the entry's current token at the click, which matches, and still
      # refuses the pending update by name. The outlives leg fails because no pending card is listed for it to keep and
      # click later.
+     # Measured again (marathon-1201 w2-catalog round 4, r4-hist-34320): a 9-label owner. Three later legs start from a
+     # Pending card that this mutant never lists: the destructive card and the stale-card legs (round 3) find no card to
+     # click, and the phase-2 cancel of a record in conflict has no Pending card, so its cancel is refused as stale.
      (
         'tick variant: an interrupted first install is listed locally and cancelled without the catalog',
         'tick variant: an uninstall removes only the members the record names, and one that fails part way is finished by the next',
@@ -34737,6 +34740,9 @@ CASES += (
         'catalog install: R3 a first install interrupted at its commit stays an install through a set-aside',
         'catalog install: F-C36 a cancel of an update left pending removes nothing and names Update again',
         'catalog install: F-C36 a card that outlives what it showed removes nothing: its install finished, or was removed and made again, meanwhile',
+        'catalog install: F-C36 a destructive card whose entry now shows another card',
+        'catalog install: F-C36 a stale card is refused before any recovery',
+        'catalog install: F-C36 an uninstall or cancel of a record in conflict lists what that record proves',
      )),
     ('bl/c: a cancel leaves its emptied folder behind (re-review 4)',
      # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine).
@@ -34954,7 +34960,16 @@ CASES += (
      b'            SafeFileHandle handle = CreateFile(path, FileReadAttributes, ShareRead | ShareWrite, IntPtr.Zero, OpenExisting,\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
-     'catalog install: a held folder cannot be renamed during a callback, and the write lands in it'),
+     # Measured (marathon-1201 w2-catalog round 4, r4-hist-34557): a 4-label owner. An attributes-only open meets no
+     # share check, so a member folder another program holds unshared opens anyway (R6's stop and round 4's in-use stop
+     # both claim its file as the app's to remove next), and the round-3 held entry folder can be moved under the
+     # temporaries' survey.
+     (
+        'catalog install: a held folder cannot be renamed during a callback, and the write lands in it',
+        'catalog install: R6 a stop whose member folder cannot be opened claims none of its files',
+        "catalog install: F-C45 the temporaries' surveys read each one through the held entry folder",
+        'catalog install: F-C45 a stop reports a member folder another program holds as in use, not as unreadable',
+     )),
     # Codex B's review of 6b9dfbf8 (lanes/broker/REVIEW-tick-correction.md): a kept copy is named only where its rename
     # proved it, and an unaccounted-for backup is never a success. "bl/c r4 fix2:" for one --only.
     ('bl/c r4 fix2: K1 displaced bytes gone at the rename are reported under the backup name again',
@@ -35089,7 +35104,12 @@ CASES += (
      b'                    if (again == null)\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
-     'catalog install: 1 an uninstall keeps the main file edited during its question'),
+     # Measured (marathon-1201 w2-catalog round 4, r4-hist-34692): a 2-label owner. A temporary changed while the question
+     # was open changes the survey's signature, which this mutant no longer compares, so the uninstall goes on.
+     (
+        'catalog install: 1 an uninstall keeps the main file edited during its question',
+        "catalog install: F-C45 a temporary changed while the uninstall's question was open",
+     )),
     # ---- F-A56 ----
     # CI runs --wpf-options-selftest without DESKTOP_AI_COMPANION_DATA_ROOT, and the catalog-uninstall pane legs refused to
     # run there. They run on their own scratch library now; each case puts them back on the data root's. "F-A56:".
@@ -35628,10 +35648,15 @@ CASES += (
      # added since also fail with this mutant.
      # Measured again (marathon-1201 tick round five, r5a-r6p): a 3-label owner; the stop's report is observed now
      # (Unreached), so these are the legs this mutant fails.
+     # Measured again (marathon-1201 w2-catalog round 4, r4-hist-35226): a 5-label owner. The two legs whose stopped
+     # Leftovers clear reports a record put back meanwhile (round 3's restored record, round 4's appeared record) read
+     # that report in the cancel's text, which no longer lists it.
      (
         'catalog install: R3 a cancel that stops part way lists every file it left',
         'catalog install: R4 a cancel that stops lists the files it never reached as left for the retry',
         "catalog install: R5 a cancel that stops reports the files it never reached as they are now, the app's own apart",
+        'catalog install: F-C45 a record restored after the temporaries were surveyed stops their removal',
+        'catalog install: F-C45 a record that appears while a folder of temporaries is cleared',
      )),
     ('bl/c r6 pane: a stopped download says nothing was changed after a set-aside',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
@@ -35889,9 +35914,19 @@ CASES += (
      "--catalog-selftest", "dp-catalog-selftest.txt",
      # Measured (marathon-1201 w2-catalog round 2, r2-mut-blc-r5-10): a 2-label owner; the leftovers card is one of the
      # folder-only cards this mutant drops.
+     # Measured again (marathon-1201 w2-catalog round 4, r4-hist-35489): a 9-label owner. Every later leg that starts
+     # from a folder-only card (no record) finds none: Codex C's four from round 3 (the destructive card, the restored
+     # record, the set-aside spelling, the held folder) and round 4's grammar, mixed-case marker and appeared record.
      (
         'catalog install: 10 an offline cancel over a damaged or set-aside record removes nothing and says so',
         "catalog install: F-C45 a folder of nothing but a stopped record write's temporary files has a card that removes them and the folder",
+        'catalog install: F-C36 a destructive card whose entry now shows another card',
+        'catalog install: F-C45 a record restored after the temporaries were surveyed stops their removal',
+        "catalog install: F-C45 a set-aside copy's temporary in the spelling its directory entry has",
+        "catalog install: F-C45 the temporaries' surveys read each one through the held entry folder",
+        'catalog install: F-C45 one writer grammar for the card, its reason, the detail and KindOf',
+        'catalog install: F-C45 a conflict marker spelled in mixed case is the conflict on its card, in KindOf',
+        'catalog install: F-C45 a record that appears while a folder of temporaries is cleared',
      )),
     ('bl/c r5: S1 LegacyRecord ignores the stamp',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
@@ -36001,11 +36036,22 @@ CASES += (
      'catalog install: A1 an orphan under a damaged or absent main record, and a schema-2 folder, are Damaged'),
     ('bl/c r5: A1 a schema-2 record family is not recognised as one',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
-     b'                if (name.StartsWith(UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase) || name.StartsWith("." + UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase))\n',
-     b'                if (name == "\\0")\n',
+     # Re-pointed by marathon-1201 w2-catalog round 4: KindOf recognises bl/c's record (and the conflict marker) only by
+     # the exact names the app reads them by (IsRecordStandIn); the next line pins the anchor to KindOf's loop, since
+     # PlanCore's loop starts with the same test.
+     b'                if (IsRecordStandIn(name))\n'
+     b'                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = StandInProblem(name) };\n',
+     b'                if (name == "\\0")\n'
+     b'                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = StandInProblem(name) };\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
-     'catalog install: A1 an orphan under a damaged or absent main record, and a schema-2 folder, are Damaged'),
+     # Measured (marathon-1201 w2-catalog round 4, r4-hist-35608): a 3-label owner. With no stand-in recognised, KindOf
+     # words bl/c's record (the grammar leg's control) and the mixed-case marker as a folder of family names.
+     (
+        'catalog install: A1 an orphan under a damaged or absent main record, and a schema-2 folder, are Damaged',
+        'catalog install: F-C45 one writer grammar for the card, its reason, the detail and KindOf',
+        'catalog install: F-C45 a conflict marker spelled in mixed case is the conflict on its card, in KindOf',
+     )),
     ("bl/c r5: A2 a member's unresolved replace is not a conflict",
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'            if (record.Pending != null && record.Pending.Replacing.Count > 0) read.Conflict = true;\n',
@@ -36022,9 +36068,14 @@ CASES += (
      "--catalog-selftest", "dp-catalog-selftest.txt",
      # Measured (marathon-1201 tick round two): a 2-label owner; every label below fails with this mutant and no
      # other.
+     # Measured again (marathon-1201 w2-catalog round 4, r4-hist-35627): a 4-label owner. With the intent file no
+     # conflict, a record replace left unsettled is no Damaged card: round 3's destructive-card leg (Pending to Damaged)
+     # finds no card and its cancel removes, and round 4's Show what stays of a record in conflict finds a Pending card.
      (
         "catalog install: A2 a crash right after the record's replace is settled by a fresh engine, removing only the app's own earlier record",
         "catalog install: A7 a record replace that displaced another writer's record stays in conflict for every fresh engine until a set-aside, after which the old rows prove nothing",
+        'catalog install: F-C36 a destructive card whose entry now shows another card',
+        "catalog install: F-C36 Show what stays calls a proven file the app's while its record is in conflict",
      )),
     ('bl/c r5: A7g reconciliation removes an approved backup that equals the old bytes',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
@@ -38606,10 +38657,13 @@ CASES += (
      # Measured (w2-catalog round 3, r3-mutate-1): a 3-label owner. With no temporary routed to the removals, the held
      # folder's uninstall leaves them (and the folder), and a temporary changed during the question is no longer part of
      # what the question was bound to, so the uninstall goes on.
+     # Measured again (w2-catalog round 4, r4-mutate-1): a 4-label owner. Round 4's gone-since-the-listing leg has a
+     # second temporary, which is then not removed but listed as staying (as one that could not be read).
      (
         "catalog install: F-C45 an uninstall removes a stopped record write's temporary files",
         "catalog install: F-C45 the temporaries' surveys read each one through the held entry folder",
         "catalog install: F-C45 a temporary changed while the uninstall's question was open",
+        "catalog install: F-C45 a temporary the held look proved gone since the listing is listed nowhere",
      )),
     ("w2-catalog: F-C45 a record-family name with any hexadecimal tail passes for a temporary file",
      W2_CATALOG_INSTALL,
@@ -38700,12 +38754,15 @@ CASES += (
      # Measured (w2-catalog round 3, r3-mutate-1): a 5-label owner. Four round-3 legs start from a Leftovers card or
      # clear one (the destructive card, the record restored meanwhile, the set-aside spelling, the held folder), and
      # with no Leftovers state each folder reads as damaged.
+     # Measured again (w2-catalog round 4, r4-mutate-1): a 6-label owner. Round 4's appeared-record leg clears a
+     # Leftovers card too, and finds a Damaged one.
      (
         "catalog install: F-C45 a folder of nothing but a stopped record write's temporary files has a card that removes them",
         "catalog install: F-C36 a destructive card whose entry now shows another card",
         "catalog install: F-C45 a record restored after the temporaries were surveyed stops their removal",
         "catalog install: F-C45 a set-aside copy's temporary in the spelling its directory entry has",
         "catalog install: F-C45 the temporaries' surveys read each one through the held entry folder",
+        "catalog install: F-C45 a record that appears while a folder of temporaries is cleared",
      )),
     ("w2-catalog: F-C45 the card of a folder of temporary files is worded as another card",
      W2_CATALOG_PANE,
@@ -38727,7 +38784,14 @@ CASES += (
      b"            else if (showOnly) remove.Click += delegate { ShowStaying(entryId); };\n",
      b"            else if (showOnly) remove.Click += delegate { RemoveUnfinished(entryId, token); };\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "catalog uninstall (pane): F-C36 Show what stays changes nothing and lists what stays"),
+     # Measured (w2-catalog round 4, r4-rerun-c36-show, after the changed-file control stopped throwing into the
+     # helper folder this mutant's cancel removes): a 3-label owner. Round 4's set-aside card and mixed-case marker
+     # legs click the same button, which now cancels and says so instead of showing what stays.
+     (
+        "catalog uninstall (pane): F-C36 Show what stays changes nothing and lists what stays",
+        "catalog uninstall (pane): F-C36 a set-aside card's Show what stays changes nothing and lists what stays",
+        "catalog uninstall (pane): F-C45 a conflict marker spelled in mixed case is the conflict on its card and in its Show what stays",
+     )),
     ("w2-catalog: F-C36 the card token no longer binds the state the card shows",
      W2_CATALOG_INSTALL,
      b'                card.Token = card.State + "|" + TokenOf(read, family);\n',
@@ -38773,7 +38837,12 @@ CASES += (
      b"                else left.Reason = CatalogLeftReason.Unrecognised;\n",
      b"                else left.Reason = CatalogLeftReason.PartialWrite;\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C45 a temporary file's name for a target no writer uses"),
+     # Measured (w2-catalog round 4, r4-mutate-1): a 2-label owner. Round 4's writer-grammar leg lists six names no
+     # writer makes, each said to be of unknown origin.
+     (
+        "catalog install: F-C45 a temporary file's name for a target no writer uses",
+        "catalog install: F-C45 one writer grammar for the card, its reason, the detail and KindOf",
+     )),
     ("w2-catalog: F-C45 a genuine temporary that could not be read is called a stopped write's leftover",
      W2_CATALOG_INSTALL,
      b"                    if (temporary.State != CatalogFileState.Absent)\n",
@@ -38811,6 +38880,144 @@ CASES += (
      b"",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: F-C45 a temporary changed while the uninstall's question was open"),
+)
+
+# ---- marathon-1201 lane w2-catalog, round 4 ---- Codex C's review of da4236e3 (REQUEST CHANGES) and the lead's rulings:
+# Show what stays tells the truth about a file a valid record proves while its record is in conflict, and a genuine
+# SetAside card shows rather than cancels (F-C36, ruling 1); one writer grammar, exact names with bounded ordinals, for
+# the card, its reason, the detail and KindOf, a mixed-case conflict marker included (F-C45, ruling 2); the latest
+# observation in what an operation reports (F-C45, ruling 3); and a witness for the changed temporary's own bytes
+# (ruling 4). Same naming, same graders; the two "pane" rows grade the WPF legs of a mutation the catalog rows also make.
+CASES += (
+    ("w2-catalog: F-C36 Show what stays calls every file of a record in conflict one the app cannot show it wrote again",
+     W2_CATALOG_INSTALL,
+     b"                    else if (!valid) left.Add(new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.CannotShow });\n",
+     b"                    else if (!valid || id != null) left.Add(new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.CannotShow });\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     # Measured (w2-catalog round 4, r4-mutate-1): a 2-label owner. An uninstall or cancel of a record in conflict lists
+     # Staying's list (phase 2), so it calls the same files ones the app cannot show it wrote.
+     (
+        "catalog install: F-C36 Show what stays calls a proven file the app's while its record is in conflict",
+        "catalog install: F-C36 an uninstall or cancel of a record in conflict lists what that record proves",
+     )),
+    ("w2-catalog: F-C36 pane: Show what stays calls every file of a record in conflict one the app cannot show it wrote again",
+     W2_CATALOG_INSTALL,
+     b"                    else if (!valid) left.Add(new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.CannotShow });\n",
+     b"                    else if (!valid || id != null) left.Add(new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.CannotShow });\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): F-C36 Show what stays changes nothing and lists what stays"),
+    ("w2-catalog: F-C36 Show what stays calls a changed proven file the app's",
+     W2_CATALOG_INSTALL,
+     b"                return new CatalogLeft { Path = path, Reason = string.Equals(seen.Hash, provenSha, StringComparison.OrdinalIgnoreCase) ? CatalogLeftReason.ProvenInConflict : CatalogLeftReason.Changed };\n",
+     b"                return new CatalogLeft { Path = path, Reason = CatalogLeftReason.ProvenInConflict };\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C36 Show what stays calls a proven file the app's while its record is in conflict"),
+    ("w2-catalog: F-C36 a set-aside card's button cancels the entry again",
+     W2_CATALOG_PANE,
+     b"            bool showOnly = unfinished.State == CatalogUnfinishedState.Damaged || unfinished.State == CatalogUnfinishedState.SetAside;\n",
+     b"            bool showOnly = unfinished.State == CatalogUnfinishedState.Damaged;\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): F-C36 a set-aside card's Show what stays changes nothing and lists what stays"),
+    ("w2-catalog: F-C45 any name holding .damaged makes the card say a record was set aside again",
+     W2_CATALOG_INSTALL,
+     b"                        foreach (string name in family) if (IsSetAsideCopy(name)) setAside = true;\n",
+     b'                        foreach (string name in family) if (name.IndexOf(".damaged", StringComparison.OrdinalIgnoreCase) >= 0) setAside = true;\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 one writer grammar for the card, its reason, the detail and KindOf"),
+    ("w2-catalog: F-C45 the detail puts any catalog.pack.json name down to an unreleased build again",
+     W2_CATALOG_INSTALL,
+     b"                else if (string.Equals(name, UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase))\n",
+     b"                else if (name.StartsWith(UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase))\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 one writer grammar for the card, its reason, the detail and KindOf"),
+    ("w2-catalog: F-C45 the card and KindOf put any catalog.pack.json name down to an unreleased build again",
+     W2_CATALOG_INSTALL,
+     b"            return string.Equals(name, UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase) ||\n",
+     b"            return name.StartsWith(UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase) ||\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 one writer grammar for the card, its reason, the detail and KindOf"),
+    ("w2-catalog: F-C45 a numbered conflict marker is no writer's file again",
+     W2_CATALOG_INSTALL,
+     b'            return string.Equals(name, ConflictFileName, StringComparison.OrdinalIgnoreCase) || IsNumbered(name, ConflictFileName + "-", 2);\n',
+     b"            return string.Equals(name, ConflictFileName, StringComparison.OrdinalIgnoreCase);\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 one writer grammar for the card, its reason, the detail and KindOf"),
+    ("w2-catalog: F-C45 a writer's number in any spelling passes again",
+     W2_CATALOG_INSTALL,
+     b"                string.Equals(digits, n.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);\n",
+     b"                digits.Length > 0;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 one writer grammar for the card, its reason, the detail and KindOf"),
+    ("w2-catalog: F-C45 a writer's number below its first passes again",
+     W2_CATALOG_INSTALL,
+     b"                n >= first && n <= CatalogFiles.MaximumKept &&\n",
+     b"                n <= CatalogFiles.MaximumKept &&\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 one writer grammar for the card, its reason, the detail and KindOf"),
+    ("w2-catalog: F-C45 a mixed-case conflict marker is worded as an unreleased build's record again",
+     W2_CATALOG_INSTALL,
+     b"            return string.Equals(name, ConflictFileName, StringComparison.OrdinalIgnoreCase) ? ConflictProblem : UnreleasedProblem;\n",
+     b"            return name == ConflictFileName ? ConflictProblem : UnreleasedProblem;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 a conflict marker spelled in mixed case is the conflict on its card, in KindOf, in a plan and its question, and in what stays"),
+    ("w2-catalog: F-C45 pane: a mixed-case conflict marker is worded as an unreleased build's record again",
+     W2_CATALOG_INSTALL,
+     b"            return string.Equals(name, ConflictFileName, StringComparison.OrdinalIgnoreCase) ? ConflictProblem : UnreleasedProblem;\n",
+     b"            return name == ConflictFileName ? ConflictProblem : UnreleasedProblem;\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): F-C45 a conflict marker spelled in mixed case is the conflict on its card and in its Show what stays"),
+    ("w2-catalog: F-C45 a temporary gone since the listing is listed as an interrupted write's leftover again",
+     W2_CATALOG_INSTALL,
+     b"                                : new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.Unreadable, Detail = temporary.Reason });\n"
+     b"                    }\n"
+     b"                    // One the held look proved gone since the listing stays nowhere, so nothing lists it (N-audit-1201-F-C45,\n"
+     b"                    // round 4: it fell through and was listed as an interrupted write's leftover).\n"
+     b"                    continue;\n",
+     b"                                : new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.Unreadable, Detail = temporary.Reason });\n"
+     b"                        continue;\n"
+     b"                    }\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 a temporary the held look proved gone since the listing is listed nowhere"),
+    ("w2-catalog: F-C45 a stop calls a member folder another program holds unreadable again",
+     W2_CATALOG_INSTALL,
+     b"                if (open.Result == CatalogActResult.InUse) return new CatalogLeft { Path = path, Reason = CatalogLeftReason.InUse };\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 a stop reports a member folder another program holds as in use, not as unreadable"),
+    ("w2-catalog: F-C45 a record that appeared during a removal is passed over and the removal called complete again",
+     W2_CATALOG_INSTALL,
+     b"                if (last.State != CatalogFileState.Absent)\n",
+     b"                if (last == null)\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 a record that appears while a folder of temporaries is cleared is reported as there"),
+    # Ruling 4's witness: the check already failed whenever the first temporary went; this stop deletes only the one that
+    # changed while the question was open, so only the new assertion (the changed one keeps its bytes) can catch it.
+    ("w2-catalog: F-C45 WITNESS a stop deletes the temporary changed during the question",
+     W2_CATALOG_INSTALL,
+     b'                        outcome.Error = "your companion library changed while you were deciding, so nothing was removed";\n'
+     b"                        return outcome;\n",
+     b'                        outcome.Error = "your companion library changed while you were deciding, so nothing was removed";\n'
+     b"                        if (again != null)\n"
+     b"                            foreach (TickRemoval t in again.Temporaries)\n"
+     b"                                if (!survey.Temporaries.Exists(s => string.Equals(s.Name, t.Name, StringComparison.Ordinal) && s.Sha256 == t.Sha256))\n"
+     b"                                    File.Delete(MemberPath(libraryRoot, t.Id, t.Name));\n"
+     b"                        return outcome;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 a temporary changed while the uninstall's question was open"),
+    # The lead's phase-2 additions (the two adjacent issues of round 4's phase 1): an uninstall or cancel that meets a
+    # record in conflict says what that record proves, and the conflict has one wording.
+    ("w2-catalog: F-C36 an uninstall of a record in conflict says it cannot identify its files again",
+     W2_CATALOG_INSTALL,
+     b"                bool recordReadable = ReadRecord(entry, libraryRoot).Status == CatalogRecordStatus.Valid;\n",
+     b"                bool recordReadable = false;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C36 an uninstall or cancel of a record in conflict lists what that record proves"),
+    ("w2-catalog: F-C45 KindOf words a record in conflict unlike its card again",
+     W2_CATALOG_INSTALL,
+     b"                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = ConflictProblem };\n",
+     b'                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = "an interrupted replace of its files is unresolved" };\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 one wording for a record in conflict"),
 )
 
 # ---- marathon-1201 lane w2-catalog, tick runtime ---- N-audit-1201-F-C38: refused births reach the host log through

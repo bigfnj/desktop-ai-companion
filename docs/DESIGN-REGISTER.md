@@ -8846,9 +8846,16 @@ Decisions a later reader could take for defects:
   reason saying the app has no record of where it came from. The record's own copy is compared ordinally, since its
   writer passes the constant; bl/c's record and the conflict marker are set aside in the spelling their directory entry
   has (PlanCore copies it), so `IsSetAsideCopy` takes their stem in any case and keeps the suffix, the number and the
-  GUID exact (round 3, Codex C's review of 5bf825a6). Each temporary is hashed through its entry folder opened, checked
-  and held (`ObserveHeld`), never by path after the listing let go of it, and one that could not be read is listed as it
-  was observed (in use, unreadable or a link), never as a finished write's leftover. They are
+  GUID exact (round 3, Codex C's review of 5bf825a6). Every other record-family name is told by the same writer
+  grammar on the card, in its reason, in the per-file detail and in KindOf (round 4, Codex C's review of da4236e3): a
+  SetAside card only for a copy named as `SetAsideName` names one; bl/c's record and the conflict marker only by the
+  exact names the app reads them by (in any case, since it reads them by path), each with one wording for the card,
+  KindOf, the plan's set-aside question and the list of what stays; a numbered conflict marker (`-2` to `-999`, as
+  MarkConflict writes it) and a kept copy (`.kept-1` to `-999`, the number spelled as KeepAs spells it, nothing after
+  it) are writers' files; any other name stays intact and is called one of unknown origin. Each temporary is hashed
+  through its entry folder opened, checked and held (`ObserveHeld`), never by path after the listing let go of it; one
+  that could not be read is listed as it was observed (in use, unreadable or a link), never as a finished write's
+  leftover, and one that held look finds gone since the listing is listed nowhere (round 4). They are
   classified once, in the survey, so the question never lists one as staying, they are part of what the question is
   bound to, and the result does not list them either: the removal takes them first, each through the handle that proves
   the bytes the survey saw, and one that cannot go is listed and stops the removal with the record kept. A stop before
@@ -8860,7 +8867,10 @@ Decisions a later reader could take for defects:
   write killed before its rename, or an uninstall from before this rule) has its own card, which removes them and the
   folder; anything else beside them keeps the folder damaged. That removal expects the record to be absent, as the
   survey proved it, and never reads it a second time: a record another program puts back between the survey and the
-  removal stops it, keeping that record's bytes and every temporary (round 3). A type leaves the screen only when
+  removal stops it, keeping that record's bytes and every temporary (round 3). The result follows the last look (round
+  4): a record that appears after the temporaries went is left, listed as it is now, and the removal is not complete,
+  since the folder was never emptied; a stop reports a member folder another program holds as in use, as the held look
+  does, never as unreadable. A type leaves the screen only when
   its folder's animations.xml is among the removals, so an uninstall that keeps an edited main file, as its question
   says, keeps its companions running (N-audit-1201-F-C43). A cancel (the unfinished card's Remove what it left) finishes
   an interrupted install or removal and clears a tombstone; it never uninstalls a companion an update left pending, whose
@@ -8877,7 +8887,14 @@ Decisions a later reader could take for defects:
   as stale before any recovery, so an unsettled record replace keeps its intent and backup. The Damaged and SetAside
   cards' Show what stays is read-only: it lists what stays (`CatalogTickInstall.Staying`, the entry's folder and every
   folder its readable record names, without Reconcile), and calls neither Cancel nor RemoveUnfinished, takes nothing
-  off the screen and writes nothing.
+  off the screen and writes nothing. A record that reads whole still proves what it proves while its replace is
+  unresolved (round 4): a file its row proves is listed as the app's, kept while the record is in conflict, only while
+  it holds the row's bytes (otherwise it is changed since the app wrote it), and a file with no row is called what an
+  uninstall would call it; only without a readable record (damaged, or set aside) are its files ones the app cannot
+  show it wrote. An uninstall or cancel that meets such a record removes nothing, as before, and lists that same list,
+  every folder the record names included; its text says the record reads whole and still shows which files the app
+  wrote, never that the app cannot tell or that other folders cannot be identified. The conflict has one wording, "an
+  interrupted replace left it in conflict", on the card, in KindOf, in a plan and in an uninstall's reason.
 - QUESTIONS REMAIN FOR TWO THINGS ONLY: replacing a file the app cannot show it wrote (one question naming every such
   file with what was observed in it; the yes is bound to those observations and the old bytes are kept as
   `<name>.kept-<n>`), and setting a damaged record aside (bound to the record's bytes; a record that is unreadable is

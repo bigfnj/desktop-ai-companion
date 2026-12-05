@@ -717,6 +717,26 @@ namespace DesktopAICompanion
             }
         }
 
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileForTest(string name, uint access, uint share, IntPtr security,
+            uint disposition, uint flags, IntPtr template);
+
+        /// <summary>The folder at <paramref name="path"/> opened for reading and shared with no one, as another program can
+        /// hold it (.NET opens no folder): until the handle is disposed, every open that reads it is refused with a sharing
+        /// violation. Throws when it cannot be opened.</summary>
+        private static Microsoft.Win32.SafeHandles.SafeFileHandle HoldFolderUnshared(string path)
+        {
+            const uint GenericRead = 0x80000000, OpenExisting = 3, BackupSemantics = 0x02000000;
+            Microsoft.Win32.SafeHandles.SafeFileHandle handle = CreateFileForTest(path, GenericRead, 0, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
+            if (handle.IsInvalid)
+            {
+                int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                handle.Dispose();
+                throw new IOException(path + " could not be held: error " + error);
+            }
+            return handle;
+        }
+
         private static void Files(Action<string, bool> check)
         {
             var utf8 = new UTF8Encoding(false);

@@ -119,6 +119,7 @@ namespace DesktopAICompanion
             const string keptOnScreen = "dp-wpf-cat-kept-on-screen", goneFromScreen = "dp-wpf-cat-gone-from-screen", updating = "dp-wpf-cat-updating";
             const string outlived = "dp-wpf-cat-outlived", remade = "dp-wpf-cat-remade", leftovers = "dp-wpf-cat-leftovers";
             const string showReplace = "dp-wpf-cat-show-replace", showNote = "dp-wpf-cat-show-note";
+            const string showAside = "dp-wpf-cat-show-aside", showMarker = "dp-wpf-cat-show-marker";
             var created = new List<string>();
             var informed = new List<string>();
             Type paneType = typeof(DesktopAICompanion.Wpf.CompanionsPaneControl);
@@ -437,10 +438,35 @@ namespace DesktopAICompanion
                 if (replaceAction != null) replaceAction.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                 string replaceShown = informed.Count > 0 ? informed[informed.Count - 1] : "";
                 bool replaceSame = libraryFiles() == replaceBefore;
-                bool replaceListed = packHelper != null && replaceShown.IndexOf(packHelper + "\\animations.xml (", StringComparison.Ordinal) >= 0 &&
-                    replaceShown.IndexOf(showReplace + "\\" + CatalogTickInstall.IntentFileName + " (", StringComparison.Ordinal) >= 0 &&
-                    replaceShown.IndexOf(showReplace + "\\" + replaceBackup + " (", StringComparison.Ordinal) >= 0 &&
-                    replaceShown.IndexOf(showReplace + "\\" + CatalogTickInstall.RecordFileName + " (", StringComparison.Ordinal) >= 0;
+                // Each line in full, reason included (round 4, Codex C's review of da4236e3: the path and a parenthesis passed
+                // a proven helper called one the app cannot show it wrote, "because its record is damaged").
+                Func<CatalogLeftReason, string, string> because = delegate (CatalogLeftReason reason, string detail)
+                { return " (" + CatalogTickInstall.LeftText(reason, detail) + ")"; };
+                string replaceKind = CatalogTickInstall.KindOf(showReplace, library).Reason;
+                bool replaceListed = packHelper != null &&
+                    replaceShown.IndexOf(packHelper + "\\animations.xml" + because(CatalogLeftReason.ProvenInConflict, null), StringComparison.Ordinal) >= 0 &&
+                    replaceShown.IndexOf(showReplace + "\\" + CatalogTickInstall.IntentFileName + because(CatalogLeftReason.PartialWrite, null), StringComparison.Ordinal) >= 0 &&
+                    replaceShown.IndexOf(showReplace + "\\" + replaceBackup + because(CatalogLeftReason.PartialWrite, null), StringComparison.Ordinal) >= 0 &&
+                    replaceShown.IndexOf(showReplace + "\\" + CatalogTickInstall.RecordFileName + because(CatalogLeftReason.RecordDamaged, replaceKind), StringComparison.Ordinal) >= 0 &&
+                    replaceShown.IndexOf(CatalogTickInstall.ConflictProblem, StringComparison.Ordinal) >= 0;
+                // Changed-file control: the helper holding other bytes is the user's, never the app's.
+                string changedShown = "";
+                bool changedSame = false;
+                string packHelperFile = packHelper == null ? null : Path.Combine(library, packHelper, "animations.xml");
+                // Only over a helper that is still there: a button that removed it (a mutant's cancel) must fail this leg,
+                // not throw from writing into its gone folder and take every other leg's label with it.
+                if (packHelperFile != null && replaceAction != null && File.Exists(packHelperFile))
+                {
+                    File.WriteAllText(packHelperFile, "<!-- changed by the user -->");
+                    string changedBefore = libraryFiles();
+                    informed.Clear();
+                    replaceAction.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    changedShown = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                    changedSame = libraryFiles() == changedBefore;
+                }
+                bool changedListed = packHelper != null && changedSame &&
+                    changedShown.IndexOf(packHelper + "\\animations.xml" + because(CatalogLeftReason.Changed, null), StringComparison.Ordinal) >= 0 &&
+                    changedShown.IndexOf(packHelper + "\\animations.xml" + because(CatalogLeftReason.ProvenInConflict, null), StringComparison.Ordinal) < 0;
                 string noteDir = Path.Combine(library, showNote), noteAway = Path.Combine(Path.GetDirectoryName(library), showNote + "-notes.txt");
                 string noteTemp = "." + CatalogTickInstall.RecordFileName + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 Directory.CreateDirectory(noteDir);
@@ -457,16 +483,68 @@ namespace DesktopAICompanion
                 if (noteAction != null) noteAction.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                 string noteShown = informed.Count > 0 ? informed[informed.Count - 1] : "";
                 bool noteSame = libraryFiles() == noteBefore;
-                DesktopAICompanion.Wpf.CompanionsPaneControl.RemoveFromScreenSeam = null;
                 ok &= Check(sb, "catalog uninstall (pane): F-C36 Show what stays changes nothing and lists what stays: a proven helper beside an unsettled record replace, and a temporary whose note was moved away (" +
                     (packPet == null ? "no synthetic pack" : replaceLeft ? "replace left" : "no replace left: " + (packStop == null ? "not run" : packStop.Error ?? "complete")) +
                     "; " + string.Join(", ", replaceButtons.ToArray()) + "; " + (replaceSame ? "unchanged" : "CHANGED") + " | " + string.Join(", ", noteButtons.ToArray()) +
-                    "; " + (noteSame ? "unchanged" : "CHANGED") + "; taken off the screen: " + string.Join(", ", showScreened.ToArray()) + ")",
+                    "; " + (noteSame ? "unchanged" : "CHANGED") + "; taken off the screen: " + string.Join(", ", showScreened.ToArray()) +
+                    "; shown: " + replaceShown.Replace("\n", " ") + " | changed: " + changedShown.Replace("\n", " ") + ")",
                     replaceLeft && replaceCard != null && replaceButtons.Count == 1 && replaceButtons[0] == "Show what stays" && replaceSame && replaceListed &&
-                    replaceShown.IndexOf("The app removes none of these files.", StringComparison.Ordinal) == 0 &&
+                    changedListed && replaceShown.IndexOf("The app removes none of these files.", StringComparison.Ordinal) == 0 &&
                     CatalogTickInstall.UnfinishedInstalls(library).Exists(u => u.Id == showReplace && u.State == CatalogUnfinishedState.Damaged) &&
                     noteCard != null && noteButtons.Count == 1 && noteButtons[0] == "Show what stays" && noteSame &&
-                    noteShown.IndexOf(showNote + "\\" + noteTemp + " (", StringComparison.Ordinal) >= 0 && File.Exists(Path.Combine(noteDir, noteTemp)) &&
+                    noteShown.IndexOf(showNote + "\\" + noteTemp + because(CatalogLeftReason.PartialWrite, null), StringComparison.Ordinal) >= 0 &&
+                    File.Exists(Path.Combine(noteDir, noteTemp)) && showScreened.Count == 0);
+
+                // Round 4 (Codex C's review of da4236e3): a genuine SetAside card, a set-aside record copy and a note in a folder
+                // with no record and no animations.xml, is clicked through its own button: it shows what stays and changes
+                // nothing, as the Damaged cards above do. And a conflict marker spelled in mixed case is the conflict on its
+                // card and in its dialog, never an unreleased build's record.
+                string asideDir = Path.Combine(library, showAside);
+                Directory.CreateDirectory(asideDir);
+                created.Add(asideDir);
+                File.WriteAllText(Path.Combine(asideDir, CatalogTickInstall.RecordFileName + ".damaged"), "{ a damaged record set aside");
+                File.WriteAllText(Path.Combine(asideDir, "notes.txt"), "mine");
+                reload.Invoke(pane, null);
+                FrameworkElement asideCard = unfinishedCard(showAside);
+                List<string> asideButtons = ButtonsIn(asideCard);
+                bool asideWorded = asideCard != null && TextOf(asideCard).Exists(t =>
+                    t.IndexOf("A damaged record of “" + showAside + "” was set aside.", StringComparison.Ordinal) == 0);
+                string asideBefore = libraryFiles();
+                informed.Clear();
+                Button asideAction = FirstButton(asideCard);
+                if (asideAction != null) asideAction.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                string asideShown = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                bool asideSame = libraryFiles() == asideBefore;
+                ok &= Check(sb, "catalog uninstall (pane): F-C36 a set-aside card's Show what stays changes nothing and lists what stays (" +
+                    (asideCard == null ? "no card" : string.Join(", ", asideButtons.ToArray())) + "; " + (asideSame ? "unchanged" : "CHANGED") + "; shown: " +
+                    asideShown.Replace("\n", " ") + "; taken off the screen: " + string.Join(", ", showScreened.ToArray()) + ")",
+                    asideWorded && asideButtons.Count == 1 && asideButtons[0] == "Show what stays" && asideSame &&
+                    asideShown.IndexOf("The app removes none of these files.", StringComparison.Ordinal) == 0 &&
+                    asideShown.IndexOf(showAside + "\\" + CatalogTickInstall.RecordFileName + ".damaged" + because(CatalogLeftReason.SetAside, null), StringComparison.Ordinal) >= 0 &&
+                    asideShown.IndexOf(showAside + "\\notes.txt" + because(CatalogLeftReason.CannotShow, null), StringComparison.Ordinal) >= 0 &&
+                    CatalogTickInstall.UnfinishedInstalls(library).Exists(u => u.Id == showAside && u.State == CatalogUnfinishedState.SetAside) &&
+                    showScreened.Count == 0);
+                string markerDir = Path.Combine(library, showMarker);
+                const string mixedMarker = "Catalog.Install.JSON.Conflict";
+                Directory.CreateDirectory(markerDir);
+                created.Add(markerDir);
+                File.WriteAllText(Path.Combine(markerDir, mixedMarker), "{ an intent another program renamed }");
+                reload.Invoke(pane, null);
+                FrameworkElement markerCard = unfinishedCard(showMarker);
+                bool markerWorded = markerCard != null && TextOf(markerCard).Exists(t =>
+                    t.IndexOf("“" + showMarker + "” is damaged (" + CatalogTickInstall.ConflictProblem + ").", StringComparison.Ordinal) >= 0);
+                string markerBefore = libraryFiles();
+                informed.Clear();
+                Button markerAction = FirstButton(markerCard);
+                if (markerAction != null) markerAction.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                string markerShown = informed.Count > 0 ? informed[informed.Count - 1] : "";
+                bool markerSame = libraryFiles() == markerBefore;
+                DesktopAICompanion.Wpf.CompanionsPaneControl.RemoveFromScreenSeam = null;
+                ok &= Check(sb, "catalog uninstall (pane): F-C45 a conflict marker spelled in mixed case is the conflict on its card and in its Show what stays (" +
+                    (markerCard == null ? "no card" : string.Join(" ", TextOf(markerCard).ToArray())) + "; " + (markerSame ? "unchanged" : "CHANGED") + "; shown: " +
+                    markerShown.Replace("\n", " ") + "; taken off the screen: " + string.Join(", ", showScreened.ToArray()) + ")",
+                    markerWorded && markerSame && markerShown.IndexOf("The app removes none of these files.", StringComparison.Ordinal) == 0 &&
+                    markerShown.IndexOf(showMarker + "\\" + mixedMarker + because(CatalogLeftReason.RecordDamaged, CatalogTickInstall.ConflictProblem), StringComparison.Ordinal) >= 0 &&
                     showScreened.Count == 0);
 
                 // A plain folder's uninstall refused because another instance holds the library's lease leaves the type's
