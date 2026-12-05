@@ -4759,6 +4759,20 @@ CASES = (
         "w2-hostrt-a: settings merge checks write intent for its assigned field. Mismatches: Pets",
     ),
     (
+        "w2-hostrt-a: R6 the observed pet merge reads type-qualified Pets write intent",
+        APP_SETTINGS_CS,
+        b"target.Pets = all || AppSettingsDocument.PetMixEquals(target.Pets, baseline.Pets)",
+        b"target.Pets = all || Wrote(nameof(AppSettingsDocument.Pets)) || AppSettingsDocument.PetMixEquals(target.Pets, baseline.Pets)",
+        "w2-hostrt-a: settings merge checks write intent for its assigned field. Mismatches: Pets",
+    ),
+    (
+        "w2-hostrt-a: R6 the observed pet merge reads literal Pets write intent",
+        APP_SETTINGS_CS,
+        b"target.Pets = all || AppSettingsDocument.PetMixEquals(target.Pets, baseline.Pets)",
+        b'target.Pets = all || Wrote("Pets") || AppSettingsDocument.PetMixEquals(target.Pets, baseline.Pets)',
+        "w2-hostrt-a: settings merge checks write intent for its assigned field. Mismatches: Pets",
+    ),
+    (
         "w2-hostrt-a: a settings merge reads another field's write intent",
         APP_SETTINGS_CS,
         b"Wrote(nameof(current.SpeechDurationSeconds)) || current.SpeechDurationSeconds != baseline.SpeechDurationSeconds",
