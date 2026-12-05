@@ -37132,6 +37132,21 @@ CASES += (
      b'        child_env["DESKTOP_AI_COMPANION_DATA_ROOT"] = child_data\n',
      b'        pass\n',
      None, None, MUTATION_UNITTESTS, None, "test_guards_coretests_uses_private_temp_and_data"),
+    ("F-L01: a pin mutation compares to the preceding row's build",
+     PIN_DIAGNOSTIC_RUNNER_PY,
+     b'        baseline_artifact = healthy_artifacts[dependency]\n',
+     b'        baseline_artifact = artifact_snapshot(witness.family)[dependency]\n',
+     None, None, MUTATION_UNITTESTS, None, "test_noop_after_changed_row_compares_to_healthy_family_build"),
+    ("F-L02: a diagnostics text child inherits the caller's application data",
+     MUTATE_DIAGNOSTICS_PY,
+     b'    return mutation_process.run_with_private_data(mutation_process.run_text, command, RUN_TEMP, **options)\n',
+     b'    return mutation_process.run_text(command, **options)\n',
+     None, None, MUTATION_UNITTESTS, None, "test_diagnostics_children_use_private_application_data"),
+    ("F-L07: a guards build omits its global shared-compilation property",
+     os.path.join(REPO, "tests", "mutation_process.py"),
+     b'    return launch([*command, "-p:UseSharedCompilation=false"], env=build_env, **options)\n',
+     b'    return launch(command, env=build_env, **options)\n',
+     None, None, MUTATION_UNITTESTS, None, "test_guards_build_completes_with_empty_run_temp"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
@@ -37594,6 +37609,8 @@ def run_isolated_child(launch, command, *, env=None, **options):
     else:
         data_root = tempfile.mkdtemp(prefix="d-", dir=RUN_DATA)
         child_env = mutation_process.private_child_environment(base_env, RUN_TEMP, data_root)
+    # Script routes such as TEMPLATE invoke dotnet with the environment they inherit.
+    mutation_process.set_isolated_build_environment(child_env)
     result = launch(command, env=child_env, **options)
     if result.returncode == 0:
         finish_run_directory(data_root, False, "child scratch")

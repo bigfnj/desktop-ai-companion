@@ -53,7 +53,8 @@ independent of the host and of every other module.
 - **MAJOR** — unspent. Reserve it for dropping a setting or changing its meaning.
 
 AgentBroker's 1.10.x series used PATCH for some new capabilities. Version 1.10.9 added Codex chat
-discovery and wake controls, 1.10.15 added the session ID filter, and 1.10.17 added linked message
+discovery and wake controls. Version 1.10.13 added `inspect_codex_thread` to check a local chat's
+mail and wake capabilities. Version 1.10.15 added the session ID filter, and 1.10.17 added linked message
 corrections. Those versions identify published packages. The next AgentBroker release that adds a
 user-visible capability takes a MINOR bump. [Module release history](../modules/AgentBroker/AgentBrokerModule.cs)
 

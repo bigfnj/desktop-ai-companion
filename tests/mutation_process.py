@@ -113,21 +113,45 @@ def run_with_private_data(launch, command, marker_temp, *, env=None, **options):
     # The WPF catalog checks reject containment in either direction.
     parent = os.path.dirname(os.path.abspath(marker_temp))
     data_root = tempfile.mkdtemp(prefix="dp-md-", dir=parent)
+    result = None
     try:
         child_env = private_child_environment(os.environ if env is None else env, marker_temp, data_root)
-        return launch(command, env=child_env, **options)
+        result = launch(command, env=child_env, **options)
+        return result
     finally:
         try:
-            shutil.rmtree(data_root)
+            if result is not None and result.returncode == 0:
+                shutil.rmtree(data_root)
+            else:
+                # The child has finished. Keep its state with this run's other evidence
+                # until the sibling harness decides whether the complete run was clean.
+                evidence = os.path.join(marker_temp, os.path.basename(data_root))
+                os.rename(data_root, evidence)
+                print("child data kept for run verdict: " + evidence, file=sys.stderr)
         except OSError as error:
             print("SCRATCH CLEANUP FAILED: %s: %s" % (data_root, error), file=sys.stderr)
+
+
+ISOLATED_BUILD_ENV = {
+    "UseSharedCompilation": "false",
+    "MSBUILDDISABLENODEREUSE": "1",
+    "DOTNET_CLI_USE_MSBUILD_SERVER": "0",
+}
+
+
+def set_isolated_build_environment(env):
+    # Windows ignores case, even when Python's plain child environment dict does not.
+    for name, value in ISOLATED_BUILD_ENV.items():
+        for inherited in tuple(env):
+            if inherited != name and inherited.upper() == name.upper():
+                del env[inherited]
+        env[name] = value
 
 
 def isolated_dotnet_build(launch, command, *, env=None, **options):
     """A compiler or MSBuild node that outlives this build can lock the run's TEMP."""
     build_env = dict(os.environ if env is None else env)
-    build_env["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0"
-    build_env["MSBUILDDISABLENODEREUSE"] = "1"
+    set_isolated_build_environment(build_env)
     return launch([*command, "-p:UseSharedCompilation=false"], env=build_env, **options)
 
 

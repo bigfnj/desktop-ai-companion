@@ -234,15 +234,27 @@ supports the same downloads, checks and draft creation.
    description. An npm CLI and a VS Code extension that ship the same `claude.exe`
    are one build and one pull request (on 2026-10-27 versions 2.1.310 and 2.1.312
    did). An open, closed, or merged pull request records the decision for its build.
-   In this workflow, the GitHub Actions bot comments on older open bot drafts for the
-   same product and base branch with the new pull request number, then closes them.
-   A retry can finish those closures. Local runs still create drafts and check build
-   history. Only the workflow performs cleanup. Before commenting and again before
-   closing, it checks that both pull requests are still drafts and the successor
-   still has its workflow marker. A maintainer can change a draft between that
-   final check and GitHub processing the close. Finding a historical draft does
-   not start a sweep of existing pull requests. Different builds of the same version
-   remain available for separate review. Ineligible builds go to the run summary.
+   The workflow's Actions bot marks its new drafts. It can close an older marked
+   bot draft for the same product and base branch once that build is absent from
+   the run's eligible results. If the Claude CLI and VS Code extension ship
+   different eligible images, both drafts stay open, even when their versions
+   differ. Unmarked historical drafts remain for the maintainer to review.
+
+   Before closing a draft, the bot comments with its successor's pull request
+   number. If the close fails, a retry recognizes the comment and finishes the
+   close. A reopen recorded at or after a previous supersession comment keeps
+   the draft open, including when a different build later becomes the newest.
+   The bot checks the marker and draft state of both pull requests again before
+   each write. A maintainer can still change a draft between the final read and
+   GitHub processing the write. A cleanup error is reported after the other
+   eligible builds have been drafted.
+
+   On the first hosted run, check the pull request step for
+   `Re-pin cleanup authenticated viewer: github-actions[bot]`. An unexpected
+   workflow reference or authenticated login raises an Actions warning and
+   disables cleanup for that run. Draft creation continues. Local runs can
+   create drafts and check their history. Authenticated dry runs list the older
+   drafts the workflow would close.
 
 It never merges, approves or pushes to the base branch; the owner's merge is the
 review. The workflow has `contents: write` and `pull-requests: write` only, pins
@@ -265,8 +277,9 @@ its entry with `-MergeEntry` or by hand.
 Locally: `pwsh -NoProfile -File tools/agentbroker/Invoke-AgentBrokerRepinCheck.ps1
 -OutputDirectory <new folder>` (optionally `-ClaudeVersion`,
 `-ClaudeVsCodeVersion`, `-CodexVsCodeVersion` with versions or `latest`), then
-`-OpenPullRequests -DryRun -OutputDirectory <same folder>` to print the git and gh
-commands without running them.
+`-OpenPullRequests -DryRun -OutputDirectory <same folder>` to preview draft creation.
+With authenticated GitHub CLI access the preview reads pull request history and
+lists potential closures. Without it, the preview reports that closures are unknown.
 
 ## First re-pin, 2026-10-27
 

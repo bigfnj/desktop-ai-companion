@@ -241,6 +241,38 @@ class SiblingChildEnvironmentTests(unittest.TestCase):
     def test_agentflow_children_use_private_application_data(self):
         self.check_launches("mutate-agentflow")
 
+    def test_failed_sibling_child_keeps_application_data_for_run_verdict(self):
+        harness = load("mutate-agentflow")
+        with tempfile.TemporaryDirectory() as folder:
+            markers = Path(folder, "markers")
+            markers.mkdir()
+            for mode in ("nonzero", "timeout"):
+                seen = []
+
+                def fail(command, *, env, **options):
+                    data = Path(env["DESKTOP_AI_COMPANION_DATA_ROOT"])
+                    self.assertFalse(data.is_relative_to(markers))
+                    (data / "state.txt").write_text(mode, encoding="utf-8")
+                    seen.append(data)
+                    if mode == "timeout":
+                        raise subprocess.TimeoutExpired(command, 1)
+                    return subprocess.CompletedProcess(command, 7)
+
+                with patch.object(harness, "RUN_TEMP", str(markers)), \
+                        patch.object(harness.mutation_process, "run_bytes", side_effect=fail), \
+                        contextlib.redirect_stderr(io.StringIO()) as messages:
+                    if mode == "timeout":
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            harness.run_bytes(["synthetic"])
+                    else:
+                        self.assertEqual(harness.run_bytes(["synthetic"]).returncode, 7)
+                self.assertEqual(len(seen), 1)
+                retained = markers / seen[0].name
+                self.assertFalse(seen[0].exists())
+                self.assertTrue((retained / "state.txt").is_file(), "failed child state was discarded")
+                self.assertEqual((retained / "state.txt").read_text(encoding="utf-8"), mode)
+                self.assertIn(str(retained), messages.getvalue())
+
 
 class GuardHarnessLifecycleTests(unittest.TestCase):
     @classmethod
@@ -316,11 +348,19 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
 
         def compiler(command, *, env, **options):
             nonlocal shadow
+            keys = {"USESHAREDCOMPILATION", "MSBUILDDISABLENODEREUSE", "DOTNET_CLI_USE_MSBUILD_SERVER"}
+            self.assertCountEqual((k.upper() for k in env if k.upper() in keys), keys)
             self.assertEqual(env["DOTNET_CLI_USE_MSBUILD_SERVER"], "0")
             self.assertEqual(env["MSBUILDDISABLENODEREUSE"], "1")
-            if "-p:UseSharedCompilation=false" not in command and env.get("UseSharedCompilation", "true").lower() != "false":
+            if command[0] == "dotnet":
+                # A project-level value overrides an environment default, but not a global -p property.
+                shared = "-p:UseSharedCompilation=false" not in command
+            else:
+                self.assertEqual((command[0], command[-1]), ("powershell.exe", harness.TEMPLATE_PS1))
+                shared = env.get("UseSharedCompilation", "true").lower() != "false"
+            if shared:
                 shadow = Path(env["TEMP"], "VBCSCompiler", "AnalyzerAssemblyLoader", "Analyzer.dll")
-                shadow.parent.mkdir(parents=True)
+                shadow.parent.mkdir(parents=True, exist_ok=True)
                 shadow.write_bytes(b"synthetic analyzer")
             return subprocess.CompletedProcess(command, 0, "", "")
 
@@ -330,7 +370,11 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
             return remove(directory, *args, **kwargs)
 
         def score(plan):
+            # A copied Windows environment can contain inherited uppercase names alongside caller overrides.
+            harness.CHILD_ENV.update({"USESHAREDCOMPILATION": "true", "msbuilddisablenodereuse": "0",
+                                      "dotnet_cli_use_msbuild_server": "1"})
             self.assertTrue(harness.build("synthetic.csproj")[0])
+            self.assertEqual(harness.template_selftest(5)[1], 0)
             return 0
 
         with tempfile.TemporaryDirectory(prefix="compiler-temp-") as folder, self.synthetic_main(folder, score), \
@@ -339,7 +383,7 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
                 patch.object(harness.shutil, "rmtree", side_effect=remove_unless_held), \
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(harness.main(), 0)
-            self.assertEqual(launched.call_count, 1)
+            self.assertEqual(launched.call_count, 2)
             residue = [path.name for path in Path(folder).rglob("*")]
             self.assertEqual(residue, [], "a completed build left a compiler analyzer in its run TEMP")
 

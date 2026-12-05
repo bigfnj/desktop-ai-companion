@@ -14,8 +14,8 @@
     Pull request phase (-OpenPullRequests): for each eligible build that has no prior pull request (open, closed or merged; matched by its
     branch, agentbroker-repin/<build>), creates that branch from the current commit with the entry merged into
     tools/AgentBroker.Pins/agentbroker-pins.json, pushes it and opens a DRAFT pull request. -DryRun prints the plan and
-    changes nothing. In the agentbroker-repin workflow, the Actions bot comments on and closes older open bot drafts
-    for the same product. A retry resumes incomplete closures. Local runs can still create drafts and check prior decisions.
+    changes nothing. The workflow can close older marked bot drafts of the same product that are absent from this
+    run's eligible builds. It preserves unmarked and reopened drafts and resumes an interrupted close on retry.
 
     The Codex desktop app is a Microsoft Store package that this check cannot fetch; it stays a manual re-pin with
     Test-AgentBrokerRepin.ps1 against the installed package.
@@ -30,7 +30,7 @@
 .PARAMETER OpenPullRequests
     Run the pull request phase from the results already in -OutputDirectory.
 .PARAMETER DryRun
-    With -OpenPullRequests: print the git and gh commands it would run; run none of them.
+    With -OpenPullRequests: preview draft creation and, with GitHub read access, the workflow's closure candidates.
 .PARAMETER BaseBranch
     The branch the pull requests target. Default: master.
 .PARAMETER SelfTest
@@ -345,7 +345,7 @@ function Invoke-PullRequestPhase {
     $planned = @($document.pullRequests)
     $errors = @($document.results | Where-Object { $_.verdict -eq 'ERROR' })
     if ($planned.Count -eq 0) { Write-Output 'No build is eligible for a pull request; nothing to open.' }
-    else { Open-PlannedPullRequests $out $planned }
+    if ($planned.Count -gt 0 -or $env:GITHUB_ACTIONS -ceq 'true') { Open-PlannedPullRequests $out $planned }
     # Builds the helper could not read at all fail the run after the others are drafted, so the owner is told.
     if ($errors.Count -gt 0) { throw ('Could not check: ' + (($errors | ForEach-Object { $_.package + ' (' + $_.error + ')' }) -join '; ')) }
 }
@@ -371,10 +371,17 @@ function Find-BuildPullRequest([string]$Branch, [string]$Repository, [scriptbloc
     return @($parsed | Where-Object { $_.headRefName -ceq $Branch })
 }
 
+function Invoke-RepinGitHubRead([string[]]$Arguments) {
+    # Only stdout contains the response. Let gh report notices and failures on stderr.
+    $output = @(& gh @Arguments)
+    if ($LASTEXITCODE -ne 0) { throw "gh $($Arguments[0]) failed (exit $LASTEXITCODE) during re-pin cleanup." }
+    return $output
+}
+
 function Get-RepinApiResult([string]$Endpoint, [switch]$Paginate) {
     $arguments = @('api', $Endpoint)
     if ($Paginate) { $arguments += @('--paginate', '--slurp') }
-    $json = @(Invoke-Native 'gh' $arguments) -join "`n"
+    $json = @(Invoke-RepinGitHubRead $arguments) -join "`n"
     $result = ConvertFrom-Json -InputObject $json -NoEnumerate
     if (-not $Paginate) {
         if ($result -isnot [pscustomobject]) { throw 'Invalid pull request response for re-pin drafts.' }
@@ -397,52 +404,104 @@ function Get-RepinBranchBuild([string]$Branch) {
 function Get-RepinDraftBuild($Pull, [string]$Repository, [string]$Base) {
     if ($Pull.state -cne 'open' -or $Pull.draft -ne $true -or
         $null -eq $Pull.user -or $Pull.user.type -cne 'Bot' -or $Pull.user.login -cne $script:BotName -or
-        $Pull.base.ref -cne $Base -or $null -eq $Pull.head.repo -or $Pull.head.repo.full_name -ine $Repository) { return }
+        $Pull.base.ref -cne $Base -or $null -eq $Pull.head.repo -or $Pull.head.repo.full_name -ine $Repository -or
+        -not ([string]$Pull.body).Contains($script:SupersessionMarker)) { return }
     return Get-RepinBranchBuild $Pull.head.ref
 }
 
 function Get-RepinSuccessorBuild($Pull, [string]$Branch, [string]$Repository, [string]$Base) {
-    if ($Pull.head.ref -cne $Branch -or -not ([string]$Pull.body).Contains($script:SupersessionMarker)) { return }
+    if ($Pull.head.ref -cne $Branch) { return }
     return Get-RepinDraftBuild $Pull $Repository $Base
 }
 
-function Close-SupersededRepinDrafts([string]$Branch, [int]$Number, [string]$Repository, [string]$Base) {
-    # The workflow serializes cleanup runs. Local callers can still create and deduplicate drafts.
-    if ($env:GITHUB_WORKFLOW_REF -cnotlike "$Repository/.github/workflows/agentbroker-repin.yml@refs/*") {
-        Write-Output 'Skipped draft cleanup outside the agentbroker-repin workflow.'
-        return
+function Get-RepinCleanupAccess([string]$Repository) {
+    $workflow = [string]$env:GITHUB_WORKFLOW_REF
+    if ($workflow -cnotlike "$Repository/.github/workflows/agentbroker-repin.yml@refs/*") {
+        $reason = 'Skipped draft cleanup outside the agentbroker-repin workflow.'
+        $observed = if ($workflow) { $workflow } else { '<unset>' }
+    } else {
+        $viewer = @(Invoke-RepinGitHubRead @('api', 'graphql', '-f', 'query={ viewer { login } }', '--jq', '.data.viewer.login'))
+        if ($viewer.Count -ne 1 -or [string]::IsNullOrWhiteSpace($viewer[0]) -or $viewer[0] -ceq 'null') {
+            throw 'GitHub did not identify the authenticated account for draft cleanup. Retry the check.'
+        }
+        if ($viewer[0] -ceq $script:BotName) {
+            return @{ Allowed = $true; Message = "Re-pin cleanup authenticated viewer: $($viewer[0])" }
+        }
+        $reason = 'Skipped draft cleanup because the authenticated account is not the GitHub Actions bot.'
+        $observed = [string]$viewer[0]
+    }
+    if ($env:GITHUB_ACTIONS -ceq 'true') {
+        foreach ($credential in @($env:GH_TOKEN, $env:GITHUB_TOKEN)) {
+            if ($credential) { $observed = $observed.Replace($credential, '[redacted]') }
+        }
+        $escaped = $observed.Replace('%', '%25').Replace([string][char]13, '%0D').Replace([string][char]10, '%0A')
+        $reason = "::warning::$reason Observed: $escaped"
+    }
+    return @{ Allowed = $false; Message = $reason }
+}
+
+function Get-RepinCommentState([string]$Api, [string]$Target, [string]$Product, [string]$Comment) {
+    $comments = @(Get-RepinApiResult "$Api/issues/$Target/comments?per_page=100" -Paginate)
+    $pattern = '\ASuperseded by #[1-9][0-9]*, the newer ' + [regex]::Escape($Product) + ' re-pin draft\.\z'
+    $links = @($comments | Where-Object { $null -ne $_.user -and $_.user.type -ceq 'Bot' -and
+        $_.user.login -ceq $script:BotName -and $_.body -cmatch $pattern })
+    $state = @{ AlreadyCommented = $false; Reopened = $false }
+    if (-not $links.Count) { return $state }
+    $firstComment = [DateTimeOffset]::MaxValue
+    foreach ($link in $links) {
+        if ($link.body -ceq $Comment) { $state.AlreadyCommented = $true }
+        $when = [DateTimeOffset]$link.created_at
+        if ($when -lt $firstComment) { $firstComment = $when }
+    }
+    # A comment can survive a failed close. A later reopen records a separate maintenance decision,
+    # including when a subsequent run has picked a different successor. Equal timestamp seconds are ambiguous.
+    foreach ($event in @(Get-RepinApiResult "$Api/issues/$Target/events?per_page=100" -Paginate)) {
+        if ($event.event -ceq 'reopened' -and [DateTimeOffset]$event.created_at -ge $firstComment) { $state.Reopened = $true; break }
+    }
+    return $state
+}
+
+function Close-SupersededRepinDrafts([string]$Branch, [int]$Number, [string]$Repository, [string]$Base,
+        $EligibleBranches = @{}, [switch]$Preview, $Access = $null, $PreviewedTargets = $null) {
+    if (-not $Preview) {
+        if ($null -eq $Access) { $Access = Get-RepinCleanupAccess $Repository; Write-Output $Access.Message }
+        if (-not $Access.Allowed) { return }
     }
     $api = "repos/$Repository"
-    $current = Get-RepinApiResult "$api/pulls/$Number"
-    $build = Get-RepinSuccessorBuild $current $Branch $Repository $Base
+    if ($Number -gt 0) {
+        $current = Get-RepinApiResult "$api/pulls/$Number"
+        $build = Get-RepinSuccessorBuild $current $Branch $Repository $Base
+    } elseif ($Preview) { $build = Get-RepinBranchBuild $Branch }
+    else { throw 'A re-pin cleanup needs an existing successor pull request.' }
     if (-not $build) { return }
-    # The workflow initiator and the CLI credential can identify different accounts.
-    $viewer = @(Invoke-Native 'gh' @('api', 'graphql', '-f', 'query={ viewer { login } }', '--jq', '.data.viewer.login'))
-    if ($viewer.Count -ne 1 -or [string]::IsNullOrWhiteSpace($viewer[0]) -or $viewer[0] -ceq 'null') {
-        throw 'GitHub did not identify the authenticated account for draft cleanup. Retry the check.'
-    }
-    if ($viewer[0] -cne $script:BotName) {
-        Write-Output 'Skipped draft cleanup because the authenticated account is not the GitHub Actions bot.'
-        return
-    }
     $comment = "Superseded by #$Number, the newer $($build.Product) re-pin draft."
     $baseQuery = [uri]::EscapeDataString($Base)
-    $open = @(Get-RepinApiResult "$api/pulls?state=open&base=$baseQuery&per_page=100" -Paginate)
-    foreach ($candidate in $open) {
+    foreach ($candidate in @(Get-RepinApiResult "$api/pulls?state=open&base=$baseQuery&per_page=100" -Paginate)) {
         $older = Get-RepinDraftBuild $candidate $Repository $Base
-        if (-not $older -or $older.Product -cne $build.Product -or $older.Version -ge $build.Version) { continue }
+        if (-not $older -or $EligibleBranches.ContainsKey([string]$candidate.head.ref) -or
+            $older.Product -cne $build.Product -or $older.Version -ge $build.Version) { continue }
         $target = [string]$candidate.number
-        $comments = @(Get-RepinApiResult "$api/issues/$target/comments?per_page=100" -Paginate)
-        $alreadyCommented = @($comments | Where-Object { $null -ne $_.user -and $_.user.type -ceq 'Bot' -and $_.user.login -ceq $script:BotName -and $_.body -ceq $comment }).Count -gt 0
-        if (-not $alreadyCommented) {
+        $state = Get-RepinCommentState $api $target $build.Product $comment
+        if ($state.Reopened) { continue }
+        if ($Number -gt 0) {
             $current = Get-RepinApiResult "$api/pulls/$Number"
             if (-not (Get-RepinSuccessorBuild $current $Branch $Repository $Base)) { return }
-            $fresh = Get-RepinApiResult "$api/pulls/$target"
-            if ($fresh.head.ref -cne $candidate.head.ref -or -not (Get-RepinDraftBuild $fresh $Repository $Base)) { continue }
+        }
+        $fresh = Get-RepinApiResult "$api/pulls/$target"
+        if ($fresh.head.ref -cne $candidate.head.ref -or -not (Get-RepinDraftBuild $fresh $Repository $Base)) { continue }
+        if ($Preview) {
+            if ($null -ne $PreviewedTargets -and -not $PreviewedTargets.Add($target)) { continue }
+            $successor = if ($Number -gt 0) { "#$Number ($Branch)" } else { "planned draft $Branch" }
+            Write-Output "DRY-RUN: would close re-pin draft #$target as superseded by $successor."
+            continue
+        }
+        if (-not $state.AlreadyCommented) {
             Invoke-Native 'gh' @('pr', 'comment', $target, '--repo', $Repository, '--body', $comment) | Out-Null
         }
-
-        # A maintainer may have taken either draft out of this workflow during enumeration or commenting.
+        # A maintainer may reopen the candidate or withdraw either draft while a comment is being written.
+        $state = Get-RepinCommentState $api $target $build.Product $comment
+        if ($state.Reopened) { continue }
+        if (-not $state.AlreadyCommented) { throw "Could not confirm the supersession comment on draft #$target. Retry the check." }
         $current = Get-RepinApiResult "$api/pulls/$Number"
         if (-not (Get-RepinSuccessorBuild $current $Branch $Repository $Base)) { return }
         $fresh = Get-RepinApiResult "$api/pulls/$target"
@@ -452,67 +511,100 @@ function Close-SupersededRepinDrafts([string]$Branch, [int]$Number, [string]$Rep
     }
 }
 
+function New-RepinDraft([string]$out, $pr, [string]$repository, [string]$base) {
+    $merge = Join-Path $out ('merge-' + $pr.Id)
+    # -MergeEntry requires an empty output. Keep the previous attempt's evidence on a retry.
+    if (Test-Path -LiteralPath $merge) { $merge += '-' + [guid]::NewGuid().ToString('N') }
+    if ($DryRun) { Write-Output "DRY-RUN: prepare the merged entry and marked pull request body in $merge" }
+    else {
+        & pwsh -NoProfile -File $script:Helper -MergeEntry $pr.EntryFile -OutputDirectory $merge | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "The entry for $($pr.Id) could not be merged into the pin document." }
+    }
+    $target = Join-Path $script:RepoRoot $script:PinDocumentRelative
+    Invoke-Native 'git' @('-C', $script:RepoRoot, 'switch', '--quiet', '--force-create', [string]$pr.Branch, $base) | Out-Null
+    $createdRemotely = $false
+    try {
+        if ($DryRun) { Write-Output ("DRY-RUN: copy " + (Join-Path $merge 'agentbroker-pins.json') + " over $target") }
+        else { Copy-Item -LiteralPath (Join-Path $merge 'agentbroker-pins.json') -Destination $target -Force }
+        Invoke-Native 'git' @('-C', $script:RepoRoot, 'add', '--', $script:PinDocumentRelative) | Out-Null
+        Invoke-Native 'git' @('-C', $script:RepoRoot, '-c', "user.name=$($script:BotName)", '-c', "user.email=$($script:BotEmail)", 'commit', '--quiet',
+            '-m', [string]$pr.Title, '-m', 'Drafted by the scheduled AgentBroker re-pin check; see the pull request for the evidence and the review checklist.') | Out-Null
+        Invoke-Native 'git' @('-C', $script:RepoRoot, 'push', '--force', 'origin', ('HEAD:refs/heads/' + [string]$pr.Branch)) | Out-Null
+        $bodyFile = Join-Path $merge 'pull-request.md'
+        if (-not $DryRun) {
+            [IO.File]::WriteAllText($bodyFile, [IO.File]::ReadAllText($pr.BodyFile) + "`n" + $script:SupersessionMarker + "`n", [Text.UTF8Encoding]::new($false))
+        }
+        Invoke-Native 'gh' @('pr', 'create', '--repo', $repository, '--draft', '--base', $BaseBranch, '--head', [string]$pr.Branch, '--title', [string]$pr.Title, '--body-file', [string]$bodyFile) |
+            ForEach-Object { Write-Output $_ }
+        $createdRemotely = $true
+    } finally {
+        try { Invoke-Native 'git' @('-C', $script:RepoRoot, 'switch', '--quiet', '--detach', $base) | Out-Null }
+        catch {
+            if ($createdRemotely) { throw }
+            Write-Warning "Could not restore detached checkout after draft creation failed: $($_.Exception.Message)"
+        }
+    }
+}
+
 function Open-PlannedPullRequests([string]$out, $planned) {
     $gh = Get-Command gh -ErrorAction SilentlyContinue
-    $canQuery = $null -ne $gh -and ($env:GH_TOKEN -or -not $DryRun)
-    if (-not $canQuery -and $DryRun) { Write-Output 'DRY-RUN: gh is unavailable or unauthenticated here, so no prior pull request is known.' }
+    $canQuery = $null -ne $gh
+    if ($DryRun -and $canQuery -and -not ($env:GH_TOKEN -or $env:GITHUB_TOKEN)) {
+        & gh auth status --active --hostname github.com *> $null
+        $canQuery = $LASTEXITCODE -eq 0
+    }
+    if (-not $canQuery -and $DryRun) { Write-Output 'DRY-RUN: no authenticated GitHub reader; existing drafts and potential closures are unknown.' }
     $origin = @(& git -C $script:RepoRoot remote get-url origin)
     if ($LASTEXITCODE -ne 0 -or $origin.Count -ne 1) { throw 'Could not identify the re-pin origin repository.' }
     $repository = ConvertTo-GitHubRepository ([string]$origin[0])
     $base = (& git -C $script:RepoRoot rev-parse HEAD).Trim()
     $gitAuthReady = $false
-    # A request can name multiple versions newest first. Establish older drafts before the draft that supersedes them.
-    $ordered = @($planned | Sort-Object -Stable {
-        $build = Get-RepinBranchBuild $_.Branch
-        if (-not $build -or $_.Branch -cne ($script:BranchPrefix + $_.Id)) { throw "Invalid re-pin build branch '$($_.Branch)'." }
-        $build.Version
-    })
-    foreach ($pr in $ordered) {
-        $existing = @(if ($canQuery) { Find-BuildPullRequest ([string]$pr.Branch) $repository })
-        if ($existing.Count -gt 0) {
-            Write-Output ("Skipped $($pr.Id): pull request #" + $existing[0].number + ' already records this build; closed decisions are retained.')
-            if (-not $DryRun -and $existing[0].state -ceq 'OPEN') {
-                Close-SupersededRepinDrafts $pr.Branch $existing[0].number $repository $BaseBranch
-            }
+    $failures = [Collections.Generic.List[string]]::new()
+    $eligible = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    # Protect both canonical identities even when an inconsistent plan must be refused.
+    $validated = @(foreach ($pr in $planned) {
+        if ($null -eq $pr) { $failures.Add('Invalid re-pin build branch: empty plan.'); continue }
+        $identity = [pscustomobject]$pr | Select-Object Id, Branch
+        $branch = [string]$identity.Branch
+        $fromId = $script:BranchPrefix + [string]$identity.Id
+        $build = Get-RepinBranchBuild $branch
+        if ($build) { $eligible[$branch] = $true }
+        if ($branch -cne $fromId -and (Get-RepinBranchBuild $fromId)) { $eligible[$fromId] = $true }
+        if (-not $build -or $branch -cne $fromId) {
+            $failures.Add("Invalid re-pin build branch '$branch' for build '$($identity.Id)'.")
             continue
         }
-        if (-not $DryRun -and -not $gitAuthReady) { Invoke-Native 'gh' @('auth', 'setup-git') | Out-Null; $gitAuthReady = $true }
-        $merge = Join-Path $out ('merge-' + $pr.Id)
-        # -MergeEntry requires an empty output. Keep the previous attempt's evidence on a retry.
-        if (Test-Path -LiteralPath $merge) { $merge += '-' + [guid]::NewGuid().ToString('N') }
-        & pwsh -NoProfile -File $script:Helper -MergeEntry $pr.EntryFile -OutputDirectory $merge | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "The entry for $($pr.Id) could not be merged into the pin document." }
-        $target = Join-Path $script:RepoRoot $script:PinDocumentRelative
-        Invoke-Native 'git' @('-C', $script:RepoRoot, 'switch', '--quiet', '--force-create', [string]$pr.Branch, $base) | Out-Null
-        $createdRemotely = $false
-        try {
-            if ($DryRun) { Write-Output ("DRY-RUN: copy " + (Join-Path $merge 'agentbroker-pins.json') + " over $target") }
-            else { Copy-Item -LiteralPath (Join-Path $merge 'agentbroker-pins.json') -Destination $target -Force }
-            Invoke-Native 'git' @('-C', $script:RepoRoot, 'add', '--', $script:PinDocumentRelative) | Out-Null
-            Invoke-Native 'git' @('-C', $script:RepoRoot, '-c', "user.name=$($script:BotName)", '-c', "user.email=$($script:BotEmail)", 'commit', '--quiet',
-                '-m', [string]$pr.Title, '-m', 'Drafted by the scheduled AgentBroker re-pin check; see the pull request for the evidence and the review checklist.') | Out-Null
-            Invoke-Native 'git' @('-C', $script:RepoRoot, 'push', '--force', 'origin', ('HEAD:refs/heads/' + [string]$pr.Branch)) | Out-Null
-            $bodyFile = $pr.BodyFile
-            if (-not $DryRun) {
-                $bodyFile = Join-Path $merge 'pull-request.md'
-                [IO.File]::WriteAllText($bodyFile, [IO.File]::ReadAllText($pr.BodyFile) + "`n" + $script:SupersessionMarker + "`n", [Text.UTF8Encoding]::new($false))
-            }
-            Invoke-Native 'gh' @('pr', 'create', '--repo', $repository, '--draft', '--base', $BaseBranch, '--head', [string]$pr.Branch, '--title', [string]$pr.Title, '--body-file', [string]$bodyFile) |
-                ForEach-Object { Write-Output $_ }
-            $createdRemotely = $true
-        } finally {
-            try { Invoke-Native 'git' @('-C', $script:RepoRoot, 'switch', '--quiet', '--detach', $base) | Out-Null }
-            catch {
-                if ($createdRemotely) { throw }
-                Write-Warning "Could not restore detached checkout after draft creation failed: $($_.Exception.Message)"
-            }
-        }
-        if (-not $DryRun) {
-            $created = @(Find-BuildPullRequest $pr.Branch $repository)
-            if ($created.Count -ne 1) { throw "Created the draft for $($pr.Branch) but could not identify it for supersession. Retry the check." }
-            Close-SupersededRepinDrafts $pr.Branch $created[0].number $repository $BaseBranch
-        }
+        [pscustomobject]@{ Plan = $pr; Version = $build.Version }
+    })
+    $access = @{ Allowed = $false }
+    if (-not $DryRun -or $env:GITHUB_ACTIONS -ceq 'true') {
+        try { $access = Get-RepinCleanupAccess $repository; Write-Output $access.Message }
+        catch { $failures.Add($_.Exception.Message) }
     }
+    $previewedTargets = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($entry in @($validated | Sort-Object -Stable Version)) {
+        $pr = $entry.Plan
+        $existing = @(if ($canQuery) { Find-BuildPullRequest $pr.Branch $repository })
+        $number = 0
+        if ($existing.Count -gt 0) {
+            Write-Output ("Skipped $($pr.Id): pull request #" + $existing[0].number + ' already records this build; closed decisions are retained.')
+            if ($existing[0].state -cne 'OPEN') { continue }
+            $number = [int]$existing[0].number
+        } else {
+            if (-not $DryRun -and -not $gitAuthReady) { Invoke-Native 'gh' @('auth', 'setup-git') | Out-Null; $gitAuthReady = $true }
+            New-RepinDraft $out $pr $repository $base
+        }
+        if (-not $canQuery -or (-not $DryRun -and -not $access.Allowed)) { continue }
+        try {
+            if (-not $number -and -not $DryRun) {
+                $created = @(Find-BuildPullRequest $pr.Branch $repository)
+                if ($created.Count -ne 1) { throw "Created the draft for $($pr.Branch) but could not identify it for supersession. Retry the check." }
+                $number = [int]$created[0].number
+            }
+            Close-SupersededRepinDrafts $pr.Branch $number $repository $BaseBranch $eligible -Preview:$DryRun -Access $access -PreviewedTargets $previewedTargets
+        } catch { $failures.Add("$($pr.Branch): $($_.Exception.Message)") }
+    }
+    if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }
 }
 
 # ---- Self-test ----

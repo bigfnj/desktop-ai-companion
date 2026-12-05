@@ -4,6 +4,7 @@ python -X utf8 tests/run_mutation_capture_checks.py
 No product build, mutation run, live client input or configuration is performed.
 """
 
+import argparse
 import os
 from pathlib import Path
 import tempfile
@@ -12,6 +13,10 @@ import uuid
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--skip-pin-diagnostics", action="store_true",
+                        help="The offline dispatcher runs the pin diagnostic suite separately to check its witness.")
+    args = parser.parse_args()
     tests = Path(__file__).resolve().parent
     scratch = tests / ("capture-checks-" + uuid.uuid4().hex)
     scratch.mkdir()
@@ -19,7 +24,7 @@ if __name__ == "__main__":
     os.environ["TMP"] = str(scratch)
     tempfile.tempdir = str(scratch)
     try:
-        suite = unittest.defaultTestLoader.loadTestsFromNames((
+        modules = [
             "test_mutation_process",
             "test_mutation_capture",
             "test_mutation_capture_harnesses",
@@ -35,7 +40,10 @@ if __name__ == "__main__":
             "test_pin_diagnostic_harness",
             "test_installer_witness_grading",
             "test_mutation_pattern_checks",
-        ))
+        ]
+        if args.skip_pin_diagnostics:
+            modules.remove("test_pin_diagnostic_harness")
+        suite = unittest.defaultTestLoader.loadTestsFromNames(modules)
         result = unittest.TextTestRunner(verbosity=2).run(suite)
     finally:
         # An unexpected leftover is evidence. Do not recursively remove it.
