@@ -8952,6 +8952,17 @@ Decisions a later reader could take for defects, or re-propose:
   uninstall still waits, and that update asks for no restart. Lock order: the removal marker's lease, then the update marker's;
   nothing takes them the other way round. The pane's own check after the download (round 1's) went: it asked the same
   question outside the lease.
+  Round 4 (the review's first three points). The revision is read at the press, BEFORE any question: read after the
+  permission question, an uninstall confirmed while it was open (in another copy of the app, say) became the revision the
+  press reviewed, and the update or reinstall cancelled it. The Install button asks nothing and reads it on its click. A
+  reinstall whose install folder went during the download takes the new-module branch, which moved the module into place
+  and then forgot every line of the folder, whatever its operation; now the move and the cancel are one step under the
+  same lease (`PendingModuleRemovals.InstallUnlessRemovedSince`, over the publication's own core), so a line other than the
+  reviewed one refuses before anything is placed. The refusal's status line says the uninstall "was confirmed after you
+  pressed the button", since it may land before the download starts. The removal marker is written whole: a list that is
+  not empty is written beside the marker, flushed, and swapped over it (`AtomicFile.ReplaceExisting`, as the update marker
+  is), and the empty list is still the delete. So a write that fails part-way (an Unmark, a publication's cancel, the
+  start's older-line migration or its final rewrite) leaves every pending uninstall as it was.
 - **The last accepted update survives a publication that fails (round 3, the review's sixth point).** `PublishStaged`
   deleted the payload it superseded before its own move, and wrote the marker in place, so a failed move, a process that
   ended in between, or a marker write that failed part-way lost an update the user had accepted. Now the earlier payload is
@@ -9003,6 +9014,11 @@ Decisions a later reader could take for defects, or re-propose:
   damaged: kept byte for byte, never counted as empty, and nothing records or finishes over it. `grants.json` keeps its
   optional members, as every older app wrote it. The ledger is no longer deleted when nothing is outstanding: it holds
   the retired operations, at most one per module id.
+  Round 4 (the review's fourth point): the credentials folder's absence is verified before it reads as an empty record
+  (`HostCredentialStore.InspectFolder`). `Directory.Exists` answers false for a folder it cannot inspect as well as for one
+  that is not there, so a folder whose parent refused this account its attributes read as no answer recorded: the row
+  offered Allow and the start question asked. Only "not found" is absence now; a folder whose presence cannot be told, or a
+  file in its place, is unavailable to the gate, the row and the start question, as an unreadable record is.
 - **The launch swap needs a module DLL in the payload (N-audit-1201-F-C03)**, asked as the loader will ask it
   (`ModuleHost.FindModuleDll(staged, id)`). Keeping `<id>.replaced` until the new build has loaded once was not done: it
   needs a load-success record across launches, and a build that is well formed but fails to load still has Reinstall.
@@ -9026,6 +9042,11 @@ Decisions a later reader could take for defects, or re-propose:
   Round 3 (the review's seventh point): a notice whose folders could not be inspected after the failure says the app could
   not check whether the installed copy and the staged update are still in place, and promises no retry; the in-place,
   folder-missing and refused-payload notices are as they were.
+  Round 4 (the review's fifth point): a swap's notice says what it found of the update's payload, never "It stays staged"
+  without looking (`PendingModuleUpdates.ObservePayload`): staged, and the next start tries again; set aside as
+  `<id>.superseded`, and the next start puts it back first; none, so the next start has nothing to apply (and, with the
+  module's folder missing, does not put the previous copy back by itself), and the notice says to update or reinstall from
+  the catalog; or that the app could not check.
 
 ## Known ABI gaps
 
