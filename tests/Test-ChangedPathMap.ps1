@@ -961,6 +961,66 @@ try {
         catch { $problems += ('threw: ' + $_.Exception.Message) }
         Write-CaseResult 'import-pattern-degrades' $problems $observed
     }
+    # A project two folders down, engine/src/Inner.csproj, imports shared/Common.props one folder down, so the project's
+    # folder and the imported file's folder differ in depth; the engine suite names the project as an entry. Each call
+    # commits that layout with the given Imports in shared/Common.props and returns the commit (review D2-R2).
+    function Save-FixtureNestedImport([string[]]$Imports) {
+        Reset-Fixture $script:base
+        Set-FixtureFile 'tests/changed-path-suites.psd1' $script:fixtureTable.Replace("Entries = @('engine/Engine.csproj', 'tests/suite-engine.ps1')", "Entries = @('engine/Engine.csproj', 'engine/src/Inner.csproj', 'tests/suite-engine.ps1')")
+        Set-FixtureFile 'engine/src/Inner.csproj' ("<Project>`n" + '  <Import Project="..\..\shared\Common.props" />' + "`n</Project>`n")
+        Set-FixtureFile 'shared/Common.props' ("<Project>`n" + (@($Imports | ForEach-Object { '  <Import Project="' + $_ + '" />' + "`n" }) -join '') + "</Project>`n")
+        Set-FixtureFile 'shared/Local.props' "<Project />`n"
+        Set-FixtureFile 'shared/ThisFile.props' "<Project />`n"
+        return (Save-FixtureCommit ('shared/Common.props imports ' + ($Imports -join ', ')))
+    }
+    function Get-FixtureDecisionText($Decision) {
+        return ($Decision.Scope + ' [' + (@($Decision.Selected | Where-Object { $_ -cne 'always' }) -join ',') + '] reason=' + $Decision.Reason)
+    }
+    if (Test-Wanted 'nested-import-project-directory') {
+        # $(MSBuildProjectDirectory) inside shared/Common.props is engine/src, the folder of the project being built, not
+        # shared. Read from shared, ..\..\build climbed out of the repository and the engine suite was dropped with no
+        # degraded line. A wildcard through it now degrades the map, naming the Import, and one file through it is
+        # placed on the engine suite (review D2-R2).
+        $problems = @()
+        $observed = @()
+        try {
+            $wild = Save-FixtureNestedImport @('$(MSBuildProjectDirectory)\..\..\build\*.targets')
+            Set-FixtureFile 'build/Common.targets' "<Project />`n"
+            $decision = Get-PathMapDecision $repo $wild
+            $observed += ('wildcard: ' + (Get-FixtureDecisionText $decision))
+            if ($decision.Scope -cne 'full') { $problems += 'wildcard: a range through the project-relative wildcard Import did not take the full set' }
+            $named = [regex]::Escape('shared/Common.props: Import $(MSBuildProjectDirectory)\..\..\build\*.targets names a wildcard or a folder')
+            if ($decision.Reason -cnotmatch ('the map is degraded .*' + $named)) { $problems += 'wildcard: the reason does not name the Import' }
+            $single = Save-FixtureNestedImport @('$(MSBuildProjectDirectory)\..\..\build\Common.targets')
+            Set-FixtureFile 'build/Common.targets' "<Project />`n"
+            $decision = Get-PathMapDecision $repo $single
+            $observed += ('file: ' + (Get-FixtureDecisionText $decision))
+            $others = @($decision.Selected | Where-Object { $_ -cne 'always' })
+            if ($decision.Scope -cne 'partial' -or ($others -join ',') -cne 'app,engine') { $problems += 'file: expected partial [app,engine], the engine suite through the project-relative Import' }
+        }
+        catch { $problems += ('threw: ' + $_.Exception.Message) }
+        Write-CaseResult 'nested-import-project-directory' $problems ($observed -join '; ')
+    }
+    if (Test-Wanted 'nested-import-file-relative') {
+        # The control for the case above: in the same layout a bare Import and a $(MSBuildThisFileDirectory) Import stay
+        # relative to shared/Common.props, the file they are written in, so each file they name is placed on the engine
+        # suite, not looked for under engine/src.
+        $problems = @()
+        $observed = @()
+        try {
+            $relative = Save-FixtureNestedImport @('Local.props', '$(MSBuildThisFileDirectory)ThisFile.props')
+            foreach ($changed in @('shared/Local.props', 'shared/ThisFile.props')) {
+                Reset-Fixture $relative
+                Set-FixtureFile $changed "<Project><PropertyGroup><Changed>1</Changed></PropertyGroup></Project>`n"
+                $decision = Get-PathMapDecision $repo $relative
+                $observed += ($changed + ': ' + (Get-FixtureDecisionText $decision))
+                $others = @($decision.Selected | Where-Object { $_ -cne 'always' })
+                if ($decision.Scope -cne 'partial' -or ($others -join ',') -cne 'engine') { $problems += ($changed + ': expected partial [engine], the Import read from shared/') }
+            }
+        }
+        catch { $problems += ('threw: ' + $_.Exception.Message) }
+        Write-CaseResult 'nested-import-file-relative' $problems ($observed -join '; ')
+    }
     if (Test-Wanted 'base-missing-from-shallow-clone') {
         # A shallow clone holds the fixture commit but not its parent, so a range from the parent cannot be read.
         Reset-Fixture $base

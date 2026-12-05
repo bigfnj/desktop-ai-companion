@@ -726,13 +726,17 @@ function New-PathMapContext([string]$RepoRoot, $Table) {
     }
 }
 
-function Resolve-PathMapMsbuildValue($Context, [string]$Value, [string]$ProjectDirectory, [string]$FileDirectory, [bool]$IsItem) {
+function Resolve-PathMapMsbuildValue($Context, [string]$Value, [string]$RelativeBase, [string]$ProjectDirectory, [string]$FileDirectory, [bool]$IsItem) {
     # One item or import value. Status: file, dir, skip (known not to be repository input), outside, untracked (a
     # repository path git does not track), or degraded (a property this table cannot resolve, for an item or import).
+    # Three folders, by MSBuild's rules: a path with no leading property is relative to $RelativeBase (the importing
+    # file's folder for an Import, the project's folder for an item or a property value); $(MSBuildProjectDirectory) is
+    # the folder of the project being built, inside a file it imports too; $(MSBuildThisFileDirectory) is the folder of
+    # the file the value is written in (review D2-R2).
     $text = $Value.Trim()
     if ($text.Length -eq 0) { return @{ Status = 'skip' } }
     if ($text -match '[@%]\(') { return @{ Status = 'skip' } }
-    $base = $ProjectDirectory
+    $base = $RelativeBase
     $property = $script:PathMapPropertyRegex.Match($text)
     if ($property.Success) {
         $name = $property.Groups['name'].Value
@@ -792,7 +796,9 @@ function Add-PathMapMsbuildFile($Context, $Project, [string]$FileRelative, $Visi
         if ($name -ceq 'Import') {
             $value = [string]$node.GetAttribute('Project')
             if (-not $value) { continue }
-            $resolved = Resolve-PathMapMsbuildValue $Context $value $fileDirectory $fileDirectory $true
+            # A bare path is relative to this file, as MSBuild reads an Import; $(MSBuildProjectDirectory) stays the folder
+            # of the project being built, also inside a file that project imports (review D2-R2).
+            $resolved = Resolve-PathMapMsbuildValue $Context $value $fileDirectory $Project.Directory $fileDirectory $true
             if ($resolved.Status -eq 'file') {
                 [void]$Project.Direct.Add($resolved.Path)
                 Add-PathMapMsbuildFile $Context $Project $resolved.Path $Visited
@@ -812,7 +818,7 @@ function Add-PathMapMsbuildFile($Context, $Project, [string]$FileRelative, $Visi
         $include = [string]$node.GetAttribute('Include')
         if ($include) {
             foreach ($part in $include.Split(';')) {
-                $resolved = Resolve-PathMapMsbuildValue $Context $part $Project.Directory $fileDirectory $true
+                $resolved = Resolve-PathMapMsbuildValue $Context $part $Project.Directory $Project.Directory $fileDirectory $true
                 $isReference = ($name -ceq 'ProjectReference' -or $name -ceq 'ModulePayloadProject')
                 switch ($resolved.Status) {
                     'file' {
@@ -838,7 +844,7 @@ function Add-PathMapMsbuildFile($Context, $Project, [string]$FileRelative, $Visi
         if ($node.HasChildNodes -and $node.ChildNodes.Count -eq 1 -and $node.FirstChild.NodeType -eq [Xml.XmlNodeType]::Text) {
             # A property value naming a tracked file (ApplicationIcon, ApplicationManifest and the like).
             foreach ($part in $node.InnerText.Split(';')) {
-                $resolved = Resolve-PathMapMsbuildValue $Context $part $Project.Directory $fileDirectory $false
+                $resolved = Resolve-PathMapMsbuildValue $Context $part $Project.Directory $Project.Directory $fileDirectory $false
                 if ($resolved.Status -eq 'file') {
                     [void]$Project.Direct.Add($resolved.Path)
                     if (Test-PathMapScript $resolved.Path) { [void]$Project.Scripts.Add($resolved.Path) }
