@@ -112,6 +112,92 @@ namespace DesktopAICompanion
             return ok;
         }
 
+        private sealed class RecordingUsePetRuntime : Options.ICompanionRuntime
+        {
+            public int Calls;
+            public string LastXml;
+            public bool LastFromPack;
+            public Action BeforeRefusal;
+            public string ActivePetId { get { return null; } }
+            public bool AddPetFromTray(string id) { throw new InvalidOperationException("Unexpected AddPet in UsePet."); }
+            public bool LoadNewXMLFromString(string xml, bool fromPack)
+            {
+                Calls++;
+                LastXml = xml;
+                LastFromPack = fromPack;
+                BeforeRefusal?.Invoke();
+                return false;
+            }
+        }
+
+        private static bool UsePetRequiresADurableChoice(StringBuilder sb)
+        {
+            const string label = "options-ui active choice: a refused active-id save stops activation and a refused rollback is reported";
+            const string picked = "fixture-picked", other = "fixture-other";
+            const string xml = "<animations><header><name>Fixture</name></header></animations>";
+            string scratch = Path.Combine(Path.GetTempPath(), "dp-active-choice-" + Guid.NewGuid().ToString("N"));
+            string path = Path.Combine(scratch, "settings.json");
+            string savedLibrary = AppPaths.LibraryOverrideForSelfTest;
+            LocalData savedData = Program.MyData;
+            AppSettingsStore Store() { return new AppSettingsStore(path, new string[0]); }
+            try
+            {
+                string library = Path.Combine(scratch, "companions");
+                string folder = Path.Combine(library, picked);
+                Directory.CreateDirectory(folder);
+                File.WriteAllText(Path.Combine(folder, "animations.xml"), xml);
+                AppPaths.LibraryOverrideForSelfTest = library;
+                Program.MyData = new LocalData(Store());
+                if (!Program.MyData.SetActivePetId(picked) || !new LocalData(Store()).SetActivePetId(other))
+                    throw new IOException("Could not seed the two active-id writers.");
+
+                var runtime = new RecordingUsePetRuntime();
+                var controller = new Options.CompanionsController(runtime);
+                Options.OpResult blocked;
+                using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+                    blocked = controller.UsePet(picked);
+                bool stopped = !blocked.Ok && blocked.Message == "Could not save the active companion choice." &&
+                    runtime.Calls == 0 && Store().Load().ActivePetId == other;
+
+                // The released file is a positive control for the same XML. The recording runtime
+                // observes the durable choice, then refuses activation without constructing a pet.
+                Program.MyData = new LocalData(Store());
+                bool sawChoice = false;
+                runtime.BeforeRefusal = () => sawChoice = Store().Load().ActivePetId == picked;
+                int before = runtime.Calls;
+                Options.OpResult refused = controller.UsePet(picked);
+                bool restored = !refused.Ok && refused.Message == "Couldn't apply companion." && sawChoice &&
+                    runtime.Calls == before + 1 && runtime.LastXml == xml && runtime.LastFromPack &&
+                    Store().Load().ActivePetId == other;
+
+                FileStream hold = null;
+                Options.OpResult failedRestore;
+                try
+                {
+                    runtime.BeforeRefusal = () => { hold = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None); };
+                    failedRestore = controller.UsePet(picked);
+                }
+                finally { if (hold != null) hold.Dispose(); }
+                bool reported = !failedRestore.Ok && failedRestore.Message ==
+                    "Couldn't apply the companion or restore the previous active companion choice." &&
+                    Store().Load().ActivePetId == picked;
+                return Check(sb, label, stopped && restored && reported);
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("NOTE: active-choice fixture: " + ex.GetType().Name + ": " + ex.Message);
+                return Check(sb, label, false);
+            }
+            finally
+            {
+                Program.MyData = savedData;
+                AppPaths.LibraryOverrideForSelfTest = savedLibrary;
+                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
+                catch (IOException ex) { sb.AppendLine("NOTE: active-choice fixture retained at " + scratch + ": " + ex.Message); }
+                catch (UnauthorizedAccessException ex) { sb.AppendLine("NOTE: active-choice fixture retained at " + scratch + ": " + ex.Message); }
+            }
+        }
+
         // ---- burndown/w9-host-2 ----
 
         /// <summary>

@@ -133,14 +133,26 @@ namespace DesktopAICompanion
                     ?? new System.Collections.Generic.List<CompanionCountEntry>();
         }
 
-        internal bool SetPetMix(System.Collections.Generic.List<CompanionCountEntry> pets)
+        // Lifecycle notifications describe this instance's screen. An unchanged observation has no claim
+        // on an id another instance removed. A changed observation contributes only its per-id delta.
+        internal bool PersistObservedPetMix(List<CompanionCountEntry> pets)
+        {
+            return SavePetMix(pets, reapplyUnchanged: false);
+        }
+
+        internal bool SetPetMix(List<CompanionCountEntry> pets)
+        {
+            return SavePetMix(pets, reapplyUnchanged: true);
+        }
+
+        private bool SavePetMix(List<CompanionCountEntry> pets, bool reapplyUnchanged)
         {
             System.Collections.Generic.List<CompanionCountEntry> value =
                 AppSettingsDocument.ClonePetMix(pets)
                 ?? new System.Collections.Generic.List<CompanionCountEntry>();
             return Update(writes => writes.AddFields(nameof(AppSettingsDocument.Pets)),
                 delegate { return !AppSettingsDocument.PetMixEquals(_settings.Pets, value); },
-                delegate { _settings.Pets = value; });
+                delegate { _settings.Pets = value; }, reapplyUnchanged);
         }
 
         /// <summary>
@@ -1039,10 +1051,8 @@ namespace DesktopAICompanion
         }
 
         /// <summary>Open a batch on the calling thread. Nestable; the outermost Commit is the durable one.</summary>
-        public Batch BeginBatch() { return BeginBatch(true); }
-
-        // A form-wide Apply resubmits untouched controls. Reset explicitly writes the preferences it names.
-        // Nested scopes share the outermost scope's choice and durable commit.
+        /// <param name="reapplyUnchanged">True for explicit choices such as Reset. False for a submitted
+        /// form whose untouched controls may be stale. Nested scopes share the outermost scope's mode.</param>
         public Batch BeginBatch(bool reapplyUnchanged)
         {
             lock (_sync)
@@ -1094,11 +1104,12 @@ namespace DesktopAICompanion
             get { return _batchDepth > 0 && Thread.CurrentThread.ManagedThreadId == _batchThreadId; }
         }
 
-        private bool Update(Action<SettingsWriteIntent> mark, Func<bool> changed, Action apply)
+        private bool Update(Action<SettingsWriteIntent> mark, Func<bool> changed, Action apply, bool reapplyUnchanged = true)
         {
             lock (_sync)
             {
                 bool different = changed();
+                if (!different && !reapplyUnchanged) return true;
                 if (!different && InBatchOnThisThread && !_batchReapplyUnchanged) return true;
                 if (InBatchOnThisThread)
                 {
@@ -1108,12 +1119,15 @@ namespace DesktopAICompanion
                     _settings.Normalize();
                     // Apply submits whole controls, including compound values. Its ordinary three-way merge
                     // keeps a sibling's unedited members of such a control; Reset names them all explicitly.
-                    if (_batchReapplyUnchanged) mark(_batchWrites);
+                    if (_batchReapplyUnchanged && reapplyUnchanged) mark(_batchWrites);
                     _batchDirty = true;
                     return true;
                 }
                 var writes = new SettingsWriteIntent();
                 mark(writes);
+                // A changed observation uses the store's three-way merge. Its field still supersedes
+                // an earlier pending batch intent after a successful write-through.
+                SettingsWriteIntent mergeWrites = reapplyUnchanged ? writes : new SettingsWriteIntent();
                 if (_batchDepth > 0)
                 {
                     // Another thread, while a batch is open on its owner (RA-305, RA-306, RA-307): applied to
@@ -1130,7 +1144,7 @@ namespace DesktopAICompanion
                     _settings = _batchBefore;
                     try { if (changed()) apply(); _settings.Normalize(); }
                     finally { _batchBefore = _settings; _settings = live; }
-                    if (_store.Save(_batchBefore, writes))
+                    if (_store.Save(_batchBefore, mergeWrites))
                     {
                         _batchWrites.Except(writes);
                         return true;
@@ -1142,7 +1156,7 @@ namespace DesktopAICompanion
                 AppSettingsDocument before = CloneSettings(_settings);
                 if (different) apply();
                 _settings.Normalize();
-                if (_store.Save(_settings, writes)) return true;
+                if (_store.Save(_settings, mergeWrites)) return true;
                 _settings = before;
                 return false;
             }

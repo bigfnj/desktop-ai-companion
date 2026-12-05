@@ -649,11 +649,7 @@ namespace DesktopAICompanion
                 };
                 string key = routingKey;
                 string chosen = moduleId;
-                child.Click += delegate
-                {
-                    try { if (Program.MyData != null) Program.MyData.SetTriggerSpeechModule(key, chosen); }
-                    catch { }
-                };
+                child.Click += delegate { SavePetSpeech(data => data.SetTriggerSpeechModule(key, chosen)); };
                 parent.DropDownItems.Add(child);
             }
 
@@ -677,18 +673,30 @@ namespace DesktopAICompanion
             return parent;
         }
 
-        /// <summary>Clear every per-pet speech choice AND the all-pets one, so everything inherits the
-        /// default again.</summary>
-        private static void ResetAllPetSpeech()
+        private static void SavePetSpeech(Func<LocalData, bool> save)
         {
+            string failure = "Could not save the tray speech settings.";
             try
             {
                 LocalData data = Program.MyData;
-                if (data == null) return;
-                foreach (string key in data.TriggerSpeechPetIds()) data.SetTriggerSpeechModule(key, "");
-                data.SetTriggerSpeechModule("", "");
+                if (data != null && save(data)) return;
             }
-            catch { }
+            catch (Exception ex) { failure += " " + ex.Message; }
+            StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.error, failure);
+        }
+
+        /// <summary>Clear the stored per-pet speech choices and the all-pets choice in one save.</summary>
+        private static void ResetAllPetSpeech()
+        {
+            SavePetSpeech(data =>
+            {
+                using (LocalData.Batch batch = data.BeginBatch(reapplyUnchanged: true))
+                {
+                    foreach (string key in data.TriggerSpeechPetIds())
+                        if (!data.SetTriggerSpeechModule(key, "")) return false;
+                    return data.SetTriggerSpeechModule("", "") && batch.Commit();
+                }
+            });
         }
 
 

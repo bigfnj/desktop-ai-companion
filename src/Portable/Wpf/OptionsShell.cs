@@ -37,8 +37,15 @@ namespace DesktopAICompanion.Wpf
         {
             if (_openWindow != null)
             {
-                _openWindow.Activate();
-                if (!string.IsNullOrEmpty(initialPaneTitle)) RedirectOpenWindow(_openWindow, initialPaneTitle);
+                try
+                {
+                    _openWindow.Activate();
+                    if (!string.IsNullOrEmpty(initialPaneTitle)) RedirectOpenWindow(_openWindow, initialPaneTitle);
+                }
+                catch (Exception ex)
+                {
+                    StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.warning, "Could not activate or redirect the open Settings window: " + ex.Message);
+                }
                 return;
             }
 
@@ -663,7 +670,7 @@ namespace DesktopAICompanion.Wpf
                     if (values.TryGetValue("randomDropJitter", out s) && int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) rdJitter = n;
                     ok &= data.SetRandomDrop(rdEnabled, rdMinutes, rdJitter);
 
-                    ok &= batch.Commit();
+                    if (ok) ok &= batch.Commit();
                     }   // the batch: every data.Set above is one write, committed on the line before this one
 
                     // Apply immediately rather than at the next launch. The thing most often being
@@ -832,19 +839,14 @@ namespace DesktopAICompanion.Wpf
                 useBuiltIn.ReloadPaneAfter = false;
                 LocalData data = Program.MyData;
                 if (data == null) return System.Threading.Tasks.Task.FromResult("✗ settings are unavailable.");
-                if (string.IsNullOrEmpty(data.GetNotificationSoundPath()))
-                    return System.Threading.Tasks.Task.FromResult("Already using the built-in sound.");
-                data.SetNotificationSoundPath("");
-                useBuiltIn.ReloadPaneAfter = true;
-                // READ BACK. The setter returns false when the durable write fails and rolls the
-                // in-memory value back with it, and that false was discarded here -- so with the
-                // store in its read-only fallback, or holding a future-schema document, the user got
-                // a tick and then watched the pane rebuild underneath it still naming their old
-                // file. ApplyNotificationSoundChoice below reads back for exactly this reason.
-                if (!string.IsNullOrEmpty(data.GetNotificationSoundPath()))
+                bool wasBuiltIn = string.IsNullOrEmpty(data.GetNotificationSoundPath());
+                bool saved = data.SetNotificationSoundPath("");
+                useBuiltIn.ReloadPaneAfter = !wasBuiltIn;
+                if (!saved || !string.IsNullOrEmpty(data.GetNotificationSoundPath()))
                     return System.Threading.Tasks.Task.FromResult(
                         "✗ that couldn't be saved; the notification sound is unchanged.");
-                return System.Threading.Tasks.Task.FromResult("✓ back to the built-in sound.");
+                return System.Threading.Tasks.Task.FromResult(wasBuiltIn
+                    ? "Using the built-in sound." : "✓ back to the built-in sound.");
             };
 
             PaneAction reset = new PaneAction { Label = "Reset to default settings" };
@@ -1069,17 +1071,11 @@ namespace DesktopAICompanion.Wpf
             if (problem != null) return "✗ " + problem;
             LocalData data = Program.MyData;
             if (data == null) return "✗ settings are unavailable.";
-            data.SetNotificationSoundPath(path);
-            // Read back instead of echoing the input. The setter NORMALIZES (a relative path, say, is
-            // refused down there and the stored value left as it was) and its bool is the durable-write
-            // result alone: true when the store took the write or nothing changed, false only when the
-            // write failed and was rolled back (LocalData.Update), so it cannot say whether the value
-            // that landed is the one asked for. The saved value is the only honest thing to report -- a
-            // ✓ over a setting that did not move is the kind of message that survives precisely because
-            // someone believed it (RA-324: the comment here used to say the setter returns false for
-            // "no change" and for "rejected", neither of which it does).
+            bool persisted = data.SetNotificationSoundPath(path);
+            // Read back the normalized choice as well. A failed reapply can leave this instance
+            // showing the requested path even though the durable write was refused.
             string saved = data.GetNotificationSoundPath();
-            if (!string.Equals(saved, (path ?? "").Trim(), StringComparison.OrdinalIgnoreCase))
+            if (!persisted || !string.Equals(saved, (path ?? "").Trim(), StringComparison.OrdinalIgnoreCase))
                 return "✗ that path couldn't be saved.";
             return "✓ notification sound set: " + DescribeNotificationSound(saved);
         }
@@ -1102,59 +1098,60 @@ namespace DesktopAICompanion.Wpf
                 // used to write the full document twenty times over and their results were discarded, so
                 // a store that could not save rebuilt the pane over values that had not moved. The commit is
                 // the write; everything below the batch reads the store back, so it runs after the commit.
-                using (LocalData.Batch batch = data.BeginBatch())
+                using (LocalData.Batch batch = data.BeginBatch(reapplyUnchanged: true))
                 {
-                    data.SetVolume(def.Volume);
-                    data.SetWindowForeground(def.WindowForeground);
-                    data.SetStealTaskbarFocus(def.StealTaskbarFocus);
-                    data.SetMultiscreen(def.MultiScreen);
-                    data.SetAutoStartPets(def.AutoStartPets);
+                    bool ready = true;
+                    ready &= data.SetVolume(def.Volume);
+                    ready &= data.SetWindowForeground(def.WindowForeground);
+                    ready &= data.SetStealTaskbarFocus(def.StealTaskbarFocus);
+                    ready &= data.SetMultiscreen(def.MultiScreen);
+                    ready &= data.SetAutoStartPets(def.AutoStartPets);
                     // NOT the global ScaleLevel (RA-325), for the F371 reason below: the page shows no global
                     // size (the schema comment says the level stays only as the fallback behind per-companion
                     // sizes), so the only way a user holds a non-default one is a classic-build migration or a
                     // hand edit, and the button promises to restore "the settings shown here" and to leave
                     // per-companion sizes alone.
-                    data.SetPetSoundsEnabled(def.PetSoundsEnabled ?? true);
-                    data.SetNotificationSoundsEnabled(def.NotificationSoundsEnabled ?? true);
+                    ready &= data.SetPetSoundsEnabled(def.PetSoundsEnabled ?? true);
+                    ready &= data.SetNotificationSoundsEnabled(def.NotificationSoundsEnabled ?? true);
                     // Back to the built-in chime. The chosen FILE is not touched -- it is the user's, sitting
                     // wherever they keep it; this page only forgets that it was pointing at it.
-                    data.SetNotificationSoundPath(def.NotificationSoundPath ?? "");
-                    data.SetSpeechEnabled(def.SpeechEnabled);
-                    data.SetSpeechDuration(def.SpeechDurationSeconds);
-                    data.SetSuppressRepeats(def.SuppressRepeats ?? true);
-                    data.SetQuestionHeadsUp(def.QuestionHeadsUp ?? false);
+                    ready &= data.SetNotificationSoundPath(def.NotificationSoundPath ?? "");
+                    ready &= data.SetSpeechEnabled(def.SpeechEnabled);
+                    ready &= data.SetSpeechDuration(def.SpeechDurationSeconds);
+                    ready &= data.SetSuppressRepeats(def.SuppressRepeats ?? true);
+                    ready &= data.SetQuestionHeadsUp(def.QuestionHeadsUp ?? false);
                     // NOT the theme (F371). themeMode has had no control on this page since the Theme dropdown
                     // was dropped (2026-08-07: the window follows the OS, the plumbing stays dormant), so the
                     // only way a user holds a non-default value is by editing settings.json, and the
                     // confirmation text names the "settings shown here". Resetting it here reverted that
                     // hand-edit silently, visible only on the next open.
-                    data.SetAudioDeviceId(def.AudioDeviceId);
+                    ready &= data.SetAudioDeviceId(def.AudioDeviceId);
 
                     // THE REST OF THE PAGE. These were missing, and their absence was invisible: the
                     // button says "Reset all preferences on this page", the pane rebuilds underneath it,
                     // and a field that did not move looks exactly like a field whose default is what it
                     // already held. The update checks and the whole diagnostic-log group are preferences
                     // shown on this page and carry none of the reasons the exclusions below do.
-                    data.SetMonthlyModuleUpdateCheck(def.MonthlyModuleUpdateCheck ?? true);
-                    data.SetAppUpdateCheck(def.AppUpdateCheck ?? true);
-                    data.SetPetUpdateCheck(def.PetUpdateCheck ?? true);
-                    data.SetDiagnosticLog(def.DiagnosticLog ?? true);
-                    data.SetDiagnosticLogMaxKilobytes(def.DiagnosticLogMaxKilobytes);
-                    data.SetDiagnosticLogKeep(def.DiagnosticLogKeep);
-                    data.SetDiagnosticLogMutedCategories(def.DiagnosticLogMutedCategories ?? "");
-                    data.SetDiagnosticLogMutedModules(def.DiagnosticLogMutedModules ?? "");
+                    ready &= data.SetMonthlyModuleUpdateCheck(def.MonthlyModuleUpdateCheck ?? true);
+                    ready &= data.SetAppUpdateCheck(def.AppUpdateCheck ?? true);
+                    ready &= data.SetPetUpdateCheck(def.PetUpdateCheck ?? true);
+                    ready &= data.SetDiagnosticLog(def.DiagnosticLog ?? true);
+                    ready &= data.SetDiagnosticLogMaxKilobytes(def.DiagnosticLogMaxKilobytes);
+                    ready &= data.SetDiagnosticLogKeep(def.DiagnosticLogKeep);
+                    ready &= data.SetDiagnosticLogMutedCategories(def.DiagnosticLogMutedCategories ?? "");
+                    ready &= data.SetDiagnosticLogMutedModules(def.DiagnosticLogMutedModules ?? "");
                     // The global "companion that speaks for the app" is a preference on this page, and the
                     // confirmation text promises the reset restores the SPEECH settings shown here. The
                     // per-pet triggerSpeech entries below are excluded for a stated reason; this one carried
                     // none of it and was simply missed.
-                    data.SetDefaultSpeakingPet(def.DefaultSpeakingPet ?? "");
+                    ready &= data.SetDefaultSpeakingPet(def.DefaultSpeakingPet ?? "");
                     // Poke speaker back to "Default & Random" (the global entry; per-pet entries, when they
                     // exist, are pet configuration rather than a preference on this page).
-                    try { data.SetTriggerSpeechModule("", ""); } catch { }
+                    ready &= data.SetTriggerSpeechModule("", "");
                     // Fortune/insight drop cadence (settings.json, S5c): the three drop fields shown on this page.
-                    try { data.SetRandomDrop(def.RandomDropEnabled ?? false, def.RandomDropMinutes ?? 15, def.RandomDropJitterMinutes ?? 3); } catch { }
+                    ready &= data.SetRandomDrop(def.RandomDropEnabled ?? false, def.RandomDropMinutes ?? 15, def.RandomDropJitterMinutes ?? 3);
 
-                    if (!batch.Commit())
+                    if (!ready || !batch.Commit())
                         return "Reset failed: the settings could not be saved, so nothing was changed.";
                 }
 

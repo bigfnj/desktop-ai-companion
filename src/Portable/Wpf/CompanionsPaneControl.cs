@@ -557,9 +557,10 @@ namespace DesktopAICompanion.Wpf
             {
                 if (syncing) return;
                 bool wanted = box.IsChecked == true;
-                try { Program.MyData.SetArriveAsEgg(addId, wanted); } catch { }
+                bool saved = false;
+                try { saved = Program.MyData.SetArriveAsEgg(addId, wanted); } catch { }
                 bool stored = Program.MyData.GetArriveAsEgg(addId);
-                if (stored != wanted)
+                if (!saved || stored != wanted)
                 {
                     _status.Text = "Couldn't save " + label + " for " + displayName + "; it is unchanged.";
                     syncing = true;
@@ -603,9 +604,10 @@ namespace DesktopAICompanion.Wpf
                 {
                     if (syncing) return;
                     bool wanted = box.IsChecked == true;
-                    try { if (Program.MyData != null) Program.MyData.SetCompanionSwitch(addId, r.Key, wanted); } catch { }
+                    bool saved = false;
+                    try { saved = Program.MyData != null && Program.MyData.SetCompanionSwitch(addId, r.Key, wanted); } catch { }
                     bool stored = Shimeji.TickTypeSwitches.IsOn(Shimeji.LocalDataSwitchStore.Instance, addId, r);
-                    if (stored != wanted)
+                    if (!saved || stored != wanted)
                     {
                         _status.Text = "Couldn't save " + r.Label + " for " + displayName + "; it is unchanged.";
                         syncing = true;
@@ -699,17 +701,21 @@ namespace DesktopAICompanion.Wpf
                 soundLink.Click += delegate
                 {
                     bool wanted = !enabled;
-                    try { if (Program.Mainthread != null) Program.Mainthread.SetPetSound(addId, wanted); } catch { }
-                    // Read back: IsPetSoundEnabled is the same question the toggle asked above.
-                    bool stored = wanted;
-                    try { if (Program.MyData != null) stored = Program.MyData.IsPetSoundEnabled(addId); } catch { }
+                    bool saved = false;
+                    bool stored = enabled;
+                    try
+                    {
+                        saved = Program.Mainthread != null && Program.Mainthread.SetPetSound(addId, wanted);
+                        if (Program.MyData != null) stored = Program.MyData.IsPetSoundEnabled(addId);
+                    }
+                    catch { saved = false; }
                     // The link follows the STORE, not the click (F363). It used to flip before the write
                     // and stay flipped when the write failed, so the card read "sound off" for a pet that
                     // kept making sounds, the status line saying "unchanged" beside it was the transient
                     // one, and the next click "changed" it back to the value it had never left.
                     enabled = stored;
                     soundRun.Text = enabled ? "sound on" : "sound off";
-                    _status.Text = stored != wanted
+                    _status.Text = !saved || stored != wanted
                         ? "Couldn't save the sound setting for " + displayName + "; it is unchanged."
                         : displayName + (enabled ? " sounds on." : " sounds muted.");
                 };
@@ -771,20 +777,16 @@ namespace DesktopAICompanion.Wpf
             bool reverting = false;
             Action persistPending = delegate
             {
-                try { if (Program.Mainthread != null) Program.Mainthread.SetPetScalePercent(addId, pendingPercent); }
-                catch { }
-                // Announced only if it actually landed. The status line below this row says "size
-                // N%" from the value the user dragged to, which is a claim about the STORE, and the
-                // setter's return was discarded. GetEffectivePetScalePercent answers the same
-                // question the setter was asked.
-                int storedPercent = pendingPercent;
+                bool saved = false;
+                int storedPercent = startPercent;
                 try
                 {
+                    saved = Program.Mainthread != null && Program.Mainthread.SetPetScalePercent(addId, pendingPercent);
                     if (Program.MyData != null)
                         storedPercent = Program.MyData.GetEffectivePetScalePercent(addId);
                 }
-                catch { }
-                storeTookIt = storedPercent == pendingPercent;
+                catch { saved = false; }
+                storeTookIt = saved && storedPercent == pendingPercent;
                 if (storeTookIt) return;
                 _status.Text = "Couldn't save the size for " + displayName + "; it is unchanged.";
                 // ...and the thumb and readout follow the store too (F363): a slider left at the value
@@ -882,24 +884,20 @@ namespace DesktopAICompanion.Wpf
             {
                 if (syncingBox) return;
                 int choice = box.SelectedIndex - 1;             // -1 == Any
-                // READ BACK, do not echo the input. The setter returns false for a failed durable
-                // write AND rolls the in-memory value back with it, and that bool was discarded --
-                // so with the store read-only, or holding a future-schema document, this line
-                // announced a pin that had not happened. The check is a read rather than the bool
-                // because the bool answers a narrower question: true covers "wrote it" and "nothing to
-                // write" alike (LocalData.Update answers true when nothing changed), false only "the
-                // write failed and was rolled back", and neither says which value the store holds for a
-                // choice the setter NORMALIZED. (RA-324: this used to say false was ambiguous with "no
-                // change", which it never is.)
-                try { if (Program.MyData != null) Program.MyData.SetPetMonitor(addId, choice); } catch { }
-                int storedChoice = choice;
+                // The setter confirms persistence even when reapplying the value shown here. The
+                // read-back also accounts for a choice normalized against the current display list.
+                bool saved = false;
+                int storedChoice = pinned;
                 try
                 {
                     if (Program.MyData != null)
+                    {
+                        saved = Program.MyData.SetPetMonitor(addId, choice);
                         storedChoice = Program.MyData.GetPetMonitor(addId, System.Windows.Forms.Screen.AllScreens.Length);
+                    }
                 }
-                catch { }
-                if (storedChoice != choice)
+                catch { saved = false; }
+                if (!saved || storedChoice != choice)
                 {
                     _status.Text = "Couldn't save the screen for " + displayName + "; it is unchanged.";
                     // The combo follows the store (F363): it showed the pin that did not take.

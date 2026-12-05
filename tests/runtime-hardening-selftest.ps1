@@ -2474,7 +2474,7 @@ $sizeSuccess = $sizeRowBody.IndexOf('_status.Text = displayName + " size "')
 Assert-True ($sizePersist -ge 0 -and $sizeVerdict -gt $sizePersist -and $sizeSuccess -gt $sizeVerdict) (
     'the size row announces a size only when the store took it')
 Assert-True (
-    $sizeRowBody -cmatch 'storeTookIt = storedPercent == pendingPercent;' -and
+    $sizeRowBody -cmatch 'storeTookIt = saved && storedPercent == pendingPercent;' -and
     $sizeRowBody -cmatch 'slider\.Value = storedPercent;'
 ) 'a failed size write moves the thumb back to the stored size'
 $monitorRowBody = Get-MethodBody $companionsPaneCodeHost 'private FrameworkElement BuildMonitorRow(string addId, string displayName)' `
@@ -2815,15 +2815,15 @@ Assert-True (
 # the batch's Commit is the write whose result reaches the user; what reads the store back runs after it.
 $prefsSaveBatch = $prefsSaveBody.IndexOf('using (LocalData.Batch batch = data.BeginBatch(reapplyUnchanged: false))')
 $prefsFirstSet = $prefsSaveBody.IndexOf('data.Set')
-$prefsCommit = $prefsSaveBody.IndexOf('ok &= batch.Commit();')
+$prefsCommit = $prefsSaveBody.IndexOf('if (ok) ok &= batch.Commit();')
 $prefsConfigure = $prefsSaveBody.IndexOf('DiagnosticLog.Configure(')
 Assert-True (
     $prefsSaveBatch -ge 0 -and $prefsFirstSet -gt $prefsSaveBatch -and $prefsCommit -gt $prefsFirstSet -and
     $prefsCommit -gt $prefsSaveBody.LastIndexOf('data.Set') -and $prefsConfigure -gt $prefsCommit
 ) 'the Preferences Apply opens a batch before its first setter, commits it once after the last, and configures the logger from the committed store'
 Assert-True (
-    $resetBodyHost -cmatch 'using \(LocalData\.Batch batch = data\.BeginBatch\(\)\)' -and
-    $resetBodyHost -cmatch 'if \(!batch\.Commit\(\)\)' -and
+    $resetBodyHost -cmatch 'using \(LocalData\.Batch batch = data\.BeginBatch\(reapplyUnchanged: true\)\)' -and
+    $resetBodyHost -cmatch 'if \(!ready \|\| !batch\.Commit\(\)\)' -and
     $resetBodyHost -cmatch 'Reset failed: the settings could not be saved'
 ) 'the reset is one committed batch whose failure is reported instead of a rebuilt pane over unmoved values'
 
@@ -3317,10 +3317,10 @@ Assert-True ($resetStartupSet -ge 0 -and $resetStartupReadBack -gt $resetStartup
 # (RA-322). Inside the batch, with the requested value, a failed commit left the runtime on the new device and
 # the store on the old. ORDER: Commit precedes the apply; ARGUMENT: the store's read-back; and the old
 # argument shape is refused.
-$prefsCommit = $prefsSaveBody.IndexOf('ok &= batch.Commit();')
+$prefsCommitCall = $prefsSaveBody.IndexOf('batch.Commit();')
 $prefsApplyDevice = $prefsSaveBody.IndexOf('ApplyAudioDevice(data.GetAudioDeviceId())')
 Assert-True (
-    $prefsCommit -ge 0 -and $prefsApplyDevice -gt $prefsCommit -and $prefsSaveBody -cnotmatch 'ApplyAudioDevice\(toStore\)'
+    $prefsCommitCall -ge 0 -and $prefsApplyDevice -gt $prefsCommitCall -and $prefsSaveBody -cnotmatch 'ApplyAudioDevice\(toStore\)'
 ) 'the output device is applied after the commit, from what the store holds, never from the requested value inside the batch'
 
 # Reset to defaults does not write the global size fallback either (RA-325): F371's principle, applied to
@@ -8708,7 +8708,7 @@ Assert-True ($bldPetCheck.Length -gt 0 -and $bldStaleAt -ge 0) (
     'lane bl/d: WITNESS RunPetUpdateCheckAsync and its stale list were found in comment-stripped StartUp.cs')
 $bldBalloonAt = $bldPetCheck.IndexOf('string[] balloon = PetUpdateBalloon(stale.Count);', [StringComparison]::Ordinal)
 Assert-True ($bldBalloonAt -gt $bldStaleAt -and
-             $bldPetCheck -cmatch 'if \(balloon != null\)\s*PostToUi\(delegate\s*\{\s*if \(pi != null\)\s*pi\.ShowBalloon\(balloon\[0\], balloon\[1\], delegate \{ DesktopAICompanion\.Wpf\.OptionsShell\.Open\("Companions"\); \}\);') (
+             $bldPetCheck -cmatch 'if \(balloon != null\)\s*PostToUi\(delegate\s*\{\s*if \(pi != null\)\s*pi\.ShowBalloon\(balloon\[0\], balloon\[1\], delegate\s*\{\s*(?:try\s*\{\s*)?DesktopAICompanion\.Wpf\.OptionsShell\.Open\("Companions"\);') (
     'lane bl/d: the weekly companion check shows its count in a balloon that opens Settings, Companions (N-bd-w6-docs-1-04)')
 
 # ---- lane 1108-t ----
@@ -9454,9 +9454,165 @@ foreach ($dialog in @(
         ',\s*window\)\)\s*' + $dialog.Slot + '\s*=\s*null;\s*\}'))
     Assert-True ($construction.Success -and $construction.Index + $construction.Length -le $track -and
         $track -lt $show -and $release.Success -and $show -lt $release.Index -and
-        [regex]::Matches($body, '\bcatch\s*(?:\(|\{)').Count -eq 1) (
+        [regex]::Matches($body.Substring($construction.Index), '\bcatch\s*(?:\(|\{)').Count -eq 1) (
         'w2-hostrt-a: ' + $dialog.Window + ' catches construction failures and releases modal ownership without swallowing dispatch exceptions')
 }
+
+# Host runtime R2. Inspect the bodies reached by the tray events. The notification setup and
+# restart timer registration return before the corresponding UI callbacks run.
+$rtSrc = (Join-Path $repoRoot 'src') + [IO.Path]::DirectorySeparatorChar
+$rtOpenCounts = @{}
+$rtOpenSources = @{}
+foreach ($file in $redirectScanFiles) {
+    if (!$file.FullName.StartsWith($rtSrc, [StringComparison]::OrdinalIgnoreCase) -or
+        $file.Name -like '*SelfTest*') { continue }
+    $raw = [IO.File]::ReadAllText($file.FullName)
+    if (!$raw.Contains('OptionsShell')) { continue }
+    $src = Remove-LineComments $raw
+    $calls = [regex]::Matches($src, '\bOptionsShell\s*\.\s*Open(?:About)?\s*\(').Count
+    if ($calls -gt 0) {
+        $name = $file.FullName.Substring($rtSrc.Length).Replace('\', '/')
+        $rtOpenCounts[$name] = $calls
+        $rtOpenSources[$name] = $src
+    }
+}
+Assert-True ($rtOpenCounts.Count -eq 3 -and $rtOpenCounts['dotNet/ContextMenus.cs'] -eq 2 -and
+    $rtOpenCounts['dotNet/StartUp.cs'] -eq 2 -and $rtOpenCounts['dotNet/Program.cs'] -eq 1) (
+    'w2-hostrt-a: every production Settings and About call has an audited UI entry')
+$rtMenus = $rtOpenSources['dotNet/ContextMenus.cs']
+$rtMethodEnd = @("`n        }")
+$rtTraySettings = Get-MethodBody $rtMenus 'void Options_Click(' $rtMethodEnd
+$rtTrayAbout = Get-MethodBody $rtMenus 'void About_Click(' $rtMethodEnd
+$rtRestart = 'openTimer\.Tick\s*\+=\s*delegate\s*\{\s*openTimer\.Stop\(\);\s*openTimer\.Dispose\(\);\s*DesktopAICompanion\.Wpf\.OptionsShell\.Open\(paneToOpen\);\s*\};'
+$rtBalloonOpen = 'delegate\s*\{\s*DesktopAICompanion\.Wpf\.OptionsShell\.Open\("{0}"\);\s*\}'
+$rtBalloonBody = Get-MethodBody (Remove-LineComments ([IO.File]::ReadAllText((Join-Path $rtSrc 'dotNet/ProcessIcon.cs')))) 'public void ShowBalloon(' $rtMethodEnd
+$rtClick = 'balloonClicked\s*=\s*delegate\s*\{\s*if\s*\(balloonClicked != null\)\s*\{[^{}]*?\}\s*onClicked\(\);\s*\};'
+$rtCallbacks = [ordered]@{
+    'tray Settings' = ($rtMenus -cmatch 'item\.Click \+= new EventHandler\(Options_Click\);' -and
+        $rtTraySettings -cmatch 'OptionsShell\.Open\(\);' -and $rtTraySettings -cnotmatch '\bcatch\b')
+    'tray About' = ($rtMenus -cmatch 'item\.Click \+= new EventHandler\(About_Click\);' -and
+        $rtTrayAbout -cmatch 'OptionsShell\.OpenAbout\(' -and $rtTrayAbout -cnotmatch '\bcatch\b')
+    'restart timer' = ($rtOpenSources['dotNet/Program.cs'] -cmatch $rtRestart)
+    'companion updates' = ($rtOpenSources['dotNet/StartUp.cs'] -cmatch $rtBalloonOpen.Replace('{0}', 'Companions'))
+    'module updates' = ($rtOpenSources['dotNet/StartUp.cs'] -cmatch $rtBalloonOpen.Replace('{0}', 'Modules'))
+    'notification click' = ($rtBalloonBody -cmatch $rtClick -and $rtBalloonBody -cmatch 'ni\.BalloonTipClicked \+= balloonClicked;')
+}
+foreach ($route in $rtCallbacks.Keys) {
+    Assert-True $rtCallbacks[$route] ('w2-hostrt-a: modal callback propagates dispatch exceptions from ' + $route)
+}
+$rtOpen = Get-MethodBody $modalSource 'public static void Open(string initialPaneTitle)' $rtMethodEnd
+Assert-True ($rtOpen -match '(?s)if \(_openWindow != null\)\s*\{\s*try\s*\{\s*_openWindow\.Activate\(\);[^{}]*RedirectOpenWindow\(_openWindow, initialPaneTitle\);\s*\}\s*catch \(Exception ex\)\s*\{\s*StartUp\.AddDebugInfo\(StartUp\.DEBUG_TYPE\.warning,[^;]+ex\.Message\);\s*\}\s*return;\s*\}') (
+    'w2-hostrt-a: the existing Settings window logs activation and redirect failures')
+
+$rtSpeech = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $rtSrc 'dotNet/FormSpeech.cs')))
+$rtPet = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $rtSrc 'dotNet/FormCompanion.cs')))
+$rtSuppress = Get-MethodBody $rtSpeech 'internal void SetFullscreenSuppressed(' $rtMethodEnd
+Assert-True ($rtSuppress -match 'if \(suppressed == _fullscreenSuppressed\) return;\s*_fullscreenSuppressed = suppressed;\s*DismissForFullscreen\(suppressed, Visible, DismissSpeech\);\s*if \(IsHandleCreated\) ApplyZOrder\(') (
+    'w2-hostrt-a: changing fullscreen suppression dismisses visible speech before changing its z-order')
+$rtDismiss = Get-MethodBody $rtSpeech 'private void DismissSpeech()' $rtMethodEnd
+Assert-True ($rtDismiss -match '_typeTimer\.Stop\(\);\s*_dismissTimer\.Stop\(\);\s*_dismissed = true;\s*Hide\(\);') (
+    'w2-hostrt-a: dismissing speech stops both timers and marks the bubble dismissed before hiding it')
+$rtFullscreen = Get-MethodBody $rtPet 'private void CheckFullScreen()' $rtMethodEnd
+$rtStand = [regex]::Match($rtFullscreen, 'hwndFullscreenWindow = FullscreenBlockedMarker;\s*ApplyStandDownZOrder\(true\);\s*if \(_speech != null && !_speech\.IsDisposed\)\s*_speech\.SetFullscreenSuppressed\(true\);')
+$rtRelocate = $rtFullscreen.IndexOf('RelocateToDisplay(target)', [StringComparison]::Ordinal)
+$rtHide = $rtFullscreen.IndexOf('if (Visible) Visible = false;', [StringComparison]::Ordinal)
+Assert-True ($rtStand.Success -and $rtRelocate -gt $rtStand.Index -and $rtHide -gt $rtStand.Index) (
+    'w2-hostrt-a: a blocked monitor suppresses speech before the pet relocates or hides')
+$rtWalk = Get-MethodBody $rtPet 'private bool CheckTopWindow(bool bCheck)' $rtMethodEnd
+Assert-True ($rtWalk -match 'return DesktopWindows\.IsSurfaceCovered\(hwndWindow, NextWindow, CoversSurface\);') (
+    'w2-hostrt-a: CheckTopWindow uses the bounded surface walk with its coverage predicate')
+
+$rtPlay = Get-MethodBody $rtPet 'public void Play(int forceSpawn = -1)' $rtMethodEnd
+Assert-True ($rtPlay -cmatch 'if \(spawningOntoBlockedMonitor\) _speech\?\.SetFullscreenSuppressed\(true\);\s*SetPetOpacity\(0\.0\);') (
+    'w2-hostrt-a: Play suppresses existing speech when spawning onto a blocked monitor')
+$rtDesktop = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $rtSrc 'dotNet/DesktopWindows.cs')))
+$rtSurface = Get-MethodBody $rtDesktop 'internal static bool IsSurfaceCovered(' $rtMethodEnd
+Assert-True ($rtDesktop -cmatch 'internal const int MaximumSurfaceWalkHandles = 4096;' -and
+    $rtSurface -cmatch 'for \(int visited = 0; visited < MaximumSurfaceWalkHandles; visited\+\+\)\s*\{\s*window = nextWindow\(window\);\s*if \(window == IntPtr\.Zero \|\| window == surface\) return false;\s*if \(covers\(window\)\) return true;\s*\}') (
+    'w2-hostrt-a: the surface scan examines up to 4096 handles and stops at the surface or an occluder')
+Assert-True ($rtSurface -cmatch 'if \(covers\(window\)\) return true;\s*\}\s*if \(System\.Threading\.Interlocked\.Exchange\(ref _surfaceWalkLimitReported, 1\) == 0\)\s*DiagnosticLog\.Write\(LogCategory\.App, "warn", null,\s*"Surface scan stopped after " \+ MaximumSurfaceWalkHandles \+ "[^"]+"\);\s*return false;') (
+    'w2-hostrt-a: surface walk exhaustion logs one warning and leaves the pet on its surface')
+
+# Both type controls read back their actual stored choice. A refused reapply can read back the
+# requested value from this instance, so its save result must also gate the success message.
+$rtCardChoices = @(
+    @{ Name = 'egg arrival'; Method = 'internal FrameworkElement BuildEggArrivalRow('; Set = 'Program.MyData.SetArriveAsEgg(addId, wanted)'; Read = 'Program.MyData.GetArriveAsEgg(addId)' }
+    @{ Name = 'type switch'; Method = 'internal FrameworkElement BuildTickSwitchRows('; Set = 'Program.MyData != null && Program.MyData.SetCompanionSwitch(addId, r.Key, wanted)'; Read = 'Shimeji.TickTypeSwitches.IsOn(Shimeji.LocalDataSwitchStore.Instance, addId, r)' }
+)
+foreach ($choice in $rtCardChoices) {
+    $body = Get-MethodBody $companionsPaneCodeHost $choice.Method $rtMethodEnd
+    $writeRead = 'bool saved = false;\s*try \{ saved = ' + [regex]::Escape($choice.Set) + '; \} catch \{ \}\s*bool stored = ' + [regex]::Escape($choice.Read) + ';'
+    Assert-True ($body -cmatch ($writeRead + '\s*if \(!saved \|\| stored != wanted\)\s*\{\s*_status\.Text = "Couldn''t save "[^\r\n]*;\s*syncing = true;\s*try \{ box\.IsChecked = stored; \}\s*finally \{ syncing = false; \}\s*return;')) (
+        'w2-hostrt-a: a refused ' + $choice.Name + ' save restores the stored checkbox before success')
+}
+
+$intentMerge = [regex]::Match($settingsStoreCodeCore, '(?ms)^        private static void MergeChangedFields\(.*?^        \}').Value
+$intentBranches = [regex]::Matches($intentMerge, '(?m)^            if \(all \|\| ([^\r\n]+)\)\r?\n                target\.(\w+) =')
+$intentExceptions = @('SchemaVersion', 'ScalePercent')
+$intentBadFields = @()
+foreach ($branch in $intentBranches) {
+    $field = $branch.Groups[2].Value
+    $condition = $branch.Groups[1].Value
+    if ($intentExceptions -ccontains $field) {
+        if ($condition -cne "current.$field != baseline.$field") { $intentBadFields += $field }
+    } elseif (!$condition.StartsWith("Wrote(nameof(current.$field)) || ", [StringComparison]::Ordinal)) {
+        $intentBadFields += $field
+    }
+}
+$intentTargets = @($intentBranches | ForEach-Object { $_.Groups[2].Value })
+Assert-True ($intentTargets.Count -ge 45 -and
+    $intentTargets.Count -eq @($intentTargets | Sort-Object -Unique).Count -and
+    $intentTargets.Count -eq [regex]::Matches($intentMerge, '(?m)^            if \(all \|\| ').Count -and
+    $intentTargets -ccontains 'SchemaVersion' -and $intentTargets -ccontains 'ScalePercent' -and $intentBadFields.Count -eq 0
+) ('w2-hostrt-a: settings merge checks write intent for its assigned field. Mismatches: ' + ($intentBadFields -join ', '))
+
+$intentMethods = [regex]::Matches($legacyCandidatesCode, '(?ms)^        (?:public|internal|private) bool (\w+)\([^\r\n]*\)\r?\n        \{(.*?)^        \}')
+$intentBadSetters = @()
+$intentChecked = 0
+foreach ($method in $intentMethods) {
+    $body = $method.Groups[2].Value
+    if ($body -cnotmatch '\breturn Update\(') { continue }
+    $intentChecked++
+    $delegates = [regex]::Matches($body, '(?m)^                delegate\b')
+    if ($delegates.Count -ne 2) { $intentBadSetters += $method.Groups[1].Value; continue }
+    $mark = $body.Substring(0, $delegates[0].Index)
+    $apply = $body.Substring($delegates[1].Index)
+    $marked = @([regex]::Matches($mark, 'nameof\(AppSettingsDocument\.(\w+)\)') |
+        ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    $written = @([regex]::Matches($apply, '_settings\.(\w+)\s*(?:=(?!=)|\.(?:Add|Remove|RemoveAll|Clear)\()') |
+        ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    if ($marked.Count -eq 0 -or ($marked -join ',') -cne ($written -join ',')) { $intentBadSetters += $method.Groups[1].Value }
+}
+$intentAssets = @($intentMethods | Where-Object { $_.Groups[1].Value -ceq 'TrySetPetAssets' })
+if ($intentAssets.Count -eq 1) {
+    $assetBody = $intentAssets[0].Groups[2].Value
+    $assetMark = @([regex]::Matches($assetBody, 'nameof\(AppSettingsDocument\.(\w+)\)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    $assetWrite = @([regex]::Matches($assetBody, '_settings\.(\w+)\s*=(?!=)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    if ($assetMark.Count -ne 4 -or ($assetMark -join ',') -cne ($assetWrite -join ',')) { $intentBadSetters += 'TrySetPetAssets' }
+}
+Assert-True ($intentChecked -ge 37 -and $intentChecked -eq [regex]::Matches($legacyCandidatesCode, '\breturn Update\(').Count -and
+    $intentAssets.Count -eq 1 -and $intentBadSetters.Count -eq 0
+) ('w2-hostrt-a: settings setters mark the fields their apply writes. Mismatches: ' + ($intentBadSetters -join ', '))
+
+$intentUpdate = [regex]::Match($legacyCandidatesCode, '(?ms)^        private bool Update\([^\r\n]*\)\r?\n        \{.*?^        \}').Value
+Assert-True ($intentUpdate -cmatch 'if \(_store\.Save\(_batchBefore, mergeWrites\)\)\s*\{\s*_batchWrites\.Except\(writes\);\s*return true;\s*\}\s*_settings = liveBefore;\s*_batchBefore = pointBefore;\s*return false;'
+) 'w2-hostrt-a: a successful write-through retires its matching batch field intent and a refusal preserves it'
+Assert-True ($persistMixBody -cmatch 'if \(!Program\.MyData\.PersistObservedPetMix\(OnScreenMix\(\)\)\)\s*AddDebugInfo' -and
+    $persistMixBody -cnotmatch '\bSetPetMix\('
+) 'w2-hostrt-a: lifecycle persistence submits the observed screen mix and reports a refused save'
+
+$traySpeechStops = @(([char]10 + '        private '), ([char]10 + '        internal '), ([char]10 + '        public '))
+$traySpeechCode = Remove-LineComments $contextMenuSource
+$traySpeechMenu = Get-MethodBody $traySpeechCode 'private static ToolStripMenuItem BuildSpeechSourceMenu(' $traySpeechStops
+$traySpeechSave = Get-MethodBody $traySpeechCode 'private static void SavePetSpeech(Func<LocalData, bool> save)' $traySpeechStops
+$traySpeechReset = Get-MethodBody $traySpeechCode 'private static void ResetAllPetSpeech()' $traySpeechStops
+Assert-True ($traySpeechMenu -cmatch 'child\.Click \+= delegate \{ SavePetSpeech\(data => data\.SetTriggerSpeechModule\(key, chosen\)\); \};'
+) 'w2-hostrt-a: the tray speech choice passes the setter result to its status handler'
+Assert-True ($traySpeechSave -cmatch 'if \(data != null && save\(data\)\) return;\s*\}\s*catch \(Exception ex\) \{ failure \+= " " \+ ex\.Message; \}\s*StartUp\.AddDebugInfo\(StartUp\.DEBUG_TYPE\.error, failure\);' -and
+    $traySpeechSave -cnotmatch 'MessageBox|ShowBalloon|ShowDialog'
+) 'w2-hostrt-a: a refused tray speech save reports the existing diagnostic'
+Assert-True ($traySpeechReset -cmatch 'SavePetSpeech\(data =>\s*\{\s*using \(LocalData\.Batch batch = data\.BeginBatch\(reapplyUnchanged: true\)\)\s*\{\s*foreach \(string key in data\.TriggerSpeechPetIds\(\)\)\s*if \(!data\.SetTriggerSpeechModule\(key, ""\)\) return false;\s*return data\.SetTriggerSpeechModule\("", ""\) && batch\.Commit\(\);'
+) 'w2-hostrt-a: resetting tray speech reports any refused setting or commit'
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that

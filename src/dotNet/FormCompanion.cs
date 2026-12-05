@@ -1028,6 +1028,7 @@ namespace DesktopAICompanion
             bool spawningOntoBlockedMonitor = MonitorIsBlockedNow();
             Visible = !spawningOntoBlockedMonitor;      // Now we can show the form
             _fullscreenHidden = spawningOntoBlockedMonitor;
+            if (spawningOntoBlockedMonitor) _speech?.SetFullscreenSuppressed(true);
             SetPetOpacity(0.0);                         // do not show first frame (as it is undefined)
             timer1.Enabled = true;                      // Enable the timer (interval is well known now)
             ApplyTopMost(!spawningOntoBlockedMonitor);  // new in 1.2.6; without activating (N-followups-01)
@@ -3211,7 +3212,8 @@ namespace DesktopAICompanion
 
             // A companion stood down for a fullscreen window does not open a bubble NOW. The bubble is its
             // own top-level window. Entering stand-down dismisses the visible remark before the pet hides
-            // or relocates. Opening another bubble here could cover the game again.
+            // or relocates. That remark has already started its dwell. Replaying it would restart the
+            // text and could displace a newer line. Only a line received while stood down is deferred.
             // The LATEST line is kept and said when the monitor
             // clears (ClearFullscreenStandDown), so a reminder that fires mid-game is late rather than lost;
             // an earlier deferred line is replaced, because two stale announcements in a row read as a bug.

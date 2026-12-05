@@ -1781,6 +1781,7 @@ namespace DesktopAICompanion
                 // ---- burndown/options-ui-1 ----
                 ok &= ApplyRebasesTheBaseline(sb);
                 ok &= PreferencesKeepsAnOffGridVolume(sb);
+                ok &= UsePetRequiresADurableChoice(sb);
                 // ---- burndown/w7-options-ui-1 ----
                 ok &= ModulesReinstallAsksTheLoader(sb);
                 ok &= ModulesRowSaysUninstallPending(sb);

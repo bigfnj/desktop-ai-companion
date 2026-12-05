@@ -187,7 +187,8 @@ namespace DesktopAICompanion
                     balloonClicked = delegate
                     {
                         if (balloonClicked != null) { ni.BalloonTipClicked -= balloonClicked; balloonClicked = null; }
-                        try { onClicked(); } catch (Exception) { }
+                        // The event runs after registration. A modal Settings callback owns the UI loop.
+                        onClicked();
                     };
                     ni.BalloonTipClicked += balloonClicked;
                 }

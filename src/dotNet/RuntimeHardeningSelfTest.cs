@@ -1806,7 +1806,7 @@ namespace DesktopAICompanion
                         store.DurableWrites == writesBefore + 3);
                     writesBefore = store.DurableWrites;
                     bool committed;
-                    using (LocalData.Batch batch = data.BeginBatch())
+                    using (LocalData.Batch batch = data.BeginBatch(reapplyUnchanged: false))
                     {
                         data.SetVolume(0.5); data.SetMultiscreen(false); data.SetSpeechDuration(11); data.SetSuppressRepeats(false);
                         Check("batch: setters inside a batch write nothing yet", store.DurableWrites == writesBefore);
@@ -1818,13 +1818,13 @@ namespace DesktopAICompanion
                         Math.Abs(data.GetVolume() - 0.5f) < 0.001f && !data.GetMultiscreen() && data.GetSpeechDuration() == 11);
                     // Abandoned without Commit: nothing written, every setter rolled back.
                     writesBefore = store.DurableWrites;
-                    using (data.BeginBatch()) { data.SetSpeechDuration(20); }
+                    using (data.BeginBatch(reapplyUnchanged: false)) { data.SetSpeechDuration(20); }
                     Check("batch: a batch disposed without Commit writes nothing and rolls its setters back",
                         store.DurableWrites == writesBefore && data.GetSpeechDuration() == 11);
                     // A commit the store refuses rolls back too: the file is held open with no sharing, so
                     // the atomic replace cannot land.
                     using (new FileStream(Path.Combine(batchDir, "settings.json"), FileMode.Open, FileAccess.Read, FileShare.None))
-                    using (LocalData.Batch batch = data.BeginBatch())
+                    using (LocalData.Batch batch = data.BeginBatch(reapplyUnchanged: false))
                     {
                         data.SetSpeechDuration(25);
                         Check("batch: a Commit the store cannot complete answers false and rolls back",
@@ -1838,7 +1838,7 @@ namespace DesktopAICompanion
                     // pre-batch snapshot, so a pool-thread stamp was lost from memory.
                     string batchFile = Path.Combine(batchDir, "settings.json");
                     writesBefore = store.DurableWrites;
-                    using (data.BeginBatch())
+                    using (data.BeginBatch(reapplyUnchanged: false))
                     {
                         data.SetSpeechDuration(13);
                         bool stamped = System.Threading.Tasks.Task.Run(() => data.SetMultiscreen(true)).GetAwaiter().GetResult();
@@ -1861,18 +1861,18 @@ namespace DesktopAICompanion
                     // applied and the outermost Commit wrote them.
                     writesBefore = store.DurableWrites;
                     bool outerCommitted;
-                    using (LocalData.Batch outer = data.BeginBatch())
+                    using (LocalData.Batch outer = data.BeginBatch(reapplyUnchanged: false))
                     {
                         data.SetSpeechDuration(17);
-                        using (data.BeginBatch()) { data.SetSuppressRepeats(true); }   // the abandoned inner scope
+                        using (data.BeginBatch(reapplyUnchanged: false)) { data.SetSuppressRepeats(true); }   // the abandoned inner scope
                         outerCommitted = outer.Commit();
                     }
                     Check("batch: an inner scope abandoned without Commit fails the outermost Commit and rolls everything back",
                         !outerCommitted && data.GetSpeechDuration() == 11 && store.DurableWrites == writesBefore);
-                    using (LocalData.Batch outer = data.BeginBatch())
+                    using (LocalData.Batch outer = data.BeginBatch(reapplyUnchanged: false))
                     {
                         data.SetSpeechDuration(17);
-                        using (LocalData.Batch inner = data.BeginBatch()) { data.SetSuppressRepeats(true); inner.Commit(); }
+                        using (LocalData.Batch inner = data.BeginBatch(reapplyUnchanged: false)) { data.SetSuppressRepeats(true); inner.Commit(); }
                         outerCommitted = outer.Commit();
                     }
                     Check("batch: WITNESS a nested scope that commits lets the outermost write once",

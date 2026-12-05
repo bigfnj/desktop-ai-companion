@@ -31,7 +31,7 @@ namespace DesktopAICompanion.Options
     // object; a seam that declares what nobody routes through it reads as a fake-able surface it is not.
     // The two panes still bind Program.Mainthread directly for those, and UsePet still reads Program.MyData
     // for the active-id write: finishing the seam means injecting the store too, which is a refactor of
-    // the pane's construction and not this lane's call. No test fakes this interface today.
+    // the pane's construction. The active-choice file test records calls on this interface.
     internal interface ICompanionRuntime
     {
         /// <summary>The id of the active pet, already normalised (an absent or unsafe value becomes the
@@ -89,14 +89,17 @@ namespace DesktopAICompanion.Options
             // ACTIVE marker onto it, and the next launch staged the old pet's XML under the new pet's
             // id, so per-pet size, sound mute, monitor pin and speech source all resolved against the
             // wrong companion from then on.
-            string previousId = Program.MyData != null ? Program.MyData.GetActivePetId() : null;
-            if (Program.MyData != null) Program.MyData.SetActivePetId(petId);
+            LocalData data = Program.MyData;
+            string previousId = data != null ? data.GetActivePetId() : null;
+            if (data != null && !data.SetActivePetId(petId))
+                return OpResult.Fail("Could not save the active companion choice.");
 
             // fromPack: true, because `xml` is exactly the file TryReadPetXml just read for this id. Saved beside the
             // copy, it lets a later launch replace the copy once that file is updated (BACKLOG N-stale-pet-xml-01),
             // where a dropped XML (FormCompanion, fromPack false) is kept unless it is byte for byte that file.
             bool ok = _runtime.LoadNewXMLFromString(xml, true);
-            if (!ok && Program.MyData != null) Program.MyData.SetActivePetId(previousId);
+            if (!ok && data != null && !data.SetActivePetId(previousId))
+                return OpResult.Fail("Couldn't apply the companion or restore the previous active companion choice.");
             if (ok) Load();
             return ok ? OpResult.Success("Companion applied.") : OpResult.Fail("Couldn't apply companion.");
         }

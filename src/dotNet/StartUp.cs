@@ -1796,7 +1796,7 @@ namespace DesktopAICompanion
         /// companions out, and RemoveOnePet passes them over, so every companion of the type born this session kept running
         /// from a folder that no longer existed until the app exited. Selected first and removed after, as RemovePackPreview
         /// does, because KillSheep compacts the array the walk would read. KillSheep persists the reduced mix; a born
-        /// companion was never in it, so its removal writes nothing (SetPetMix skips an unchanged mix). The count removed
+        /// companion was never in it, so its removal leaves the observed mix unchanged. The count removed
         /// is of windows; a birth dropped before it had one is not counted.
         ///
         /// A birth of the type still queued for the tick host's next step goes first (N-bd-w11-options-ui-1-01). It has no
@@ -1984,14 +1984,18 @@ namespace DesktopAICompanion
         }
 
         // Persist the current on-screen mix so the same set is restored next launch. Called after
-        // user-initiated changes (tray add/remove, KillSheep, replace-all), never during the startup
-        // restore itself.
+        // lifecycle changes (tray add/remove, reload and replace-all), outside the startup restore.
         private void PersistMix()
         {
             // Not while shutting down (F312): the pets are dying in their kill animations, and the mix
             // they leave behind is not the desktop the user wants back next launch.
             if (disposed || shuttingDown) return;
-            try { Program.MyData.SetPetMix(OnScreenMix()); } catch { }
+            try
+            {
+                if (!Program.MyData.PersistObservedPetMix(OnScreenMix()))
+                    AddDebugInfo(DEBUG_TYPE.error, "Could not save the on-screen companion mix for the next launch.");
+            }
+            catch (Exception ex) { AddDebugInfo(DEBUG_TYPE.error, "Could not save the on-screen companion mix: " + ex.Message); }
         }
 
         /// <summary>

@@ -99,7 +99,8 @@ namespace DesktopAICompanion
 
         // The standing pet examines raw handles, including invisible and untitled windows. One recorded
         // desktop had 686. A changing z-order must still yield the UI thread.
-        internal const int MaximumSurfaceWalkHandles = 1024;
+        internal const int MaximumSurfaceWalkHandles = 4096;
+        private static int _surfaceWalkLimitReported;
 
         /// <summary>Walk from the top until a window covers the pet or its own surface is reached.
         /// An exhausted walk leaves the pet on its surface. Only windows actually examined can dislodge it.</summary>
@@ -112,6 +113,9 @@ namespace DesktopAICompanion
                 if (window == IntPtr.Zero || window == surface) return false;
                 if (covers(window)) return true;
             }
+            if (System.Threading.Interlocked.Exchange(ref _surfaceWalkLimitReported, 1) == 0)
+                DiagnosticLog.Write(LogCategory.App, "warn", null,
+                    "Surface scan stopped after " + MaximumSurfaceWalkHandles + " window handles. The pet will stay on its surface.");
             return false;
         }
 
