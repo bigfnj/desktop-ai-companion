@@ -32,6 +32,7 @@ $checks = @(
     @{ Name = 'Test-OwnedTestTree.ps1'; Relative = 'tests/Test-OwnedTestTree.ps1'; Summary = 'OwnedTreeChecks=1'; New = $true },
     @{ Name = 'Test-GateDispatchContracts.ps1'; Relative = 'tests/Test-GateDispatchContracts.ps1'; Summary = 'GateDispatchChecks=1'; New = $true },
     @{ Name = 'Test-HostSelfTestAssertionFloors.ps1'; Relative = 'tests/Test-HostSelfTestAssertionFloors.ps1'; Summary = 'HostMarkerChecks=1'; New = $true },
+    @{ Name = 'Test-StandaloneHarnessEnvironment.ps1'; Relative = 'tests/Test-StandaloneHarnessEnvironment.ps1'; Summary = 'StandaloneHarnessEnvironmentChecks=1'; New = $true },
     @{ Name = 'Test-HarnessOutputContracts.ps1'; Relative = 'tests/Test-HarnessOutputContracts.ps1'; Summary = 'HarnessOutputChecks=1'; New = $true },
     @{ Name = 'Install-LocalAgentBroker.ps1'; Relative = 'tools/agentbroker/Install-LocalAgentBroker.ps1'; Summary = 'PathPolicyChecks=1'; SelfTest = $true; New = $true },
     @{ Name = 'Grant-ClaudeLocalMcpAllowance.ps1'; Relative = 'tools/agentbroker/Grant-ClaudeLocalMcpAllowance.ps1'; Summary = '{"SelfTestPassed":true,"Checks":1,"LiveSettingsReadOrChanged":false,"FixtureCleaned":true}'; SelfTest = $true; New = $true },

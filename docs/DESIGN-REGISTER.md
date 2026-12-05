@@ -4801,6 +4801,11 @@ at its start which way the run goes; unset, they run and press as before. The fi
 reason for not running the burn case: it can fire with the variable set (its check runs on fakes), and before this round
 it could also press with it set.
 
+The guards mutation harness now suppresses input by default, including when the variable is unset. Only the workstation
+owner, present at the keyboard, should pass `--allow-real-input` for the two real-keypress cases. An explicit
+`DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1` still suppresses them. The direct module self-test continues to
+use its caller's setting.
+
 **Not taken.** The diagnosis also offered resuming by itself once Caps Lock reads off again, which the owner did not
 ask for, and which a stale Caps Lock read could turn into a blinker that flaps on and off; and an hourly heartbeat line
 with the press counts, which is diagnostics beyond this decision. Whether a Caps Lock read on the companion's thread

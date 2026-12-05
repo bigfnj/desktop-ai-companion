@@ -49,6 +49,7 @@ $expectedOutputDir = Join-Path $repoRoot ("build\DesktopAICompanionPortable\bin\
 $loaderRoot = Join-Path $sampleRoot 'loader'
 $outputDir = Join-Path $loaderRoot ("modules\" + $sampleId)
 . (Join-Path $PSScriptRoot 'StagingPathSafety.ps1')
+. (Join-Path $repoRoot 'tests\SelfTestChildEnvironment.ps1')
 
 # THE HOLDER, NAMED WHILE IT STILL HOLDS (N-template-cleanup-01). Release validation twice reached a working scaffold,
 # build and load and then failed to delete an EMPTY scratch folder with a sharing violation; by the time anyone looked,
@@ -723,7 +724,9 @@ try {
     $env:TEMP = $runTemp
     $env:TMP = $runTemp
     $runTempKept = $false
+    $childEnvironment = $null
     try {
+        $childEnvironment = Enter-SelfTestChildEnvironment -MarkerDirectory $runTemp
         $loaderLog = Join-Path $runTemp 'dp-template-module-selftest.log'
         # THE MARKER, not just the exit code. ModuleConventionSelfTest.Run returns TRUE on
         # "SKIP: no bundled module" and Finish swallows a failed marker write, so exit 0 does not mean
@@ -783,13 +786,16 @@ try {
     finally {
         $env:TEMP = $previousTemp
         $env:TMP = $previousTmp
-        if ($runTempKept) {
-            Write-Host "  (this run's private TEMP is kept for inspection: $runTemp)" -ForegroundColor Yellow
-        }
-        else {
-            # The same bounded, contained cleanup as the scaffold. Windows PowerShell 5.1
-            # rejects some raw 8.3 TEMP aliases in Remove-Item even when the directory exists.
-            Remove-TemplateScratch $runTemp ([IO.Path]::GetFullPath($previousTemp)) ([IO.Path]::GetFullPath($previousTemp))
+        try { Exit-SelfTestChildEnvironment -State $childEnvironment -KeepData:$runTempKept }
+        finally {
+            if ($runTempKept) {
+                Write-Host "  (this run's private TEMP is kept for inspection: $runTemp)" -ForegroundColor Yellow
+            }
+            else {
+                # The same bounded, contained cleanup as the scaffold. Windows PowerShell 5.1
+                # rejects some raw 8.3 TEMP aliases in Remove-Item even when the directory exists.
+                Remove-TemplateScratch $runTemp ([IO.Path]::GetFullPath($previousTemp)) ([IO.Path]::GetFullPath($previousTemp))
+            }
         }
     }
 

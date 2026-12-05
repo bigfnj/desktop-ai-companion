@@ -77,6 +77,7 @@ param(
 
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'SelfTestDesktopResource.ps1')
+. (Join-Path $PSScriptRoot 'SelfTestChildEnvironment.ps1')
 
 # Every failure line carries this. See .OUTPUTS for why a sentinel rather than the pipeline.
 $FailurePrefix = 'SELFTEST-FAILURE: '
@@ -274,10 +275,12 @@ Write-Host ('=== app self-tests ({0} flags)' -f $SelfTestFlags.Count) -Foregroun
 $previousTemp = $env:TEMP
 $previousTmp = $env:TMP
 New-Item -ItemType Directory -Path $LogDirectory -Force | Out-Null
-$env:TEMP = $LogDirectory
-$env:TMP = $LogDirectory
+$childEnvironment = $null
 $anyFailure = $false
 try {
+    $env:TEMP = $LogDirectory
+    $env:TMP = $LogDirectory
+    $childEnvironment = Enter-SelfTestChildEnvironment -MarkerDirectory $LogDirectory
     foreach ($flag in $SelfTestFlags.Keys) {
         $marker = $SelfTestFlags[$flag]
         $census = ''
@@ -448,6 +451,7 @@ try {
 finally {
     $env:TEMP = $previousTemp
     $env:TMP = $previousTmp
+    Exit-SelfTestChildEnvironment -State $childEnvironment -KeepData:$anyFailure
     if ($autoLogDirectory) {
         if ($anyFailure) {
             # The failing lines and the tail were printed above; the whole log stays for the case where

@@ -742,6 +742,166 @@ class FakeTree:
         return report + ("RESULT=FAIL\n" if failing else "RESULT=PASS\n"), (1 if failing else 0), None
 
 
+class GuardsInputPolicyChecks(ScratchCase):
+    """Run a flag-free synthetic plan through the scorer with every terminal launch intercepted."""
+
+    held = ("the SendInput P/Invoke resolves against a DLL that does not exist",
+            "the self-test's pairing keypress is deleted")
+    ordinary = "ordinary Blinking LED row"
+
+    def check_default(self, *, caller_pin=None, only=None, refusal=None):
+        import mutation_caseplan
+
+        guards = load("mutate-selftest-guards.py", "guard_input_policy")
+        key = guards.NO_REAL_INPUT_VARIABLE
+        blink = "--module-selftest=blinkingled"
+        marker = "policy.txt"
+        tree = FakeTree(self.scratch)
+        project, (artifact,) = tree.project("policy.csproj", [("policy.dll", ["policy.cs"], "input policy")])
+        source = Path(tree.source("policy.cs"))
+        cases = [(name, str(source), b"clean", ("row-%d" % i).encode(), project, artifact, blink, marker, "input policy")
+                 for i, name in enumerate((*self.held, self.ordinary))]
+        exe = str(self.source("synthetic-host.exe", b"inert host"))
+        core = str(self.source("synthetic-core.exe", b"inert core"))
+        parent = {"TEMP": str(self.scratch), "TMP": str(self.scratch)}
+        if caller_pin is not None:
+            parent[key] = caller_pin
+        selected = [case[0] for case in cases if only is None or only in case[0]]
+        routes = set()
+        led = []
+        locks = []
+        output = io.StringIO()
+
+        @contextlib.contextmanager
+        def capture_mutex(resource, timeout):
+            locks.append(resource)
+            yield True
+
+        def terminal(command, *, env, **options):
+            self.assertEqual({k: v for k, v in env.items() if k.upper() == key}, {key: "1"},
+                             "terminal child must receive exactly one canonical input suppression pin: %s" % command)
+            if "EXPLICIT_POLICY_PROBE" in env:
+                routes.add(env["EXPLICIT_POLICY_PROBE"])
+            elif command == [core]:
+                routes.add("CoreTests")
+            elif command[0] == "powershell.exe":
+                routes.add("PowerShell")
+            elif command[:3] == ["dotnet", "build", project]:
+                routes.add("build")
+                tree.compile(project)
+            else:
+                self.assertEqual(command, [exe, blink], "unexpected child in the synthetic input-policy test")
+                label = source.read_text(encoding="utf-8").strip()
+                led.append(label)
+                self.assertIn(label, ("clean", "row-2"), "a withheld case reached the process boundary")
+                failing = label != "clean" or refusal == "baseline"
+                report = "FAIL: input policy\nRESULT=FAIL\n" if failing else "PASS: input policy\nRESULT=PASS\n"
+                Path(env["TEMP"], marker).write_text(report, encoding="utf-8")
+                return subprocess.CompletedProcess(command, int(failing), b"", b"")
+            return subprocess.CompletedProcess(command, 0, "PASS: synthetic\n", "")
+
+        def build_all():
+            guards.coretests(5)
+            guards.module_selftests_runner(5)
+            # A raw explicit dictionary can contain both Windows spellings. Both wrappers must normalize it.
+            overrides = {key: "1", key.lower(): "0", "EXPLICIT_POLICY_PROBE": "explicit-text"}
+            guards.run_text([exe, blink], env=overrides)
+            guards.run_bytes([exe, "--ordinary-selftest"], env={**overrides, "EXPLICIT_POLICY_PROBE": "explicit-bytes"})
+            return guards.build(project)
+
+        def check_startup():
+            notices = [line for line in output.getvalue().splitlines() if line.startswith("REAL INPUT:")]
+            reason = "by %s=1" % key if (caller_pin or "").strip() == "1" else "by default"
+            self.assertTrue(notices and notices[0].startswith("REAL INPUT: withheld " + reason), notices)
+            self.assertCountEqual(notices[1:], ["REAL INPUT: NOT RUN (%s) %s" %
+                                               ("selected" if name in selected else "unselected", name)
+                                               for name in self.held])
+
+        repair = guards.repair_stranded_mutant
+
+        def check_before_repair():
+            check_startup()
+            return 2 if refusal == "recovery" else repair()
+
+        settings = {"CASES": cases, "EXE": exe, "CORETESTS_EXE": core, "HOST_DLL": str(self.scratch / "host.dll"),
+                    "TEMP": str(self.scratch), "OWNED_TREES": {}, "build_all": build_all, "worktree_head": lambda: "a" * 40,
+                    "documents_folder": lambda: None, "documents_watch_selfcheck": lambda scratch: [],
+                    "journal_path": lambda path: str(self.scratch / "journal.json"), "utf8_stdio": lambda: None,
+                    "time": types.SimpleNamespace(sleep=lambda seconds: None, monotonic=time.monotonic),
+                    "session_mutex": capture_mutex, "repair_stranded_mutant": check_before_repair}
+        with contextlib.ExitStack() as stack:
+            for name, value in settings.items():
+                stack.enter_context(mock.patch.object(guards, name, value))
+            stack.enter_context(mock.patch.object(os, "environ", parent))
+            argv = ["mutate-selftest-guards.py"] + (["--only", only] if only else [])
+            stack.enter_context(mock.patch.object(sys, "argv", argv))
+            stack.enter_context(mock.patch.object(subprocess, "Popen", side_effect=AssertionError("real child forbidden")))
+            stack.enter_context(mock.patch.object(mutation_caseplan, "run_text", return_value=subprocess.CompletedProcess(
+                ["git"], 0, "a" * 40, "")))
+            for name in ("run_text", "run_bytes"):
+                stack.enter_context(mock.patch.object(guards.mutation_process, name, side_effect=terminal))
+            stack.enter_context(contextlib.redirect_stdout(output))
+            self.assertEqual(guards.main(), 2 if refusal else 0, output.getvalue())
+
+        check_startup()
+        self.assertEqual(source.read_bytes(), b"clean\n")
+        self.assertEqual(routes, set() if refusal == "recovery" else
+                         {"CoreTests", "PowerShell", "explicit-text", "explicit-bytes", "build"})
+        expected_led = [] if refusal == "recovery" else ["clean"]
+        if not refusal and self.ordinary in selected:
+            expected_led.append("row-2")
+        self.assertEqual(led, expected_led)
+        self.assertEqual(locks, [None] * len(led), "withheld children must not acquire the Scroll Lock mutex")
+        for name in (*self.held, self.ordinary):
+            outcomes = [line.strip()[len(name):].strip() for line in output.getvalue().splitlines()
+                        if line.startswith(" ") and line.lstrip().startswith(name)]
+            if refusal or name not in selected:
+                self.assertEqual(outcomes, [], name)
+            elif name == self.ordinary:
+                self.assertEqual(outcomes, ["FIRED"], name)
+            else:
+                self.assertEqual(len(outcomes), 1, name)
+                self.assertTrue(outcomes[0].startswith("NOT RUN") and key + "=1" in outcomes[0], (name, outcomes))
+
+    def test_GUARDS_ACL_SELF_CHECK_PINS_BOTH_NATIVE_CHILDREN(self):
+        guards = load("mutate-selftest-guards.py", "guard_acl_input_policy")
+        key = guards.NO_REAL_INPUT_VARIABLE
+        commands = []
+
+        def record(command, **options):
+            commands.append((command[0], command[2], {k: v for k, v in options.get("env", {}).items() if k.upper() == key}))
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+
+        watch = mock.Mock()
+        watch.finish.side_effect = ["a change was seen", "a change was seen", "could not be listed whole", None, None]
+        with mock.patch.object(os, "environ", {key.lower(): "0"}), \
+                mock.patch.object(guards, "DocumentsWatch", return_value=watch), \
+                mock.patch.object(subprocess, "run", side_effect=record):
+            self.assertEqual(guards.documents_watch_selfcheck(str(self.scratch / "acl-cases")), [])
+        self.assertEqual(commands, [("icacls", "/deny", {key: "1"}), ("icacls", "/remove:d", {key: "1"})])
+
+    def test_GUARDS_CLI_DEFAULT_WITHHOLDS_REAL_INPUT(self):
+        self.check_default()
+
+    def test_GUARDS_CLI_CALLER_ZERO_STAYS_WITHHELD(self):
+        self.check_default(caller_pin="0")
+
+    def test_GUARDS_CLI_CALLER_ONE_STAYS_WITHHELD(self):
+        self.check_default(caller_pin=" 1 ")
+
+    def test_GUARDS_CLI_ORDINARY_FILTER_NAMES_BOTH_UNSELECTED(self):
+        self.check_default(only=self.ordinary)
+
+    def test_GUARDS_CLI_HELD_FILTER_NAMES_SELECTED_AND_UNSELECTED(self):
+        self.check_default(only=self.held[0])
+
+    def test_GUARDS_CLI_STARTUP_PRECEDES_RECOVERY_REFUSAL(self):
+        self.check_default(refusal="recovery")
+
+    def test_GUARDS_CLI_STARTUP_PRECEDES_BASELINE_REFUSAL(self):
+        self.check_default(refusal="baseline")
+
+
 class GuardsScoreCarryOver(ScratchCase):
     """Marathon-1106 lane G round 1 (N-P4-cross-artifact-mutant-carryover-01; 1105 DECISIONS 150, X1d's 010): score() must leave
     the switched-away target at its clean bytes before the next case, and stop the run when it cannot. The real score(),

@@ -65,6 +65,7 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'HarnessOutput.ps1')
 . (Join-Path $PSScriptRoot 'SelfTestDesktopResource.ps1')
+. (Join-Path $PSScriptRoot 'SelfTestChildEnvironment.ps1')
 
 # Resolved AFTER the param block, not as a default. Under Windows PowerShell 5.1 $PSScriptRoot is
 # empty while parameter defaults are being bound, so `Split-Path -Parent $PSScriptRoot` there throws
@@ -279,16 +280,25 @@ function Invoke-ModuleSelfTest([string]$Id) {
     # The module's own limit when it has one, the shared one otherwise; timed, so the OK line and a kept run's
     # environment.txt say how close a module came to it.
     $limit = Get-ModuleTimeoutSeconds $Id
+    $previousInput = $env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT
     try {
+        # Only Blinking LED tests a real keypress. Honour the caller's opt-out for that module.
+        if ($Id -ine 'blinkingled') { $env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT = '1' }
+        $effectiveInput = $env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT
         $child = Invoke-SelfTestChild -ExecutablePath $exe -Flag "--module-selftest=$Id" -TimeoutSeconds $limit -StartOptions @{ WindowStyle = 'Hidden' } -WarningLogDirectory $desktopResourceWarningDirectory
     }
     catch {
         return [pscustomobject]@{ Id = $Id; Result = 'LAUNCHFAILED'; Lines = @(); Skips = @(); RealInputSkips = @(); RealInputRecord = $null
                                   Reasons = @($_.Exception.Message) }
     }
+    finally {
+        if ($null -eq $previousInput) {
+            Remove-Item -LiteralPath Env:\DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT -ErrorAction SilentlyContinue
+        } else { $env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT = $previousInput }
+    }
     # Only a child that actually ran owns fresh evidence in the private TEMP.
     $script:ModuleIdsRun.Add($Id)
-    $moduleTimings[$Id] = [pscustomobject]@{ Seconds = $child.Seconds; Limit = $limit; Exited = $child.Exited }
+    $moduleTimings[$Id] = [pscustomobject]@{ Seconds = $child.Seconds; Limit = $limit; Exited = $child.Exited; InputPolicy = $effectiveInput }
     if (-not $child.Exited) {
         # The module AND its limit, and whose limit it is: a timeout under the shared limit and one under a module's own
         # are read differently (the first may be load, the second is past a margin that was measured for it).
@@ -427,14 +437,16 @@ function Save-RunEnvironment([string]$Directory, [string]$OriginalTemp, [string[
         $text.Add("TEMP before this run: $OriginalTemp ($("$OriginalTemp".Length) characters)")
         foreach ($name in 'DESKTOP_AI_COMPANION_DATA_ROOT', $noRealInputVariable) {
             $value = [Environment]::GetEnvironmentVariable($name)
-            $text.Add("${name}: " + $(if ($null -eq $value) { '(unset)' } else { $value }))
+            $label = if ($name -eq $noRealInputVariable) { "caller policy $name" } else { $name }
+            $text.Add("${label}: " + $(if ($null -eq $value) { '(unset)' } else { $value }))
         }
         $hostFile = Get-Item -LiteralPath $exe
         $text.Add("host: $exe ($($hostFile.LastWriteTime.ToString('o')), $($hostFile.Length) bytes)")
         $text.Add("os: $([Environment]::OSVersion.VersionString); logical processors: $([Environment]::ProcessorCount)")
-        $text.Add('modules (wall seconds, limit, exited):')
+        $text.Add('modules (wall seconds, limit, exited, child NO_REAL_INPUT):')
         foreach ($entry in $moduleTimings.GetEnumerator()) {
-            $text.Add("  $($entry.Key): $($entry.Value.Seconds) s of $($entry.Value.Limit) s, exited=$($entry.Value.Exited)")
+            $policy = if ($null -eq $entry.Value.InputPolicy) { "(unset)" } else { $entry.Value.InputPolicy }
+            $text.Add("  $($entry.Key): $($entry.Value.Seconds) s of $($entry.Value.Limit) s, exited=$($entry.Value.Exited), NO_REAL_INPUT=$policy")
         }
         $text.Add('problems:')
         foreach ($problem in @($Problems)) { $text.Add("  $problem") }
@@ -501,8 +513,7 @@ $runTemp = Join-Path $env:TEMP ('dp-msr-' + [guid]::NewGuid().ToString('N').Subs
 # This directory exists only after an abandonment. The usual dp-* age sweep collects it.
 $desktopResourceWarningDirectory = $runTemp + '-warnings'
 New-Item -ItemType Directory -Path $runTemp -Force | Out-Null
-$env:TEMP = $runTemp
-$env:TMP = $runTemp
+$childEnvironment = $null
 # Set true as the last statement of the run's try: a run that threw before it is kept like a red one (see the finally).
 $runFinished = $false
 
@@ -619,7 +630,6 @@ public sealed class DpDocumentsWatch : IDisposable
     }
 }
 '@
-if (-not ('DpDocumentsWatch' -as [type])) { Add-Type -TypeDefinition $documentsWatchSource -Language CSharp }
 
 # The folder's listing: Complete says whether every entry could be read, and Text is 'absent', the counts with a signature,
 # or why it could not be read. Inaccessible is never 'absent': GetAttributes throws FileNotFound or DirectoryNotFound for a
@@ -740,17 +750,23 @@ function Test-DocumentsWatch([string]$Scratch) {
     return $failed
 }
 
-if ($watchParent) {
-    $realStart = Get-FolderFootprint (Join-Path $watchParent $watchName)
-    Write-Host ("DOCUMENTS WATCH: $(Join-Path $watchParent $watchName) is watched for any change from before the " +
-                "$($realRemembranceWatched -join ', ') self-test starts until after it exits, then listed again; it reads $($realStart.Text) now")
-}
-else {
-    Write-Host ('DOCUMENTS WATCH: NOT WATCHED: the Documents known folder could not be resolved, so a self-test writing into a ' +
-                'real Documents\Remembrance would go unseen in this run')
-}
-$documentsWatchSelfCheck = @(Test-DocumentsWatch (Join-Path $runTemp 'dp-watch-check'))
-if ($documentsWatchSelfCheck.Count -eq 0) { Write-Host 'DOCUMENTS WATCH SELF-CHECK: 5 case(s) on scratch folders behaved as they must' }
+# The outer finally restores the caller even when preparation fails before the grading loop.
+try {
+    $env:TEMP = $runTemp
+    $env:TMP = $runTemp
+    $childEnvironment = Enter-SelfTestChildEnvironment -MarkerDirectory $runTemp -PreserveRealInput
+    if (-not ('DpDocumentsWatch' -as [type])) { Add-Type -TypeDefinition $documentsWatchSource -Language CSharp }
+    if ($watchParent) {
+        $realStart = Get-FolderFootprint (Join-Path $watchParent $watchName)
+        Write-Host ("DOCUMENTS WATCH: $(Join-Path $watchParent $watchName) is watched for any change from before the " +
+                    "$($realRemembranceWatched -join ', ') self-test starts until after it exits, then listed again; it reads $($realStart.Text) now")
+    }
+    else {
+        Write-Host ('DOCUMENTS WATCH: NOT WATCHED: the Documents known folder could not be resolved, so a self-test writing into a ' +
+                    'real Documents\Remembrance would go unseen in this run')
+    }
+    $documentsWatchSelfCheck = @(Test-DocumentsWatch (Join-Path $runTemp 'dp-watch-check'))
+    if ($documentsWatchSelfCheck.Count -eq 0) { Write-Host 'DOCUMENTS WATCH SELF-CHECK: 5 case(s) on scratch folders behaved as they must' }
 
 # Said on every run that presses, before the first module runs, as tests\mutate-selftest-guards.py says it at its start:
 # a run without the variable makes Blinking LED's real presses, and until the final round of lane
@@ -915,8 +931,6 @@ try {
     $runFinished = $true
 }
 finally {
-    $env:TEMP = $previousTemp
-    $env:TMP = $previousTmp
     # A run that threw before it finished is kept too: it has no verdict, and its markers are all there is to read.
     if ($problems.Count -gt 0 -or -not $runFinished) {
         # The markers are the only record of WHICH assertion failed beyond the one line quoted in the
@@ -931,6 +945,12 @@ finally {
         # Invoke-SelfTests.ps1's aged-root sweep collects.
         try { [System.IO.Directory]::Delete($runTemp, $true) } catch { }
     }
+}
+}
+finally {
+    $env:TEMP = $previousTemp
+    $env:TMP = $previousTmp
+    Exit-SelfTestChildEnvironment -State $childEnvironment -KeepData:(-not $runFinished -or $problems.Count -gt 0)
 }
 
 if ($problems.Count -gt 0) {

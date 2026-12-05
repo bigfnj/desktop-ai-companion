@@ -26,8 +26,8 @@ exactly the case's own: another failure beside it is COLLATERAL, and so is an EX
 line (grade()). Since the owner-delegated decision N-fulltier-1123-05, extra failures that all
 sit in the expected label's own group (label_group()) grade FIRED-IN-GROUP, count as fired and
 are listed in the outcome line; one outside the group is still COLLATERAL. The two cases that
-press a real key grade NOT RUN while real input is withheld (real_input_outcome(),
-N-fulltier-1123-04).
+press a real key grade NOT RUN by default. An owner at the keyboard can use --allow-real-input for their direct
+Blinking LED runs and baseline unless DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1.
 
 Each run gets a private RUN_TEMP for fixed-name markers so concurrent runs grade their own
 builds (F418). Ordinary children share this TEMP and get fresh app data in RUN_DATA/d-*,
@@ -40,10 +40,11 @@ case also prints its failing labels and every FAIL/EXC/SKIP/RESULT line.
 
 Restore is byte-exact from a copy read into memory first, never from git.
 
-    python tests/mutate-selftest-guards.py [--only=<substring>]
+    python tests/mutate-selftest-guards.py [--only=<substring>] [--allow-real-input]
 """
 
 import argparse
+from functools import partial
 from mutation_caseplan import add_selection_arguments, plan_arguments
 from mutation_desktop_lock import DESKTOP_RESOURCES, session_mutex
 from mutation_artefacts import ArtefactWatch, artifact_sha256, os_error_text
@@ -1504,8 +1505,7 @@ CASES = (
     # more, after the FAIL is recorded, so the mutated run still leaves the key where it was.
     # Re-pointed 2026-10-14 by lane feature/blinkingled-resume: the pairing block moved into the branch a run takes when
     # DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT is not 1, four spaces deeper. That variable set, the branch does not run
-    # and this case cannot fire, so it is run (it presses for real) only where the variable is unset; with it set the
-    # harness refuses it on its own line (NEEDS_REAL_INPUT), as it does the P/Invoke case above.
+    # and this case cannot fire. Only an explicitly attended run can grade it, as for the P/Invoke case above.
     ("the self-test's pairing keypress is deleted",
      BLINKINGLED_MODULE,
      b"                        module._blinker.BlinkOnce();\n"
@@ -3000,12 +3000,9 @@ CASES = (
     # THAT INCLUDES THIS CASE'S OWN RUN: the convention runner's loader-owned instance adopts the developer's
     # real key and, under the mutant, presses a lit Scroll Lock off at ShutdownAll (the defect, reinstated), and
     # no later case turns it back on. Measured 2026-10-01: a whole run that started with the key ON ended with
-    # it OFF, this case being the only press in the run that the suite's own pairing does not cover. Run the
-    # harness with Scroll Lock off, or expect to press it once afterwards.
-    # Corrected 2026-10-14 by lane feature/blinkingled-resume (its second fix round): that press is still made with
-    # DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT unset. With it at 1 the engine's one SendInput call withholds every press
-    # in a self-test process (ScrollLockBlinker.RealInputWithheld), the loader-owned instance's included, so this case runs
-    # and presses nothing; the process record Blinking LED leaves after ShutdownAll reads realKeypresses=0 on such a run.
+    # it OFF, this case being the only press in that run that the suite's own pairing did not cover.
+    # The harness now always pins DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1 for this case, including in an
+    # attended plan. The process record Blinking LED leaves after ShutdownAll then reads realKeypresses=0.
     ("burn: Shutdown clears a light this session never drove again (the shipped shape)",
      BLINKINGLED_MODULE,
      b"                if (_blinker.AttemptCount > 0) { try { _blinker.Stop(); } catch { } }   // leaves the LED off rather than stuck lit",
@@ -11748,9 +11745,8 @@ CASES = (
     # Blinking LED 1.0.7, "Resume on application restart" (the owner's decision of 2026-10-14). Every case drives
     # --module-selftest=blinkingled; SelfCheckCapsLockResume models a restart as a fresh instance over the settings the
     # previous one saved, and pins both key readers and the keypress, so no check these cases target presses a real key.
-    # The run as a whole does, once per run, unless DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1 (the suite's one pair of
-    # real Scroll Lock presses, F113): the lane's first build ran them without it, and both fix rounds ran every case with
-    # it set (NEEDS_REAL_INPUT, beside BASELINES, names the two older cases that are then refused). `&& _host ==
+    # These cases now always run with DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1. The lane's first build ran
+    # without that pin and both fix rounds ran every case with it. `&& _host ==
     # null` keeps a condition compiling and never true after Init, with no unreachable-code warning (CS0162), the device
     # the burn/blinkingled cases use. Named "blinkingled-resume: ..." so one --only=blinkingled-resume: run covers the lane.
 
@@ -28117,8 +28113,7 @@ CASES = (
     # detail quoting a check mark raises UnicodeEncodeError and the rest of the selected cases never run.
     ('bd-w9-tests-harness-1: the guards harness prints in cp1252 again (N-bd-w7-aibrain-1-03)',
      os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
-     b'    utf8_stdio()\n    documents = documents_folder()\n',
-     b'    documents = documents_folder()\n',
+     b'    utf8_stdio()\n', b'',
      None, None,
      MUTATION_UNITTESTS, None, 'test_guards_a_fail_detail_with_a_check_mark_prints_under_cp1252'),
     ('bd-w9-tests-harness-1: the hardening harness prints in cp1252 again (N-bd-w7-aibrain-1-03)',
@@ -37162,16 +37157,10 @@ def baselines_for(cases):
 
 BASELINES = baselines_for(CASES)
 
-# REAL INPUT (lane feature/blinkingled-resume, the owner's "Skip on agent runs", 2026-10-14). Agent runs on the maintainer's
-# box are to set DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1; then --module-selftest=blinkingled makes no real Scroll Lock
-# press, and in that process the engine's one SendInput call sends nothing for any instance. The cases named here test the
-# real press itself, so with the variable at 1 they cannot fire: the check each one breaks is skipped on a SKIPPED line
-# (the interop's throw, the suite's pairing). They are REFUSED then, each on its own line, and counted apart from the
-# cases that ran, rather than scored SURVIVED; unset (CI, a maintainer at the keyboard) they run as before, and press.
-# Every other Blinking LED case runs either way and presses nothing with the variable set, the case "burn: Shutdown clears
-# a light this session never drove again" included: its press comes from the convention runner's own instance at
-# ShutdownAll, and the engine withholds it there.
+# These two cases test the actual press. --allow-real-input opts into their direct Blinking LED runs
+# and their own unmutated baseline. An explicit no-input pin always wins. Every other child receives 1.
 NO_REAL_INPUT_VARIABLE = "DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT"
+BLINKING_LED_FLAG = "--module-selftest=blinkingled"
 NEEDS_REAL_INPUT = (
     "the SendInput P/Invoke resolves against a DLL that does not exist",
     "the self-test's pairing keypress is deleted",
@@ -37183,7 +37172,19 @@ for _name in NEEDS_REAL_INPUT:
 
 def real_input_withheld(environ):
     """Whether this run asked for no real input: the variable reads 1, spaces around it allowed, as the module reads it."""
-    return (environ.get(NO_REAL_INPUT_VARIABLE) or "").strip() == "1"
+    return any(key.upper() == NO_REAL_INPUT_VARIABLE and (value or "").strip() == "1" for key, value in environ.items())
+
+
+def input_vetoed(environ):
+    return any(real_input_withheld(source) for source in (environ, CHILD_ENV or {}, os.environ))
+
+
+def input_environment(environ, attended=False):
+    """Windows treats differently cased names as one variable, including in an explicit child environment."""
+    allowed = attended and not input_vetoed(environ)
+    child = {key: value for key, value in environ.items() if key.upper() != NO_REAL_INPUT_VARIABLE}
+    child[NO_REAL_INPUT_VARIABLE] = "0" if allowed else "1"
+    return child
 
 
 def real_input_outcome(name, environ):
@@ -37196,14 +37197,24 @@ def real_input_outcome(name, environ):
     return None
 
 
-def real_input_notice(environ):
-    """The line printed before the baseline, so a run says on every start which way it will go."""
-    if real_input_withheld(environ):
-        return ("REAL INPUT: withheld by request (%s=1): no --module-selftest=blinkingled run below sends a real "
-                "Scroll Lock press, and the %d case(s) that test the real press are not run" % (
-                    NO_REAL_INPUT_VARIABLE, len(NEEDS_REAL_INPUT)))
-    return ("REAL INPUT: %s is not 1 in this process, so every --module-selftest=blinkingled run below makes one pair of "
-            "real Scroll Lock presses (agent runs on the maintainer's box are to set it)" % NO_REAL_INPUT_VARIABLE)
+def plan_input_policy(cases, allow_real_input):
+    policy = input_environment(CHILD_ENV if CHILD_ENV is not None else os.environ, allow_real_input)
+    attended = {case[0] for case in cases if case[0] in NEEDS_REAL_INPUT and not real_input_withheld(policy)}
+    return policy, attended
+
+
+def real_input_notice(allow_real_input, attended):
+    if attended:
+        return ("REAL INPUT: attended (--allow-real-input) by the owner. Only the direct Blinking LED baseline and %d selected "
+                "real-keypress case(s) may press Scroll Lock. All other children receive %s=1."
+                % (len(attended), NO_REAL_INPUT_VARIABLE))
+    if input_vetoed({}):
+        reason = "by %s=1" % NO_REAL_INPUT_VARIABLE
+    elif allow_real_input:
+        reason = "(no real-keypress case selected)"
+    else:
+        reason = "by default (--allow-real-input is for the owner at the keyboard)"
+    return "REAL INPUT: withheld %s. Every child receives %s=1." % (reason, NO_REAL_INPUT_VARIABLE)
 
 
 # THE REAL Documents\Remembrance, WATCHED AROUND EVERY RUN (N-remembrance-test-documents-01, lane feature/modules-fixes,
@@ -37443,34 +37454,38 @@ def documents_watch_notice():
             "listed again; it reads %s now" % (DOCUMENTS_REMEMBRANCE, folder_footprint(DOCUMENTS_REMEMBRANCE)[1]))
 
 
-def desktop_resource(flag):
+def desktop_resource(flag, environ=None):
     """Return the Windows resource reserved by this self-test, if it uses one."""
     # MODULE-SELFTESTS delegates each launch to PowerShell, which takes the lock in its own process.
     resource = DESKTOP_RESOURCES.get(flag.casefold())
     if resource is None:
         return None
-    env = CHILD_ENV if CHILD_ENV is not None else os.environ
-    if resource["realInputOnly"] and real_input_withheld(env):
+    if environ is None:
+        environ = CHILD_ENV if CHILD_ENV is not None else os.environ
+    if resource["realInputOnly"] and real_input_withheld(environ):
         return None
     return resource["mutex"]
 
 
-def watched_selftest(flag, marker):
+def watched_selftest(flag, marker, *, attended=False):
     # A direct run waits before its Documents watch and execution budget. MODULE-SELFTESTS delegates
     # acquisition to each PowerShell child inside this watch and the aggregate runner's time limit.
-    resource = desktop_resource(flag)
+    attended = attended and flag == BLINKING_LED_FLAG
+    env = CHILD_ENV if CHILD_ENV is not None else os.environ
+    resource = desktop_resource(flag, input_environment(env, attended))
     with session_mutex(resource, BACKSTOP_SECONDS) as acquired:
         if not acquired:
             return None, "timed out waiting for desktop resource %s (%s)" % (resource, flag), None
-        return _run_watched_selftest(flag, marker)
+        return _run_watched_selftest(flag, marker, attended=attended)
 
 
-def _run_watched_selftest(flag, marker):
+def _run_watched_selftest(flag, marker, *, attended=False):
     """(report, code, leak): selftest() inside the Documents watch. leak is None when nothing changed and all was seen."""
     watch = DocumentsWatch(DOCUMENTS_REMEMBRANCE) if DOCUMENTS_REMEMBRANCE is not None else None
     leak = None
     try:
-        report, code = selftest(flag, marker)
+        run = partial(selftest, attended=True) if attended else selftest
+        report, code = run(flag, marker)
     finally:
         if watch is not None:
             change = watch.finish()
@@ -37517,7 +37532,7 @@ def documents_watch_selfcheck(scratch):
         locked = os.path.join(documents, "Remembrance", "locked")
         os.makedirs(locked)
         write_text(os.path.join(locked, "inside.dat"), "unseen")
-        proc = subprocess.run(["icacls", locked, "/deny", account + ":(RD)"], capture_output=True)
+        proc = subprocess.run(["icacls", locked, "/deny", account + ":(RD)"], capture_output=True, env=input_environment(os.environ))
         if proc.returncode != 0:
             raise OSError("icacls could not deny listing on the scratch subfolder (exit %d)" % proc.returncode)
 
@@ -37555,7 +37570,7 @@ def documents_watch_selfcheck(scratch):
         finally:
             locked = os.path.join(documents, "Remembrance", "locked")
             if os.path.isdir(locked):
-                subprocess.run(["icacls", locked, "/remove:d", account], capture_output=True)
+                subprocess.run(["icacls", locked, "/remove:d", account], capture_output=True, env=input_environment(os.environ))
     shutil.rmtree(scratch, ignore_errors=True)
     return failed
 
@@ -37584,7 +37599,7 @@ def write(path, data):
 RELEASE_PUBLICATION_PROPERTIES = ("-p:EnableSourceLink=false", "-p:EmbedUntrackedSources=false", "-p:EmbedAllSources=false")
 
 
-def run_isolated_child(launch, command, *, env=None, **options):
+def run_isolated_child(launch, command, *, env=None, attended=False, **options):
     """Give every child fresh app data apart from TEMP. CoreTests also gets fresh TEMP.
 
     Release a successful child's folder immediately. The run owns failure and timeout evidence.
@@ -37594,6 +37609,10 @@ def run_isolated_child(launch, command, *, env=None, **options):
         raise RuntimeError("The guards child requires an initialized run scratch directory.")
     if not os.path.isdir(RUN_TEMP):
         raise FileNotFoundError(RUN_TEMP)
+    # The exception reaches only an authorized direct invocation. Nested runners, builds and arbitrary
+    # explicit environments receive the same pins as ordinary calls, including on case-insensitive Windows.
+    base_env = input_environment(base_env, attended and command == [EXE, BLINKING_LED_FLAG])
+    base_env = {key: value for key, value in base_env.items() if key.upper() not in ("TEMP", "TMP", "DESKTOP_AI_COMPANION_DATA_ROOT")}
     if command == [CORETESTS_EXE]:
         child_env = dict(base_env)
         data_root = tempfile.mkdtemp(prefix="c-", dir=RUN_TEMP)
@@ -37679,14 +37698,15 @@ def mutant_ceiling(flag):
     return int(min(BACKSTOP_SECONDS, max(MUTANT_CEILING_FLOOR_SECONDS, scaled)))
 
 
-def selftest(flag, marker):
+def selftest(flag, marker, *, attended=False):
     """(report, exit code) for one run, or (None, why) when nothing can be concluded from it.
 
     The marker is deleted first and the delete is ASSERTED: a marker that cannot be removed would
     otherwise be read as this run's verdict (the STALEMARKER hole Test-ModuleSelfTests.ps1 closed on
     2026-09-28). A run that exits without writing one is a non-result too, never a pass.
     """
-    limit = mutant_ceiling(flag)
+    baseline_key = flag + " (attended)" if attended and flag == BLINKING_LED_FLAG else flag
+    limit = mutant_ceiling(baseline_key)
     pseudo = PSEUDO_FLAGS.get(flag)
     if pseudo is not None:
         # The pseudo-flags take the same ceiling as an exe flag (N-audit-1106-348): they were dispatched before it was
@@ -37713,10 +37733,10 @@ def selftest(flag, marker):
     try:
         # Only the UTF-8 marker below is graded. A Windows child may write its console stream in
         # the active ANSI code page, so decoding this unused capture with Python -X utf8 can fail.
-        proc = run_bytes([EXE, flag], capture_output=True, timeout=limit, env=CHILD_ENV)
+        proc = run_bytes([EXE, flag], capture_output=True, timeout=limit, env=CHILD_ENV, attended=attended)
     except subprocess.TimeoutExpired:
-        return None, timed_out(flag, limit)
-    BASELINE_SECONDS.setdefault(flag, time.monotonic() - started)
+        return None, timed_out(baseline_key, limit)
+    BASELINE_SECONDS.setdefault(baseline_key, time.monotonic() - started)
     if not os.path.isfile(path):
         return None, "no marker written (exit %d)" % proc.returncode
     try:
@@ -37806,8 +37826,8 @@ def module_selftests_runner(timeout):
     DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1 the real-input rules). A resource-wait timeout returns no report.
     The other problems become "FAIL: <text>" for the grader. OK lines retain their text. The exit code becomes
     the column-0 RESULT= line. Run under Windows PowerShell with its own module path, as template_selftest() does, and with
-    this harness's CHILD_ENV, so the runner's private TEMP sits under RUN_TEMP and the variable is whatever this harness
-    was started with. And under Set-StrictMode -Version Latest, as tests\\run-gate.ps1 runs it (the gate sets it and the
+    this harness's private TEMP and no-real-input pin. And under Set-StrictMode -Version Latest, as
+    tests\\run-gate.ps1 runs it (the gate sets it and the
     runner, invoked with &, inherits it): the first cut ran it with -File, without strict mode, and passed a runner whose
     $null.Count threw in every gate run.
     """
@@ -38368,9 +38388,9 @@ def case_order(plan):
     return sorted(zip(plan.indices, plan.cases), key=lambda pair: (pair[1][4] is None, pair[1][4] or ""))
 
 
-def score(plan):
+def score(plan, *, allow_real_input=False):
     cases = plan.cases
-    print(real_input_notice(os.environ))
+    policy, attended = plan_input_policy(cases, allow_real_input)
     print(documents_watch_notice())
     # Before anything is built: a watch that cannot see its own scratch writes cannot vouch for the real folder.
     watch_failures = documents_watch_selfcheck(os.path.join(RUN_TEMP, "dp-watch-check"))
@@ -38385,8 +38405,11 @@ def score(plan):
         print("BASELINE BUILD FAILED")
         print(out[-800:])
         return 2
-    for flag, marker in baselines_for(cases):
-        report, code, leak = watched_selftest(flag, marker)
+    attended_run = partial(watched_selftest, attended=True)
+    baselines = [(flag, marker, watched_selftest) for flag, marker in baselines_for(c for c in cases if c[0] not in attended)]
+    baselines.extend((flag, marker, attended_run) for flag, marker in baselines_for(c for c in cases if c[0] in attended))
+    for flag, marker, run in baselines:
+        report, code, leak = run(flag, marker)
         if leak:
             print("STOPPED in the baseline run of %s: %s" % (flag, leak))
             return 2
@@ -38452,7 +38475,6 @@ def score(plan):
     fired = 0
     not_run = 0
     leaked = None
-    withheld = real_input_withheld(os.environ)
     rebuilt = True
     dirty = None
     switches = 0
@@ -38460,11 +38482,12 @@ def score(plan):
     restore_stopped = False
     try:
         for index, (name, path, old, new, csproj, artifact, flag, marker, expect) in case_order(plan):
-            not_run_outcome = real_input_outcome(name, os.environ)
+            not_run_outcome = real_input_outcome(name, policy)
             if not_run_outcome is not None:
                 not_run += 1
                 print("  %-52s %s" % (name, not_run_outcome))
                 continue
+            run = attended_run if name in attended else watched_selftest
             base = read(path)
             old_v, new_v = line_ending_variant(base, old, new)
             if base.count(old_v) != 1:
@@ -38517,7 +38540,7 @@ def score(plan):
                 write(path, mutant)
                 time.sleep(1.1)
                 if csproj is None:
-                    report, code, leak = watched_selftest(flag, marker)
+                    report, code, leak = run(flag, marker)
                 else:
                     underneath = watch.changed()
                     if underneath:
@@ -38534,7 +38557,7 @@ def score(plan):
                     else:
                         proof = "%s %s -> %s" % (os.path.basename(artifact), baseline_sha[artifact][:16],
                                                  artifact_sha256(artifact)[:16])
-                        report, code, leak = watched_selftest(flag, marker)
+                        report, code, leak = run(flag, marker)
             finally:
                 write(path, base)
                 # Only once the original bytes are back: a restore that raises keeps the record for the next run.
@@ -38713,10 +38736,11 @@ def main():
     # Before anything is printed (N-bd-w7-aibrain-1-03): a FAIL detail quoting a pane's check mark ended the run under a
     # redirected cp1252 stdout, with every later selected case unrun. mutation_process.utf8_stdio says why UTF-8.
     utf8_stdio()
-    documents = documents_folder()
-    DOCUMENTS_REMEMBRANCE = os.path.join(documents, "Remembrance") if documents else None
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
     add_selection_arguments(parser)
+    parser.add_argument("--allow-real-input", action="store_true",
+                        help="owner at the keyboard only: permit real Scroll Lock presses for the two attended Blinking LED cases and their baseline; "
+                             "%s=1 still withholds input" % NO_REAL_INPUT_VARIABLE)
     parser.add_argument("--check-patterns", action="store_true",
                         help="count every case's pattern in its file and exit 1 on any not matching once; builds nothing")
     args = parser.parse_args()
@@ -38730,6 +38754,16 @@ def main():
         print(plan.json())
         return 0
     print("CASEPLAN " + plan.summary())
+    CHILD_ENV = dict(os.environ)
+    _, attended = plan_input_policy(plan.cases, args.allow_real_input)
+    print(real_input_notice(args.allow_real_input, attended))
+    if not attended:
+        selected = {case[0] for case in plan.cases}
+        for name in NEEDS_REAL_INPUT:
+            # These startup notices precede every runtime refusal. Only indented verdicts count for a shard.
+            print("REAL INPUT: NOT RUN (%s) %s" % ("selected" if name in selected else "unselected", name))
+    documents = documents_folder()
+    DOCUMENTS_REMEMBRANCE = os.path.join(documents, "Remembrance") if documents else None
     JOURNAL = RestoreJournal(journal_path(__file__))
     stopped = repair_stranded_mutant()
     if stopped is not None:
@@ -38750,10 +38784,9 @@ def main():
         # WPF's catalog pane requires TEMP and app data to be disjoint. Keep the
         # marker TEMP at its existing short length and allocate both roots under TEMP.
         RUN_DATA = tempfile.mkdtemp(prefix="dp-gd-", dir=TEMP)
-        CHILD_ENV = dict(os.environ)
         CHILD_ENV["TEMP"] = RUN_TEMP
         CHILD_ENV["TMP"] = RUN_TEMP
-        code = score(plan)
+        code = score(plan, allow_real_input=True) if args.allow_real_input else score(plan)
         keep = code != 0
         return code
     finally:

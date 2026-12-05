@@ -503,7 +503,7 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
     @contextlib.contextmanager
     def synthetic_main(self, folder, score):
         harness = self.harness
-        plan = types.SimpleNamespace(summary=lambda: "synthetic")
+        plan = types.SimpleNamespace(summary=lambda: "synthetic", cases=())
         with tempfile.TemporaryDirectory(prefix="guard-caller-", dir=TESTS) as caller, \
                 patch.dict(os.environ, {"DESKTOP_AI_COMPANION_DATA_ROOT": caller}), \
                 patch.object(harness, "TEMP", folder), patch.object(harness, "RUN_TEMP", None), \
@@ -981,7 +981,7 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
             journal_file = os.path.join(folder, "guards.restore-journal.json")
             RestoreJournal(journal_file).record(str(target), b"original", b"mutant left behind", "synthetic case")
             seen = []
-            plan = types.SimpleNamespace(summary=lambda: "synthetic", json=lambda: "{}")
+            plan = types.SimpleNamespace(summary=lambda: "synthetic", json=lambda: "{}", cases=())
             with patch.object(harness, "journal_path", return_value=journal_file), \
                  patch.object(harness, "JOURNAL", None), \
                  patch.object(harness, "RUN_TEMP", None), \

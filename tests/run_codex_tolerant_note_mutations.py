@@ -477,6 +477,10 @@ class Runner:
         temp = self.evidence / (label + "-temp")
         temp.mkdir()
         env = dict(os.environ, TEMP=str(temp), TMP=str(temp), DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT="1")
+        if Path(argv[0]) == ROOT / HOST:
+            data = self.evidence / (label + "-data")
+            data.mkdir()
+            env["DESKTOP_AI_COMPANION_DATA_ROOT"] = str(data)
         record = {"label": label, "argv": argv, "timeoutSeconds": timeout, "temporaryDirectory": str(temp)}
         self.report["commands"].append(record)
         out_path = self.evidence / (label + ".out.txt")
@@ -548,6 +552,8 @@ def write_json_new(path: Path, value: dict) -> None:
 
 
 def self_test(folder: Path) -> dict:
+    from unittest import mock
+
     checks = []
     def rejects(name, callback):
         try: callback()
@@ -599,6 +605,35 @@ def self_test(folder: Path) -> dict:
     rejects("duplicate module target refused", lambda: grade_negative({**module_negative,
         "output":"  [agentbroker] FAIL: MODULE_LABEL\n"+module_negative["output"]},module))
     rejects("module exception is not a killed assertion", lambda: grade_negative({"exitCode":1,"output":"EXC: MODULE_LABEL\nRESULT=FAIL\n"},module))
+    # Observe the environment actually handed to the module's process on two separate attempts.
+    module_evidence = folder / "module-launches"
+    module_evidence.mkdir()
+    module_runner = Runner(module_evidence, {"commands": []}, folder / "offline.config")
+    seen_data = set()
+
+    def synthetic_module(argv, *, env, **_options):
+        assert argv == [str(folder / HOST), "--module-selftest=agentbroker"]
+        marker_root = Path(env["TEMP"])
+        assert marker_root == Path(env["TMP"]) and marker_root.parent == module_evidence
+        data = Path(env.get("DESKTOP_AI_COMPANION_DATA_ROOT", ""))
+        if (not data.is_absolute() or data.parent != module_evidence or data == marker_root
+                or data in seen_data or not data.is_dir() or any(data.iterdir())):
+            raise AssertionError("TOLERANT_NOTE_MODULE_PRIVATE_DATA_ROOT")
+        if env.get("DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT") != "1":
+            raise AssertionError("TOLERANT_NOTE_MODULE_NO_REAL_INPUT")
+        seen_data.add(data)
+        (marker_root / "dp-module-agentbroker-selftest.txt").write_text("synthetic marker", encoding="utf-8")
+        return mock.Mock(**{"wait.return_value": 0, "poll.return_value": 0})
+
+    caller = {"DESKTOP_AI_COMPANION_DATA_ROOT": str(folder / "caller-data"),
+              "DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT": "0"}
+    with mock.patch.object(sys.modules[__name__], "ROOT", folder), mock.patch.dict(os.environ, caller), \
+            mock.patch.object(subprocess, "Popen", side_effect=synthetic_module) as launch:
+        for attempt in ("first", "second"):
+            result = module_runner.test("module", attempt)
+            assert result == {"exitCode": 0, "output": "synthetic marker"}
+        assert launch.call_count == 2
+    checks.extend(["TOLERANT_NOTE_MODULE_PRIVATE_DATA_ROOT", "TOLERANT_NOTE_MODULE_NO_REAL_INPUT"])
     events = []
     class InterruptedProcess:
         stopped = False
