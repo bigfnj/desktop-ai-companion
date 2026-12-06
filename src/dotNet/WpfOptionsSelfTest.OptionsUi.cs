@@ -1168,8 +1168,8 @@ namespace DesktopAICompanion
                     finishedFirst + ", folder " + Directory.Exists(barFolder) + "; " + finished.Describe() + "; " + finished.Pane.StatusText + ")",
                     finishedBegan && finishedDone && finishedFirst && !Directory.Exists(barFolder) && AttemptFolders(finished) == 0 &&
                     finished.MarkedIds().Length == 0 && finished.RestartQuestions() == 0 &&
-                    finished.Pane.StatusText == "Didn't reinstall Bar: its install folder is no longer there, and no uninstall the app checked " +
-                        "when you pressed the button is waiting for it, so the app did not put it back. Install it again if you want it.");
+                    finished.Pane.StatusText == "Didn't reinstall Bar: its install folder was not there when the app looked, and no uninstall the " +
+                        "app checked when you pressed the button is waiting for it, so the app did not put it back. Install it again if you want it.");
 
                 // ---- (2) Install over an uninstall whose cancel cannot be written ----
                 var stuck = new ModulesPaneProbe(root, "install-cancel-fails");
@@ -1249,6 +1249,71 @@ namespace DesktopAICompanion
                 string releaseDetail;
                 if (!DesktopAICompanion.Plugins.SelfTestScratch.TryRelease(root, out releaseDetail))
                     sb.AppendLine("NOTE: hostmods round-5 scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// Marathon-1201 lane w2-hostmods, round 6, the review's second point, at the pane. A failed row's Reinstall finds no
+        /// install folder as its download finishes (a later uninstall removed and finished it, as in round 5's first case), and
+        /// another copy of the app puts a module in that folder before the placement. The refusal is right, and the status line
+        /// says what the app finds once it refuses, something in the folder, never that the folder is not there.
+        /// </summary>
+        private static bool ModulesPaneHostModsRound6(StringBuilder sb)
+        {
+            bool ok = true;
+            string root = DesktopAICompanion.Plugins.SelfTestScratch.Create("hostmods6");
+            SynchronizationContext previousContext = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(
+                new System.Windows.Threading.DispatcherSynchronizationContext(System.Windows.Threading.Dispatcher.CurrentDispatcher));
+            try
+            {
+                var refilled = new ModulesPaneProbe(root, "reinstall-folder-refilled");
+                refilled.FailedToLoad("bar", "Bar", "2.0.0", "Could not load file or assembly.");
+                refilled.Held["bar"] = new TaskCompletionSource<byte[]>();
+                refilled.Build();
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(refilled.Buttons(), "Reinstall v2.0.0"));
+                bool began = PumpUntil(delegate { return refilled.Downloads.Count == 1; }, 20000);
+                // Another copy of the app confirms an uninstall of bar, and a start removes it and finishes.
+                DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval("bar", "bar", refilled.RemovalMarker);
+                IReadOnlyList<string> leftAtStart = DesktopAICompanion.Plugins.PendingModuleRemovals.ProcessPending(refilled.ModulesRoot,
+                    refilled.RemovalMarker, Path.Combine(root, "reinstall-folder-refilled", "data"), refilled.StagingRoot, null);
+                string barFolder = Path.Combine(refilled.ModulesRoot, "bar");
+                bool removedFirst = leftAtStart.Count == 0 && !Directory.Exists(barFolder) && !File.Exists(refilled.RemovalMarker);
+                // Then another copy of the app installs bar while this one unpacks: the module is in the folder before this
+                // copy's placement looks.
+                string siblingDll = Path.Combine(barFolder, "bar.dll");
+                refilled.BeforePlacement = delegate (string folder)
+                {
+                    Directory.CreateDirectory(barFolder);
+                    File.WriteAllText(siblingDll, "another copy's install");
+                };
+                refilled.Held["bar"].SetResult(ModulesPaneProbe.Payload(refilled.Catalog.Modules[0]));
+                bool done = PumpUntil(delegate { return !refilled.Pane.IsBusy; }, 20000);
+                string status = refilled.Pane.StatusText;
+                string folderNow = Directory.Exists(barFolder)
+                    ? string.Join(",", Array.ConvertAll(Directory.GetFileSystemEntries(barFolder), entry => Path.GetFileName(entry))) + " " +
+                      (File.Exists(siblingDll) ? File.ReadAllText(siblingDll) : "no dll")
+                    : "gone";
+                ok &= Check(sb, "reinstall-folder-refilled: a reinstall refused over a folder another copy filled meanwhile says the folder has something in it, never that it is not there (round 6; removed first " +
+                    removedFirst + ", folder " + folderNow + "; " + refilled.Describe() + "; " + status + ")",
+                    began && done && removedFirst && folderNow == "bar.dll another copy's install" && AttemptFolders(refilled) == 0 &&
+                    refilled.MarkedIds().Length == 0 && refilled.RestartQuestions() == 0 &&
+                    status == "Didn't reinstall Bar: something was put in its install folder after the download finished, so the app " +
+                        "left that as it is and put nothing over it." &&
+                    status.IndexOf("not there", StringComparison.Ordinal) < 0 && status.IndexOf("no longer", StringComparison.Ordinal) < 0);
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("FAIL: the hostmods round-6 probe threw " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(previousContext);
+                string releaseDetail;
+                if (!DesktopAICompanion.Plugins.SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: hostmods round-6 scratch left for the next sweep (" + releaseDetail + ")");
             }
             return ok;
         }

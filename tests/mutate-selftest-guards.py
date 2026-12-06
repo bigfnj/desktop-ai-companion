@@ -38064,8 +38064,12 @@ CASES += (
      b"            if (needsMigration && grantsDirectory != null)\n",
      b"            if (needsMigration && grantsDirectory == null)\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     # Round 5 measured a second owner (r5-touch-host.log, COLLATERAL with exactly this label): round 4's check fails the
-     # start's older-line migration part-way and needs the revocation recorded before it, which the mutant skips.
+     # Round 5 measured a second owner (r5-touch-host.log, COLLATERAL with exactly this label). Production writes the migrated
+     # line BEFORE any revocation is recorded, and a line whose migration write failed waits for the next start. Round 4's
+     # check fails that write part-way and expects the start to stop for the line: the Allow given survives, and both marker
+     # writes (the migration and the final rewrite) are witnessed. The mutant skips the migration write, so only the final
+     # rewrite is witnessed, and the older line goes on to its revocation and removal (measured: aibrain removed, allowed
+     # False, failed on one write). Comment corrected by round 6 (Codex C's NIT): round 5's had the order backwards.
      ("uninstall-grant: an older line is given an operation before its revocation is recorded",
       "removal-write: a start whose older-line migration and final rewrite fail part-way")),
     # MEDIUM-5: a publication cancels only the uninstall it reviewed, and reports partial progress as such.
@@ -38252,10 +38256,11 @@ CASES += (
     # MEDIUM-2: the cancel is durable before the move. The first mutant moves the module in when the cancel failed (round 4's
     # outcome: the old line and its receipt over a new folder); the second drops the write-back after a failed move; the third
     # reports a failed cancel as a failed install with no word of the uninstall that still runs.
+    # Re-pointed by round 6: the failed cancel drops the placement's intent first.
     ("w2-hostmods r5: a placement whose cancel fails still moves the module in",
      PENDING_REMOVALS,
-     b"                catch (Exception ex) { throw new UninstallNotCancelledException(ex); }\n",
-     b"                catch (Exception ex) { place(); throw new UninstallNotCancelledException(ex); }\n",
+     b"                catch (Exception ex) { DropPlacement(intent); throw new UninstallNotCancelledException(ex); }\n",
+     b"                catch (Exception ex) { DropPlacement(intent); place(); throw new UninstallNotCancelledException(ex); }\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      "placement-receipt: a placement whose cancel fails places nothing, and the next start finishes the uninstall it found"),
     ("w2-hostmods r5: a move that fails after the cancel leaves the uninstall cancelled",
@@ -38289,6 +38294,69 @@ CASES += (
      b"                                                    \"while it downloaded, and the uninstall still runs at the next start.\";\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "update-all-before-transfer: Update all's refusal over an uninstall confirmed before that module's transfer says only that it does not match"),
+    # ---- marathon-1201 lane w2-hostmods, round 6 (Codex C's sealed delta review of d2ebef6e..2875cfee) ----
+    # MEDIUM: a placement whose process stops between its durable steps. The placement records its intent before the cancel,
+    # and every start settles the intents left (PendingModuleRemovals.ReconcilePlacements). The self-test ends the "process"
+    # through PlacementStepForSelfTest after the cancel and after the move, then runs a real ProcessPending. The first two
+    # mutants take the intent away (never written; never read at a start), so all three checks that leave one behind fail:
+    # both stop checks and round 5's write-back failure, whose words now promise the next start puts the uninstall back.
+    ("w2-hostmods r6: a placement records no intent before its cancel",
+     PENDING_REMOVALS,
+     b"                if (!DesktopAICompanion.ModuleKit.AtomicFile.TryWriteAllText(intent, string.Join(\"\\n\", mine) + \"\\n\", null))\n",
+     b"                if (intent == null)\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("placement-stop: a start after a placement that stopped between its cancel and its move puts the uninstall back and finishes it",
+      "placement-stop: a start after a placement that stopped once the module was in place keeps the module and clears the old receipt",
+      "placement-receipt: a move that fails after the cancel puts the uninstall back, and the next start finishes it; one that cannot be put back says so")),
+    ("w2-hostmods r6: a start never settles the placements an earlier process left",
+     PENDING_REMOVALS,
+     b"            ReconcilePlacements(modulesRoot, markerPath, log);\n",
+     b"            GC.KeepAlive(log);\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("placement-stop: a start after a placement that stopped between its cancel and its move puts the uninstall back and finishes it",
+      "placement-stop: a start after a placement that stopped once the module was in place keeps the module and clears the old receipt",
+      "placement-receipt: a move that fails after the cancel puts the uninstall back, and the next start finishes it; one that cannot be put back says so")),
+    # The stop before the move (the first leg): the start finds no module and does not put the cancelled lines back. Round 5's
+    # write-back failure leaves the same state, so its check fails too.
+    ("w2-hostmods r6: a start after a stop before the move leaves the uninstall cancelled",
+     PENDING_REMOVALS,
+     b"                WriteIds(marker, restored);\n",
+     b"                GC.KeepAlive(restored);\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("placement-stop: a start after a placement that stopped between its cancel and its move puts the uninstall back and finishes it",
+      "placement-receipt: a move that fails after the cancel puts the uninstall back, and the next start finishes it; one that cannot be put back says so")),
+    # The stop after the move (the second leg): the start takes a placed module for one never moved in and puts the old lines
+    # back over it, whose receipt then refuses it as a different installation; the second mutant keeps that receipt.
+    ("w2-hostmods r6: a start after a stop once placed takes the module for one never moved in",
+     PENDING_REMOVALS,
+     b"            if (Directory.Exists(Path.Combine(modulesRoot, folder)))\n",
+     b"            if (Directory.Exists(Path.Combine(modulesRoot, folder, \"-\")))\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "placement-stop: a start after a placement that stopped once the module was in place keeps the module and clears the old receipt"),
+    ("w2-hostmods r6: a start keeps the removed folder's receipt under the module placed since",
+     PENDING_REMOVALS,
+     b"                File.Delete(ModuleRemovalTarget.ReceiptPath(marker, folder));\n",
+     b"                GC.KeepAlive(marker);\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "placement-stop: a start after a placement that stopped once the module was in place keeps the module and clears the old receipt"),
+    # The same uninstall confirmed again before that start: the mutant deletes its receipt, so after a stop before the move the
+    # confirmation can never finish (no folder, no receipt), and after a stop once placed the stale receipt the second check
+    # needs as its witness is never there.
+    ("w2-hostmods r6: a confirmation during a stopped placement forgets the receipt it cancelled",
+     PENDING_REMOVALS,
+     b"marked.Concat(cancelledByPlacement).Any(",
+     b"marked.Concat(cancelledByPlacement.Take(0)).Any(",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("placement-stop: a start after a placement that stopped between its cancel and its move puts the uninstall back and finishes it",
+      "placement-stop: a start after a placement that stopped once the module was in place keeps the module and clears the old receipt")),
+    # LOW: the refusal's words about the install folder come from a look once the placement refused. The mutant takes them
+    # from nothing, which is round 5's claim that the folder is not there, false once another copy has filled it.
+    ("w2-hostmods r6: the reinstall refusal says the folder is not there without looking",
+     W2_PANE,
+     b"                if (IsUp) _status.Text = NothingToReinstallText(module, Directory.Exists(SafeModuleDir(module.Id)));\n",
+     b"                if (IsUp) _status.Text = NothingToReinstallText(module, false);\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "reinstall-folder-refilled: a reinstall refused over a folder another copy filled meanwhile says the folder has something in it, never that it is not there"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

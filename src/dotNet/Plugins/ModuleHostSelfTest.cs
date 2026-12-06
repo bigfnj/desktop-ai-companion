@@ -4893,6 +4893,13 @@ namespace DesktopAICompanion.Plugins
             return ok;
         }
 
+        /// <summary>A process that ends between a placement's durable steps, as PlacementKeepsWhatItFinds simulates one (round 6):
+        /// thrown from PendingModuleRemovals.PlacementStepForSelfTest, a type no catch of the placement names.</summary>
+        private sealed class PlacementStopped : Exception
+        {
+            internal PlacementStopped(string step) : base("the process stops at " + step) { }
+        }
+
         /// <summary>
         /// Marathon 1201 round 5, the review's first and second points, at the host: a new module's placement
         /// (PendingModuleRemovals.InstallUnlessRemovedSince), with a move standing for the pane's. (1) A reinstall whose install
@@ -4900,8 +4907,13 @@ namespace DesktopAICompanion.Plugins
         /// state places the module (the WITNESS: only a reinstall needs something to replace). (2) A real uninstall whose
         /// folder went while its data cleanup waits, its receipt bound to the removed folder's identity: a placement whose
         /// cancel fails places nothing, and the next start finishes that uninstall; a move that fails after the cancel puts the
-        /// line back, and the next start finishes it too, and one that cannot put it back says both causes; a reinstall that
-        /// goes through leaves no line and no receipt, and the next start leaves the new folder alone (the WITNESS).
+        /// line back, and the next start finishes it too, and one that cannot put it back says both causes (and, since round 6,
+        /// that the next start puts it back, which it does); a reinstall that goes through leaves no line and no receipt, and
+        /// the next start leaves the new folder alone (the WITNESS). (3) Round 6, the review's first point: a placement whose
+        /// process stops after the cancel and before the move, or after the move and before the receipt goes, through
+        /// PendingModuleRemovals.PlacementStepForSelfTest; a real ProcessPending as the next start puts the uninstall back and
+        /// finishes it in the first case, and keeps the module and clears the receipt in the second, with an unrelated line,
+        /// another copy's install and a later confirmation of the same uninstall each kept to.
         /// </summary>
         private static bool PlacementKeepsWhatItFinds(StringBuilder sb)
         {
@@ -4970,6 +4982,11 @@ namespace DesktopAICompanion.Plugins
                         PendingModuleRemovals.IsMarked("demo", f.Marker) + ", receipt " +
                         File.Exists(ModuleRemovalTarget.ReceiptPath(f.Marker, "demo")) + ", data " + Directory.Exists(Path.Combine(f.Data, "demo"));
                 };
+                // Whether a placement's intent (round 6) is left beside the marker.
+                Func<RemovalGrantFixture, bool> intended = delegate (RemovalGrantFixture f)
+                {
+                    return File.Exists(ModuleRemovalTarget.PlacementPath(Path.GetFullPath(f.Marker), "demo"));
+                };
 
                 // Every scenario below starts from that state, in a fixture of its own. A start that leaves anything else (a
                 // mutant that loses the line, the receipt or the identity) fails this one check, and the scenarios, which read
@@ -4979,8 +4996,16 @@ namespace DesktopAICompanion.Plugins
                 var moveFails = receipted("move-fails");
                 var lost = receipted("move-and-restore-fail");
                 var placed = receipted("placed");
-                string setUp = state(cancelFails) + "; " + state(moveFails) + "; " + state(lost) + "; " + state(placed);
-                bool receiptedAll = setUp == string.Join("; ", receiptedState, receiptedState, receiptedState, receiptedState);
+                // Round 6's stops (the review's first point), each from the same state in a fixture of its own.
+                var stoppedBeforeMove = receipted("stopped-before-move");
+                var stoppedConfirmedAgain = receipted("stopped-confirmed-again");
+                var stoppedAfterMove = receipted("stopped-after-move");
+                var stoppedThenInstalled = receipted("stopped-then-installed");
+                var stoppedThenUninstalled = receipted("stopped-then-uninstalled");
+                var fixtures = new[] { cancelFails, moveFails, lost, placed, stoppedBeforeMove, stoppedConfirmedAgain, stoppedAfterMove,
+                    stoppedThenInstalled, stoppedThenUninstalled };
+                string setUp = string.Join("; ", Array.ConvertAll(fixtures, f => state(f)));
+                bool receiptedAll = Array.TrueForAll(fixtures, f => state(f) == receiptedState);
                 ok &= Check(sb, "placement-receipt: SETUP a real uninstall whose data cleanup waits leaves its line and its receipt (round 5; " +
                     setUp + ")", receiptedAll);
                 if (!receiptedAll) return ok;
@@ -5037,15 +5062,20 @@ namespace DesktopAICompanion.Plugins
                 catch (PendingModuleRemovals.UninstallNotRestoredException ex) { lostOutcome = ex.Message; }
                 catch (IOException ex) { lostOutcome = ex.GetType().Name + ": " + ex.Message; }
                 finally { PendingModuleRemovals.PartWayThroughWriteForSelfTest = null; }
-                string lostGot = state(lost);
+                // Round 6: the placement's intent stays when its write-back fails, and the next start puts the uninstall back
+                // and finishes it, as the words now say.
+                string lostGot = state(lost) + ", intent " + intended(lost);
+                IReadOnlyList<string> lostLeft = start(lost);
+                string lostNext = "left " + lostLeft.Count + ", " + state(lost) + ", intent " + intended(lost);
                 ok &= Check(sb, "placement-receipt: a move that fails after the cancel puts the uninstall back, and the next start finishes it; one that cannot be put back says so (round 5; " +
-                    moveGot + "; " + moveOutcome + "; next start " + moveNext + "; " + lostGot + "; " + lostOutcome + ")",
+                    moveGot + "; " + moveOutcome + "; next start " + moveNext + "; " + lostGot + "; " + lostOutcome + "; round 6, next start " + lostNext + ")",
                     moveOutcome == "IOException: the move fails here" &&
                     moveGot == "installed False, marked True, receipt True, data True, intact True" &&
                     moveNext == "left 0, installed False, marked False, receipt False, data False" &&
-                    lostGot == "installed False, marked False, receipt True, data True" &&
+                    lostGot == "installed False, marked False, receipt True, data True, intent True" &&
                     lostOutcome == "the move fails here The uninstall that was waiting for it had been cancelled first and could not be put back " +
-                        "(the write fails part-way here), so it no longer runs at the next start, and what it had not removed yet stays.");
+                        "now (the write fails part-way here); the next start puts it back, and it runs then." &&
+                    lostNext == "left 0, installed False, marked False, receipt False, data False, intent False");
 
                 // (2c) A reinstall whose reviewed uninstall still waits goes through: no line, no receipt, and the next start
                 // neither refuses the new folder as a different installation nor skips it.
@@ -5059,6 +5089,91 @@ namespace DesktopAICompanion.Plugins
                 ok &= Check(sb, "placement-receipt: WITNESS a reinstall that goes through leaves no line and no receipt, and the next start leaves the new folder alone (round 5; " +
                     placedGot + "; next start left " + placedLeft.Count + ", demo.dll " + placedFile + ")",
                     placedGot == "installed True, marked False, receipt False, data True" && placedLeft.Count == 0 && placedFile == "new");
+
+                // (3) ROUND 6, THE REVIEW'S FIRST POINT: a placement whose process stops between its durable steps. The stop is a
+                // throw from PlacementStepForSelfTest that no catch of the placement sees, as none runs when a process ends, and
+                // the next start is a real ProcessPending. What the user is left with must be the uninstall still to run or the
+                // new module in place, never neither.
+                Func<RemovalGrantFixture, string, string> stopAt = delegate (RemovalGrantFixture f, string step)
+                {
+                    string reviewed = PendingModuleRemovals.RevisionOf("demo", f.Marker);
+                    string attempt = download(f);
+                    PendingModuleRemovals.PlacementStepForSelfTest = delegate (string reached)
+                    {
+                        if (reached == step) throw new PlacementStopped(reached);
+                    };
+                    try
+                    {
+                        PendingModuleRemovals.InstallUnlessRemovedSince("demo", reviewed, true, f.Marker,
+                            delegate { Directory.Move(attempt, Path.Combine(f.Modules, "demo")); });
+                        return "not stopped";
+                    }
+                    catch (PlacementStopped ex) { return ex.Message; }
+                    finally { PendingModuleRemovals.PlacementStepForSelfTest = null; }
+                };
+                Func<RemovalGrantFixture, string> left = delegate (RemovalGrantFixture f)
+                {
+                    return state(f) + ", intent " + intended(f);
+                };
+                Func<RemovalGrantFixture, string> settled = delegate (RemovalGrantFixture f)
+                {
+                    IReadOnlyList<string> unfinished = start(f);
+                    return "left " + unfinished.Count + ", " + left(f);
+                };
+
+                // (3a) Stopped after the cancel, before the move: the next start puts the uninstall back and finishes it, and an
+                // unrelated uninstall marked beside it runs too. The same uninstall confirmed again before that start (another
+                // copy of the app) stands in for the cancelled lines, keeps the receipt, and finishes as well.
+                InstallRemovalFixture(stoppedBeforeMove.Modules, "other");
+                PendingModuleRemovals.MarkForRemoval("other", "other", stoppedBeforeMove.Marker);
+                string beforeMoveStop = stopAt(stoppedBeforeMove, "cancelled");
+                string beforeMoveLeft = left(stoppedBeforeMove);
+                string beforeMoveNext = settled(stoppedBeforeMove) + ", other " + Directory.Exists(Path.Combine(stoppedBeforeMove.Modules, "other"));
+                string againStop = stopAt(stoppedConfirmedAgain, "cancelled");
+                PendingModuleRemovals.MarkForRemoval("demo", "demo", stoppedConfirmedAgain.Marker);
+                string againLeft = left(stoppedConfirmedAgain);
+                string againNext = settled(stoppedConfirmedAgain);
+                ok &= Check(sb, "placement-stop: a start after a placement that stopped between its cancel and its move puts the uninstall back and finishes it (round 6; " +
+                    beforeMoveStop + ": " + beforeMoveLeft + "; next start " + beforeMoveNext + "; confirmed again, " + againStop + ": " +
+                    againLeft + "; next start " + againNext + ")",
+                    beforeMoveStop == "the process stops at cancelled" &&
+                    beforeMoveLeft == "installed False, marked False, receipt True, data True, intent True" &&
+                    beforeMoveNext == "left 0, installed False, marked False, receipt False, data False, intent False, other False" &&
+                    againStop == "the process stops at cancelled" &&
+                    againLeft == "installed False, marked True, receipt True, data True, intent True" &&
+                    againNext == "left 0, installed False, marked False, receipt False, data False, intent False");
+
+                // (3b) Stopped once the module was in place, before the receipt went: the next start keeps the module and clears
+                // the receipt, which names the folder the uninstall removed. A module another copy of the app installs after a
+                // stop at the cancel is kept the same way, and an uninstall of the new module confirmed after a stop removes it
+                // at that start instead of being refused as a different installation.
+                string afterMoveStop = stopAt(stoppedAfterMove, "placed");
+                string afterMoveLeft = left(stoppedAfterMove);
+                string afterMoveNext = settled(stoppedAfterMove) + ", demo.dll " + ReadOr(Path.Combine(stoppedAfterMove.Modules, "demo", "demo.dll"));
+                string installedStop = stopAt(stoppedThenInstalled, "cancelled");
+                string siblingAttempt = download(stoppedThenInstalled);
+                File.WriteAllText(Path.Combine(siblingAttempt, "demo.dll"), "sibling");
+                PendingModuleRemovals.InstallUnlessRemovedSince("demo", PendingModuleRemovals.RevisionOf("demo", stoppedThenInstalled.Marker), false,
+                    stoppedThenInstalled.Marker, delegate { Directory.Move(siblingAttempt, Path.Combine(stoppedThenInstalled.Modules, "demo")); });
+                string installedLeft = left(stoppedThenInstalled);
+                string installedNext = settled(stoppedThenInstalled) + ", demo.dll " + ReadOr(Path.Combine(stoppedThenInstalled.Modules, "demo", "demo.dll"));
+                string uninstalledStop = stopAt(stoppedThenUninstalled, "placed");
+                PendingModuleRemovals.MarkForRemoval("demo", "demo", stoppedThenUninstalled.Marker);
+                string uninstalledLeft = left(stoppedThenUninstalled);
+                string uninstalledNext = settled(stoppedThenUninstalled);
+                ok &= Check(sb, "placement-stop: a start after a placement that stopped once the module was in place keeps the module and clears the old receipt (round 6; " +
+                    afterMoveStop + ": " + afterMoveLeft + "; next start " + afterMoveNext + "; installed by another copy, " + installedStop + ": " +
+                    installedLeft + "; next start " + installedNext + "; uninstalled since, " + uninstalledStop + ": " + uninstalledLeft +
+                    "; next start " + uninstalledNext + ")",
+                    afterMoveStop == "the process stops at placed" &&
+                    afterMoveLeft == "installed True, marked False, receipt True, data True, intent True" &&
+                    afterMoveNext == "left 0, installed True, marked False, receipt False, data True, intent False, demo.dll new" &&
+                    installedStop == "the process stops at cancelled" &&
+                    installedLeft == "installed True, marked False, receipt True, data True, intent True" &&
+                    installedNext == "left 0, installed True, marked False, receipt False, data True, intent False, demo.dll sibling" &&
+                    uninstalledStop == "the process stops at placed" &&
+                    uninstalledLeft == "installed True, marked True, receipt True, data True, intent True" &&
+                    uninstalledNext == "left 0, installed False, marked False, receipt False, data False, intent False");
             }
             catch (Exception ex)
             {
@@ -5067,6 +5182,7 @@ namespace DesktopAICompanion.Plugins
             }
             finally
             {
+                PendingModuleRemovals.PlacementStepForSelfTest = null;
                 PendingModuleRemovals.PartWayThroughWriteForSelfTest = null;
                 string releaseDetail;
                 if (!SelfTestScratch.TryRelease(root, out releaseDetail))

@@ -8397,16 +8397,34 @@ CASES = (
      "lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets"),
     # Round 5 (the review's second point): the placement's cancel is written before the move. The mutant moves first, where
     # round 4 had it, and keeps every statement, so only the order differs.
+    # Re-pointed by round 6: the failed cancel drops the placement's intent, and the stop seam sits between the cancel and
+    # the move; the mutant still moves first and keeps every statement.
     ("w2-hostmods r5: a new module's placement moves it in before its cancel is written",
      os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
      b"                try { WriteIds(markerPath, others); }\n"
-     b"                catch (Exception ex) { throw new UninstallNotCancelledException(ex); }\n"
+     b"                catch (Exception ex) { DropPlacement(intent); throw new UninstallNotCancelledException(ex); }\n"
+     b"                PlacementStepForSelfTest?.Invoke(\"cancelled\");\n"
      b"                try { place(); }\n",
      b"                try { place(); }\n"
      b"                catch (Exception) { throw; }\n"
      b"                try { WriteIds(markerPath, others); }\n"
-     b"                catch (Exception ex) { throw new UninstallNotCancelledException(ex); }\n"
+     b"                catch (Exception ex) { DropPlacement(intent); throw new UninstallNotCancelledException(ex); }\n"
+     b"                PlacementStepForSelfTest?.Invoke(\"cancelled\");\n"
      b"                try { }\n",
+     "lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets"),
+    # Round 6 (the review's first point): the placement's intent is written before its cancel, so a process that stops after
+    # the cancel leaves the record the next start puts the uninstall back from. The self-test's stop seam runs after both, so
+    # only this order assertion sees the intent written after the cancel; the mutant swaps the two and keeps every statement.
+    ("w2-hostmods r6: a new module's placement writes its intent after its cancel",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
+     b"                if (!DesktopAICompanion.ModuleKit.AtomicFile.TryWriteAllText(intent, string.Join(\"\\n\", mine) + \"\\n\", null))\n"
+     b"                    throw new UninstallNotCancelledException(new IOException(\"the record of this placement could not be saved\"));\n"
+     b"                try { WriteIds(markerPath, others); }\n"
+     b"                catch (Exception ex) { DropPlacement(intent); throw new UninstallNotCancelledException(ex); }\n",
+     b"                try { WriteIds(markerPath, others); }\n"
+     b"                catch (Exception ex) { DropPlacement(intent); throw new UninstallNotCancelledException(ex); }\n"
+     b"                if (!DesktopAICompanion.ModuleKit.AtomicFile.TryWriteAllText(intent, string.Join(\"\\n\", mine) + \"\\n\", null))\n"
+     b"                    throw new UninstallNotCancelledException(new IOException(\"the record of this placement could not be saved\"));\n",
      "lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets"),
 
     # ---- lane bl/c r4 ----

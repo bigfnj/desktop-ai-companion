@@ -94,6 +94,12 @@ namespace DesktopAICompanion.Plugins
         internal static string ReceiptPath(string marker, string folder) =>
             marker + "." + Digest(folder.ToUpperInvariant()) + ".removing";
 
+        // A placement's durable intent (marathon 1201 round 6, PendingModuleRemovals.PlaceUnlessRemovedSince): the uninstall
+        // lines it cancels, kept beside the marker until the module is in place or the lines are back, so a start after a
+        // process that stopped in between can tell which happened.
+        internal static string PlacementPath(string marker, string folder) =>
+            marker + "." + Digest(folder.ToUpperInvariant()) + ".placing";
+
         private static string Digest(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
         [StructLayout(LayoutKind.Sequential)]

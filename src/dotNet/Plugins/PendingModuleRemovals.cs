@@ -153,7 +153,11 @@ namespace DesktopAICompanion.Plugins
             string entry = f + "\t" + (id ?? "") + "\t" + HostCredentialStore.NewOperation();
             // The receipt of a removal already under way stays for the same request (the same folder and identity), whatever
             // its op: it is bound to the request, never the op (ReceiptBindingOf).
-            bool sameRequest = marked.Exists(line => string.Equals(FolderOf(line), f, StringComparison.OrdinalIgnoreCase) &&
+            // A placement that stopped after cancelling this folder's uninstall (round 6) holds the cancelled lines in its intent
+            // until the next start settles it; the same request confirmed again meanwhile keeps the receipt too, so the removal
+            // that was under way still finishes (ReconcilePlacement then leaves the lines to this confirmation).
+            List<string> cancelledByPlacement = ReadIds(ModuleRemovalTarget.PlacementPath(Path.GetFullPath(markerPath), f)) ?? new List<string>();
+            bool sameRequest = marked.Concat(cancelledByPlacement).Any(line => string.Equals(FolderOf(line), f, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(ReceiptBindingOf(line), ReceiptBindingOf(entry), StringComparison.Ordinal));
             marked.RemoveAll(line => string.Equals(FolderOf(line), f, StringComparison.OrdinalIgnoreCase));
             marked.Add(entry);
@@ -279,14 +283,15 @@ namespace DesktopAICompanion.Plugins
                        "so nothing was handed over; the uninstall still runs at the next start.") { }
         }
 
-        /// <summary>A reinstall with nothing to replace (round 5, the review's first point): the install folder is gone, and no
-        /// uninstall its press checked still waits for it, so an uninstall may have been confirmed and finished meanwhile.
-        /// Nothing was placed.</summary>
+        /// <summary>A reinstall with nothing to replace (round 5, the review's first point): no uninstall its press checked still
+        /// waits for the folder, so an uninstall may have been confirmed and finished meanwhile. Nothing was placed. Worded by
+        /// round 6 (the review's second point) to say only what the check under the lease establishes: the folder's state is
+        /// not looked at here, and another copy of the app may have put a module in it since the caller found it empty.</summary>
         internal sealed class NothingToReinstallException : IOException
         {
             internal NothingToReinstallException(string folder)
-                : base("the install folder of " + folder + " is gone and no uninstall checked when this reinstall began is waiting " +
-                       "for it, so nothing was put back.") { }
+                : base("no uninstall of " + folder + " that was checked when this reinstall began is waiting any more, so nothing " +
+                       "was put in place.") { }
         }
 
         /// <summary>A placement whose uninstall could not be cancelled (round 5, the review's second point). The cancel is
@@ -305,7 +310,8 @@ namespace DesktopAICompanion.Plugins
         }
 
         /// <summary>A placement that failed after its uninstall was cancelled, where putting the uninstall back failed too
-        /// (round 5): the module is not installed, the uninstall no longer waits, and what it had not removed yet stays.</summary>
+        /// (round 5). Since round 6 the placement's intent, written before the cancel, stays: the next start puts the lines back
+        /// and the uninstall runs then (ReconcilePlacements), so the words say that, not that the uninstall is lost.</summary>
         internal sealed class UninstallNotRestoredException : IOException
         {
             internal readonly string Placing, Restoring;
@@ -320,8 +326,8 @@ namespace DesktopAICompanion.Plugins
             /// <summary>The words, each cause as the caller can show it.</summary>
             internal static string Words(string placing, string restoring)
             {
-                return placing + " The uninstall that was waiting for it had been cancelled first and could not be put back (" +
-                       restoring + "), so it no longer runs at the next start, and what it had not removed yet stays.";
+                return placing + " The uninstall that was waiting for it had been cancelled first and could not be put back now (" +
+                       restoring + "); the next start puts it back, and it runs then.";
             }
         }
 
@@ -381,6 +387,13 @@ namespace DesktopAICompanion.Plugins
         /// start as it would have. A move that fails after the cancel writes the lines back, so the uninstall and its receipt
         /// still agree; a write-back that fails too is said (UninstallNotRestoredException). The receipt goes once the module
         /// is in place.
+        ///
+        /// A STOP BETWEEN THE STEPS IS RECOVERED (round 6, the review's first point). The catches above run only while the
+        /// process does: one that ended after the cancel and before the move left the uninstall cancelled with nothing placed,
+        /// and the next start, which reads only the marker, could not find it again. The placement now records its intent (the
+        /// lines it cancels) before the cancel, and the start settles every intent left (ReconcilePlacements): the uninstall
+        /// goes back when no module was placed, and the module stays when one was. An intent that cannot be written places
+        /// nothing (UninstallNotCancelledException), as a cancel that cannot be written does.
         /// </summary>
         internal static void InstallUnlessRemovedSince(string folder, string reviewed, bool replacing, Action place)
         {
@@ -409,18 +422,108 @@ namespace DesktopAICompanion.Plugins
                     return;
                 }
                 List<string> others = marked.FindAll(line => !string.Equals(FolderOf(line), wanted, StringComparison.OrdinalIgnoreCase));
+                // THE INTENT BEFORE THE CANCEL (round 6, the review's first point): the lines this placement cancels, kept beside
+                // the marker until the module is in place or the lines are back. A process that stops after the cancel and
+                // before the move leaves it, and the next start puts the uninstall back (ReconcilePlacements); one that stops
+                // after the move leaves it too, and the next start keeps the module and clears the receipt. An intent that
+                // cannot be written places nothing, and the marker is not touched.
+                string intent = ModuleRemovalTarget.PlacementPath(Path.GetFullPath(markerPath), wanted);
+                if (!DesktopAICompanion.ModuleKit.AtomicFile.TryWriteAllText(intent, string.Join("\n", mine) + "\n", null))
+                    throw new UninstallNotCancelledException(new IOException("the record of this placement could not be saved"));
                 try { WriteIds(markerPath, others); }
-                catch (Exception ex) { throw new UninstallNotCancelledException(ex); }
+                catch (Exception ex) { DropPlacement(intent); throw new UninstallNotCancelledException(ex); }
+                PlacementStepForSelfTest?.Invoke("cancelled");
                 try { place(); }
                 catch (Exception placing)
                 {
+                    // The intent stays when the lines cannot be put back now: the next start puts them back.
                     try { WriteIds(markerPath, marked); }
                     catch (Exception restoring) { throw new UninstallNotRestoredException(placing, restoring); }
+                    DropPlacement(intent);
                     throw;
                 }
-                // The module is in place: the cancelled uninstall's receipt goes (a leftover is deleted by the next confirmation).
-                try { File.Delete(ModuleRemovalTarget.ReceiptPath(markerPath, wanted)); } catch { }
+                PlacementStepForSelfTest?.Invoke("placed");
+                // The module is in place: the cancelled uninstall's receipt goes, then the intent. A receipt that cannot be
+                // deleted now keeps the intent, and the next start deletes both.
+                try { File.Delete(ModuleRemovalTarget.ReceiptPath(markerPath, wanted)); }
+                catch (Exception) { return; }
+                DropPlacement(intent);
             }
+        }
+
+        /// <summary>--module-host-selftest's seam: runs between a placement's durable steps, handed "cancelled" (the cancel is
+        /// written, the module not moved) or "placed" (the module is moved in, the receipt not deleted), where the self-test
+        /// ends the "process" with a throw that no catch of the placement sees (round 6). Null in the app.</summary>
+        internal static Action<string> PlacementStepForSelfTest;
+
+        /// <summary>Delete a placement's intent; one left behind is settled by the next start, harmlessly.</summary>
+        private static void DropPlacement(string intent)
+        {
+            try { File.Delete(intent); } catch { }
+        }
+
+        /// <summary>
+        /// THE PLACEMENTS AN EARLIER PROCESS LEFT (marathon 1201 round 6, the review's first point), settled at the start under
+        /// the removal lease before the marker is read. A placement writes its intent, then the cancel, then moves the module
+        /// in, then deletes the receipt and the intent; a process that stopped in between left an intent, and no catch ran.
+        /// For each: the module folder there means the module was placed (by that placement, or by an install since), so the
+        /// cancelled uninstall stays cancelled and its receipt, bound to the folder it removed, goes; an uninstall confirmed
+        /// since stays marked and removes the folder there now. No folder means the move never happened: the cancelled lines go
+        /// back behind every line there now, unless a later uninstall of the folder is marked (it supersedes them, and keeps
+        /// the receipt when it is the same request, MarkForRemovalLocked), and the uninstall runs at this start. An intent that
+        /// cannot be read or settled stays for the next start, and says so.
+        /// </summary>
+        private static void ReconcilePlacements(string modulesRoot, string markerPath, Action<string> log)
+        {
+            string marker = Path.GetFullPath(markerPath);
+            string directory = Path.GetDirectoryName(marker);
+            if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return;
+            string[] intents;
+            try { intents = Directory.GetFiles(directory, Path.GetFileName(marker) + ".*.placing"); }
+            catch (Exception ex)
+            {
+                log?.Invoke("could not look for module placements an earlier start left unfinished (" + ex.Message + "); they are looked for again at the next start");
+                return;
+            }
+            foreach (string intent in intents)
+            {
+                try { ReconcilePlacement(modulesRoot, marker, intent, log); }
+                catch (Exception ex)
+                {
+                    log?.Invoke("could not settle the module placement recorded in '" + Path.GetFileName(intent) + "' (" + ex.Message +
+                        "); it is settled at the next start");
+                }
+            }
+        }
+
+        private static void ReconcilePlacement(string modulesRoot, string marker, string intent, Action<string> log)
+        {
+            List<string> cancelled = ReadIds(intent);
+            if (cancelled == null) throw new IOException("it could not be read");
+            string folder = cancelled.Count == 0 ? "" : FolderOf(cancelled[0]);
+            ModuleRemovalTarget.RequireFolderName(folder);
+            if (!cancelled.TrueForAll(line => string.Equals(FolderOf(line), folder, StringComparison.OrdinalIgnoreCase)) ||
+                !string.Equals(ModuleRemovalTarget.PlacementPath(marker, folder), intent, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("it does not name the one module folder its name was made from");
+            List<string> marked = ReadIds(marker);
+            if (marked == null) throw new IOException("the list of uninstalls waiting for the next start could not be read");
+            bool later = marked.Exists(line => string.Equals(FolderOf(line), folder, StringComparison.OrdinalIgnoreCase));
+            if (Directory.Exists(Path.Combine(modulesRoot, folder)))
+            {
+                // The receipt names the folder the cancelled uninstall removed, never this one: it goes even under a later
+                // uninstall, whose removal records the folder there now afresh (ModuleRemovalTarget.Remove).
+                File.Delete(ModuleRemovalTarget.ReceiptPath(marker, folder));
+                log?.Invoke("module '" + folder + "' was placed before the app stopped; the uninstall that placement cancelled stays cancelled");
+            }
+            else if (!later)
+            {
+                var restored = new List<string>(marked);
+                restored.AddRange(cancelled);
+                WriteIds(marker, restored);
+                log?.Invoke("the placement of module '" + folder + "' stopped before the module was moved in; the uninstall it had " +
+                    "cancelled is put back and runs now");
+            }
+            File.Delete(intent);
         }
 
         private static void HandOverUnlessRemovedSince(string folder, string reviewed, string markerPath, Action beforeReRead, Action publish,
@@ -650,6 +753,9 @@ namespace DesktopAICompanion.Plugins
             string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure,
             string grantsDirectory)
         {
+            // A placement an earlier process left between its durable steps first (round 6): its cancelled uninstall may go back
+            // into the marker read next, and run at this start.
+            ReconcilePlacements(modulesRoot, markerPath, log);
             List<string> ids = ReadIds(markerPath);
             var unfinished = new List<string>();
             var unfinishedLines = new List<string>();

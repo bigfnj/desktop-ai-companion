@@ -1805,6 +1805,7 @@ namespace DesktopAICompanion
                 ok &= ModulesPaneHostModsRound3(sb);
                 ok &= ModulesPaneHostModsRound4(sb);
                 ok &= ModulesPaneHostModsRound5(sb);
+                ok &= ModulesPaneHostModsRound6(sb);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
 
@@ -4329,6 +4330,9 @@ namespace DesktopAICompanion
             /// <summary>Runs as each publication begins, before the shipped publication reads the removal marker (round 3): where a
             /// case stands for another copy of the app confirming an uninstall. Null otherwise.</summary>
             internal Action<string> BeforePublish;
+            /// <summary>Runs as each new module's placement begins, before the shipped placement takes the removal marker's lease
+            /// (round 6): where a case stands for another copy of the app putting a module in the folder. Null otherwise.</summary>
+            internal Action<string> BeforePlacement;
             /// <summary>Every folder whose update notice the pane let go of (N-audit-1201-F-V02), in order.</summary>
             internal readonly List<string> Superseded = new List<string>();
             internal readonly RemoteCatalog Catalog = new RemoteCatalog();
@@ -4470,6 +4474,7 @@ namespace DesktopAICompanion
                     // something to replace (round 5): the probe's removal marker.
                     InstallUnlessRemovedSince = delegate (string folder, string reviewed, bool replacing, Action place)
                     {
+                        if (BeforePlacement != null) BeforePlacement(folder);
                         DesktopAICompanion.Plugins.PendingModuleRemovals.InstallUnlessRemovedSince(folder, reviewed, replacing, RemovalMarker, place);
                     },
                     LoadedInfo = delegate (string id)

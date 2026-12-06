@@ -1233,11 +1233,18 @@ namespace DesktopAICompanion.Wpf
         }
 
         /// <summary>What the status line says when a failed row's Reinstall found nothing to replace (round 5, the review's first
-        /// point): no install folder, and no uninstall its press checked still waiting. When or why the folder went is not known,
-        /// so it is not said.</summary>
-        private static string NothingToReinstallText(CatalogModule module)
+        /// point): no uninstall its press checked still waiting. When or why the folder went is not known, so it is not said.
+        /// The folder is told as the app found it once the placement refused (round 6, the review's second point): this branch
+        /// is chosen when no install folder is there as the download finishes, and another copy of the app may put a module
+        /// there before the placement, so "no longer there" could be false. <paramref name="folderThere"/>: the install folder
+        /// exists at that look, so something was put there after the download finished.</summary>
+        private static string NothingToReinstallText(CatalogModule module, bool folderThere)
         {
-            return "Didn't reinstall " + (module.Name ?? module.Id) + ": its install folder is no longer there, and no uninstall the " +
+            string name = module.Name ?? module.Id;
+            if (folderThere)
+                return "Didn't reinstall " + name + ": something was put in its install folder after the download finished, " +
+                       "so the app left that as it is and put nothing over it.";
+            return "Didn't reinstall " + name + ": its install folder was not there when the app looked, and no uninstall the " +
                    "app checked when you pressed the button is waiting for it, so the app did not put it back. Install it again if you want it.";
         }
 
@@ -2074,7 +2081,8 @@ namespace DesktopAICompanion.Wpf
             {
                 DiscardStaged(stagedHere);
                 redraw = true;
-                if (IsUp) _status.Text = NothingToReinstallText(module);
+                // Looked at now, not taken from the check before the unpack (round 6).
+                if (IsUp) _status.Text = NothingToReinstallText(module, Directory.Exists(SafeModuleDir(module.Id)));
             }
             // Round 5, the review's second point: the cancel comes first, so a cancel that failed placed nothing.
             catch (DesktopAICompanion.Plugins.PendingModuleRemovals.UninstallNotCancelledException ex)

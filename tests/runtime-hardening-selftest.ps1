@@ -9777,6 +9777,9 @@ $w2r5LeaseAt = $w2r5Placing.IndexOf('using (Locked(markerPath, ')
 $w2r5RefuseAt = $w2r5Placing.IndexOf('ReviewedLines(folder, reviewed, markerPath, beforeReRead, refused, out mine);')
 $w2r5CancelAt = $w2r5Placing.IndexOf('try { WriteIds(markerPath, others); }')
 $w2r5PlaceAt = $w2r5Placing.IndexOf('try { place(); }')
+# Round 6 (the review's first point): the placement's intent, which a start after a stop puts the uninstall back from, is
+# written before the cancel. The self-test's stop seam runs after both, so only this order sees an intent written late.
+$w2r6IntentAt = $w2r5Placing.IndexOf('AtomicFile.TryWriteAllText(intent, ')
 $w2r5Refuses = $w2r5Reviewed -cmatch 'if \(mine\.Exists\(line => !string\.Equals\(line, reviewed, StringComparison\.Ordinal\)\)\)\s+throw new RemovalConfirmedSinceException\(wanted\);'
 $w2r4PublicationHands = $w2r3Publication -cmatch 'HandOverUnlessRemovedSince\(folder, reviewed, markerPath, beforeReRead, publish, "this update was not queued"\);'
 $w2r4PlacementHands = $w2r4Placement -cmatch 'PlaceUnlessRemovedSince\(folder, reviewed, replacing, markerPath, PauseBeforeReRead, place\);'
@@ -9787,10 +9790,10 @@ Assert-True ($w2r2Pane -cmatch 'PendingModuleUpdates\.PrepareAttemptDirectory\(f
 Assert-True ($w2r2Publish -cmatch 'PublishStaged\(folder, attempt, reviewedRemoval, DefaultStagingRoot, FilePath, PendingModuleRemovals\.FilePath, pause\);' -and
     $w2r4PublicationHands -and $w2r4PlacementHands -and $w2r5Refuses -and
     $w2r3LeaseAt -ge 0 -and $w2r3RefuseAt -gt $w2r3LeaseAt -and $w2r2PublishAt -gt $w2r3RefuseAt -and $w2r2UnmarkAt -gt $w2r2PublishAt -and
-    $w2r5LeaseAt -ge 0 -and $w2r5RefuseAt -gt $w2r5LeaseAt -and $w2r5CancelAt -gt $w2r5RefuseAt -and $w2r5PlaceAt -gt $w2r5CancelAt) (
-    'lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets the pending removal it reviewed, under the removal lease, and a placement forgets it before the move (N-audit-1201-F-C04)' +
+    $w2r5LeaseAt -ge 0 -and $w2r5RefuseAt -gt $w2r5LeaseAt -and $w2r6IntentAt -gt $w2r5RefuseAt -and $w2r5CancelAt -gt $w2r6IntentAt -and $w2r5PlaceAt -gt $w2r5CancelAt) (
+    'lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets the pending removal it reviewed, under the removal lease, and a placement records its intent, then forgets it before the move (N-audit-1201-F-C04)' +
     " -- lease at $w2r3LeaseAt, refusal at $w2r3RefuseAt, publication at $w2r2PublishAt, removal at $w2r2UnmarkAt" +
-    "; placement lease at $w2r5LeaseAt, refusal at $w2r5RefuseAt, removal at $w2r5CancelAt, move at $w2r5PlaceAt" +
+    "; placement lease at $w2r5LeaseAt, refusal at $w2r5RefuseAt, intent at $w2r6IntentAt, removal at $w2r5CancelAt, move at $w2r5PlaceAt" +
     ", update hands over $w2r4PublicationHands, placement hands over $w2r4PlacementHands, refusal checked $w2r5Refuses")
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
