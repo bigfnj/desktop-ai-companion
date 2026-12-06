@@ -67,7 +67,7 @@ class Witness:
         return "AgentBroker.Worker.Tests.dll" if self.source.startswith("tests/AgentBroker.Worker.Tests/") else "AgentBroker.Core.dll" if self.source.startswith("src/AgentBroker.Core/") else "AgentBroker.Worker.dll"
 
 
-X1_GUARD = """            if (outcome == MessageStatus.Held && authenticatedBroker == state.BrokerId && previous.Message.ExpiresAt <= Now)
+X1_GUARD = """            if (outcome == MessageStatus.Held && authenticatedBroker == state.BrokerId && previous.Message.ExpiresAt <= decidedAt)
                 Fail("message_expired");
 """
 X2_BRANCH = """            : m.Recipient.BrokerId != state.BrokerId
@@ -1705,9 +1705,9 @@ NATIVE_R1_GRACE_WITNESSES = (
             ((DUE_RETURN, "        return clock.GetElapsedTime(since, stamp) > UncertainAdvisoryGrace;\n", 1),),
             "UNCERTAIN_NOTICE_GRACE_NEVER_SETTLES: with no other write, an unsettled native-cause advisory is admitted at exactly the grace, not a second before"),
     Witness("native-r1-grace-admitted-withdrawn", STORE, "core", NOTICE_GROUP,
-            (("            // The answer is what the store now holds: for a Delivered or Refused message this broker sent, a tombstone.\n"
+            (("            var next = previous with { Status = outcome, UpdatedAt = decidedAt, Reason = reason, Attempts = 1 };\n"
               "            messages[index] = next;\n",
-              "            // The answer is what the store now holds: for a Delivered or Refused message this broker sent, a tombstone.\n"
+              "            var next = previous with { Status = outcome, UpdatedAt = decidedAt, Reason = reason, Attempts = 1 };\n"
               "            messages[index] = next;\n"
               "            messages.RemoveAll(r => r.Message.Id == SenderNoticeId(previous));\n", 1),),
             "UNCERTAIN_NOTICE_GRACE_SETTLE_AFTER: an advisory admitted at the grace stays historical when the recipient settles a second later"),
@@ -1819,16 +1819,33 @@ NATIVE_R2_TRACE_WITNESSES = (
               'new DiscoveryTraceRow(pair.Key, pair.Value, "renewed")', 1),),
             'CLAUDE_TRACE_CENSUS: a Claude session renewed last pass and not this pass reads absent once, then leaves the census'),
     Witness('native-r2-claude-absent-sticky', 'tools/AgentBroker.Worker/Adapters/ClaudeNativeAdapter.cs', "worker", NATIVE_R2_TRACE_GROUP,
-            (('                lastCompleteCensus = renewed;',
-              '                foreach (var pair in renewed) lastCompleteCensus[pair.Key] = pair.Value;', 1),),
+            (('traceCensus = complete ? observed.ToArray()',
+              'traceCensus = complete ? observed.Concat(omitted).ToArray()', 1),),
             'CLAUDE_TRACE_CENSUS: a Claude session renewed last pass and not this pass reads absent once, then leaves the census'),
     Witness('claude-trace-partial-claims-absence', 'tools/AgentBroker.Worker/Adapters/ClaudeNativeAdapter.cs', "worker", NATIVE_R2_TRACE_GROUP,
-            (('lastCompleteCensus.Where(pair => complete && !renewed.ContainsKey(pair.Key))',
-              'lastCompleteCensus.Where(pair => !renewed.ContainsKey(pair.Key))', 1),),
+            (('omitted.Where(pair => complete)',
+              'omitted', 1),),
             'CLAUDE_TRACE_PARTIAL_RENEWALS: a partial scan reports its observed session without declaring the omitted one absent'),
     Witness('claude-trace-partial-replaces-census', 'tools/AgentBroker.Worker/Adapters/ClaudeNativeAdapter.cs', "worker", NATIVE_R2_TRACE_GROUP,
-            (('            if (complete)\n                lastCompleteCensus = renewed;', '            lastCompleteCensus = renewed;', 1),),
+            (('observed.Concat(omitted).Take(ClaudeNativeProvider.MaximumCandidateCount)',
+              'observed', 1),),
             'CLAUDE_TRACE_CONFIRMED_ABSENCE: the first complete scan after an omission reports the last confirmed incarnation absent'),
+    Witness('claude-trace-drops-new-partial-id', 'tools/AgentBroker.Worker/Adapters/ClaudeNativeAdapter.cs', "worker", ('--claude-trace-census-only',),
+            (('observed.Concat(omitted).Take(ClaudeNativeProvider.MaximumCandidateCount)',
+              'observed.Where(pair => traceCensus.Any(previous => previous.Key == pair.Key)).Concat(omitted).Take(ClaudeNativeProvider.MaximumCandidateCount)', 1),),
+            'CLAUDE_TRACE_PARTIAL_FIRST_ABSENCE: a session first observed on a partial scan is reported absent once on the next complete empty scan'),
+    Witness('claude-trace-keeps-old-partial-incarnation', 'tools/AgentBroker.Worker/Adapters/ClaudeNativeAdapter.cs', "worker", ('--claude-trace-census-only',),
+            (('observed.Concat(omitted).Take(ClaudeNativeProvider.MaximumCandidateCount)',
+              'observed.Select(pair => traceCensus.FirstOrDefault(previous => previous.Key == pair.Key, pair)).Concat(omitted).Take(ClaudeNativeProvider.MaximumCandidateCount)', 1),),
+            'CLAUDE_TRACE_PARTIAL_LATEST_INCARNATION: a complete empty scan reports only the incarnation most recently observed on a partial scan absent, once'),
+    Witness('claude-trace-retention-bound', 'tools/AgentBroker.Worker/Adapters/ClaudeNativeAdapter.cs', "worker", ('--claude-trace-capacity-only',),
+            (('.Take(ClaudeNativeProvider.MaximumCandidateCount)',
+              '.Take(ClaudeNativeProvider.MaximumCandidateCount + 1)', 1),),
+            'CLAUDE_TRACE_RETENTION_BOUND: a partial scan evicts silently and the next complete scan closes the 32 most recently observed sessions once, with ordinal ties'),
+    Witness('claude-trace-retention-evicts-newest', 'tools/AgentBroker.Worker/Adapters/ClaudeNativeAdapter.cs', "worker", ('--claude-trace-capacity-only',),
+            (('.Take(ClaudeNativeProvider.MaximumCandidateCount)',
+              '.TakeLast(ClaudeNativeProvider.MaximumCandidateCount)', 1),),
+            'CLAUDE_TRACE_RETENTION_BOUND: a partial scan evicts silently and the next complete scan closes the 32 most recently observed sessions once, with ordinal ties'),
     Witness('native-r2-append-removed', 'tools/AgentBroker.Worker/BrokerRuntime.DiscoveryTrace.cs', "worker", NATIVE_R2_TRACE_GROUP,
             (('        store.AppendEvent(PassLine(adapterId, failure, census, diagnostics, changed, dropped));',
               '        _ = PassLine(adapterId, failure, census, diagnostics, changed, dropped);', 1),),
@@ -1947,7 +1964,7 @@ NATIVE_R2_OUTAGE_WITNESSES = (
 
 WITNESSES = (
     Witness("held-deadline-receipt-race", STORE, "core", ("--hygiene-only",),
-            (("""            if (previous.Status == MessageStatus.Held && previous.Message.ExpiresAt <= Now)
+            (("""            if (previous.Status == MessageStatus.Held && previous.Message.ExpiresAt <= decidedAt)
             {
                 // Use the same expiry, retention and sender-notice path as a receipt read.
                 Commit(state with { Messages = Expire(messages) });
@@ -1958,20 +1975,20 @@ WITNESSES = (
     Witness("hygiene-late-held-allowed", STORE, "core", ("--hygiene-only",), ((X1_GUARD, "", 1),),
             "LATE_HELD_REFUSED: a local Held after the deadline is refused message_expired and the record stays Uncertain"),
     Witness("hygiene-late-held-widened", STORE, "core", ("--hygiene-only",),
-            (("if (outcome == MessageStatus.Held && authenticatedBroker == state.BrokerId && previous.Message.ExpiresAt <= Now)",
-              "if (authenticatedBroker == state.BrokerId && previous.Message.ExpiresAt <= Now)", 1),),
+            (("if (outcome == MessageStatus.Held && authenticatedBroker == state.BrokerId && previous.Message.ExpiresAt <= decidedAt)",
+              "if (authenticatedBroker == state.BrokerId && previous.Message.ExpiresAt <= decidedAt)", 1),),
             "LATE_HELD_THEN_DELIVERED: after the refused Held, the recipient's own Delivered still settles the record"),
     Witness("hygiene-late-held-paired", STORE, "core", ("--hygiene-only",),
-            (("if (outcome == MessageStatus.Held && authenticatedBroker == state.BrokerId && previous.Message.ExpiresAt <= Now)",
-              "if (outcome == MessageStatus.Held && previous.Message.ExpiresAt <= Now)", 1),),
+            (("if (outcome == MessageStatus.Held && authenticatedBroker == state.BrokerId && previous.Message.ExpiresAt <= decidedAt)",
+              "if (outcome == MessageStatus.Held && previous.Message.ExpiresAt <= decidedAt)", 1),),
             "LATE_HELD_PAIRED_UNCHANGED: a paired broker's late Held is not refused by the local-only rule"),
     Witness("hygiene-held-exact-deadline", STORE, "core", ("--hygiene-only",),
-            (("if (outcome == MessageStatus.Held && authenticatedBroker == state.BrokerId && previous.Message.ExpiresAt <= Now)",
-              "if (outcome == MessageStatus.Held && authenticatedBroker == state.BrokerId && previous.Message.ExpiresAt < Now)", 1),),
+            (("if (outcome == MessageStatus.Held && authenticatedBroker == state.BrokerId && previous.Message.ExpiresAt <= decidedAt)",
+              "if (outcome == MessageStatus.Held && authenticatedBroker == state.BrokerId && previous.Message.ExpiresAt < decidedAt)", 1),),
             "LATE_HELD_EXACT_DEADLINE: a local Held exactly at ExpiresAt is refused and remains Uncertain"),
     Witness("hygiene-late-refused-preserved", STORE, "core", ("--hygiene-only",),
-            (("if (outcome == MessageStatus.Held && authenticatedBroker == state.BrokerId && previous.Message.ExpiresAt <= Now)",
-              "if ((outcome is MessageStatus.Held or MessageStatus.Refused) && authenticatedBroker == state.BrokerId && previous.Message.ExpiresAt <= Now)", 1),),
+            (("if (outcome == MessageStatus.Held && authenticatedBroker == state.BrokerId && previous.Message.ExpiresAt <= decidedAt)",
+              "if ((outcome is MessageStatus.Held or MessageStatus.Refused) && authenticatedBroker == state.BrokerId && previous.Message.ExpiresAt <= decidedAt)", 1),),
             "LATE_REFUSED_ACCEPTED: a late local Refused still settles an Uncertain record"),
     Witness("hygiene-peer-refusal-blames-local", STORE, "core", ("--peer-receipt-only",), ((X2_BRANCH, "", 1),),
             "PEER_REFUSAL_ATTRIBUTED: a paired broker's refusal reason is attributed to that broker, not this one"),
@@ -2080,7 +2097,7 @@ WITNESSES = (
               "its ID also remains reserved while its delayed terminal notice is retained (message_id_collision); choose a fresh ID for new work.", 1),),
             "TOOL_DESCRIPTION_ID_RESERVATION: send states the general rule that a retained terminal notice reserves its source ID"),
     Witness("store-late-accepted-allowed", STORE, "core", ("--hygiene-only",),
-            (('            if (previous.Status == MessageStatus.Accepted && previous.Message.ExpiresAt <= Now) Fail("message_expired");', "            _ = previous;", 1),),
+            (('            if (previous.Status == MessageStatus.Accepted && previous.Message.ExpiresAt <= decidedAt) Fail("message_expired");', "            _ = previous;", 1),),
             "LATE_ACCEPTED_EXPIRED: a never-submitted message past its deadline refuses Delivered as message_expired and reads Expired"),
 ) + LOCAL_OUTPUT_WITNESSES + REPLY_RECEIPT_WITNESSES + CARD_1105_WITNESSES + BUSY_MAIL_1105_WITNESSES + RUNTIME_REPLY_1105_WITNESSES + WAITING_MAIL_R4_CORE_WITNESSES + D2_R2_CORE_WITNESSES + D2_R3_WITNESSES + A8_WAITING_DIRECTORY_WITNESSES + A10_DIRECTORY_SCOPE_WITNESSES + A7_WAITING_READ_WITNESSES + A7_BENCHMARK_WAITING_WITNESSES + D2_R2_WORKER_DIAGNOSTIC_WITNESSES + WAITING_MAIL_R4_WORKER_WITNESSES + NONIO_CR4_4_WITNESSES + F18_V3_PROSPECTIVE_WITNESSES + L2_PEER_DIRECTORY_WITNESSES + (
     # Compiled inbox watcher: actual48 FIRED at 88887E0E; focused healthy97 at A8ADD4AF.
@@ -2302,12 +2319,12 @@ PROOF_FIELDS = {
 # D2 round 3 measured Core waiting 118 before re-pinning: E/lanes/D2/r3/checks/r3-first-core-measure-waiting-20261117T120451288Z-f3fca3ba.stdout.log.
 # 1.10.6 lane N round 1: core --waiting-mail-only 118 -> 119 (WAIT_REASON_REDISCOVERY) and the new worker
 # --codex-preframe-only group (9), derived from the added check() calls, to be measured by the round's healthy baselines.
-EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 127, ("worker", ("--waiting-mail-only",)): 31,
+EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 128, ("worker", ("--waiting-mail-only",)): 31,
                    ("worker", ("--codex-preframe-only",)): 9,
                    # L2 measured45: E/lanes/D2/checks/l2-a10-r2/workerdirectoryshape.stdout.log.
                    ("worker", ("--directory-shape-only",)): 45,
                    ("worker", ("--benchmark-validation-only",)): 12,
-                   ("worker", ("--compact-receipts-only",)): 24, ("core", ("--reply-receipt-only",)): 43, ("core", ("--hygiene-only",)): 15, ("core", ("--peer-receipt-only",)): 22,
+                   ("worker", ("--compact-receipts-only",)): 24, ("core", ("--reply-receipt-only",)): 43, ("core", ("--hygiene-only",)): 24, ("core", ("--ack-cutoff-states-only",)): 1, ("core", ("--peer-receipt-only",)): 22,
                    ("core", ("--commit-timing-only",)): 9, ("worker", ("--receipt-wait-only",)): 24,
                    # A10 re-pinned 11/23/37: E/lanes/D2/r2/checks focused scope/instructions/pagination receipts; 10/23/36 is historical.
                    ("worker", ("--list-sessions-scope-only",)): 12, ("worker", ("--pagination-only",)): 39,
@@ -2359,11 +2376,13 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 127, ("worker", ("--waiti
 # 1.10.6 lane N round 2 (028 :1416-1419), derived from the frozen test source, to be measured by the window's healthy
 # baselines: 18 check( calls in RuntimeLifecycleChecks.DiscoveryTrace.cs, 9 in NativeStageEventChecks.cs, SendAdvisoryChecks'
 # 5 plus ADVISORY_KINDS_EXACT_SET, and 3 in StdioBridgeRestartChecks.cs. Added as its own statement (DEC 237).
-EXPECTED_COUNTS.update({("worker", ("--discovery-trace-only",)): 20, ("worker", ("--native-stage-events-only",)): 9,
+EXPECTED_COUNTS.update({("worker", ("--discovery-trace-only",)): 23, ("worker", ("--native-stage-events-only",)): 9,
                         ("worker", ("--advisory-kinds-only",)): 7, ("worker", ("--stdio-bridge-restart-only",)): 3})
 # ---- lane 1108-n ----
 # AdapterSafetyChecks (CodexIsolationChecks with it): measured 64 on the lane's healthy focused run at 6b371cd8 (2026-11-28).
 EXPECTED_COUNTS.update({("worker", ("--adapter-safety-only",)): 64})
+EXPECTED_COUNTS[("worker", ("--claude-trace-census-only",))] = 5
+EXPECTED_COUNTS[("worker", ("--claude-trace-capacity-only",))] = 1
 # RuntimeLifecycleChecks.NativeEligibility.cs: 4 check() calls, measured 4 on the lane's healthy focused run (2026-11-28).
 EXPECTED_COUNTS.update({("worker", ("--native-eligibility-only",)): 4})
 # HttpRestartChecks.cs: 2 check() calls, measured 2 on the lane's healthy focused run (2026-11-28).
@@ -2925,7 +2944,7 @@ WITNESSES += (
             ((" or AgentBroker.Core.PeerReceiptPolicy.SenderClockAhead", "", 1),),
             "PAIRED_CLOCK_REFUSAL: excessive clock lead returns a specific terminal refusal to the sending broker"),
 )
-EXPECTED_COUNTS.update({("core", _peer_receipts): 35, ("network", _paired_admission): 32})
+EXPECTED_COUNTS.update({("core", _peer_receipts): 39, ("network", _paired_admission): 32})
 
 # Wake diagnostics controls alter only the failure labels or how their counts are displayed.
 WAKE_CAUSE_CASES = (
@@ -3752,12 +3771,12 @@ WITNESSES += (
             (("McpResponseFrames.ReadEventData(bytes, maximumEvents: 64)", "McpResponseFrames.ReadEventData(bytes, maximumEvents: 63)", 1),),
             "MCP_CALL_EVENT_LIMIT: 64 event blocks are accepted and 65 are refused including comment-only blocks"),
     Witness("receipt-final-retention-tick", STORE, "core", ("--peer-receipt-only",),
-            (("previous.Message.ExpiresAt <= Now - RecordGrace && FindReceipt(messageId) is null",
-              "previous.Message.ExpiresAt < Now - RecordGrace && FindReceipt(messageId) is null", 1),),
+            (("previous.Message.ExpiresAt <= decidedAt - RecordGrace",
+              "previous.Message.ExpiresAt < decidedAt - RecordGrace", 1),),
             "ACK_FINAL_RETENTION: a paired message's duplicate final acknowledgement is retained one tick before its deadline and absent at the deadline"),
 )
 
-CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
+CORE_SUMMARIES = {("--ack-cutoff-states-only",): "AgentBroker cutoff state smoke", ("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",
                   ("--attachments-only",): "AgentBroker attachment envelope smoke"}
@@ -3933,6 +3952,39 @@ WITNESSES += (
         "FIXTURE_KEY_REGISTERED_DELETE"),
 )
 EXPECTED_COUNTS[("worker", FIXTURE_RULES)] = 4
+
+
+WITNESSES += (
+    Witness("ack-cutoff-guard-removed", STORE, "core", ("--ack-cutoff-states-only",),
+            (("""            if (previous.Message.ExpiresAt <= decidedAt - RecordGrace)
+            {
+                changed = false;
+                Fail("recipient_mismatch");
+            }
+""", "", 1),),
+            "ACK_CUTOFF_STATES: Accepted, Expired and Held keep their pre-cutoff answers and refuse at retention cutoff without a commit"),
+    Witness("ack-first-retention", STORE, "core", ("--hygiene-only",),
+            (("previous.Message.ExpiresAt <= decidedAt - RecordGrace",
+              "previous.Status == outcome && previous.Message.ExpiresAt <= decidedAt - RecordGrace", 1),),
+            "ACK_FIRST_RETENTION: a first final acknowledgement is retained one tick before its cutoff and refused without a transition at the cutoff"),
+    Witness("ack-cutoff-prunes-submitted", STORE, "core", ("--hygiene-only",),
+            (("if (previous.Message.ExpiresAt <= decidedAt - RecordGrace)\n            {",
+              "if (previous.Message.ExpiresAt <= decidedAt - RecordGrace)\n            {\n"
+              "                if (previous.Status == MessageStatus.Submitted) state.Messages.Remove(previous);", 1),),
+            "ACK_FIRST_RETENTION: a first final acknowledgement is retained one tick before its cutoff and refused without a transition at the cutoff"),
+    Witness("ack-commit-retention", STORE, "core", ("--hygiene-only",),
+            (("return Tombstoned(next) ? Render(ToTombstone(next), \"\") : next;",
+              "return Stored(messageId, null, out _)!;", 1),),
+            "ACK_COMMIT_RETENTION: an acknowledgement decided in retention returns its receipt when its commit crosses the cutoff"),
+    Witness("peer-receipt-raw-read", "src/AgentBroker.Core/BrokerStore.MailboxForwarding.cs", "core", ("--peer-receipt-only",),
+            (("            ExpireReceipts();\n            var receipt = state.Messages.Find(r => r.Message.Id == id);",
+              "            var receipt = state.Messages.Find(r => r.Message.Id == id);", 1),),
+            "PEER_RECEIPT_READ_BOUNDARY: a paired receipt read expires and prunes ordinary and corrected messages on the local deadline while preserving peer visibility"),
+    Witness("queued-wake-recounts-on-reentry", _wait_source, "core", ("--waiting-mail-only",),
+            (("if (observation.QueuedSettlement == receipt.UpdatedAt)",
+              "if (observation.QueuedWakeTimestamp.HasValue && observation.QueuedSettlement == receipt.UpdatedAt)", 1),),
+            "WAITING_CODEX_QUEUE_POLICY_REOBSERVES_ONCE"),
+)
 
 
 def group_key(project: str, args: tuple[str, ...]) -> str:

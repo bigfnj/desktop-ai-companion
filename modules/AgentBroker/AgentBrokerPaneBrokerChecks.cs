@@ -156,6 +156,19 @@ public sealed partial class AgentBrokerModule
                 expiredRow.StartsWith("No paired brokers.", StringComparison.Ordinal),
                 "PAIRING_ROW_NON_INCOMING: the pane's Pairing row shows the Pairing text for an outgoing request, an offer approved here and an expired incoming offer");
 
+            const string discoveryHealth = "Automatic discovery is waiting for a private LAN.";
+            var healthNotes = new Dictionary<string, string> { [ControlProtocol.PeerDiscoveryNoteKey] = "test_discovery: " + discoveryHealth };
+            bool ShowsOfferAndHealth(PairingView offer)
+            {
+                Apply(empty with { PairingOffers = [offer] });
+                string offerOnly = pane.Load()["pairingStatus"];
+                Apply(empty with { PairingOffers = [offer], AdapterNotes = healthNotes });
+                return offerOnly.Length > 0 && offerOnly == module.PendingOfferText() &&
+                    pane.Load()["pairingStatus"] == offerOnly + " " + discoveryHealth;
+            }
+            check(ShowsOfferAndHealth(offerA) && ShowsOfferAndHealth(offerC) && ShowsOfferAndHealth(offerA with { LocalApproved = true }),
+                "PAIRING_FIRST_OFFER_DISCOVERY_HEALTH: a first waiting offer leads the Pairing row and shows discovery health once after it");
+
             // The live Pairing row is in the notified set: a new requester reaches an open pane without a rebuild.
             int infoChanges = 0;
             pane.InfoChanged += () => infoChanges++;

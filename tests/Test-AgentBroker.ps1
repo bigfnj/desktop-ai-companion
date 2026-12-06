@@ -369,7 +369,8 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # a refreshed endpoint; Network 425. Its fifth round (Codex D's cold review of the fourth) adds two Core checks (the
 # completed-only store answer looks the ID up once, and never admits) and one Network check (a known forward is answered
 # by its one store decision); Core 839, Network 426.
-$assertionFloors = @{ Core = 839; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 426; Worker = 2845 }
+# The full Core suite includes the cutoff-state regression. Three new checks in the Worker discovery group raise its floor from 2845 to 2848.
+$assertionFloors = @{ Core = 853; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 426; Worker = 2848 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')

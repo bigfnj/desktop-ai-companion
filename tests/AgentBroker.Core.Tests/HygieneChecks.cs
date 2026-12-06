@@ -166,7 +166,129 @@ internal static class HygieneChecks
         Check(Opens(Seeded("hygiene-load-at", atLimit)), "TEXT_LIMIT_LOAD_AT: durable state with a 16,384-byte multibyte text opens");
         Check(!Opens(Seeded("hygiene-load-over", overLimit)),
             "TEXT_LIMIT_LOAD_OVER: durable state with a 16,386-byte text of the same character count is refused on open");
-        return passed;
+        foreach (bool paired in new[] { false, true })
+            foreach (MessageStatus outcome in new[] { MessageStatus.Delivered, MessageStatus.Refused })
+            {
+                Check(FinalAcknowledgement(root, paired, outcome, atCutoff: false, crossDuringCommit: false) &&
+                    FinalAcknowledgement(root, paired, outcome, atCutoff: true, crossDuringCommit: false),
+                    "ACK_FIRST_RETENTION: a first final acknowledgement is retained one tick before its cutoff and refused without a transition at the cutoff");
+                Check(FinalAcknowledgement(root, paired, outcome, atCutoff: false, crossDuringCommit: true),
+                    "ACK_COMMIT_RETENTION: an acknowledgement decided in retention returns its receipt when its commit crosses the cutoff");
+            }
+
+        return passed + CutoffStates(root);
+    }
+
+    public static int CutoffStates(string root)
+    {
+        bool passed = true;
+        foreach (var status in new[] { MessageStatus.Accepted, MessageStatus.Expired, MessageStatus.Held })
+            foreach (bool atCutoff in new[] { false, true })
+                passed &= CheckCutoffState(root, status, atCutoff);
+        if (!passed) throw new InvalidOperationException("ACK_CUTOFF_STATES: Accepted, Expired and Held keep their pre-cutoff answers and refuse at retention cutoff without a commit");
+        return 1;
+    }
+
+    private static bool CheckCutoffState(string root, MessageStatus status, bool atCutoff)
+    {
+        var clock = new Clock();
+        using var store = new BrokerStore(Path.Combine(root, $"ack-state-{status}-{atCutoff}"), clock: clock);
+        var sender = new SessionAddress(store.BrokerId, "codex:cutoff-sender", Guid.NewGuid());
+        var recipient = new BrokerSession(new(store.BrokerId, "codex:cutoff-recipient", Guid.NewGuid()), "Recipient", "codex-native",
+            SessionCapabilities.Receive, SessionActivity.Idle, clock.GetUtcNow().AddMinutes(2));
+        store.Register(recipient with { Address = sender });
+        store.Register(recipient);
+        var message = new BrokerMessage(Guid.NewGuid(), Guid.NewGuid(), null, sender, recipient.Address, "Synthetic cutoff.",
+            clock.GetUtcNow(), clock.GetUtcNow().AddMinutes(1));
+        store.Accept(message, store.BrokerId);
+        if (status == MessageStatus.Held)
+            store.RecordRecipientReceipt(message.Id, recipient.Address, store.BrokerId, MessageStatus.Held);
+        if (status == MessageStatus.Expired)
+        {
+            clock.Advance(message.ExpiresAt - clock.GetUtcNow());
+            store.FindReceipt(message.Id);
+        }
+        var target = message.ExpiresAt.AddDays(1).AddTicks(atCutoff ? 0 : -1);
+        clock.Advance(target - clock.GetUtcNow() - TimeSpan.FromSeconds(1));
+        store.Register(recipient with { LeaseUntil = target.AddMinutes(1) });
+        // The raw lookup checks the setup without running expiry before the acknowledgement.
+        var original = store.FindReceiptWithText(message.Id);
+        if (original is null || original.Status != status)
+            throw new InvalidOperationException($"The synthetic {status} cutoff fixture lost its starting state.");
+        clock.Advance(TimeSpan.FromSeconds(1));
+        long previousCommits = store.CommitTimings().Completed;
+        string? answer = null;
+        try { store.RecordRecipientReceipt(message.Id, recipient.Address, store.BrokerId, MessageStatus.Delivered); }
+        catch (BrokerException error) { answer = error.Code; }
+        string expected = atCutoff ? "recipient_mismatch" : status == MessageStatus.Accepted ? "message_expired" : "receipt_final";
+        // Before final retention, acknowledging an expired Held record commits its expiry before refusing.
+        long commits = store.CommitTimings().Completed - previousCommits;
+        long expectedCommits = !atCutoff && status == MessageStatus.Held ? 1 : 0;
+        var stored = store.FindReceiptWithText(message.Id);
+        var expectedReceipt = expectedCommits == 1
+            ? original with { Status = MessageStatus.Expired, Reason = "expired", UpdatedAt = target }
+            : original;
+        Console.WriteLine($"ACK_CUTOFF_OBSERVATION status={status} atCutoff={atCutoff} answer={answer ?? "accepted"} commits={commits} stored={stored?.Status.ToString() ?? "missing"}");
+        return answer == expected && commits == expectedCommits && stored == expectedReceipt;
+    }
+
+    private static bool FinalAcknowledgement(string root, bool paired, MessageStatus outcome, bool atCutoff, bool crossDuringCommit)
+    {
+        var clock = new Clock();
+        using var store = new BrokerStore(Path.Combine(root, $"ack-{paired}-{outcome}-{atCutoff}-{crossDuringCommit}"), clock: clock);
+        Guid senderBroker = paired ? Guid.NewGuid() : store.BrokerId;
+        var sender = new SessionAddress(senderBroker, "codex:ack-sender", Guid.NewGuid());
+        var recipient = new BrokerSession(new(store.BrokerId, "codex:ack-recipient", Guid.NewGuid()), "Recipient", "codex-native",
+            SessionCapabilities.Receive | SessionCapabilities.WakeIdle, SessionActivity.Idle, clock.GetUtcNow().AddMinutes(2));
+        if (paired)
+            store.AuthorizePeer(new(senderBroker, "Peer", "https://192.0.2.10/", new string('E', 64), clock.GetUtcNow()));
+        else
+            store.Register(recipient with { Address = sender, Activity = SessionActivity.Busy });
+        store.Register(recipient);
+        var message = new BrokerMessage(Guid.NewGuid(), Guid.NewGuid(), null, sender, recipient.Address, "Synthetic acknowledgement.",
+            clock.GetUtcNow(), clock.GetUtcNow().AddMinutes(1));
+        store.Accept(message, senderBroker);
+        if (store.BeginDelivery()?.Message.Id != message.Id) throw new InvalidOperationException("Synthetic acknowledgement setup was not claimed.");
+        store.CompleteDelivery(store.FindReceipt(message.Id)!, MessageStatus.Submitted, "synthetic_admission");
+        var cutoff = message.ExpiresAt.AddDays(1);
+        var decidedAt = atCutoff ? cutoff : cutoff.AddTicks(-1);
+        // Renew just before the clock jump so this acknowledgement is the first store call at the tested instant.
+        clock.Advance(decidedAt - clock.GetUtcNow() - TimeSpan.FromSeconds(1));
+        store.Register(recipient with { LeaseUntil = cutoff.AddMinutes(1) });
+        var original = store.FindReceiptWithText(message.Id);
+        if (original?.Status != MessageStatus.Submitted) throw new InvalidOperationException("Synthetic acknowledgement setup lost its submitted record.");
+        clock.Advance(TimeSpan.FromSeconds(1));
+        long commits = store.CommitTimings().Completed;
+        bool crossed = false, changed = false;
+        if (crossDuringCommit)
+            store.CommitStageProbe = stage =>
+            {
+                if (stage == "snapshot-write" && !crossed) { clock.Advance(TimeSpan.FromTicks(1)); crossed = true; }
+            };
+        MessageReceipt receipt;
+        try
+        {
+            receipt = store.RecordRecipientReceipt(message.Id, recipient.Address, store.BrokerId, outcome, SenderPrincipal.BrokerToken, out changed);
+        }
+        catch (BrokerException error) when (error.Code == "recipient_mismatch" && atCutoff)
+        {
+            return store.CommitTimings().Completed == commits && store.FindReceiptWithText(message.Id) == original;
+        }
+        finally { store.CommitStageProbe = null; }
+
+        if (atCutoff || !changed || receipt is null || receipt.Status != outcome || receipt.UpdatedAt != decidedAt ||
+            receipt.Message != (message with { Text = paired ? message.Text : "" }) || receipt.Reason != "recipient_receipt") return false;
+        if (crossDuringCommit) return crossed && clock.GetUtcNow() == cutoff && store.FindReceipt(message.Id) is null;
+        var repeat = store.RecordRecipientReceipt(message.Id, recipient.Address, store.BrokerId, outcome, SenderPrincipal.BrokerToken, out changed);
+        if (changed || repeat != receipt) return false;
+        clock.Advance(TimeSpan.FromTicks(1));
+        commits = store.CommitTimings().Completed;
+        try { store.RecordRecipientReceipt(message.Id, recipient.Address, store.BrokerId, outcome, SenderPrincipal.BrokerToken); }
+        catch (BrokerException error) when (error.Code == "recipient_mismatch")
+        {
+            return store.CommitTimings().Completed == commits && store.FindReceipt(message.Id) is null;
+        }
+        return false;
     }
 
     private sealed class Clock : TimeProvider

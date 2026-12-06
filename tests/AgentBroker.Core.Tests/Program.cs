@@ -124,6 +124,12 @@ try
         Console.WriteLine($"AgentBroker sender notice smoke: {passed} assertions passed.");
         return 0;
     }
+    if (args.SequenceEqual(["--ack-cutoff-states-only"]))
+    {
+        passed += HygieneChecks.CutoffStates(root);
+        Console.WriteLine($"AgentBroker cutoff state smoke: {passed} assertions passed.");
+        return 0;
+    }
     if (args.SequenceEqual(["--hygiene-only"]))
     {
         passed += HygieneChecks.Run(root);

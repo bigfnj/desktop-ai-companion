@@ -56,7 +56,9 @@ public sealed partial class AgentBrokerModule
         if (health.Length != 0) text += " " + health;
         // PANE-POPUP (1.10.5): a waiting offer leads the live Pairing row instead of raising a question.
         string offers = PendingOfferText();
-        return offers.Length == 0 ? text : paired.Length == 0 && pairingStatus.Length == 0 ? offers : offers + " " + text;
+        if (offers.Length == 0) return text;
+        if (paired.Length != 0 || pairingStatus.Length != 0) return offers + " " + text;
+        return health.Length == 0 ? offers : offers + " " + health;
     }
 
     private string PairingHealthText()

@@ -56,6 +56,7 @@ internal static partial class RuntimeLifecycleChecks
         TraceStoreEventChecks(check, scratch);
         await TraceCodexAdapterAsync(check);
         await TraceClaudeAdapterAsync(check);
+        await TraceClaudeCapacityAsync(check);
         string alpha = Path.Combine(scratch, "alpha");
         var alphaMailbox = await TraceAlphaAsync(check, alpha);
         await TraceLapseInsidePassAsync(check, Path.Combine(scratch, "inside"));
@@ -195,14 +196,13 @@ internal static partial class RuntimeLifecycleChecks
     }
 
     // Label 6: the real Claude adapter over a scripted census, called directly.
-    private static async Task TraceClaudeAdapterAsync(Action<bool, string> check)
+    internal static async Task TraceClaudeAdapterAsync(Action<bool, string> check)
     {
         var provider = new TraceCensusProvider();
         await using var adapter = new ClaudeNativeAdapter(provider);
         var brokerId = Guid.NewGuid();
         var kept = TraceClaudeCandidate(12345);
         var closed = TraceClaudeCandidate(12346);
-        static string ClaudeId(ClaudeNativeCandidate candidate) => "claude:" + candidate.Target.SessionId;
         bool before = adapter.LastDiscoveryTrace is null;
         provider.Candidates = [kept, closed];
         bool both = await TraceClaudePassAsync(adapter, brokerId) && TraceSame(adapter.LastDiscoveryTrace,
@@ -227,6 +227,64 @@ internal static partial class RuntimeLifecycleChecks
         check(adapter.DiscoveryCensusComplete && TraceSame(adapter.LastDiscoveryTrace,
             (ClaudeId(kept), kept.NativeSessionIncarnation, "renewed"), (ClaudeId(closed), closed.NativeSessionIncarnation, "absent")),
             "CLAUDE_TRACE_CONFIRMED_ABSENCE: the first complete scan after an omission reports the last confirmed incarnation absent");
+
+        check(await TracePartialAbsenceAsync([], kept),
+            "CLAUDE_TRACE_PARTIAL_FIRST_ABSENCE: a session first observed on a partial scan is reported absent once on the next complete empty scan");
+        var replacement = kept with { Target = kept.Target with { StartFileTime = kept.Target.StartFileTime + 1 } };
+        check(await TracePartialAbsenceAsync([kept], replacement),
+            "CLAUDE_TRACE_PARTIAL_LATEST_INCARNATION: a complete empty scan reports only the incarnation most recently observed on a partial scan absent, once");
+    }
+
+    private static string ClaudeId(ClaudeNativeCandidate candidate) => "claude:" + candidate.Target.SessionId;
+
+    private static async Task<bool> TracePartialAbsenceAsync(ClaudeNativeCandidate[] initial, ClaudeNativeCandidate observed)
+    {
+        var provider = new TraceCensusProvider { Candidates = initial };
+        await using var adapter = new ClaudeNativeAdapter(provider);
+        Guid brokerId = Guid.NewGuid();
+        if (!await TraceClaudePassAsync(adapter, brokerId) || !TraceSame(adapter.LastDiscoveryTrace,
+                initial.Select(c => (ClaudeId(c), (Guid?)c.NativeSessionIncarnation, "renewed")).ToArray())) return false;
+        provider.Complete = false;
+        provider.Candidates = [observed];
+        if (!await TraceClaudePassAsync(adapter, brokerId) || !TraceSame(adapter.LastDiscoveryTrace,
+                (ClaudeId(observed), observed.NativeSessionIncarnation, "renewed"))) return false;
+        provider.Complete = true;
+        provider.Candidates = [];
+        return await TraceClaudePassAsync(adapter, brokerId) && TraceSame(adapter.LastDiscoveryTrace,
+                   (ClaudeId(observed), observed.NativeSessionIncarnation, "absent"))
+               && await TraceClaudePassAsync(adapter, brokerId) && TraceSame(adapter.LastDiscoveryTrace);
+    }
+
+    internal static async Task TraceClaudeCapacityAsync(Action<bool, string> check)
+    {
+        // All 32 start equally recent. Present them in reverse ordinal order so the provider's
+        // enumeration order cannot decide which one survives the tie.
+        var initial = Enumerable.Range(2000, 32).Select(TraceClaudeCandidate)
+            .OrderBy(ClaudeId, StringComparer.Ordinal).ToArray();
+        var provider = new TraceCensusProvider { Complete = false, Candidates = initial.Reverse().ToArray() };
+        await using var adapter = new ClaudeNativeAdapter(provider);
+        Guid brokerId = Guid.NewGuid();
+        bool full = await TraceClaudePassAsync(adapter, brokerId) && TraceSame(adapter.LastDiscoveryTrace,
+            initial.Select(c => (ClaudeId(c), (Guid?)c.NativeSessionIncarnation, "renewed")).ToArray());
+        // Refresh the lowest-priority ID, with exactly the same incarnation, more than once.
+        var refreshed = initial[^1];
+        provider.Candidates = [refreshed];
+        bool refreshedTwice = true;
+        for (int pass = 0; pass < 2; pass++)
+            refreshedTwice &= await TraceClaudePassAsync(adapter, brokerId) && TraceSame(adapter.LastDiscoveryTrace,
+                (ClaudeId(refreshed), refreshed.NativeSessionIncarnation, "renewed"));
+        var arrival = TraceClaudeCandidate(3000);
+        provider.Candidates = [arrival];
+        bool arrivalOnly = await TraceClaudePassAsync(adapter, brokerId) && TraceSame(adapter.LastDiscoveryTrace,
+            (ClaudeId(arrival), arrival.NativeSessionIncarnation, "renewed"));
+        provider.Complete = true;
+        provider.Candidates = [];
+        var expected = initial.Where(c => c != initial[^2]).Append(arrival)
+            .Select(c => (ClaudeId(c), (Guid?)c.NativeSessionIncarnation, "absent")).ToArray();
+        bool closed = await TraceClaudePassAsync(adapter, brokerId) && TraceSame(adapter.LastDiscoveryTrace, expected);
+        bool cleared = await TraceClaudePassAsync(adapter, brokerId) && TraceSame(adapter.LastDiscoveryTrace);
+        check(full && refreshedTwice && arrivalOnly && closed && cleared,
+            "CLAUDE_TRACE_RETENTION_BOUND: a partial scan evicts silently and the next complete scan closes the 32 most recently observed sessions once, with ordinal ties");
     }
 
     private static async Task<bool> TraceClaudePassAsync(ClaudeNativeAdapter adapter, Guid brokerId)
