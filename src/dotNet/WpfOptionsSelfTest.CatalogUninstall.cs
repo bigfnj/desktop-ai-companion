@@ -215,7 +215,8 @@ namespace DesktopAICompanion
                 var clipped = new TickInstallOutcome
                 {
                     Refusal = "the unreleased build's record changed while it was being set aside (Changed: catalog.pack.json holds other bytes " +
-                        "than the app expected), so nothing was set aside, but the copy it made is still there as dp-wpf-cat-clip\\catalog.pack.json.damaged " +
+                        "than the app expected), so the record was not set aside; the copy this set-aside made of it was not confirmed removed: the copy " +
+                        "it made is still there as dp-wpf-cat-clip\\catalog.pack.json.damaged " +
                         "(InUse: catalog.pack.json.damaged is in use by another program; try again when it is closed)",
                     SetAsideLeft = "dp-wpf-cat-clip\\catalog.pack.json.damaged",
                 };
@@ -512,9 +513,10 @@ namespace DesktopAICompanion
                 FrameworkElement asideCard = unfinishedCard(showAside);
                 List<string> asideButtons = ButtonsIn(asideCard);
                 // Round 10 (Codex D's review of d937db83): the copy's name shows a record set aside, never that it was damaged.
-                bool asideWorded = asideCard != null && TextOf(asideCard).Exists(t =>
-                    t == "The record of what the unfinished download of “" + showAside + "” wrote was set aside as " + showAside + "\\catalog.install.json.damaged. " +
-                         "The app cannot tell which files it wrote, and removes none of them.");
+                // Round 11 (cat10 R11-3): the whole card, with no operation the app did not see (never "unfinished download").
+                bool asideWorded = asideCard != null && string.Join(" | ", TextOf(asideCard).ToArray()) ==
+                    "The app's record for “" + showAside + "” was set aside as " + showAside + "\\catalog.install.json.damaged. The app cannot tell which files " +
+                    "it wrote for “" + showAside + "”, and removes none of them.";
                 string asideBefore = libraryFiles();
                 informed.Clear();
                 Button asideAction = FirstButton(asideCard);
@@ -593,17 +595,42 @@ namespace DesktopAICompanion
                 string r9MarkerCopy = r9Marker + "\\" + CatalogTickInstall.ConflictFileName + ".damaged";
                 string r9MixedRecord = r9Mixed + "\\" + CatalogTickInstall.RecordFileName + ".damaged";
                 string r9MixedCopy = r9Mixed + "\\" + CatalogTickInstall.ConflictFileName + ".damaged";
-                string r9After = ". The app cannot tell which files the unfinished download of “";
+                // Round 11 (cat10 R11-3): the companion named, with no operation the app did not see.
+                string r9After = ". The app cannot tell which files it wrote for “";
                 ok &= Check(sb, "catalog uninstall (pane): F-C36 R9 a set-aside card heads what was archived: a conflict marker's copy, alone or beside a record's, is never a damaged record set aside (" +
                     r9MarkerText + " | " + r9MixedText + ")",
                     r9MarkerCard != null && r9MixedCard != null &&
-                    TextOf(r9MarkerCard).Exists(t => t == "These files were set aside: " + r9MarkerCopy + r9After + r9Marker + "” wrote, and removes none of them.") &&
+                    TextOf(r9MarkerCard).Exists(t => t == "These files were set aside: " + r9MarkerCopy + r9After + r9Marker + "”, and removes none of them.") &&
                     TextOf(r9MixedCard).Exists(t => t.StartsWith("These files were set aside: ", StringComparison.Ordinal) &&
                         t.IndexOf(r9MixedRecord, StringComparison.Ordinal) > 0 && t.IndexOf(r9MixedCopy, StringComparison.Ordinal) > 0 &&
-                        t.EndsWith(r9After + r9Mixed + "” wrote, and removes none of them.", StringComparison.Ordinal)) &&
+                        t.EndsWith(r9After + r9Mixed + "”, and removes none of them.", StringComparison.Ordinal)) &&
                     r9MarkerText.IndexOf("damaged record", StringComparison.Ordinal) < 0 && r9MixedText.IndexOf("damaged record", StringComparison.Ordinal) < 0 &&
                     CatalogTickInstall.UnfinishedInstalls(library).Exists(u => u.Id == r9Marker && u.State == CatalogUnfinishedState.SetAside) &&
                     CatalogTickInstall.UnfinishedInstalls(library).Exists(u => u.Id == r9Mixed && u.State == CatalogUnfinishedState.SetAside));
+                // Round 11 (cat10 R11-3): an update archives a completed install's record by the same name a stopped download's
+                // gets. Installed here and archived so, its main file gone, the folder's card is the same whole card as the
+                // one above, and Cancel's whole answer for the folder removes nothing and names the companion and the copy.
+                const string r11Done = "dp-wpf-cat-r11-done";
+                string r11DoneDir = Path.Combine(library, r11Done);
+                string r11DoneInstalled = install(r11Done);
+                File.Move(Path.Combine(r11DoneDir, CatalogTickInstall.RecordFileName), Path.Combine(r11DoneDir, CatalogTickInstall.RecordFileName + ".damaged"));
+                File.Delete(Path.Combine(r11DoneDir, "animations.xml"));
+                reload.Invoke(pane, null);
+                FrameworkElement r11DoneCard = unfinishedCard(r11Done);
+                string r11DoneText = r11DoneCard == null ? "no card" : string.Join(" | ", TextOf(r11DoneCard).ToArray());
+                string r11DoneCancel = CatalogTickInstall.CancelText(r11Done,
+                    CatalogTickInstall.Cancel(r11Done, CatalogTickInstall.CardToken(r11Done, library), library, null), library);
+                ok &= Check(sb, "catalog uninstall (pane): R11 the card and the cancel of a completed install's record set aside alone tell no download the app did not see (" +
+                    (r11DoneInstalled ?? "installed") + "; " + r11DoneText + " | cancel: " + r11DoneCancel.Replace("\n", " ") + ")",
+                    r11DoneInstalled == null &&
+                    r11DoneText == "The app's record for “" + r11Done + "” was set aside as " + r11Done + "\\catalog.install.json.damaged. The app cannot tell which " +
+                        "files it wrote for “" + r11Done + "”, and removes none of them." &&
+                    r11DoneCancel == "Nothing was removed. The app's record for “" + r11Done + "” was set aside as " + r11Done + "\\catalog.install.json.damaged, so " +
+                        "the app cannot tell which files it wrote for it.\n\nEverything stays where it is:\n- " + r11Done + "\\catalog.install.json.damaged (a record " +
+                        "the app set aside)\n- " + r11Done + "\\catalog.sha256 (the app cannot show it wrote it, because the app's record of what it " +
+                        "installed is not there)\nOther folders the app may have written for it cannot be identified without that record." &&
+                    File.Exists(Path.Combine(r11DoneDir, CatalogTickInstall.RecordFileName + ".damaged")) &&
+                    File.Exists(Path.Combine(r11DoneDir, "catalog.sha256")));
                 Directory.CreateDirectory(r9HeldDir);
                 created.Add(r9HeldDir);
                 var r9HeldWrong = new List<string>();
@@ -638,8 +665,16 @@ namespace DesktopAICompanion
                 File.Delete(Path.Combine(staleDir, "animations.xml"));
                 reload.Invoke(pane, null);
                 FrameworkElement staleCard = unfinishedCard(showStale);
-                bool staleWorded = staleCard != null && TextOf(staleCard).Exists(t =>
-                    t.IndexOf("“" + showStale + "” is damaged (" + CatalogTickInstall.ConflictProblem + ").", StringComparison.Ordinal) >= 0);
+                // Round 11 (cat10 R11-4 e): the card owns its words in the check after this one; here, only that it says the
+                // conflict.
+                string staleText = staleCard == null ? "no card" : string.Join(" | ", TextOf(staleCard).ToArray());
+                bool staleWorded = staleCard != null && staleText.IndexOf("“" + showStale + "”", StringComparison.Ordinal) >= 0 &&
+                    staleText.IndexOf("an interrupted replace left it in conflict", StringComparison.Ordinal) >= 0;
+                ok &= Check(sb, "catalog uninstall (pane): R11 the card of a record that reads whole in conflict, its main file gone, says it reads whole, never that it is damaged (" +
+                    staleText + ")",
+                    !staleWorded ||
+                    staleText == "The record of what the app installed for “" + showStale + "” reads whole, but an interrupted replace left it in conflict. The " +
+                        "record still shows which files the app wrote, and the app removes none of them while the record is in conflict.");
                 File.Delete(Path.Combine(staleDir, CatalogTickInstall.ConflictFileName));
                 string staleBefore = libraryFiles();
                 var staleScreened = new List<string>();

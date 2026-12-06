@@ -266,7 +266,11 @@ namespace DesktopAICompanion.Wpf
                 case CatalogUnfinishedState.Damaged:
                     // Round 9 (Codex D's review of c9540453): a reason that is what a look at a file found (it could not be
                     // read, or was gone) is said as that, never as damage the app read.
-                    text = unfinished.NotRead
+                    // Round 11 (cat10 R11-4 e): a record that reads whole, in conflict, is said as Uninstall and Cancel say it.
+                    text = unfinished.InConflict
+                        ? "The record of what the app installed for “" + entryId + "” reads whole, but " + unfinished.Reason +
+                          ". The record still shows which files the app wrote, and the app removes none of them while the record is in conflict."
+                        : unfinished.NotRead
                         ? "The app cannot tell what it installed for “" + entryId + "” (" + unfinished.Reason + "). The app removes none of its files."
                         : "The record of what the app installed for “" + entryId + "” is damaged (" + unfinished.Reason + "). The app removes none of its files.";
                     action = "Show what stays";
@@ -275,11 +279,13 @@ namespace DesktopAICompanion.Wpf
                     // Round 9: by what was set aside, as Cancel says it; the record only when every copy is the record's. Round 10
                     // (Codex D's review of d937db83): never "damaged", which the copy's name does not show (a record that read
                     // whole, in conflict, is copied by the same name); worded as Cancel's opening.
+                    // Round 11 (cat10 R11-3): the card is built from the copies alone, with no record and no operation seen (an
+                    // update archives a completed install's record by the same name), so it never says "unfinished download".
                     text = CatalogTickInstall.AllRecordCopies(unfinished.Copies)
-                        ? "The record of what the unfinished download of “" + entryId + "” wrote was set aside as " + string.Join(", ", unfinished.Copies.ToArray()) +
-                          ". The app cannot tell which files it wrote, and removes none of them."
+                        ? "The app's record for “" + entryId + "” was set aside as " + string.Join(", ", unfinished.Copies.ToArray()) +
+                          ". The app cannot tell which files it wrote for “" + entryId + "”, and removes none of them."
                         : "These files were set aside: " + string.Join(", ", unfinished.Copies.ToArray()) +
-                          ". The app cannot tell which files the unfinished download of “" + entryId + "” wrote, and removes none of them.";
+                          ". The app cannot tell which files it wrote for “" + entryId + "”, and removes none of them.";
                     action = "Show what stays";
                     break;
                 case CatalogUnfinishedState.Leftovers:

@@ -381,6 +381,10 @@ namespace DesktopAICompanion
         /// <summary>A Damaged outcome whose record could not be read (in use, or another read failure), as opposed to one the
         /// app read and found damaged (round 10, Codex D's review of d937db83): its answer says the record was not read.</summary>
         public bool RecordNotRead;
+        /// <summary>A Damaged outcome with no record at all (its folder could not be listed, holds a stand-in or only the
+        /// record family, or another folder of its pack is the damaged one): said as what was observed, never as this entry's
+        /// damaged record (round 11, cat10 R11-4).</summary>
+        public bool RecordAbsent;
     }
 
     /// <summary>The seams of an operation. Product callers set BeforeTypeRemoved and leave the rest null; the self-test
@@ -413,6 +417,9 @@ namespace DesktopAICompanion
         /// <summary>A Damaged card whose reason is what a look at a stand-in found (it could not be read, or was gone), not
         /// damage the app read in it (round 9).</summary>
         public bool NotRead;
+        /// <summary>A Damaged card whose record reads whole but is in conflict: worded as Uninstall and Cancel word it, never as
+        /// damaged (round 11, cat10 R11-4 e).</summary>
+        public bool InConflict;
     }
 
     /// <summary>
@@ -424,6 +431,10 @@ namespace DesktopAICompanion
         internal readonly string Entry;
         internal readonly string Root;
         internal CatalogFileObservation Expected;
+        /// <summary>The last <see cref="Write"/> replaced the record and displaced bytes it could not account for: the write
+        /// happened, and the entry is in conflict (round 11, cat10 R11-2). False when it wrote nothing, or when a replace
+        /// that threw cannot show whether it wrote.</summary>
+        internal bool Displaced;
 
         internal RecordGuard(string entry, string root, CatalogFileObservation expected)
         {
@@ -451,6 +462,7 @@ namespace DesktopAICompanion
         internal string Write(CatalogInstallRecord record, CatalogSeams seams, List<CatalogLeft> kept)
         {
             byte[] bytes = CatalogTickInstall.Serialize(record);
+            Displaced = false;
             CatalogFolderOpen open = CatalogFiles.OpenFolder(Root, Entry);
             if (open.Folder == null) return Entry + " " + open.Reason;
             using (CatalogFolder folder = open.Folder)
@@ -482,6 +494,9 @@ namespace DesktopAICompanion
                     return null;
                 }
                 bool displaced = act.Kept != null || act.Result == CatalogActResult.Done || act.Result == CatalogActResult.Conflict;
+                // The replace itself finished (Done with a kept backup, or Conflict after it): the write happened. A replace
+                // that threw with a backup left is displaced too, but whether the record was written is not known.
+                Displaced = act.Result == CatalogActResult.Done || act.Result == CatalogActResult.Conflict;
                 if (act.Kept != null && kept != null)
                     kept.Add(new CatalogLeft { Path = Entry + "\\" + act.Kept, Reason = CatalogLeftReason.PartialWrite });
                 if (intentSha != null)
@@ -1052,10 +1067,15 @@ namespace DesktopAICompanion
                     if (string.Equals(other, id, StringComparison.OrdinalIgnoreCase)) continue;
                     List<string> otherFamily = FamilyNames(libraryRoot, other);
                     if (otherFamily != null && otherFamily.Count == 0) continue;
-                    if (ReadRecord(other, libraryRoot).Status == CatalogRecordStatus.Valid) continue;
+                    CatalogRecordRead otherRead = ReadRecord(other, libraryRoot);
+                    if (otherRead.Status == CatalogRecordStatus.Valid) continue;
                     PackHeaderFacts otherFacts = CompanionCatalog.ReadPackFacts(MemberPath(libraryRoot, other, FileName));
                     if (otherFacts == null || !string.Equals(otherFacts.PackId, facts.PackId, StringComparison.Ordinal)) continue;
-                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = "another folder of its pack, " + other + ", holds a damaged record" };
+                    // Round 11 (cat10 R11-4 a): that folder's record as it was read: damaged only when it was read and found so.
+                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = "another folder of its pack, " + other + ", " +
+                        (otherRead.Status == CatalogRecordStatus.Invalid ? "holds a damaged record"
+                        : otherRead.Status == CatalogRecordStatus.Unreadable ? "holds a record the app could not read (" + otherRead.Reason + ")"
+                        : "holds the app's record files but no record") };
                 }
 
             CatalogFileObservation stamp = CatalogFiles.Observe(MemberPath(libraryRoot, id, StampFileName));
@@ -1121,6 +1141,10 @@ namespace DesktopAICompanion
         /// <summary>Self-test only, null in the product: called inside SetAside once the fresh record is written and the
         /// evidence let go, before the entry's folder is opened again (round 7, F1).</summary>
         internal static Action<string> SetAsideWrittenSeam;
+
+        /// <summary>Self-test only, null in the product: the seams Ask's set-aside writes its fresh record with (its RecordRace
+        /// runs at the replace itself; round 11, cat10 R11-2).</summary>
+        internal static CatalogSeams SetAsideSeams;
 
         /// <summary>Self-test only: a FRESH engine, as after a restart (amendments A2, A6, A7). The engine keeps no state
         /// in memory between operations (the lease replaced round two's in-process busy set), so there is nothing to drop;
@@ -1657,6 +1681,16 @@ namespace DesktopAICompanion
                   .Append("Everything stays where it is:\n").Append(LeftList(outcome.Left));
                 return sb.ToString();
             }
+            if (outcome.Damaged && outcome.RecordAbsent)
+            {
+                // Round 11 (cat10 R11-4 a): no record at all is said as what was observed (a folder that could not be listed, a
+                // stand-in, only the record family, another folder of the pack), never as this entry's damaged record.
+                sb.Append("“").Append(display).Append("” was not uninstalled. The app found no record of what it installed for it (")
+                  .Append(outcome.DamagedReason).Append("), so the app cannot tell which of its files it wrote, and removes none of them.\n\n")
+                  .Append("Everything stays where it is:\n").Append(LeftList(outcome.Left))
+                  .Append("Other folders installed with it cannot be identified without a record.");
+                return sb.ToString();
+            }
             if (outcome.Damaged)
             {
                 // Round 10 (Codex D's review of d937db83): a record that could not be read is said as that, never as damage.
@@ -1689,6 +1723,8 @@ namespace DesktopAICompanion
         {
             if (outcome.Damaged && outcome.RecordInConflict)
                 return "“" + display + "” was not uninstalled: its record reads whole, but " + outcome.DamagedReason + ". Nothing was removed.";
+            if (outcome.Damaged && outcome.RecordAbsent)
+                return "“" + display + "” was not uninstalled: the app found no record of what it installed for it (" + outcome.DamagedReason + "). Nothing was removed.";
             if (outcome.Damaged)
                 return "“" + display + "” was not uninstalled: its record " + (outcome.RecordNotRead ? "could not be read (" : "is damaged (") +
                     outcome.DamagedReason + "). Nothing was removed.";
@@ -1717,14 +1753,30 @@ namespace DesktopAICompanion
                 // conflict marker's copy, bl/c's record's, or a mix is said neutrally.
                 bool records = true;
                 foreach (string copy in copies) if (!IsRecordCopy(Path.GetFileName(copy))) records = false;
+                // Round 11 (cat10 R11-3): with copies and no record that reads, no operation was observed, so no "unfinished
+                // download": the companion and each copy by its name, and what the app cannot tell. An update archives a
+                // completed install's record by the same name.
                 if (copies.Count > 0 && !records)
                     return "Nothing was removed. These files were set aside: " + string.Join(", ", copies.ToArray()) +
-                        ", and the app cannot tell which files the unfinished download of “" + id + "” wrote.\n\nEverything stays where it is:\n" +
-                        LeftList(outcome.Left) + "Other folders this download may have written cannot be identified without its record.";
-                return "Nothing was removed. The record of what the unfinished download of “" + id + "” wrote " +
-                    (copies.Count > 0 ? "was set aside as " + string.Join(", ", copies.ToArray()) : "is damaged (" + outcome.DamagedReason + ")") +
-                    ", so the app cannot tell which files it wrote.\n\nEverything stays where it is:\n" + LeftList(outcome.Left) +
-                    "Other folders this download may have written cannot be identified without that record.";
+                        ", and the app cannot tell which files it wrote for “" + id + "”.\n\nEverything stays where it is:\n" +
+                        LeftList(outcome.Left) + "Other folders the app may have written for it cannot be identified without its record.";
+                if (copies.Count > 0)
+                    return "Nothing was removed. The app's record for “" + id + "” was set aside as " + string.Join(", ", copies.ToArray()) +
+                        ", so the app cannot tell which files it wrote for it.\n\nEverything stays where it is:\n" + LeftList(outcome.Left) +
+                        "Other folders the app may have written for it cannot be identified without that record.";
+                // Round 11 (cat10 R11-4 b): a record that could not be read, or none at all, is said as that; "damaged" only
+                // of a record the app read and found damaged.
+                if (outcome.RecordNotRead)
+                    return "Nothing was removed. The record of what the app installed for “" + id + "” could not be read (" + outcome.DamagedReason +
+                        "), so the app cannot tell which files it wrote.\n\nEverything stays where it is:\n" + LeftList(outcome.Left) +
+                        "Other folders the app may have written for it cannot be identified without that record.";
+                if (outcome.RecordAbsent)
+                    return "Nothing was removed. The app found no record of what it installed for “" + id + "” (" + outcome.DamagedReason +
+                        "), so the app cannot tell which files it wrote.\n\nEverything stays where it is:\n" + LeftList(outcome.Left) +
+                        "Other folders the app may have written for it cannot be identified without a record.";
+                return "Nothing was removed. The record of what the app installed for “" + id + "” is damaged (" + outcome.DamagedReason +
+                    "), so the app cannot tell which files it wrote.\n\nEverything stays where it is:\n" + LeftList(outcome.Left) +
+                    "Other folders the app may have written for it cannot be identified without that record.";
             }
             if (!outcome.Complete)
             {
@@ -2239,13 +2291,15 @@ namespace DesktopAICompanion
                     TickInstallPlan now = PlanCore(plan.Entry, plan.Variant, plan.Pack, plan.Members, libraryRoot, null, false);
                     if (now.RecordProblem == null)
                     {
-                        outcome.Refusal = "the record of what the app installed for " + display + " was repaired while you were deciding, so nothing was set aside; try again";
+                        // Round 11 (cat10 R11-1): what did not happen to the record the question was about, never "nothing was
+                        // set aside": planning in this action may already have kept a displaced backup and marked a conflict.
+                        outcome.Refusal = "the record of what the app installed for " + display + " was repaired while you were deciding, so it was not set aside; try again";
                         return null;
                     }
                     // The damage as asked about is compared, held still, by SetAside itself, right before the change.
                     Action<string> race = SetAsideRaceSeam;
                     if (race != null) race(plan.Entry);
-                    refused = SetAside(plan.Entry, libraryRoot, plan.SetAsideFile, plan.SetAsideSha, plan.Operation, damageSeen, null, out kept, out markerLeft, out freshWritten);
+                    refused = SetAside(plan.Entry, libraryRoot, plan.SetAsideFile, plan.SetAsideSha, plan.Operation, damageSeen, SetAsideSeams, out kept, out markerLeft, out freshWritten);
                 }
                 if (refused != null)
                 {
@@ -2362,7 +2416,7 @@ namespace DesktopAICompanion
         /// carries the reservation (adopted condition 2: every id the old record named whose folder exists, in released[]),
         /// so a helper the old record reserved stays a member whatever the user answers next and after a restart; only then
         /// does bl/c's file or the conflict marker go aside. The fresh record has nothing installed, no rows, and the
-        /// operation the plan was for under way. Null, or why nothing was set aside. <paramref name="markerLeft"/>: why a
+        /// operation the plan was for under way. Null, or why the record was not set aside. <paramref name="markerLeft"/>: why a
         /// conflict marker still beside the record after a set-aside stays there (round 6), or null.
         /// <paramref name="freshWritten"/>: the fresh record was written and the copy made, and what is returned is what
         /// the app could no longer check after that (round 7, Codex D's review of 9c5d28bb, F1).
@@ -2384,7 +2438,7 @@ namespace DesktopAICompanion
                 byte[] bytes;
                 CatalogFileObservation seen = folder.Read(file, MaximumRecordBytes, out bytes);
                 if (seen.State != CatalogFileState.Hashed || !string.Equals(seen.Hash, consentSha, StringComparison.OrdinalIgnoreCase))
-                    return "the record changed while you were deciding, so nothing was set aside";
+                    return "the record changed while you were deciding, so it was not set aside";
                 for (int n = 1; n <= CatalogFiles.MaximumKept && kept == null; n++)
                 {
                     string target = SetAsideName(file, n);
@@ -2429,6 +2483,10 @@ namespace DesktopAICompanion
                 stop = guard.Write(fresh, seams, null);
             }
             finally { foreach (FileStream h in held) h.Dispose(); }
+            // Round 11 (cat10 R11-2): a replace that happened and displaced other bytes is said as one: the fresh record was
+            // written over the record (RefusalText's stopped answer, with the copy's name), then the guard's reason, which
+            // says the entry is in conflict. "Could not be replaced" only when the guard wrote nothing.
+            if (stop != null && guard.Displaced) { freshWritten = true; return stop; }
             if (stop != null) return "the record could not be replaced (" + stop + "); its copy is kept as " + kept;
             Action<string> afterWrite = SetAsideWrittenSeam;
             if (afterWrite != null) afterWrite(entryId);
@@ -2458,6 +2516,9 @@ namespace DesktopAICompanion
                         // so does the copy, and the answer says so.
                         string why = "the unreleased build's record changed while it was being set aside (" + retired + ")";
                         string undone = guard.RemoveIfMine();
+                        // Round 11 (cat10 R11-2): a fresh record that stays is a set-aside that happened, said as the stopped
+                        // answer says one (the copy by name, the fresh record written), never "was not set aside".
+                        freshWritten = undone != null;
                         if (undone != null)
                             return why + ", and the fresh record could not be taken back (" + undone + "); its copy is kept as " + kept;
                         return Undo(entryId, libraryRoot, ref kept, consentSha, why);
@@ -2494,16 +2555,18 @@ namespace DesktopAICompanion
             return names;
         }
 
-        /// <summary>The answer of a set-aside undone before its change, <paramref name="why"/> first. It says nothing was set
-        /// aside only when the copy this call made is confirmed gone (removed, or found absent), and only then forgets its
-        /// name; otherwise it names the copy left (Codex B's review of ee875b4f). Round 10 (Codex D's review of d937db83,
-        /// R9-1): never "nothing was written", which planning's recovery writes in the same action can make false.</summary>
+        /// <summary>The answer of a set-aside undone before its change, <paramref name="why"/> first. It forgets the name of
+        /// the copy this call made only when that copy is confirmed gone (removed, or found absent); otherwise it names the
+        /// copy left (Codex B's review of ee875b4f). Round 10 (Codex D's review of d937db83,
+        /// R9-1): never "nothing was written", which planning's recovery writes in the same action can make false. Round 11
+        /// (cat10 R11-1): never "nothing was set aside" either (planning may have kept a displaced backup aside already):
+        /// what did not happen to the selected record, and the copy this set-aside made, named, when it is not confirmed gone.</summary>
         private static string Undo(string entryId, string libraryRoot, ref string kept, string sha, string why)
         {
             string left = DropCopy(entryId, libraryRoot, kept, sha);
-            if (left != null) return why + ", so nothing was set aside, but " + left;
+            if (left != null) return why + ", so the record was not set aside; the copy this set-aside made of it was not confirmed removed: " + left;
             kept = null;
-            return why + ", so nothing was set aside";
+            return why + ", so the record was not set aside";
         }
 
         /// <summary>Remove the set-aside copy this call made, through the handle that proves it holds the copied bytes. Null
@@ -3032,6 +3095,8 @@ namespace DesktopAICompanion
                 outcome.RecordInConflict = entryRead.Status == CatalogRecordStatus.Valid;
                 // Round 10 (Codex D's review of d937db83): read failure, not damage, is said as that.
                 outcome.RecordNotRead = entryRead.Status == CatalogRecordStatus.Unreadable;
+                // Round 11 (cat10 R11-4 a): and no record at all is said as what was observed.
+                outcome.RecordAbsent = entryRead.Status == CatalogRecordStatus.Absent;
                 List<CatalogLeft> stays = StayingOf(entry, libraryRoot, entryRead, kind);
                 // What recovery kept above is in that list as it is now: listed once (round 5: twice, its line from the
                 // recovery and again from the list).
@@ -3478,7 +3543,7 @@ namespace DesktopAICompanion
                 List<string> family = null;
                 if (read.Status == CatalogRecordStatus.Valid)
                 {
-                    if (read.Conflict && mainAbsent) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Damaged, Reason = ConflictProblem };
+                    if (read.Conflict && mainAbsent) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Damaged, Reason = ConflictProblem, InConflict = true };
                     else if (read.Record.IsTombstone) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Tombstone };
                     else if (read.Record.Pending != null) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Pending, Reason = read.Record.Pending.Operation };
                     if (card == null) continue;
@@ -3529,8 +3594,12 @@ namespace DesktopAICompanion
             CatalogRecordRead read = ReadRecord(entryId, libraryRoot);
             if (read.Status != CatalogRecordStatus.Valid)
             {
+                // Round 11 (cat10 R11-4 c): with a record that could not be read, or none, the reason says that; "its record
+                // is damaged" only of a record the app read and found damaged.
+                string detail = read.Status == CatalogRecordStatus.Unreadable ? RecordNotReadDetail
+                    : read.Status == CatalogRecordStatus.Absent ? RecordAbsentDetail : null;
                 foreach (CatalogListed listed in CatalogFiles.ListFolder(libraryRoot, entryId))
-                    left.Add(new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.CannotShow });
+                    left.Add(new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.CannotShow, Detail = detail });
                 return left;
             }
             var removals = new List<TickRemoval>();
@@ -3738,7 +3807,9 @@ namespace DesktopAICompanion
         /// </summary>
         internal static CompanionFreshness Freshness(TickInstallPlan plan, string libraryRoot)
         {
-            if (plan.RecordProblem != null) return CompanionFreshness.RecordDamaged;
+            // Round 11 (cat10 R11-4 d): a record problem the plan offers a set-aside for is a damaged record, whose update asks
+            // first; one it could not read (no set-aside offered; Ask refuses with the read failure) is an unreadable file.
+            if (plan.RecordProblem != null) return plan.SetAsideFile != null ? CompanionFreshness.RecordDamaged : CompanionFreshness.Unreadable;
             CatalogInstallRecord record = plan.ValidRecord;
             var writes = new List<TickWrite>();
             foreach (TickWrite w in plan.Writes) if (w.Name == FileName) writes.Add(w);

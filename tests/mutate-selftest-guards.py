@@ -39423,13 +39423,18 @@ CASES += (
      b"                            markerLeft = renamed.Succeeded ? null : renamed.Reason.Length > 0 ? renamed.Reason : renamed.Result.ToString();\n",
      b"                            markerLeft = null;\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can"),
+     # Round 11 (cat10 R11-5, on R10-6): the R10 marker check now fails when the marker that stayed is not reported, so
+     # this mutant fails it too.
+     ("catalog install: F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can",
+      "catalog install: F-C36 R10 a stale plan after a set-aside whose conflict marker stayed says the marker could not be set aside then, never that it is still in conflict")),
     ("w2-catalog: F-C36 a set-aside's answer leaves out the marker that stayed again (r6)",
      W2_CATALOG_INSTALL,
      b"                if (markerLeft != null) outcome.MarkerLeft = ",
      b"                if (markerLeft == \"never\") outcome.MarkerLeft = ",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can"),
+     # Round 11 (cat10 R11-5, on R10-6): as the row above.
+     ("catalog install: F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can",
+      "catalog install: F-C36 R10 a stale plan after a set-aside whose conflict marker stayed says the marker could not be set aside then, never that it is still in conflict")),
     ("w2-catalog: F-C36 Show what stays compares the token only after the list is built again (r6)",
      W2_CATALOG_INSTALL,
      b"            if (!string.Equals(shown.Count == 0 ? NoCard : shown[0].Token, token, StringComparison.Ordinal)) return null;\n",
@@ -39730,10 +39735,12 @@ CASES += (
      b'            foreach (string copy in copies) if (!IsRecordCopy(Path.GetFileName(copy)) && copy.Length == 0) return false;\n',
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      W2_R9_SET_ASIDE_CARD),
+    # Pattern moved in w2-catalog round 11: the NotRead choice now follows the in-conflict one (cat10 R11-4 e); the same
+    # mutant on the same condition.
     ("w2-catalog: F-C45 the pane heads a card it could not read as a damaged record again (w2 r9)",
      W2_CATALOG_PANE,
-     b'                    text = unfinished.NotRead\n',
-     b'                    text = unfinished.NotRead && entryId.Length == 0\n',
+     b'                        : unfinished.NotRead\n',
+     b'                        : unfinished.NotRead && entryId.Length == 0\n',
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      W2_R9_HELD_CARD),
     ("w2-catalog: F-C45 the card is not told a stand-in could not be read (w2 r9)",
@@ -39812,6 +39819,27 @@ W2_R10_PLAN_UNREAD = "catalog install: F-C45 R10 a stand-in name listed as a fol
 W2_R10_ASIDE_CARD = "catalog uninstall (pane): F-C36 R10 the card of a record's set-aside copy alone says the record was set aside, never that it was damaged"
 W2_R10_ASIDE_LIST = "catalog uninstall (pane): F-C36 R10 Show what stays lists a record's set-aside copy as a record the app set aside, never as damaged"
 W2_R10_ASIDE_OTHERS = "catalog uninstall (pane): F-C36 R10 Show what stays of a record's set-aside copy alone says the other files have no record, never a damaged one"
+# Round 11 (cat10, lead row 489), defined here because round 10's rows below own some of them too.
+W2_R11_LEGACY_BOTH = "catalog install: R11 a set-aside whose fresh record could not be taken back is said as done: the copy by name, the fresh record written, and why the app stopped, never that it was not set aside"
+W2_R11_LEFT_COPY = "catalog install: R11 a download stopped by a set-aside that left its copy says the selected record was not set aside and names the copy this set-aside made, never that nothing was set aside"
+W2_R11_RECOVERED = "catalog install: R11 a set-aside whose record was repaired after planning's own recovery names that record and says it was not set aside, never that nothing was set aside"
+W2_R11_DISPLACED = "catalog install: R11 a set-aside whose fresh record displaced another writer's record is said as done, with the copy's name"
+W2_R11_DISPLACED_WORDS = "catalog install: R11 a set-aside whose fresh record displaced another writer's record says the record was replaced and the entry is in conflict, never that it could not be replaced"
+W2_R11_ARCHIVE_CANCEL = "catalog install: R11 a cancel over a completed install's record set aside alone names the companion and the copy, never an unfinished download"
+W2_R11_LOCKED_CANCEL = "catalog install: R11 a cancel over a record that could not be read says that read failure, never that the record is damaged"
+W2_R11_LOCKED_KEPT = "catalog install: R11 what is kept beside a record that could not be read is said as that, never as a damaged record"
+W2_R11_DENIED_UNINSTALL = "catalog install: R11 an uninstall of a companion with no record whose folder could not be listed says what was observed, never a damaged record"
+W2_R11_DENIED_CANCEL = "catalog install: R11 a cancel over a folder with no record that could not be listed says what was observed, never a damaged record"
+W2_R11_ARCHIVE_UNINSTALL = "catalog install: R11 an uninstall of a companion whose folder holds only an archived record says it found no record, never a damaged one"
+W2_R11_ABSENT_KEPT = "catalog install: R11 what is kept beside no record is said as no record, never as a damaged one"
+W2_R11_WITNESS = "catalog install: R11 WITNESS a record the app read and found damaged is still said as damaged by the uninstall, the cancel, what is kept and the update's state"
+W2_R11_UPDATES = "catalog install: R11 the update state of a record the plan could not read is not a damaged record and promises no question"
+W2_R11_CONFLICT = "catalog install: R11 the card of a record that reads whole but is in conflict is marked as in conflict, never as a damaged record"
+W2_R11_PEER = "catalog install: R11 a folder whose pack's other folder holds a record that could not be read says that folder's read failure, never this entry's damaged record"
+W2_R11_DONE_CARD = "catalog uninstall (pane): R11 the card and the cancel of a completed install's record set aside alone tell no download the app did not see"
+W2_R11_CONFLICT_CARD = "catalog uninstall (pane): R11 the card of a record that reads whole in conflict, its main file gone, says it reads whole, never that it is damaged"
+W2_R8_MIXED_CANCEL = "catalog install: F-C36 R8 a cancel over set-aside copies that are not all the record's says these files were set aside"
+W2_R3_LEGACY_BOTH = "catalog install: R3 a set-aside it cannot take back keeps its copy and says so"
 W2_PANE_UNINSTALL_1 = "catalog uninstall (pane): 1 the pane's uninstall keeps the main file edited during its question, a sidecar and a set-aside record, and says so"
 W2_PANE_ASIDE_SHOW = "catalog uninstall (pane): F-C36 a set-aside card's Show what stays changes nothing and lists what stays"
 CASES += (
@@ -39828,22 +39856,25 @@ CASES += (
      b'                    outcome.Refusal = "the record of what the app installed for " + display + " could not be read (" + plan.RecordProblem + "), so nothing was changed";\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      W2_R10_UNREAD_REFUSAL),
+    # Round 11 (cat10 R11-1): these three answers now say the record was not set aside, never "nothing was set aside", so
+    # their patterns follow the new words with the same added claim. The repaired answer is also the one round 11's
+    # recovery-before-question fixture compares whole, so that row owns two labels.
     ("w2-catalog: F-C36 a record repaired while asked says nothing was written again (w2 r10)",
      W2_CATALOG_INSTALL,
-     b'was repaired while you were deciding, so nothing was set aside; try again";\n',
-     b'was repaired while you were deciding, so nothing was set aside and nothing was written; try again";\n',
+     b'was repaired while you were deciding, so it was not set aside; try again";\n',
+     b'was repaired while you were deciding, so it was not set aside and nothing was written; try again";\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     W2_R10_REPAIRED),
+     (W2_R10_REPAIRED, W2_R11_RECOVERED)),
     ("w2-catalog: F-C36 a record changed before its copy says nothing was written again (w2 r10)",
      W2_CATALOG_INSTALL,
-     b'                    return "the record changed while you were deciding, so nothing was set aside";\n',
-     b'                    return "the record changed while you were deciding, so nothing was set aside and nothing was written";\n',
+     b'                    return "the record changed while you were deciding, so it was not set aside";\n',
+     b'                    return "the record changed while you were deciding, so it was not set aside and nothing was written";\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      W2_R10_RACE),
     ("w2-catalog: F-C36 an undone set-aside says nothing was written again (w2 r10)",
      W2_CATALOG_INSTALL,
-     b'            return why + ", so nothing was set aside";\n',
-     b'            return why + ", so nothing was set aside and nothing was written";\n',
+     b'            return why + ", so the record was not set aside";\n',
+     b'            return why + ", so the record was not set aside and nothing was written";\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      W2_R10_NO_COPY),
     ("w2-catalog: F-C36 a stale plan after a set-aside says nothing was written again (w2 r10)",
@@ -39895,12 +39926,15 @@ CASES += (
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      (W2_R10_UNINSTALL, W2_R10_STATUS)),
     # A record-only archive: the card, its list, and the other files in it, graded by what the pane renders.
+    # Round 11 (cat10 R11-3): the card's words changed (the companion named, no download), so the pattern is now the
+    # heading's first line, with the same added claim; round 11's completed-install archive renders the same card and
+    # compares it whole, so this row owns that label too.
     ("w2-catalog: F-C36 the pane heads a record's set-aside copy alone as damaged again (w2 r10)",
      W2_CATALOG_PANE,
-     b'                          ". The app cannot tell which files it wrote, and removes none of them."\n',
-     b'                          ". It was damaged. The app cannot tell which files it wrote, and removes none of them."\n',
+     b'was set aside as " + string.Join(", ", unfinished.Copies.ToArray()) +\n',
+     b'was set aside as " + string.Join(", ", unfinished.Copies.ToArray()) + ". It was damaged" +\n',
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     W2_R10_ASIDE_CARD),
+     (W2_R10_ASIDE_CARD, W2_R11_DONE_CARD)),
     ("w2-catalog: F-C36 a record's set-aside copy is listed as a damaged record again (w2 r10)",
      W2_CATALOG_INSTALL,
      b' : "a record the app set aside";\n',
@@ -39947,6 +39981,154 @@ CASES += (
      b'            if (outcome.MarkerLeftEarlier && outcome.MarkerLeft.Length == 0) return ',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      W2_R10_MARKER),
+)
+
+# ---- marathon-1201 lane w2-catalog, round 11 (cat10's review of cfeaf880, lead row 489, the last catalog round) ----
+# One killing mutant per production change: R11-1 what happened to the selected record, R11-2 a replace that happened,
+# R11-3 no history the app did not observe, R11-4 "damaged" only for a record read and found damaged.
+CASES += (
+    # R11-1: the selected record named, never "nothing was set aside".
+    ("w2-catalog: F-C36 a record repaired after recovery says nothing was set aside again (w2 r11)",
+     W2_CATALOG_INSTALL,
+     b'was repaired while you were deciding, so it was not set aside; try again";\n',
+     b'was repaired while you were deciding, so nothing was set aside; try again";\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     (W2_R10_REPAIRED, W2_R11_RECOVERED)),
+    ("w2-catalog: F-C36 a record changed before its copy says nothing was set aside again (w2 r11)",
+     W2_CATALOG_INSTALL,
+     b'                    return "the record changed while you were deciding, so it was not set aside";\n',
+     b'                    return "the record changed while you were deciding, so nothing was set aside";\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R10_RACE),
+    ("w2-catalog: F-C36 a set-aside undone with its copy left says nothing was set aside again (w2 r11)",
+     W2_CATALOG_INSTALL,
+     b'            if (left != null) return why + ", so the record was not set aside; the copy this set-aside made of it was not confirmed removed: " + left;\n',
+     b'            if (left != null) return why + ", so nothing was set aside, but " + left;\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R11_LEFT_COPY),
+    ("w2-catalog: F-C36 a set-aside undone with no copy left says nothing was set aside again (w2 r11)",
+     W2_CATALOG_INSTALL,
+     b'            return why + ", so the record was not set aside";\n',
+     b'            return why + ", so nothing was set aside";\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R10_NO_COPY),
+    # R11-2: a replace that happened is said as one.
+    ("w2-catalog: F-C36 a record replace that displaced another writer's record is not seen as done again (w2 r11)",
+     W2_CATALOG_INSTALL,
+     b'                Displaced = act.Result == CatalogActResult.Done || act.Result == CatalogActResult.Conflict;\n',
+     b'                Displaced = act.Result == CatalogActResult.Done && act.Result == CatalogActResult.Conflict;\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R11_DISPLACED),
+    ("w2-catalog: F-C36 a set-aside whose fresh record displaced another writer's says it could not be replaced again (w2 r11)",
+     W2_CATALOG_INSTALL,
+     b'            if (stop != null && guard.Displaced) { freshWritten = true; return stop; }\n',
+     b'            if (stop != null && guard.Displaced && stop.Length == 0) { freshWritten = true; return stop; }\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R11_DISPLACED),
+    ("w2-catalog: F-C36 a set-aside whose fresh record could not be taken back is said as not set aside again (w2 r11)",
+     W2_CATALOG_INSTALL,
+     b'                        freshWritten = undone != null;\n',
+     b'                        freshWritten = undone != null && undone.Length == 0;\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R3_LEGACY_BOTH),
+    # R11-3: no operation history the app did not observe.
+    ("w2-catalog: F-C36 a cancel over a record's copy alone says an unfinished download wrote it again (w2 r11)",
+     W2_CATALOG_INSTALL,
+     '                    return "Nothing was removed. The app\'s record for “" + id + "” was set aside as "'.encode("utf-8"),
+     '                    return "Nothing was removed. The record of what the unfinished download of “" + id + "” wrote was set aside as "'.encode("utf-8"),
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R11_ARCHIVE_CANCEL),
+    ("w2-catalog: F-C36 a cancel over mixed copies says an unfinished download wrote them again (w2 r11)",
+     W2_CATALOG_INSTALL,
+     b'", and the app cannot tell which files it wrote for ',
+     b'", and the app cannot tell which files the unfinished download wrote for ',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R8_MIXED_CANCEL),
+    ("w2-catalog: F-C36 the pane heads a record's copy alone as an unfinished download's again (w2 r11)",
+     W2_CATALOG_PANE,
+     '                        ? "The app\'s record for “" + entryId + "” was set aside as "'.encode("utf-8"),
+     '                        ? "The record of what the unfinished download of “" + entryId + "” wrote was set aside as "'.encode("utf-8"),
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     (W2_R10_ASIDE_CARD, W2_R11_DONE_CARD)),
+    ("w2-catalog: F-C36 the pane heads mixed copies as an unfinished download's again (w2 r11)",
+     W2_CATALOG_PANE,
+     '                          ". The app cannot tell which files it wrote for “" + entryId + "”, and removes none of them.";\n'.encode("utf-8"),
+     '                          ". The app cannot tell which files the unfinished download of “" + entryId + "” wrote, and removes none of them.";\n'.encode("utf-8"),
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     W2_R9_SET_ASIDE_CARD),
+    ("w2-catalog: F-C36 a cancel over a damaged record says an unfinished download wrote it again (w2 r11)",
+     W2_CATALOG_INSTALL,
+     'The record of what the app installed for “" + id + "” is damaged (" + outcome.DamagedReason +\n'.encode("utf-8"),
+     'The record of what the unfinished download of “" + id + "” wrote is damaged (" + outcome.DamagedReason +\n'.encode("utf-8"),
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R11_WITNESS),
+    # R11-4: "damaged" only for a record read and found damaged.
+    ("w2-catalog: F-C45 an uninstall is not told it found no record (w2 r11)",
+     W2_CATALOG_INSTALL,
+     b'                outcome.RecordAbsent = entryRead.Status == CatalogRecordStatus.Absent;\n',
+     b'                outcome.RecordAbsent = entryRead.Status == CatalogRecordStatus.Absent && entry.Length == 0;\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     (W2_R11_DENIED_UNINSTALL, W2_R11_DENIED_CANCEL, W2_R11_ARCHIVE_UNINSTALL, W2_R11_PEER)),
+    ("w2-catalog: F-C45 an uninstall that found no record calls it damaged again (w2 r11)",
+     W2_CATALOG_INSTALL,
+     b'            if (outcome.Damaged && outcome.RecordAbsent)\n            {\n',
+     b'            if (outcome.Damaged && outcome.RecordAbsent && display.Length == 0)\n            {\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     (W2_R11_DENIED_UNINSTALL, W2_R11_ARCHIVE_UNINSTALL)),
+    ("w2-catalog: F-C45 an uninstall's status that found no record calls it damaged again (w2 r11)",
+     W2_CATALOG_INSTALL,
+     b'            if (outcome.Damaged && outcome.RecordAbsent)\n                return ',
+     b'            if (outcome.Damaged && outcome.RecordAbsent && display.Length == 0)\n                return ',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     (W2_R11_DENIED_UNINSTALL, W2_R11_ARCHIVE_UNINSTALL, W2_R11_PEER)),
+    ("w2-catalog: F-C45 a cancel over a record it could not read calls it damaged again (w2 r11)",
+     W2_CATALOG_INSTALL,
+     b'                if (outcome.RecordNotRead)\n',
+     b'                if (outcome.RecordNotRead && id.Length == 0)\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R11_LOCKED_CANCEL),
+    ("w2-catalog: F-C45 a cancel that found no record calls it damaged again (w2 r11)",
+     W2_CATALOG_INSTALL,
+     b'                if (outcome.RecordAbsent)\n',
+     b'                if (outcome.RecordAbsent && id.Length == 0)\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R11_DENIED_CANCEL),
+    ("w2-catalog: F-C45 what is kept beside a record that could not be read is said with no reason again (w2 r11)",
+     W2_CATALOG_INSTALL,
+     b'                string detail = read.Status == CatalogRecordStatus.Unreadable ? RecordNotReadDetail\n',
+     b'                string detail = read.Status == CatalogRecordStatus.Unreadable && read.Reason == "never" ? RecordNotReadDetail\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R11_LOCKED_KEPT),
+    ("w2-catalog: F-C45 what is kept beside no record is said with no reason again (w2 r11)",
+     W2_CATALOG_INSTALL,
+     b'                    : read.Status == CatalogRecordStatus.Absent ? RecordAbsentDetail : null;\n',
+     b'                    : read.Status == CatalogRecordStatus.Absent && read.Reason == "never" ? RecordAbsentDetail : null;\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R11_ABSENT_KEPT),
+    ("w2-catalog: F-C45 an update calls a record it could not read damaged again (w2 r11)",
+     W2_CATALOG_INSTALL,
+     b'            if (plan.RecordProblem != null) return plan.SetAsideFile != null ? CompanionFreshness.RecordDamaged',
+     b'            if (plan.RecordProblem != null) return plan.SetAsideFile != null || plan.RecordProblem.Length > 0 ? CompanionFreshness.RecordDamaged',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R11_UPDATES),
+    ("w2-catalog: F-C45 the card is not told its record reads whole in conflict (w2 r11)",
+     W2_CATALOG_INSTALL,
+     b'Reason = ConflictProblem, InConflict = true };\n',
+     b'Reason = ConflictProblem, InConflict = id.Length == 0 };\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R11_CONFLICT),
+    ("w2-catalog: F-C45 the pane heads a record that reads whole in conflict as damaged again (w2 r11)",
+     W2_CATALOG_PANE,
+     b'                    text = unfinished.InConflict\n',
+     b'                    text = unfinished.InConflict && entryId.Length == 0\n',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     W2_R11_CONFLICT_CARD),
+    ("w2-catalog: F-C45 a pack's other folder whose record could not be read is said with another reason again (w2 r11)",
+     W2_CATALOG_INSTALL,
+     b'                        : otherRead.Status == CatalogRecordStatus.Unreadable ? "holds a record',
+     b'                        : otherRead.Status == CatalogRecordStatus.Unreadable && other.Length == 0 ? "holds a record',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R11_PEER),
 )
 
 # ---- marathon-1201 lane w2-catalog, tick runtime ---- N-audit-1201-F-C38: refused births reach the host log through
