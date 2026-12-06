@@ -10,7 +10,7 @@ namespace DesktopAICompanion
     internal static class FatalExitSelfTest
     {
         internal const string Flag = "--fatal-exit-selftest";
-        private const string Probe = "private fatal exit probe";
+        private const string Probe = "private fatal exit probe \u96EA";
         private const string DataRoot = "DESKTOP_AI_COMPANION_DATA_ROOT";
 
         internal static int Run(string[] args)
@@ -134,6 +134,7 @@ namespace DesktopAICompanion
                 var info = new ProcessStartInfo(Path.ChangeExtension(dll, ".exe"), Flag + " worker " + id.ToString("N"))
                 {
                     UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true,
+                    StandardErrorEncoding = System.Text.Encoding.UTF8,
                     WorkingDirectory = dir
                 };
                 info.EnvironmentVariables[DataRoot] = dir;
@@ -171,6 +172,7 @@ namespace DesktopAICompanion
             if (!Directory.Exists(dir) || !string.Equals(Environment.GetEnvironmentVariable(DataRoot),
                 dir, StringComparison.OrdinalIgnoreCase)) return 2;
             string events = Path.Combine(dir, "events.txt");
+            Console.SetError(new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
             var worker = new Thread(delegate()
             {
                 try
