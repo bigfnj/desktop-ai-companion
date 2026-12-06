@@ -160,6 +160,7 @@
       <DependentUpon>Resources.resx</DependentUpon>
     </Compile>
     <Compile Include="dotNet\StartUp.cs" />
+    <Compile Include="dotNet\StartUp.PetRosterSelfTest.cs" />
     <Compile Include="dotNet\RuntimeGeometry.cs" />
     <Compile Include="dotNet\SpriteBounds.cs" />
     <Compile Include="dotNet\FullscreenScan.cs" />

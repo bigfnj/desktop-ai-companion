@@ -63,6 +63,11 @@ namespace DesktopAICompanion
                 Environment.Exit(2);
                 return;
             }
+            if (args != null && Array.IndexOf(args, StartUp.PetRosterSelfTestFlag) >= 0)
+            {
+                Environment.Exit(StartUp.RunPetRosterSelfTest() ? 0 : 1);
+                return;
+            }
             if (args != null && Array.IndexOf(args, Plugins.PetStudioModuleSelfTest.FilesFlag) >= 0)
             {
                 Environment.Exit(Plugins.PetStudioModuleSelfTest.RunFiles() ? 0 : 1);
@@ -513,7 +518,7 @@ namespace DesktopAICompanion
         {
             if (args == null) return null;
             string[] known = {
-                FactoryReset.Flag, "--pettyperegistry-selftest", "--hardening-selftest", "--audio-selftest",
+                StartUp.PetRosterSelfTestFlag, FactoryReset.Flag, "--pettyperegistry-selftest", "--hardening-selftest", "--audio-selftest",
                 "--module-host-selftest", "--fortunes-selftest", "--fortunes-engine-selftest",
                 "--fortunes-smart-progress-selftest", "--aibrain-selftest", "--petstudio-selftest", Plugins.PetStudioModuleSelfTest.FilesFlag,
                 WpfOptionsSelfTest.PreferencesSelectionFlag,

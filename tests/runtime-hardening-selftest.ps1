@@ -9887,6 +9887,28 @@ Assert-True ($w2r2Publish -cmatch 'PublishStaged\(folder, attempt, reviewedRemov
     "; placement lease at $w2r5LeaseAt, refusal at $w2r5RefuseAt, intent at $w2r6IntentAt, removal at $w2r5CancelAt, move at $w2r5PlaceAt" +
     ", update hands over $w2r4PublicationHands, placement hands over $w2r4PlacementHands, refusal checked $w2r5Refuses")
 
+# The headless probe calls AdmitPet with real forms. Pin the two installed paths that hand it those forms.
+$c20Add = Get-MethodBody $w2r2StartUpSource 'private FormCompanion AddSheepCore(' $w2r2Stops
+$c20Born = Get-MethodBody $w2r2StartUpSource 'private FormCompanion OpenBornTickPet(' $w2r2Stops
+$c20Admit = Get-MethodBody $w2r2StartUpSource 'private void AdmitPet(' $w2r2Stops
+Assert-True ($c20Add -cmatch 'if \(newSheep == null\)\s*\{[^{}]*return null;\s*\}\s*AdmitPet\(newSheep, entry\);' -and
+    $c20Born -cmatch 'bornPets\.Add\(pet\);\s*AdmitPet\(pet, entry\);\s*return pet;' -and
+    $c20Admit -cmatch 'sheeps\[iSheeps\+\+\] = pet;\s*if \(entry != null\)\s*\{\s*petEntries\.Add\(pet, entry\);\s*registry\.Increment\(entry\);\s*\}\s*pet\.Disposed \+= RosterPetDisposed;') (
+    'w2-hostrt-b C20: classic and tick roots and births register disposal for default and extra pets')
+
+# Either Kill or Close can dispose synchronously. Registry ownership continues until disposal.
+$c20Tick = Get-MethodBody $w2r2StartUpSource 'private void RetireTickPet(' $w2r2Stops
+$c20Shutdown = Get-MethodBody $w2r2StartUpSource 'public void KillSheeps()' $w2r2Stops
+$c20RetireAll = Get-MethodBody $w2r2StartUpSource 'private void RetireAllPets()' $w2r2Stops
+$c20Farewell = Get-MethodBody $w2r2StartUpSource 'private void BeginFarewell(' $w2r2Stops
+Assert-True ($c20Tick -cmatch 'if \(pet == null\) return;\s*DetachPet\(pet\);\s*try \{ if \(!pet\.IsDisposed\) pet\.Close\(\); \}' -and
+    $c20Shutdown.IndexOf('shuttingDown = true;') -ge 0 -and
+    $c20Shutdown.IndexOf('if (iSheeps > 0)') -gt $c20Shutdown.IndexOf('shuttingDown = true;') -and
+    $c20Shutdown -cmatch 'if \(iSheeps > 0\)\s*\{\s*RetireAllPets\(\);' -and
+    $c20RetireAll -cmatch 'while \(iSheeps > 0\)\s*\{\s*FormCompanion pet = sheeps\[0\];\s*DetachPet\(pet\);\s*BeginFarewell\(pet\);' -and
+    $c20Farewell -cmatch 'retiringPets\.Add\(pet\);\s*pet\.Kill\(\);') (
+    'w2-hostrt-b C20: tick retirement and shutdown detach before a synchronous close or farewell')
+
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
 # adds one carries this failure until then. The self-test aborts at its first failure, so whatever

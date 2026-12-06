@@ -40461,6 +40461,33 @@ CASES += (
      "C21 successive Applies can explicitly change selections back"),
 )
 
+# Each row runs only the headless, handle-refusing probe of the real classic pet roster.
+C20_DESIGNER = os.path.join(REPO, "src", "dotNet", "FormCompanion.Designer.cs")
+CASES += (
+    ("w2-hostrt-b C20: a fault-closed pet retains its selectable slot", W2_STARTUP,
+     b"            DetachPet(pet);\n            bornPets.Remove(pet);",
+     b"            bornPets.Remove(pet);",
+     HOST_CSPROJ, HOST_DLL, "--pet-roster-selftest", "dp-pet-roster-selftest.txt", "C20_FAULT_ROSTER"),
+    ("w2-hostrt-b C20: disposal keeps the last layered frame", C20_DESIGNER,
+     b"                lastLayeredFrame = null;\n", b"",
+     HOST_CSPROJ, HOST_DLL, "--pet-roster-selftest", "dp-pet-roster-selftest.txt", "C20_BORROWED_FRAME"),
+    ("w2-hostrt-b C20: disposal keeps the already-pushed frame", C20_DESIGNER,
+     b"                _pushedFrame = null;\n", b"",
+     HOST_CSPROJ, HOST_DLL, "--pet-roster-selftest", "dp-pet-roster-selftest.txt", "C20_BORROWED_FRAME"),
+    ("w2-hostrt-b C20: disposal leaves the last extra type owner registered", W2_STARTUP,
+     b"                registry.Decrement(entry);",
+     b"                if (entry.RefCount > 1) registry.Decrement(entry);",
+     HOST_CSPROJ, HOST_DLL, "--pet-roster-selftest", "dp-pet-roster-selftest.txt", "C20_FAREWELL_OWNER"),
+    ("w2-hostrt-b C20: explicit removal starts the farewell before detaching the slot", W2_STARTUP,
+     b"            bool bSheepRemoved = DetachPet(sheep);\n            if (bSheepRemoved) BeginFarewell(sheep);",
+     b"            bool bSheepRemoved = Array.IndexOf(sheeps, sheep, 0, iSheeps) >= 0;\n"
+     b"            if (bSheepRemoved) { BeginFarewell(sheep); DetachPet(sheep); }",
+     HOST_CSPROJ, HOST_DLL, "--pet-roster-selftest", "dp-pet-roster-selftest.txt", "C20_EXPLICIT_REMOVE"),
+    ("w2-hostrt-b C20: shutdown leaves the last root pet alive", W2_STARTUP,
+     b"            while (iSheeps > 0)", b"            while (iSheeps > 1)",
+     HOST_CSPROJ, HOST_DLL, "--pet-roster-selftest", "dp-pet-roster-selftest.txt", "C20_SHUTDOWN_ROSTER"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this

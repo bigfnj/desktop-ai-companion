@@ -8762,6 +8762,25 @@ CASES += (
 )
 
 
+CASES += (
+    ("w2-hostrt-b C20: the ordinary spawn tracks only extra pets", STARTUP,
+     b"            AdmitPet(newSheep, entry);", b"            if (entry != null) AdmitPet(newSheep, entry);",
+     "w2-hostrt-b C20: classic and tick roots and births register disposal for default and extra pets"),
+    ("w2-hostrt-b C20: a tick birth skips its roster registration", STARTUP,
+     b"            bornPets.Add(pet);\n            AdmitPet(pet, entry);", b"            bornPets.Add(pet);",
+     "w2-hostrt-b C20: classic and tick roots and births register disposal for default and extra pets"),
+    ("w2-hostrt-b C20: only extras subscribe to disposal", STARTUP,
+     b"            pet.Disposed += RosterPetDisposed;", b"            if (entry != null) pet.Disposed += RosterPetDisposed;",
+     "w2-hostrt-b C20: classic and tick roots and births register disposal for default and extra pets"),
+    ("w2-hostrt-b C20: shutdown immediately forgets all live slots", STARTUP,
+     b"                RetireAllPets();", b"                iSheeps = 0;",
+     "w2-hostrt-b C20: tick retirement and shutdown detach before a synchronous close or farewell"),
+    ("w2-hostrt-b C20: a tick retirement waits for disposal to detach", STARTUP,
+     b"            DetachPet(pet);\n            try { if (!pet.IsDisposed) pet.Close(); }",
+     b"            try { if (!pet.IsDisposed) pet.Close(); }",
+     "w2-hostrt-b C20: tick retirement and shutdown detach before a synchronous close or farewell"),
+)
+
 # The ONE baseline failure a branch is allowed to carry, and the reason it is safe to score
 # against. The self-test compares SMOKETEST.md's "N source invariants" figure to its own
 # assertion count, so a branch that ADDS an assertion cannot be green until the doc is updated --

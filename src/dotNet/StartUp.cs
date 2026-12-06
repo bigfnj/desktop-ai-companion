@@ -703,7 +703,7 @@ namespace DesktopAICompanion
             // through RetireTickPet, which takes them out of the pet list first.
             if (tickHost != null) { tickHost.Dispose(); tickHost = null; }
             CloseAllPetsImmediate();
-            registry.DisposeAll();   // extra pet types (their FormClosed already released most)
+            registry.DisposeAll();   // the disposed pets have already released their extra types
             if (animations != null) { animations.Dispose(); animations = null; }
             if (xml != null) { xml.Dispose(); xml = null; }
             FormDebug debugWindow;
@@ -755,7 +755,7 @@ namespace DesktopAICompanion
         }
 
         // Shared spawn: create+show a pet of the given (Xml, Animations). When entry != null the pet is
-        // an "extra" type, so its use is reference-counted and released on FormClosed. Returns the new
+        // an "extra" type, so its use is reference-counted and released on disposal. Returns the new
         // pet, or null when the max-pets cap is reached.
         //
         // A TRANSIENT (preview) pet is not announced through CompanionSpawned. Modules react to that event with
@@ -791,15 +791,7 @@ namespace DesktopAICompanion
                 AddDebugInfo(DEBUG_TYPE.warning, "a tick companion could not start: its first behaviour could not be built");
                 return null;
             }
-            sheeps[iSheeps] = newSheep;
-            iSheeps++;
-
-            if (entry != null)
-            {
-                petEntries[newSheep] = entry;
-                registry.Increment(entry);
-                newSheep.FormClosed += ExtraPet_FormClosed;
-            }
+            AdmitPet(newSheep, entry);
 
             AddDebugInfo(DEBUG_TYPE.info, "new pet...");
             AddDebugInfo(DEBUG_TYPE.info, petXml.SpriteCount.ToString() + " shared frames ready");
@@ -915,25 +907,34 @@ namespace DesktopAICompanion
             FormCompanion pet = CreateAndInitializeOwnedPet(
                 delegate { return new FormCompanion(type.Animations, type.Sprites); },
                 delegate (FormCompanion p) { p.OpenHiddenForTick(type.Sprites.spriteWidth, type.Sprites.spriteHeight); });
-            sheeps[iSheeps] = pet;
-            iSheeps++;
             bornPets.Add(pet);
-            pet.FormClosed += BornPet_FormClosed;
-            if (entry != null)
-            {
-                petEntries[pet] = entry;
-                registry.Increment(entry);
-                pet.FormClosed += ExtraPet_FormClosed;
-            }
+            AdmitPet(pet, entry);
             return pet;
         }
 
-        private void BornPet_FormClosed(object sender, FormClosedEventArgs e)
+        private void AdmitPet(FormCompanion pet, CompanionTypeRegistry.Entry entry)
         {
-            FormCompanion pet = sender as FormCompanion;
-            if (pet == null) return;
-            pet.FormClosed -= BornPet_FormClosed;
-            bornPets.Remove(pet);
+            sheeps[iSheeps++] = pet;
+            if (entry != null)
+            {
+                petEntries.Add(pet, entry);
+                registry.Increment(entry);
+            }
+            // A never-shown form can be disposed by Close without raising FormClosed.
+            // The form clears borrowed frames before disposal releases the last registry owner.
+            pet.Disposed += RosterPetDisposed;
+        }
+
+        private bool DetachPet(FormCompanion pet)
+        {
+            for (int i = 0; i < iSheeps; i++)
+            {
+                if (!ReferenceEquals(sheeps[i], pet)) continue;
+                for (int j = i; j < iSheeps - 1; j++) sheeps[j] = sheeps[j + 1];
+                sheeps[--iSheeps] = null;
+                return true;
+            }
+            return false;
         }
 
         /// <summary>A tick companion the engine removed (SelfDestruct, a fault, no window): its window leaves the pet list
@@ -942,14 +943,7 @@ namespace DesktopAICompanion
         private void RetireTickPet(FormCompanion pet)
         {
             if (pet == null) return;
-            for (int i = 0; i < iSheeps; i++)
-                if (ReferenceEquals(sheeps[i], pet))
-                {
-                    for (int j = i; j < iSheeps - 1; j++) sheeps[j] = sheeps[j + 1];
-                    iSheeps--;
-                    sheeps[iSheeps] = null;
-                    break;
-                }
+            DetachPet(pet);
             try { if (!pet.IsDisposed) pet.Close(); } catch { }
         }
 
@@ -1065,7 +1059,7 @@ namespace DesktopAICompanion
         ///
         /// The obvious implementation is what the tray already does -- RemoveOnePet then AddSheep -- and it
         /// silently does nothing. KillSheep frees the sheeps[] slot immediately but registry.Decrement only
-        /// runs on FormClosed, which waits for the kill animation, so an immediate re-add still finds
+        /// runs on disposal after the kill animation, so an immediate re-add still finds
         /// RefCount > 0, ResolveExtraType hits the CACHED parse, and the old skin comes back. The fix is one
         /// call: CompanionTypeRegistry.Add displaces the cached entry without freeing a pair that live pets are
         /// still borrowing, which is exactly the case it was written for.
@@ -1174,7 +1168,7 @@ namespace DesktopAICompanion
             stagedAnimations.PetTypeId = target;
 
             // Displace the cached parse. The pets still on screen keep borrowing the OLD pair until their
-            // FormClosed releases it; DisposeEntry removes by identity, so that release cannot evict this one.
+            // Disposal releases it. DisposeEntry removes by identity, so that release cannot evict this one.
             CompanionTypeRegistry.Entry fresh = registry.Add(target, stagedXml, stagedAnimations);
             if (live == 0)
             {
@@ -1740,14 +1734,14 @@ namespace DesktopAICompanion
             return registry.Add(id, stagedXml, stagedAnimations);
         }
 
-        // A pet of an extra type closed: release its reference so the type's shared Xml/Animations are
-        // disposed once the last pet of that type is gone. Never disposes for the active/default type
-        // (those pets aren't in petEntries).
-        private void ExtraPet_FormClosed(object sender, FormClosedEventArgs e)
+        // A skin fault closes the pet without changing the mix the user saved for next launch.
+        private void RosterPetDisposed(object sender, EventArgs e)
         {
-            FormCompanion pet = sender as FormCompanion;
-            if (pet == null) return;
-            pet.FormClosed -= ExtraPet_FormClosed;
+            var pet = (FormCompanion)sender;
+            pet.Disposed -= RosterPetDisposed;
+            DetachPet(pet);
+            bornPets.Remove(pet);
+            retiringPets.Remove(pet);
             CompanionTypeRegistry.Entry entry;
             if (petEntries.TryGetValue(pet, out entry))
             {
@@ -2190,17 +2184,7 @@ namespace DesktopAICompanion
                 // Only if there is a pet on the desktop.
             if (iSheeps > 0)
             {
-                for (int i = 0; i < iSheeps; i++)
-                {
-                    FormCompanion pet = sheeps[i];
-                    sheeps[i] = null;
-                    if (pet != null && !pet.IsDisposed)
-                    {
-                        TrackRetiringPet(pet);
-                        pet.Kill();
-                    }
-                }
-                iSheeps = 0;
+                RetireAllPets();
 
                 timer1.Interval = 1100;
                 timer1.Enabled = true;
@@ -2264,7 +2248,6 @@ namespace DesktopAICompanion
         /// <param name="sheep">The sheep-form to close.</param>
         public bool KillSheep(FormCompanion sheep)
         {
-            bool bSheepRemoved = false;
             // Read before the pet leaves petEntries: removing a preview must not rewrite the persisted mix.
             // DeriveOnScreenMix already omits transients, so persisting here would be harmless in content --
             // but it would still be a settings.json WRITE caused by a module's preview, which is not the
@@ -2273,19 +2256,8 @@ namespace DesktopAICompanion
 
             AddDebugInfo(DEBUG_TYPE.info, "Kill one sheep");
 
-            for (int i = 0; i < iSheeps; i++)
-            {
-                if(sheeps[i] == sheep)
-                {
-                    TrackRetiringPet(sheeps[i]);
-                    sheeps[i].Kill();
-                    for (int j = i; j < iSheeps - 1; j++) sheeps[j] = sheeps[j + 1];
-                    iSheeps--;
-                    sheeps[iSheeps] = null;
-                    bSheepRemoved = true;
-                    break;
-                }
-            }
+            bool bSheepRemoved = DetachPet(sheep);
+            if (bSheepRemoved) BeginFarewell(sheep);
 
             // Remember the reduced on-screen mix for next launch -- except mid-RELOAD (F308). ReloadPetType
             // closes N pets and respawns N, then persists once; each close persisting a shrinking
@@ -2424,7 +2396,7 @@ namespace DesktopAICompanion
                 CloseAllPetsImmediate();
                 petsClosed = true;
                 // "Use this pet" resets the desktop to a single active type: drop every extra type
-                // (their pets' FormClosed already released most; this clears any stragglers). Never
+                // (the disposed pets have released their types, and this clears any stragglers). Never
                 // touches the staged or old active pair -- neither is in the registry.
                 registry.DisposeAll();
                 petEntries.Clear();
@@ -2489,10 +2461,10 @@ namespace DesktopAICompanion
                 sheeps[i] = null;
                 if (pet != null) ownedPets.Add(pet);
             }
+            iSheeps = 0;
             foreach (FormCompanion pet in retiringPets.Drain())
             {
                 if (pet == null) continue;
-                pet.FormClosed -= RetiringPet_FormClosed;
                 ownedPets.Add(pet);
             }
             foreach (FormCompanion pet in ownedPets)
@@ -2501,24 +2473,22 @@ namespace DesktopAICompanion
                 try { pet.Close(); } catch { }
                 try { pet.Dispose(); } catch { }
             }
-            iSheeps = 0;
         }
 
-        private void TrackRetiringPet(FormCompanion pet)
+        private void RetireAllPets()
         {
-            if (pet == null || pet.IsDisposed || !retiringPets.Add(pet))
-                return;
-            pet.FormClosed += RetiringPet_FormClosed;
-            if (pet.IsDisposed)
-                RetiringPet_FormClosed(pet, null);
+            while (iSheeps > 0)
+            {
+                FormCompanion pet = sheeps[0];
+                DetachPet(pet);
+                BeginFarewell(pet);
+            }
         }
 
-        private void RetiringPet_FormClosed(object sender, FormClosedEventArgs e)
+        private void BeginFarewell(FormCompanion pet)
         {
-            FormCompanion pet = sender as FormCompanion;
-            if (pet == null) return;
-            pet.FormClosed -= RetiringPet_FormClosed;
-            retiringPets.Remove(pet);
+            retiringPets.Add(pet);
+            pet.Kill();
         }
 
         /// <summary>

@@ -1204,7 +1204,7 @@ namespace DesktopAICompanion
                     try { Close(); } catch { }
                     return;
                 }
-                try { Play(); }
+                try { RespawnAfterTickFault(); }
                 catch (Exception again)
                 {
                     StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.error,
@@ -1214,6 +1214,9 @@ namespace DesktopAICompanion
                 }
             }
         }
+
+        // Normal recovery plays a new spawn, which can show a window. The headless fixture records it.
+        internal virtual void RespawnAfterTickFault() { Play(); }
 
             /// <summary>
             /// After an animation is over and after a new animation was selected, this function will play the selected animation.
