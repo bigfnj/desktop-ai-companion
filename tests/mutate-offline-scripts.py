@@ -437,6 +437,44 @@ CASES += tuple(
 )
 
 
+# The floor fixture exercises raw failure-marker publication without launching the host.
+HOST_MARKER_OUTPUT = b"[IO.File]::AppendAllText($env:GITHUB_OUTPUT, 'host_marker_directory=' + $target + [Environment]::NewLine)"
+CASES += tuple(
+    ("ci-hostmarkers: raw copy %s (%s)" % (name, edition),
+     os.path.join(TESTS, "Invoke-SelfTests.ps1"), old, new,
+     os.path.join(TESTS, "Test-HostSelfTestAssertionFloors.ps1"), edition, label)
+    for name, old, new, label in (
+        ("refuses available files when one is missing",
+         b"if (-not [IO.File]::Exists($source)) { continue }",
+         b'if (-not [IO.File]::Exists($source)) { throw "missing fixture" }',
+         "HOST_COPY_FRESH_FILES"),
+        ("includes an unregistered name",
+         b"foreach ($name in $Names) {\n            $source =",
+         b"foreach ($name in ($Names + @('dp-unregistered.txt'))) {\n            $source =",
+         "HOST_COPY_EXACT_NAMES"),
+        ("decodes and rewrites the marker bytes",
+         b"[IO.File]::Copy($source, (Join-Path $staging $name))",
+         b"[IO.File]::WriteAllText((Join-Path $staging $name), [IO.File]::ReadAllText($source))",
+         "HOST_COPY_RAW_BYTES"),
+        ("issues the output twice on success",
+         HOST_MARKER_OUTPUT, HOST_MARKER_OUTPUT + b"\n                " + HOST_MARKER_OUTPUT,
+         "HOST_COPY_ONE_OUTPUT_ON_SUCCESS"),
+        ("silently accepts an occupied destination",
+         b"[IO.Directory]::Move($staging, $target)",
+         b"if ([IO.Directory]::Exists($target)) { return }\n            [IO.Directory]::Move($staging, $target)",
+         "HOST_COPY_OCCUPIED_TARGET_REFUSED"),
+        ("issues an output for an empty selection",
+         b"Write-Warning 'The failed host run produced no registered marker files to upload.'",
+         HOST_MARKER_OUTPUT + b"\n            Write-Warning 'The failed host run produced no registered marker files to upload.'",
+         "HOST_COPY_EMPTY_NO_OUTPUT"),
+        ("leaves its empty staging directory",
+         b"[IO.Directory]::Delete($staging)\n", b"# left empty staging directory\n",
+         "HOST_COPY_STAGING_CLEANED"),
+    )
+    for edition in ("desktop", "pwsh")
+)
+
+
 def windows_powershell_env():
     """Windows PowerShell's own module path for a 5.1 child (N-fortunes-01; tests/mutate-hardening-guards.py says why)."""
     env = dict(os.environ)

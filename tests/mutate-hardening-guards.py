@@ -8776,6 +8776,22 @@ CASES += (
      b"          persist-credentials: false\n",
      b"          ref: ${{ needs.release.outputs.commit }}\n",
      "CI host markers: build.yml and release.yml upload only the host runner's failure evidence"),
+    ("ci-hostmarkers: r2 rF a failed host child loses its registered marker", SELFTESTS,
+     b"        if ($marker) { $ranMarkers.Add($marker) }\n",
+     b"        if ($child.ExitCode -ne 0) { $marker = $null }\n"
+     b"        if ($marker) { $ranMarkers.Add($marker) }\n",
+     "CI host markers: build.yml and release.yml upload only the host runner's failure evidence"),
+    ("ci-hostmarkers: r2 rG a second build upload always publishes the host marker directory", BUILD_YML,
+     b"      - name: Run each module's own self-test\n",
+     b"      - name: Upload the host evidence directory\n"
+     b"        if: ${{ always() }}\n"
+     b"        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2\n"
+     b"        with:\n"
+     b"          name: host-evidence-always\n"
+     b"          path: ${{ steps.host_selftests.outputs.host_marker_directory }}\n"
+     b"\n"
+     b"      - name: Run each module's own self-test\n",
+     "CI host markers: build.yml and release.yml upload only the host runner's failure evidence"),
 )
 
 
