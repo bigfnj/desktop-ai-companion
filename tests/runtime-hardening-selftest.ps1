@@ -8720,10 +8720,16 @@ $hostMarkerFaults = @(& {
         for ($index = 0; $index -lt $flagLoop.Body.Statements.Count; $index++) {
             $statement = $flagLoop.Body.Statements[$index]
             if ($statement -is [Management.Automation.Language.TryStatementAst] -and $statement.CatchClauses.Count -eq 1 -and
-                $statement.CatchClauses[0].Body.Statements[-1] -is [Management.Automation.Language.ContinueStatementAst] -and
-                $statement.Body.Statements[-1].Extent.Text -imatch '(?s)^\$child\s*=\s*Invoke-SelfTestChild\s+.*?-Flag\s+\$flag\b') {
-                $launchIndex = $index
-                'launch'; continue
+                $statement.CatchClauses[0].Body.Statements[-1] -is [Management.Automation.Language.ContinueStatementAst]) {
+                $assign = $statement.Body.Statements[-1]
+                if ($assign -is [Management.Automation.Language.AssignmentStatementAst] -and
+                    $assign.Right -is [Management.Automation.Language.PipelineAst] -and $assign.Right.PipelineElements.Count -eq 1 -and
+                    $assign.Right.PipelineElements[0] -is [Management.Automation.Language.CommandAst] -and
+                    $assign.Right.PipelineElements[0].GetCommandName() -ieq 'Invoke-SelfTestChild' -and
+                    $assign.Extent.Text -imatch '(?s)^\$child\s*=\s*Invoke-SelfTestChild\s+.*?-Flag\s+\$flag\b') {
+                    $launchIndex = $index
+                    'launch'; continue
+                }
             }
             if ($statement -isnot [Management.Automation.Language.IfStatementAst]) { continue }
             $condition = $statement.Clauses[0].Item1.Extent.Text
@@ -8802,6 +8808,10 @@ $hostMarkerFaults = @(& {
     # A reference is a path in an Actions expression. Plain filenames and quoted expression strings do not read an output.
     $access = '\s*(?:\.\s*KEY\b|\[\s*[''"]{1,2}KEY[''"]{1,2}\s*\])'
     $markerReference = '(?<![.\w])steps' + $access.Replace('KEY', '[\w-]+') + $access.Replace('KEY', 'outputs') + $access.Replace('KEY', 'host_marker_directory')
+    # The host step supplies this destination to its producer. No other step may use the directory directly.
+    $hostDestination = '          DESKTOP_AI_COMPANION_HOST_SELFTEST_EVIDENCE: ${{ runner.temp }}\host-selftest-evidence'
+    $tempRoot = '(?:\$\{\{\s*runner\s*\.\s*temp\s*}}|\$env:RUNNER_TEMP|\$\{(?:env:)?RUNNER_TEMP}|\$RUNNER_TEMP|%RUNNER_TEMP%)'
+    $literalDirectory = $tempRoot + '[/\\]+host-selftest-evidence(?=[/\\\s''"*)\]},;]|$)'
     foreach ($route in @(@('build.yml', 'Run product self-tests', 'host_selftests', 'build'),
                          @('release.yml', 'Test the build being released', 'release_tests', 'test'))) {
         $workflow, $stepName, $id, $jobId = $route
@@ -8854,7 +8864,17 @@ $hostMarkerFaults = @(& {
             foreach ($prior in $priorSteps | Select-Object -Skip 1) {
                 $nameMatch = [regex]::Match($prior, '(?m)^(?:        )?name:[ \t]*(?<name>[^\n]+)')
                 $name = if ($nameMatch.Success) { $nameMatch.Groups['name'].Value.Trim() } else { 'unnamed step' }
-                if (Test-HostWorkflowReference $prior $markerReference) { $markerReaders += $name }
+                $pathText = if ($name -ceq $stepName) {
+                    [regex]::Replace($prior, '(?m)^' + [regex]::Escape($hostDestination) + '$', '')
+                } else { $prior }
+                # The expression scan retains all Actions expressions, even inside shell comments. For a
+                # literal path, omit command comments as well as YAML comments before checking its components.
+                $pathText = [regex]::Replace($pathText, '(?m)''(?:''''|[^''\n])*''|"(?:\\.|[^"\\\n])*"|(?<comment>(?:^|[ \t])#.*$)', {
+                    param($match)
+                    if ($match.Groups['comment'].Success) { return '' }
+                    return $match.Value
+                })
+                if ((Test-HostWorkflowReference $prior $markerReference) -or $pathText -imatch $literalDirectory) { $markerReaders += $name }
                 if ($name -ceq $uploadName) { $sawUpload = $true }
                 if ($sawUpload) { continue }
                 if ($name -ceq $stepName) {
@@ -8887,7 +8907,7 @@ $hostMarkerFaults = @(& {
         $signal = 'if ($failures.Count -gt $beforeHostFailures) { Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ''host_selftests_failed=true'' }'
         $afterHost = '(?m)^          if \(-not \$runnerAborted -and \$selfTestCount -le 0\) \{\r?\n            \$failures \+= [^\r\n]+\r?\n          \}\r?\n          ' + [regex]::Escape($signal) + '\r?$'
         if ($run -cnotmatch ('(?m)^        id: ' + $id + '\r?$') -or
-            $envBlock -cnotmatch '(?m)^          DESKTOP_AI_COMPANION_HOST_SELFTEST_EVIDENCE: \$\{\{ runner\.temp \}\}\\host-selftest-evidence\r?$' -or
+            $envBlock -cnotmatch ('(?m)^' + [regex]::Escape($hostDestination) + '\r?$') -or
             $run -cnotmatch $snapshot -or $run -cnotmatch $afterHost -or [regex]::Matches($run, 'host_selftests_failed=true').Count -ne 1) {
             "$workflow does not report the failures added by its host runner from the designated evidence directory"
         }

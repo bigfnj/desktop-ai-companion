@@ -8792,6 +8792,42 @@ CASES += (
      b"\n"
      b"      - name: Run each module's own self-test\n",
      "CI host markers: build.yml and release.yml upload only the host runner's failure evidence"),
+    ("ci-hostmarkers: r3 rF2 a failed host child clears its marker before collection", SELFTESTS,
+     b"        if ($marker) { $ranMarkers.Add($marker) }\n",
+     b"        if ($child.ExitCode -ne 0) { Clear-Variable -Name marker }\n"
+     b"        if ($marker) { $ranMarkers.Add($marker) }\n",
+     "CI host markers: build.yml and release.yml upload only the host runner's failure evidence"),
+    # rH1 also pins the single-command launch: the earlier assignment check catches this row on its own.
+    ("ci-hostmarkers: r3 rH1 the host child pipeline assigns away a failed marker", SELFTESTS,
+     b"            $child = Invoke-SelfTestChild -ExecutablePath $ExecutablePath -Flag $flag -TimeoutSeconds $TimeoutSeconds"
+     b" -StartOptions $options -WarningLogDirectory $desktopResourceWarningDirectory\n",
+     b"            $child = Invoke-SelfTestChild -ExecutablePath $ExecutablePath -Flag $flag -TimeoutSeconds $TimeoutSeconds"
+     b" -StartOptions $options -WarningLogDirectory $desktopResourceWarningDirectory"
+     b" | ForEach-Object { if ($_.ExitCode -ne 0) { $marker = $null }; $_ }\n",
+     "CI host markers: build.yml and release.yml upload only the host runner's failure evidence"),
+    ("ci-hostmarkers: r3 rH2 the host child pipeline clears a failed marker", SELFTESTS,
+     b"            $child = Invoke-SelfTestChild -ExecutablePath $ExecutablePath -Flag $flag -TimeoutSeconds $TimeoutSeconds"
+     b" -StartOptions $options -WarningLogDirectory $desktopResourceWarningDirectory\n",
+     b"            $child = Invoke-SelfTestChild -ExecutablePath $ExecutablePath -Flag $flag -TimeoutSeconds $TimeoutSeconds"
+     b" -StartOptions $options -WarningLogDirectory $desktopResourceWarningDirectory"
+     b" | ForEach-Object { if ($_.ExitCode -ne 0) { Clear-Variable -Name marker }; $_ }\n",
+     "CI host markers: build.yml and release.yml upload only the host runner's failure evidence"),
+    ("ci-hostmarkers: r3 literal path a second build upload names the evidence directory directly", BUILD_YML,
+     b"      - name: Run each module's own self-test\n",
+     b"      - name: Additional host evidence path\n"
+     b"        if: ${{ false }}\n"
+     b"        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2\n"
+     b"        with:\n"
+     b"          name: additional-host-evidence\n"
+     b"          path: ${{ runner.temp }}/host-selftest-evidence\n"
+     b"\n"
+     b"      - name: Run each module's own self-test\n",
+     "CI host markers: build.yml and release.yml upload only the host runner's failure evidence"),
+    ("ci-hostmarkers: r3 a selected host flag loses its marker before launch", SELFTESTS,
+     b"        $marker = $SelfTestFlags[$flag]\n",
+     b"        $marker = $SelfTestFlags[$flag]\n"
+     b"        if ($flag -ceq '--catalog-selftest') { $marker = $null }\n",
+     "CI host markers: build.yml and release.yml upload only the host runner's failure evidence"),
 )
 
 
