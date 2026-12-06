@@ -40501,6 +40501,21 @@ CASES += (
      "C28 normal root press reports the clicked pet exactly once"),
 )
 
+CASES += (
+    ("w2-hostrt-b C30: show the Companions result without its Settings owner",
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b"                dialog.Owner = owner;", b"                dialog.Owner = null;",
+     HOST_CSPROJ, HOST_DLL, "--companion-result-dialog-selftest", "dp-wpf-options-selftest.txt",
+     "C30 result dialog belongs to its Settings window"),
+    ("w2-hostrt-b C30: assign a result dialog to a Settings window without a native handle",
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b"if (owner != null && new System.Windows.Interop.WindowInteropHelper(owner).Handle != IntPtr.Zero)",
+     b"if (owner != null)",
+     HOST_CSPROJ, HOST_DLL, "--companion-result-dialog-selftest", "dp-wpf-options-selftest.txt",
+     "C30 an uncreated Settings window leaves the result unowned"),
+)
+
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this

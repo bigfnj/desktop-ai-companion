@@ -1807,9 +1807,15 @@ namespace DesktopAICompanion
                 ok &= ModulesPaneHostModsRound4(sb);
                 ok &= ModulesPaneHostModsRound5(sb);
                 ok &= ModulesPaneHostModsRound6(sb);
+                ok &= ResultDialogHasSettingsOwner(sb);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
 
+            return WriteOptionsResult(sb, ok);
+        }
+
+        private static bool WriteOptionsResult(StringBuilder sb, bool ok)
+        {
             sb.AppendLine(ok ? "RESULT=PASS" : "RESULT=FAIL");
             // TEMP made again first: the result is written even if a leg (or a mutant of one) removed TEMP itself.
             try { Directory.CreateDirectory(Path.GetTempPath()); File.WriteAllText(Path.Combine(Path.GetTempPath(), "dp-wpf-options-selftest.txt"), sb.ToString()); } catch { }

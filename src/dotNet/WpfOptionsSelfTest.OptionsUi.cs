@@ -139,6 +139,49 @@ namespace DesktopAICompanion
             return ok;
         }
 
+
+        internal const string ResultDialogFlag = "--companion-result-dialog-selftest";
+
+        internal static bool RunResultDialog()
+        {
+            var output = new StringBuilder();
+            bool ok = false;
+            try { ok = ResultDialogHasSettingsOwner(output); }
+            catch (Exception ex) { output.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
+            return WriteOptionsResult(output, ok);
+        }
+
+        private static bool ResultDialogHasSettingsOwner(StringBuilder output)
+        {
+            var parent = new System.Windows.Window { ShowInTaskbar = false };
+            try
+            {
+                var pane = new Wpf.CompanionsPaneControl();
+                parent.Content = pane;
+                bool ObservedOwner(System.Windows.Window expected)
+                {
+                    int calls = 0;
+                    bool matched = false;
+                    try
+                    {
+                        pane.Inform("Kept files", "A test file was kept.", dialog =>
+                        {
+                            calls++;
+                            matched = ReferenceEquals(dialog.Owner, expected) && !parent.IsVisible && !dialog.IsVisible;
+                            dialog.Close();
+                        });
+                    }
+                    catch (InvalidOperationException) { return false; }
+                    return calls == 1 && matched;
+                }
+
+                bool ok = Check(output, "C30 an uncreated Settings window leaves the result unowned", ObservedOwner(null));
+                // WPF permits ownership once the handle exists. No call to Show is needed.
+                new System.Windows.Interop.WindowInteropHelper(parent).EnsureHandle();
+                return Check(output, "C30 result dialog belongs to its Settings window", ObservedOwner(parent)) && ok;
+            }
+            finally { parent.Close(); }
+        }
         /// <summary>
         /// N-audit-1106-033: after a successful Apply on a pane that is not rebuilt (no Info or Header field), the view
         /// measured edits against its PRE-Apply baseline, so a field changed back to what it was before the Apply left

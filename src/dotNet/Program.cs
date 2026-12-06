@@ -169,6 +169,8 @@ namespace DesktopAICompanion
             {
                 Environment.Exit(DesktopAICompanion.Plugins.PetStudioModuleSelfTest.Run() ? 0 : 1);
             }
+            if (args != null && Array.IndexOf(args, WpfOptionsSelfTest.ResultDialogFlag) >= 0)
+                Environment.Exit(WpfOptionsSelfTest.RunResultDialog() ? 0 : 1);
             // WPF settings shell (S5b): the schema renderer + Load/Save round-trip, headless on the STA thread.
             if (args != null && Array.IndexOf(args, "--wpf-options-selftest") >= 0)
             {
@@ -526,7 +528,7 @@ namespace DesktopAICompanion
                 "--module-host-selftest", Plugins.ModuleHostSelfTest.ClassicInputFlag, "--fortunes-selftest", "--fortunes-engine-selftest",
                 "--fortunes-smart-progress-selftest", "--aibrain-selftest", "--petstudio-selftest", Plugins.PetStudioModuleSelfTest.FilesFlag,
                 WpfOptionsSelfTest.PreferencesSelectionFlag,
-                "--wpf-options-selftest", "--trayquestions-selftest", "--fullscreen-selftest",
+                WpfOptionsSelfTest.ResultDialogFlag, "--wpf-options-selftest", "--trayquestions-selftest", "--fullscreen-selftest",
                 "--desktopwindows-selftest", "--traywatcher-selftest", "--catalog-selftest", "--catalog-gallery-selftest", "--catalog-peer",
                 "--online-selftest", "--security-selftest", "--resource-churn-selftest",
                 Shimeji.ParityRunCommand.Flag, Shimeji.ShimejiWindowSelfTest.Flag, LastChance.SelfTestFlag
