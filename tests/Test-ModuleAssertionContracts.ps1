@@ -472,3 +472,4 @@ finally {
 }
 Check (-not [IO.Directory]::Exists($fixture)) 'MODULE_ARTIFACT_FIXTURE_REMOVED'
 Write-Output "ModuleAssertionChecks=$checks"
+exit 0

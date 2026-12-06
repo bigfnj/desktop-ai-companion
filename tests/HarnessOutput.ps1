@@ -1,4 +1,27 @@
 # Shared result grading. Importing this file starts no process and reads no product data.
+function Invoke-CheckedHarnessScript([string]$Path, [string]$SummaryName) {
+    $prefix = $SummaryName + '='
+    $pattern = '\A' + [regex]::Escape($prefix) + '[1-9][0-9]*\z'
+    $summaryCount = 0
+    $positive = $false
+    # Calling a script in-process can leave the previous native command's status untouched.
+    $global:LASTEXITCODE = $null
+    & $Path | ForEach-Object {
+        if ($_ -is [string] -and $_.StartsWith($prefix, [StringComparison]::Ordinal)) {
+            $summaryCount++
+            $positive = $_ -cmatch $pattern
+        }
+        $_
+    }
+    $code = $global:LASTEXITCODE
+    $name = [IO.Path]::GetFileName($Path)
+    if ($null -eq $code) { throw "HarnessOutput.ps1: $name did not return an exit code." }
+    if ($code -ne 0) { throw "HarnessOutput.ps1: $name returned exit $code." }
+    if ($summaryCount -ne 1 -or -not $positive) {
+        throw "HarnessOutput.ps1: $name did not report exactly one positive $SummaryName summary."
+    }
+}
+
 function Assert-HarnessSummary([string[]]$Output, [string]$Name, [string]$Summary, [int]$Minimum) {
     $summaries = @($Output | Where-Object { "$_" -cmatch $Summary })
     if ($Minimum -lt 1 -or $summaries.Count -ne 1 -or

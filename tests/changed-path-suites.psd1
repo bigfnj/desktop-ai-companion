@@ -309,6 +309,7 @@
         @{ Path = 'tests/test_pin_diagnostic_harness.py'; Suites = @('mutation-unit-tests'); Reason = 'run_mutation_capture_checks.py loads it by bare module name (review M1)' }
         @{ Path = 'tests/test_codex_tolerant_note_anchors.py'; Suites = @('mutation-unit-tests'); Reason = 'run_mutation_capture_checks.py loads it by bare module name (review M1)' }
         @{ Path = 'tests/test_installer_witness_grading.py'; Suites = @('mutation-unit-tests'); Reason = 'run_mutation_capture_checks.py loads it by bare module name (review M1)' }
+        @{ Path = 'tests/Test-OfflineDispatchExitCodes.ps1'; Suites = @('offline-script-checks'); Reason = 'Test-OfflineScriptCheckDispatch.ps1 runs it in-process' }
         @{ Path = 'tools/ShimejiParity/policy/REGISTRY.json'; Suites = @('product-selftests'); Reason = 'the host''s Shimeji window self-test reads it (review L1)' }
         @{ Path = 'tests/run-gate.ps1'; Select = 'FULL'; Reason = 'the gate defines the full set (review N4)' }
         @{ Path = 'tests/ChangedPathMap.ps1'; Select = 'FULL'; Reason = 'the library decides the selection (review N4)' }

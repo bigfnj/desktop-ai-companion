@@ -10,6 +10,7 @@
 param([string]$PythonExecutable = '', [switch]$HealthyOnly, [switch]$CheckTableOnly)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'HarnessOutput.ps1')
 # This expected contract is independent of the runner's registry. Removing a route from that registry
 # must fail the healthy fixture too, even though the remaining children all succeed.
 $checks = @(
@@ -139,7 +140,7 @@ $oldFailure = [Environment]::GetEnvironmentVariable('OFFLINE_DISPATCH_FAILURE', 
 $oldSilent = [Environment]::GetEnvironmentVariable('OFFLINE_DISPATCH_SILENT', 'Process')
 $count = 0
 try {
-    & (Join-Path $PSScriptRoot 'Test-OfflineDispatchExitCodes.ps1')
+    Invoke-CheckedHarnessScript -Path (Join-Path $PSScriptRoot 'Test-OfflineDispatchExitCodes.ps1') -SummaryName 'OfflineDispatchExitCodeChecks'
     $count++
 
     # The criteria suite deliberately runs a failing child last. A caller forwarding

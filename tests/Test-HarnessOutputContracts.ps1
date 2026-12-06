@@ -148,6 +148,6 @@ foreach ($case in @(
     Check (($failures.Count -gt 0) -eq $case.Refused) ('CORE_RELEASE_ACTUAL_CALLER_' + $case.Name)
 }
 Remove-Item -LiteralPath Function:\dotnet
-& (Join-Path $PSScriptRoot 'Test-ModuleAssertionContracts.ps1')
+Invoke-CheckedHarnessScript -Path (Join-Path $PSScriptRoot 'Test-ModuleAssertionContracts.ps1') -SummaryName 'ModuleAssertionChecks'
 Write-Output "HarnessOutputChecks=$checks"
 exit 0

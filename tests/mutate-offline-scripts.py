@@ -330,6 +330,33 @@ CASES = (
 )
 
 
+CASES += tuple(
+    ("dispatch nested: %s ignores its child verdict (%s)" % (caller, edition), os.path.join(TESTS, caller),
+     ("Invoke-CheckedHarnessScript -Path (Join-Path $PSScriptRoot '%s') -SummaryName '%s'" %
+      (child, summary)).encode("ascii"),
+     ("& (Join-Path $PSScriptRoot '%s')" % child).encode("ascii"),
+     os.path.join(TESTS, "Test-OfflineDispatchExitCodes.ps1"), edition,
+     "NESTED_SUITE_VERDICT: %s failed to reject nonzero for %s." % (caller, child))
+    for caller, child, summary in (
+        ("Test-HarnessOutputContracts.ps1", "Test-ModuleAssertionContracts.ps1", "ModuleAssertionChecks"),
+        ("Test-OfflineScriptCheckDispatch.ps1", "Test-OfflineDispatchExitCodes.ps1", "OfflineDispatchExitCodeChecks"),
+    )
+    for edition in ("desktop", "pwsh")
+)
+
+
+CASES += tuple(
+    ("dispatch nested: " + name + " (%s)" % edition, os.path.join(TESTS, "HarnessOutput.ps1"),
+     old, new, os.path.join(TESTS, "Test-OfflineDispatchExitCodes.ps1"), edition,
+     "NESTED_SUITE_VERDICT: Test-HarnessOutputContracts.ps1 failed to reject %s for Test-ModuleAssertionContracts.ps1." % sample)
+    for name, old, new, sample in (
+        ("a child omits its passing summary", b"if ($summaryCount -ne 1 -or -not $positive) {", b"if ($false) {", "missing"),
+        ("an implicit return inherits success", b"$global:LASTEXITCODE = $null", b"$global:LASTEXITCODE = 0", "no explicit exit"),
+    )
+    for edition in ("desktop", "pwsh")
+)
+
+
 def windows_powershell_env():
     """Windows PowerShell's own module path for a 5.1 child (N-fortunes-01; tests/mutate-hardening-guards.py says why)."""
     env = dict(os.environ)
