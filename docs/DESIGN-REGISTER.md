@@ -8958,11 +8958,30 @@ Decisions a later reader could take for defects, or re-propose:
   reinstall whose install folder went during the download takes the new-module branch, which moved the module into place
   and then forgot every line of the folder, whatever its operation; now the move and the cancel are one step under the
   same lease (`PendingModuleRemovals.InstallUnlessRemovedSince`, over the publication's own core), so a line other than the
-  reviewed one refuses before anything is placed. The refusal's status line says the uninstall "was confirmed after you
-  pressed the button", since it may land before the download starts. The removal marker is written whole: a list that is
+  reviewed one refuses before anything is placed. (Round 4's refusal said the uninstall "was confirmed after you pressed the
+  button"; round 5 below replaces that wording.) The removal marker is written whole: a list that is
   not empty is written beside the marker, flushed, and swapped over it (`AtomicFile.ReplaceExisting`, as the update marker
   is), and the empty list is still the delete. So a write that fails part-way (an Unmark, a publication's cancel, the
   start's older-line migration or its final rewrite) leaves every pending uninstall as it was.
+  Round 5 (the review's three points). A failed row's Reinstall needs something to replace: its press saw the install
+  folder, so when the folder is gone at the placement it may place the module only while the uninstall its press reviewed
+  still waits for the folder (an uninstall whose cleanup waits). With no line for the folder at all, an uninstall may have
+  been confirmed and finished meanwhile, in another copy of the app and its start, and a comparison of lines cannot see it,
+  since the folder and the line went together; the reinstall then places nothing and says so
+  (`PendingModuleRemovals.NothingToReinstallException`). An Install is not refused: its press saw no installed copy. A
+  reinstall or update that still finds its folder stages, and a staged copy for a folder that is gone by the next start is
+  discarded there, so that path needed no change. The placement now has a core of its own
+  (`PendingModuleRemovals.PlaceUnlessRemovedSince`) that writes the cancel BEFORE the move. Round 4 moved first, so a cancel
+  that failed after it left the old line and its receipt, which is bound to the removed folder's identity: the next start
+  refused the new folder as a different installation, the loader skipped it as still being removed, and the module the
+  user had just installed never loaded, under a status line that spoke only of a missing module. Now a cancel that cannot be
+  written places nothing, and the status line says the uninstall still runs at the next start; a move that fails after the
+  cancel writes the lines back, so the uninstall and its receipt still agree, and a write-back that fails too says both
+  causes and that the uninstall no longer waits. The publication and the placement share their first check
+  (`ReviewedLines`). Every refusal over a line that is not the reviewed one says only what the comparison establishes, that
+  the pending uninstall "does not match what the app checked when you pressed the button" (or Update all), never when it
+  was confirmed: the press may have found the list unreadable, a start may have given an older line its operation since,
+  and Update all checks every module before its first download.
 - **The last accepted update survives a publication that fails (round 3, the review's sixth point).** `PublishStaged`
   deleted the payload it superseded before its own move, and wrote the marker in place, so a failed move, a process that
   ended in between, or a marker write that failed part-way lost an update the user had accepted. Now the earlier payload is
