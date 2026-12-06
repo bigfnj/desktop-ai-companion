@@ -36079,21 +36079,26 @@ CASES += (
      # Re-pointed by marathon-1201 w2-catalog round 4: KindOf recognises bl/c's record (and the conflict marker) only by
      # the exact names the app reads them by (IsRecordStandIn); the next line pins the anchor to KindOf's loop, since
      # PlanCore's loop starts with the same test.
+     # Re-pointed in w2-catalog round 7: KindOf words a stand-in's name by what holds it (StandInProblem with plainFile).
      b'                if (IsRecordStandIn(name))\n'
-     b'                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = StandInProblem(name) };\n',
+     b'                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = StandInProblem(name, familyFiles.Contains(name)) };\n',
      b'                if (name == "\\0")\n'
-     b'                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = StandInProblem(name) };\n',
+     b'                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = StandInProblem(name, familyFiles.Contains(name)) };\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      # Measured (marathon-1201 w2-catalog round 4, r4-hist-35608): a 3-label owner. With no stand-in recognised, KindOf
      # words bl/c's record (the grammar leg's control) and the mixed-case marker as a folder of family names.
      # Measured again (marathon-1201 w2-catalog round 5, r5-r1-r5-a1): a 4-label owner. Round 5's two stand-ins leg
      # expects KindOf to give the folder the conflict marker's damage.
+     # Round 7: round 6's two Q3 legs now read KindOf's words for a folder at each stand-in's name (predicted 6 labels,
+     # to be measured).
      (
         'catalog install: A1 an orphan under a damaged or absent main record, and a schema-2 folder, are Damaged',
         'catalog install: F-C45 one writer grammar for the card, its reason, the detail and KindOf',
         'catalog install: F-C45 a conflict marker spelled in mixed case is the conflict on its card, in KindOf',
         'catalog install: F-C45 R5 each record-family file of a damaged folder has its own origin',
+        'catalog install: F-C45 R6 a folder at the name catalog.pack.json blocks as a stand-in',
+        'catalog install: F-C45 R6 a folder at the name catalog.install.json.conflict blocks as a stand-in',
      )),
     ("bl/c r5: A2 a member's unresolved replace is not a conflict",
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
@@ -39291,7 +39296,12 @@ CASES += (
      b"                : ConflictBeside(libraryRoot, entry) ? ConflictAppearedText(entry) : null;\n",
      b"                : null;\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C36 R6 a conflict marker that appears after a removal's survey read the record stops it"),
+     # Round 7: with no look again, round 7's late-intent leg fails too (a 2-label owner; the intent predicate alone has
+     # its own row below).
+     (
+        "catalog install: F-C36 R6 a conflict marker that appears after a removal's survey read the record stops it",
+        "catalog install: F-C36 R7 an unfinished replace's intent that appears after a removal's survey read the record stops it",
+     )),
     ("w2-catalog: F-C45 a main file that could not be checked is called gone again (r6)",
      W2_CATALOG_INSTALL,
      b"            outcome.InstallUnverified = main.State == CatalogFileState.Hashed || main.State == CatalogFileState.Absent ? null\n",
@@ -39366,6 +39376,80 @@ CASES += (
      b"                left.Reason = CatalogLeftReason.YourCopy;\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: F-C45 R6 a folder named like a member's kept copy is a folder"),
+)
+
+# ---- marathon-1201 lane w2-catalog, round 7 ---- Codex D's review of 9c5d28bb (changes requested; F1 to F4 verified by
+# the lead): a set-aside stopped after its fresh record was written says so (F1); the marker answer is read from the
+# rendered text (F2); a main file that stays is not said to have changed (F3); a cancel names a set-aside copy by its name
+# (F4); a folder at a reserved name is said to occupy it (a); a no to the set-aside of a record in conflict says it reads
+# whole (b); the unverified reason describes this check (c); and a late intent stops a removal as a marker does (d). Same
+# naming, same graders; every row's name ends "(r7)", so --only="(r7)" selects this block alone.
+CASES += (
+    ("w2-catalog: F-C36 a set-aside stopped after its fresh record was written says the record was not set aside again (r7)",
+     W2_CATALOG_INSTALL,
+     b"                freshWritten = true;\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C36 R7 a set-aside stopped after its fresh record was written says"),
+    # F2: MarkerLeft stays set; the wording drops its path, its reason and the conflict, as a generic phrase would.
+    ("w2-catalog: F-C36 a set-aside's answer keeps the marker but drops its path, reason and conflict from the wording again (r7)",
+     W2_CATALOG_INSTALL,
+     b"            return \", but its conflict marker was not set aside, so it is still in conflict: \" + outcome.MarkerLeft;\n",
+     b"            return \", but its conflict marker was not set aside\";\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can"),
+    ("w2-catalog: F-C45 the uninstall question says a main file that stays changed again (r7)",
+     W2_CATALOG_INSTALL,
+     b"? The app cannot show it wrote its file as it is now, so ",
+     b"? Its file changed since the app installed it, so ",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 R7 an uninstall whose main file stays for another reason than a change says neither"),
+    ("w2-catalog: F-C45 the result says a main file still there changed again (r7)",
+     W2_CATALOG_INSTALL,
+     b"                  .Append(\" is still there, and the app removes only what it can show it wrote.\");\n",
+     b"                  .Append(\" changed since the app installed it.\");\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        "catalog install: 1 an uninstall keeps the main file edited during its question",
+        "catalog install: F-C45 R7 an uninstall whose main file stays for another reason than a change says neither",
+     )),
+    # F4: the old renderer's invented name, built without a backslash literal.
+    ("w2-catalog: F-C36 a cancel invents the unnumbered set-aside name again (r7)",
+     W2_CATALOG_INSTALL,
+     b"if (l.Reason == CatalogLeftReason.SetAside) copies.Add(l.Path);\n",
+     b"if (l.Reason == CatalogLeftReason.SetAside) copies.Add(id + System.IO.Path.DirectorySeparatorChar + RecordFileName + \".damaged\");\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C36 R7 a cancel over a record set aside under a numbered name names that copy"),
+    # (a): every stand-in name in the provenance words of a file again; the condition stays non-constant, so the build
+    # gives no unreachable-code warning.
+    ("w2-catalog: F-C45 a folder at a reserved name is given an old file's provenance again (r7)",
+     W2_CATALOG_INSTALL,
+     b"            if (plainFile) return StandInProblem(name);\n",
+     b"            if (plainFile || name.Length > 0) return StandInProblem(name);\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        "catalog install: F-C45 R6 a folder at the name catalog.pack.json blocks as a stand-in",
+        "catalog install: F-C45 R6 a folder at the name catalog.install.json.conflict blocks as a stand-in",
+     )),
+    ("w2-catalog: F-C36 a no to the set-aside of a record in conflict calls it damaged again (r7)",
+     W2_CATALOG_INSTALL,
+     b"                    outcome.Refusal = plan.Record != null && plan.Record.Status == CatalogRecordStatus.Valid && plan.Record.Conflict\n",
+     b"                    outcome.Refusal = plan.Record == null\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C36 R7 a no to the set-aside of a record in conflict says it reads whole"),
+    ("w2-catalog: F-C45 the unverified reason says the app does not follow links again (r7)",
+     W2_CATALOG_INSTALL,
+     b"and this check reads only a plain file in the companion's own folder\";\n",
+     b"and the app does not follow links\";\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 R6 an uninstall says Uninstalled only of a main file confirmed gone"),
+    ("w2-catalog: F-C36 an intent that appeared after the survey is not looked at again (r7)",
+     W2_CATALOG_INSTALL,
+     b"                return CatalogFiles.Observe(Path.Combine(folder, ConflictFileName)).State != CatalogFileState.Absent ||\n"
+     b"                       CatalogFiles.Observe(Path.Combine(folder, IntentFileName)).State != CatalogFileState.Absent;\n",
+     b"                return CatalogFiles.Observe(Path.Combine(folder, ConflictFileName)).State != CatalogFileState.Absent;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C36 R7 an unfinished replace's intent that appears after a removal's survey read the record stops it"),
 )
 
 # ---- marathon-1201 lane w2-catalog, tick runtime ---- N-audit-1201-F-C38: refused births reach the host log through
