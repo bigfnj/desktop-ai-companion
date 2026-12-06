@@ -2732,8 +2732,27 @@ Assert-True (
 # the lane's fix round it goes through ActiveCompanionSource.Commit, handed the store's SetXml and the data folder.
 $startUpCtorBody = Get-MethodBody $startUpCodeHost 'public StartUp(ProcessIcon processIcon)' @("`n        private ", "`n        internal ", "`n        public ")
 $startupSelection = Get-MethodBody $startUpCodeHost 'internal static void LoadActivePet(' @("`n        private ", "`n        internal ", "`n        public ")
-$startupSelectionWired = $startUpCtorBody -cmatch 'LoadActivePet\(message => pi\.ShowBalloon\("Companion at startup", message, null\),\s*out xml, out animations, out activeSlotIsCustom\);\s*ApplyTrayIcon\(xml\);'
-Assert-True ($startupSelectionWired -and $startupSelection.Length -gt 0) 'the StartUp constructor was located and stages the active pet with its tray notification'
+$assignTrayIcon = Get-MethodBody $processIconCodeHost 'internal void AssignTrayIcon(Action assign)' @("`n        private ", "`n        internal ", "`n        public ")
+$applyTrayIcon = Get-MethodBody $startUpCodeHost 'private void ApplyTrayIcon(Xml source)' @("`n        private ", "`n        internal ", "`n        public ")
+$requestBalloon = Get-MethodBody $processIconCodeHost 'private void RequestBalloon(' @("`n        private ", "`n        internal ", "`n        public ")
+$trayConstructor = Get-MethodBody $processIconCodeHost 'public ProcessIcon()' @("`n        private ", "`n        internal ", "`n        public ")
+$nativeBalloon = Get-MethodBody $processIconCodeHost 'private bool SendNativeBalloon(' @("`n        private ", "`n        internal ", "`n        public ")
+# Startup can request a balloon before or after selecting the icon. Both icon-assignment paths flush it after the ADD.
+$startupSelectionWired = $startUpCtorBody -cmatch 'LoadActivePet\(\s*pi\.ShowStartupBalloon,' -and
+    $startUpCtorBody -cmatch 'ApplyTrayIcon\(xml\);' -and
+    $applyTrayIcon -cmatch 'source\.bitmapIcon == null\)\s*\{\s*pi\.EnsureDefaultIcon\(\);\s*return;' -and
+    [regex]::Matches($setIconBody, 'AssignTrayIcon\(\(\) => ni\.Icon = replacement\);').Count -eq 2 -and
+    $trayConstructor -cmatch 'sendBalloon = SendNativeBalloon;' -and
+    $nativeBalloon -cmatch 'ni\.ShowBalloonTip\(10000\);\s*return true;' -and
+    $requestBalloon -cmatch 'if \(availability == BalloonAvailability\.WaitingForIcon\)\s*\{\s*pendingBalloon = Submit;\s*pendingStartup = startup;\s*return;' -and
+    $assignTrayIcon -cmatch 'assign\(\);\s*FlushPendingBalloon\(\);'
+Assert-True ($startupSelectionWired -and $startupSelection.Length -gt 0) 'startup routes a fallback notice through the tray and flushes it after icon assignment'
+$trayNonCode = '(?s:(?<quotes>"{3,})(?!").*?\k<quotes>)|@\$?"(?:""|[^"])*"|"(?:\\[^\r\n]|[^"\\\r\n])*"|''(?:\\[^\r\n]|[^''\\\r\n])*''|//[^\r\n]*|(?s:/\*.*?(?:\*/|\z))'
+$trayAvailabilityCode = [regex]::Replace($processIconSource, $trayNonCode, {
+    param($match)
+    [regex]::Replace($match.Value, '[^\r\n]+', ' ')
+})
+$trayAvailabilityStops = @("`n        private ", "`n        internal ", "`n        public ")
 $rekey = $startupSelection.IndexOf('activeId = CompanionCatalog.BuiltInPetId;')
 $keyed = $startupSelection.IndexOf('animations.PetTypeId = activeId;')
 Assert-True (
@@ -9509,7 +9528,11 @@ $rtTraySettings = Get-MethodBody $rtMenus 'void Options_Click(' $rtMethodEnd
 $rtTrayAbout = Get-MethodBody $rtMenus 'void About_Click(' $rtMethodEnd
 $rtRestart = 'openTimer\.Tick\s*\+=\s*delegate\s*\{\s*openTimer\.Stop\(\);\s*openTimer\.Dispose\(\);\s*DesktopAICompanion\.Wpf\.OptionsShell\.Open\(paneToOpen\);\s*\};'
 $rtBalloonOpen = 'delegate\s*\{\s*DesktopAICompanion\.Wpf\.OptionsShell\.Open\("{0}"\);\s*\}'
-$rtBalloonBody = Get-MethodBody (Remove-LineComments ([IO.File]::ReadAllText((Join-Path $rtSrc 'dotNet/ProcessIcon.cs')))) 'public void ShowBalloon(' $rtMethodEnd
+$rtShowBalloon = Get-MethodBody $trayAvailabilityCode 'public void ShowBalloon(' $trayAvailabilityStops
+$rtRequestBalloon = Get-MethodBody $trayAvailabilityCode 'private void RequestBalloon(' $trayAvailabilityStops
+$rtNativeBalloon = Get-MethodBody $trayAvailabilityCode 'private bool SendNativeBalloon(' $rtMethodEnd
+$rtForwardsClick = $rtShowBalloon -cmatch '\Apublic void ShowBalloon\(string title, string text, Action onClicked\)\s*=>\s*RequestBalloon\(title, text, onClicked, false, null\);\s*\z' -and
+    $rtRequestBalloon -cmatch '\bvoid Submit\(\)\s*\{\s*if \(!sendBalloon\(title, text, onClicked\) \|\| onSubmitted == null\) return;'
 $rtClick = 'balloonClicked\s*=\s*delegate\s*\{\s*if\s*\(balloonClicked != null\)\s*\{[^{}]*?\}\s*onClicked\(\);\s*\};'
 $rtCallbacks = [ordered]@{
     'tray Settings' = ($rtMenus -cmatch 'item\.Click \+= new EventHandler\(Options_Click\);' -and
@@ -9519,7 +9542,7 @@ $rtCallbacks = [ordered]@{
     'restart timer' = ($rtOpenSources['dotNet/Program.cs'] -cmatch $rtRestart)
     'companion updates' = ($rtOpenSources['dotNet/StartUp.cs'] -cmatch $rtBalloonOpen.Replace('{0}', 'Companions'))
     'module updates' = ($rtOpenSources['dotNet/StartUp.cs'] -cmatch $rtBalloonOpen.Replace('{0}', 'Modules'))
-    'notification click' = ($rtBalloonBody -cmatch $rtClick -and $rtBalloonBody -cmatch 'ni\.BalloonTipClicked \+= balloonClicked;')
+    'notification click' = ($rtForwardsClick -and $rtNativeBalloon -cmatch ($rtClick + '\s*ni\.BalloonTipClicked \+= balloonClicked;'))
 }
 foreach ($route in $rtCallbacks.Keys) {
     Assert-True $rtCallbacks[$route] ('w2-hostrt-a: modal callback propagates dispatch exceptions from ' + $route)
@@ -9624,9 +9647,22 @@ foreach ($branch in $intentBranches) {
     }
 }
 $intentTargets = @($intentBranches | ForEach-Object { $_.Groups[2].Value })
+# ActivePetId also ends the previous selection's notice episode. Match the scoped branch before counting its field.
+$intentActiveBranch = '(?m)^            bool activePetChanged = all \|\| !string\.Equals\(current\.ActivePetId, baseline\.ActivePetId, StringComparison\.Ordinal\);\s*' +
+    'if \(activePetChanged \|\| Wrote\(nameof\(current\.ActivePetId\)\)\)\s*\{\s*' +
+    'if \(activePetChanged \|\| !string\.Equals\(target\.ActivePetId, current\.ActivePetId, StringComparison\.OrdinalIgnoreCase\)\)\s*' +
+    'target\.StartupNoticeCauses = null;\s*target\.ActivePetId = current\.ActivePetId;\s*\}'
+if ([regex]::Matches($intentMerge, $intentActiveBranch).Count -eq 1 -and
+    [regex]::Matches($intentMerge, '\bif\s*\(\s*activePetChanged\s*\|\|\s*Wrote\b').Count -eq 1 -and
+    [regex]::Matches($intentMerge, '\btarget\.ActivePetId\s*=(?!=)').Count -eq 1 -and
+    [regex]::Matches($intentMerge, '\btarget\.StartupNoticeCauses\s*=\s*null\s*;').Count -eq 1) {
+    $intentTargets += 'ActivePetId'
+} else {
+    $intentBadFields += 'ActivePetId'
+}
 Assert-True ($intentTargets.Count -ge 45 -and
     $intentTargets.Count -eq @($intentTargets | Sort-Object -Unique).Count -and
-    $intentTargets.Count -eq [regex]::Matches($intentMerge, '(?m)^            if \(all \|\| ').Count -and
+    $intentBranches.Count -eq [regex]::Matches($intentMerge, '(?m)^            if \(all \|\| ').Count -and
     $intentTargets -ccontains 'SchemaVersion' -and $intentTargets -ccontains 'ScalePercent' -and $intentTargets -ccontains 'Pets' -and $intentBadFields.Count -eq 0
 ) ('w2-hostrt-a: settings merge checks write intent for its assigned field. Mismatches: ' + ($intentBadFields -join ', '))
 
@@ -9637,6 +9673,7 @@ foreach ($method in $intentMethods) {
     $body = $method.Groups[2].Value
     if ($body -cnotmatch '\breturn Update\(') { continue }
     $intentChecked++
+    if ($method.Groups[1].Value -ceq 'SetActivePetId') { continue }
     $delegates = [regex]::Matches($body, '(?m)^                delegate\b')
     if ($delegates.Count -ne 2) { $intentBadSetters += $method.Groups[1].Value; continue }
     $mark = $body.Substring(0, $delegates[0].Index)
@@ -9646,6 +9683,16 @@ foreach ($method in $intentMethods) {
     $written = @([regex]::Matches($apply, '_settings\.(\w+)\s*(?:=(?!=)|\.(?:Add|Remove|RemoveAll|Clear)\()') |
         ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
     if ($marked.Count -eq 0 -or ($marked -join ',') -cne ($written -join ',')) { $intentBadSetters += $method.Groups[1].Value }
+}
+# Choosing a different pet clears the associated notices. Only the selected ID is an explicit choice.
+$intentActiveSetters = @($intentMethods | Where-Object { $_.Groups[1].Value -ceq 'SetActivePetId' })
+$intentActiveSetterBody = 'string value = AppSettingsDocument.NormalizeActivePetId(id); ' +
+    'return Update(writes => writes.AddFields(nameof(AppSettingsDocument.ActivePetId)), ' +
+    'delegate { return !string.Equals(AppSettingsDocument.NormalizeActivePetId(_settings.ActivePetId), value, StringComparison.Ordinal); }, ' +
+    'delegate { _settings.ActivePetId = value; _settings.StartupNoticeCauses = null; _startupNoticeGeneration++; });'
+if ($intentActiveSetters.Count -ne 1 -or
+    ($intentActiveSetters[0].Groups[2].Value.Trim() -replace '\s+', ' ') -cne $intentActiveSetterBody) {
+    $intentBadSetters += 'SetActivePetId'
 }
 $intentAssets = @($intentMethods | Where-Object { $_.Groups[1].Value -ceq 'TrySetPetAssets' })
 if ($intentAssets.Count -eq 1) {

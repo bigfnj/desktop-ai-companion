@@ -135,6 +135,7 @@
     <Compile Include="dotNet\CatalogTickVariantSelfTest.Rule.cs" />
     <Compile Include="dotNet\CatalogTickVariantSelfTest.Gallery.cs" />
     <Compile Include="dotNet\CatalogTickVariantSelfTest.GalleryUse.cs" />
+    <Compile Include="dotNet\CatalogTickVariantSelfTest.GalleryTray.cs" />
     <Compile Include="dotNet\CompanionTypeRegistry.cs" />
     <Compile Include="dotNet\StartupRegistration.cs" />
     <Compile Include="Portable\Options\OptionsController.cs" />

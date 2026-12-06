@@ -37487,7 +37487,8 @@ CASES += (
      os.path.join(REPO, "src", "dotNet", "CompanionCatalog.cs"),
      b"if (result == CatalogActResult.AlreadyAbsent) continue;",
      b"if (result == CatalogActResult.AlreadyAbsent) return false;",
-     HOST_CSPROJ, HOST_DLL, "--catalog-gallery-selftest", "dp-catalog-gallery-selftest.txt", "GALLERY_SELECTED_SOURCE"),
+     HOST_CSPROJ, HOST_DLL, "--catalog-gallery-selftest", "dp-catalog-gallery-selftest.txt",
+     ("GALLERY_SELECTED_SOURCE", "GALLERY_STARTUP_SAVED_NOTICE_ONCE")),
     ("w2-petload: record a refused selection in the fixture settings",
      os.path.join(REPO, "src", "Portable", "Options", "OptionsController.cs"),
      b"if (!CompanionCatalog.TryReadPetXml(petId, out xml, out err)) return OpResult.Fail(err);",
@@ -39571,7 +39572,22 @@ CASES += (
      b'else if (choice.FileFailure != null)',
      b'else if (choice.FileFailure != null && !staged)',
      HOST_CSPROJ, HOST_DLL, "--catalog-gallery-selftest", "dp-catalog-gallery-selftest.txt",
-     "GALLERY_STARTUP_SNAPSHOT_NOTICE"),
+     ("GALLERY_STARTUP_SNAPSHOT_NOTICE", "GALLERY_STARTUP_SAVED_NOTICE_ONCE")),
+)
+
+CASES += (
+    ("w2-petload r3: tray flushes the queued startup notice before assigning its icon",
+     os.path.join(REPO, "src", "dotNet", "ProcessIcon.cs"),
+     b'            assign();\n            FlushPendingBalloon();\n',
+     b'            FlushPendingBalloon();\n            assign();\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-gallery-selftest", "dp-catalog-gallery-selftest.txt",
+     "GALLERY_STARTUP_TRAY_DELIVERY"),
+    ("w2-petload r3: startup repeats a saved-copy cause already submitted to the tray",
+     os.path.join(REPO, "src", "Portable", "LocalData.cs"),
+     b'                if (AlreadySubmitted()) return null;',
+     b'                // Mutation: offer this saved-copy cause again.',
+     HOST_CSPROJ, HOST_DLL, "--catalog-gallery-selftest", "dp-catalog-gallery-selftest.txt",
+     "GALLERY_STARTUP_SAVED_NOTICE_ONCE"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

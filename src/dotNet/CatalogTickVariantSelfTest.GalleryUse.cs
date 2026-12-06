@@ -86,7 +86,8 @@ namespace DesktopAICompanion
                     runtime.AppliedId == id && runtime.FromPack && Program.MyData.GetActivePetId() == prior && reopened.GetActivePetId() == prior;
                 check("GALLERY_REFUSAL_PRESERVES_ACTIVE", refused);
 
-                GalleryStartup(check, store, id, libraryFile);
+                GalleryStartup(check, store, settings, id, libraryFile, bundledFile);
+                GalleryTrayNotification(check);
             }
             finally
             {
@@ -97,7 +98,7 @@ namespace DesktopAICompanion
             }
         }
 
-        private static void GalleryStartup(Action<string, bool> check, AppSettingsStore store, string id, string libraryFile)
+        private static void GalleryStartup(Action<string, bool> check, AppSettingsStore store, string settings, string id, string libraryFile, string bundledFile)
         {
             string previousOverride = Program.InitialXmlOverride;
             Xml previousActive = Animations.Xml;
@@ -111,13 +112,21 @@ namespace DesktopAICompanion
                     throw new InvalidOperationException("The startup fixture's malformed library file was accepted.");
 
                 var notices = new System.Collections.Generic.List<string>();
-                string RunStartup()
+                Action pendingSubmission = null;
+                string RunStartup(bool reopen = false, bool submit = true)
                 {
                     notices.Clear();
+                    pendingSubmission = null;
+                    if (reopen) Program.MyData = new LocalData(new AppSettingsStore(settings, new string[0]));
                     Xml xml;
                     Animations animations;
                     bool custom;
-                    StartUp.LoadActivePet(notices.Add, out xml, out animations, out custom);
+                    StartUp.LoadActivePet((message, submitted) =>
+                    {
+                        notices.Add(message);
+                        pendingSubmission = submitted;
+                        if (submit && submitted != null) submitted();
+                    }, out xml, out animations, out custom);
                     using (xml)
                     using (animations) return animations.PetTypeId;
                 }
@@ -169,6 +178,49 @@ namespace DesktopAICompanion
                 saved &= RunStartup() == id && notices.Count == 0;
                 check("GALLERY_STARTUP_BUILTIN_NOTICE", builtIn);
                 check("GALLERY_STARTUP_SNAPSHOT_NOTICE", saved);
+
+                // Each simulated cold launch reopens settings.json. A declined or dropped tray message must be
+                // offered again, while reasons already delivered remain quiet throughout this fallback episode.
+                Program.MyData.SetXml(snapshot, marker);
+                bool once = RunStartup(reopen: true, submit: false) == id && notices.Count == 1 && pendingSubmission != null;
+                once &= RunStartup(reopen: true) == id && notices.Count == 1;
+                once &= RunStartup(reopen: true) == id && notices.Count == 0;
+                File.Delete(libraryFile);
+                File.Delete(bundledFile);
+                once &= RunStartup(reopen: true) == id && notices.Count == 1 &&
+                    notices[0].Contains("Pet '" + id + "' was not found.");
+                once &= RunStartup(reopen: true) == id && notices.Count == 0 &&
+                    Program.MyData.GetXml() == snapshot && Program.MyData.GetActivePetId() == id;
+                File.WriteAllText(libraryFile, " ", new UTF8Encoding(false));
+                once &= RunStartup(reopen: true) == id && notices.Count == 1;
+                File.WriteAllBytes(libraryFile, new byte[] { 0xc3, 0x28 });
+                once &= RunStartup(reopen: true) == id && notices.Count == 0;
+                once &= Program.MyData.GetActivePetId() == id && Program.MyData.GetXml() == snapshot &&
+                    Program.MyData.GetXmlSource() == marker;
+
+                // A healthy launch resets the episode. A queued message from the old selection cannot
+                // mark a later selection as notified, even when the same id is selected again.
+                File.WriteAllText(libraryFile, snapshot, new UTF8Encoding(false));
+                once &= RunStartup(reopen: true) == id && notices.Count == 0;
+                File.WriteAllBytes(libraryFile, new byte[] { 0xc3, 0x28 });
+                once &= RunStartup(reopen: true, submit: false) == id && notices.Count == 1 && pendingSubmission != null;
+                Action obsolete = pendingSubmission;
+                Program.MyData.SetActivePetId("gallery-elsewhere");
+                Program.MyData.SetActivePetId(id);
+                if (obsolete != null) obsolete();
+                once &= RunStartup(reopen: true) == id && notices.Count == 1;
+                once &= RunStartup(reopen: true) == id && notices.Count == 0;
+
+                // The same bad file now requires the built-in. That new outcome deserves one warning of
+                // its own; a different failure while running the built-in also deserves one.
+                Program.MyData.SetXml("", "");
+                once &= RunStartup(reopen: true) == CompanionCatalog.BuiltInPetId && notices.Count == 1;
+                once &= RunStartup(reopen: true) == CompanionCatalog.BuiltInPetId && notices.Count == 0;
+                File.Delete(libraryFile);
+                once &= RunStartup(reopen: true) == CompanionCatalog.BuiltInPetId && notices.Count == 1;
+                once &= RunStartup(reopen: true) == CompanionCatalog.BuiltInPetId && notices.Count == 0 &&
+                    Program.MyData.GetActivePetId() == id && Program.MyData.GetXml() == "";
+                check("GALLERY_STARTUP_SAVED_NOTICE_ONCE", once);
             }
             finally
             {

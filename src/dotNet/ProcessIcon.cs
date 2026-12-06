@@ -1,7 +1,6 @@
 ﻿using System;
 using System.Windows.Forms;
 using System.Drawing;
-using System.Reflection;
 
 namespace DesktopAICompanion
 {
@@ -14,6 +13,12 @@ namespace DesktopAICompanion
             /// The NotifyIcon object.
             /// </summary>
         NotifyIcon ni;
+        internal enum BalloonAvailability { Hidden, WaitingForIcon, Ready }
+        private readonly Func<BalloonAvailability> balloonAvailability;
+        private readonly Func<string, string, Action, bool> sendBalloon;
+        private Action pendingBalloon;
+        private bool pendingStartup;
+        private bool disposed;
         ContextMenus menus;
         TaskbarWatcher taskbarWatcher;
         System.Windows.Forms.Timer presenceTimer;
@@ -61,6 +66,15 @@ namespace DesktopAICompanion
         {
             // Instantiate the NotifyIcon object.
             ni = new NotifyIcon();
+            balloonAvailability = GetBalloonAvailability;
+            sendBalloon = SendNativeBalloon;
+        }
+
+        // The headless gallery fixture supplies the shell observation and delivery endpoint.
+        internal ProcessIcon(Func<BalloonAvailability> availability, Func<string, string, Action, bool> send)
+        {
+            balloonAvailability = availability;
+            sendBalloon = send;
         }
 
             /// <summary>
@@ -112,7 +126,7 @@ namespace DesktopAICompanion
             bool success = true;
 			try
 			{
-                Icon replacement = new Icon(icon, 32, 32);
+                Icon replacement = icon == null ? DefaultTrayIcon() : new Icon(icon, 32, 32);
                 Icon oldIcon = ni.Icon;
                 // Text BEFORE Icon, and it matters: WinForms only issues the Shell_NotifyIcon NIM_ADD once
                 // an icon exists (Display() sets Visible with a null Icon, which adds nothing), and Windows
@@ -120,7 +134,7 @@ namespace DesktopAICompanion
                 // Re-asserted here rather than left to Display() so the guarantee is local to the one method
                 // that triggers the ADD, and cannot be broken by a later change to Display()'s ordering.
                 ni.Text = TrayDisplayName;
-				ni.Icon = replacement;
+                AssignTrayIcon(() => ni.Icon = replacement);
                 if (oldIcon != null) oldIcon.Dispose();
 				ContextMenus.UpdateIcon(ni.Icon, petName, aboutAuthor, aboutTitle, aboutVersion, aboutInfo);
 			}
@@ -133,12 +147,10 @@ namespace DesktopAICompanion
                 try
                 {
                     StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.error, "Animation ICON is invalid (icon converter is on the webpage)");
-                    Icon replacement;
-                    using (Icon extracted = Icon.ExtractAssociatedIcon(
-                        Assembly.GetExecutingAssembly().Location))
-                        replacement = new Icon(extracted, 32, 32);
+                    Icon replacement = DefaultTrayIcon();
                     Icon oldIcon = ni.Icon;
-                    ni.Icon = replacement;
+                    ni.Text = TrayDisplayName;
+                    AssignTrayIcon(() => ni.Icon = replacement);
                     if (oldIcon != null) oldIcon.Dispose();
                     ContextMenus.UpdateIcon(ni.Icon, petName, aboutAuthor, aboutTitle, aboutVersion, aboutInfo);
                 }
@@ -168,18 +180,91 @@ namespace DesktopAICompanion
             if (questionWaiting) SetQuestionWaiting(true);
         }
 
-            /// <summary>
-            /// Show a tray notification (Windows renders it as a toast), with an optional one-shot action for
-            /// when the user clicks it. Used by the weekly module-update check: the pet must not nag with a
-            /// modal dialog for something as minor as "a module has a newer build", but a notification the user
-            /// can click through to the Modules pane is the difference between an update they find and one they
-            /// never learn about. Silent no-op when the icon is not visible, so it can be called blindly.
-            /// </summary>
-        public void ShowBalloon(string title, string text, Action onClicked)
+        internal void EnsureDefaultIcon()
+        {
+            if (ni != null && ni.Icon == null)
+                SetIcon(null, "", "", "", "", "");
+        }
+
+        private static Icon DefaultTrayIcon()
         {
             try
             {
-                if (ni == null || !ni.Visible) return;
+                using (Icon extracted = Icon.ExtractAssociatedIcon(Application.ExecutablePath))
+                    if (extracted != null) return new Icon(extracted, 32, 32);
+            }
+            catch (Exception) { }
+            return (Icon)SystemIcons.Application.Clone();
+        }
+
+        internal void AssignTrayIcon(Action assign)
+        {
+            assign();
+            FlushPendingBalloon();
+        }
+
+        private BalloonAvailability GetBalloonAvailability()
+        {
+            if (ni == null || !ni.Visible) return BalloonAvailability.Hidden;
+            // Without a presence probe, rely on WinForms having assigned a visible non-null icon.
+            return ni.Icon != null && TrayIconPresence.TryIsPresent(ni) != false
+                ? BalloonAvailability.Ready : BalloonAvailability.WaitingForIcon;
+        }
+
+        private void FlushPendingBalloon()
+        {
+            if (pendingBalloon == null || disposed || balloonAvailability() != BalloonAvailability.Ready) return;
+            Action show = pendingBalloon;
+            pendingBalloon = null;
+            pendingStartup = false;
+            show();
+        }
+
+        /// <summary>Show a notification with its one-shot click action.</summary>
+        public void ShowBalloon(string title, string text, Action onClicked)
+            => RequestBalloon(title, text, onClicked, false, null);
+
+        internal void ShowStartupBalloon(string message, Action onSubmitted)
+            => RequestBalloon("Companion at startup", message, null, true, onSubmitted);
+
+        private void RequestBalloon(string title, string text, Action onClicked, bool startup, Action onSubmitted)
+        {
+            if (disposed) return;
+            BalloonAvailability availability = balloonAvailability();
+            if (availability == BalloonAvailability.Hidden) return;
+            // Before the first icon, a startup failure takes precedence over routine notifications.
+            // Within each priority, the latest request owns the text, click action and acknowledgement.
+            if (!startup && pendingStartup)
+            {
+                FlushPendingBalloon();
+                return;
+            }
+            void Submit()
+            {
+                if (!sendBalloon(title, text, onClicked) || onSubmitted == null) return;
+                try { onSubmitted(); }
+                catch (Exception ex)
+                {
+                    StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.error,
+                        "Could not record the submitted startup notification: " + ex.GetType().Name);
+                }
+            }
+            if (availability == BalloonAvailability.WaitingForIcon)
+            {
+                pendingBalloon = Submit;
+                pendingStartup = startup;
+                return;
+            }
+            pendingBalloon = null;
+            pendingStartup = false;
+            Submit();
+        }
+
+        private bool SendNativeBalloon(string title, string text, Action onClicked)
+        {
+            try
+            {
+                if (ni == null || !ni.Visible) return false;
                 if (balloonClicked != null) { ni.BalloonTipClicked -= balloonClicked; balloonClicked = null; }
                 if (onClicked != null)
                 {
@@ -196,8 +281,9 @@ namespace DesktopAICompanion
                 ni.BalloonTipText = text ?? "";
                 ni.BalloonTipIcon = ToolTipIcon.Info;
                 ni.ShowBalloonTip(10000);
+                return true;
             }
-            catch (Exception) { }
+            catch (Exception) { return false; }
         }
 
         EventHandler balloonClicked;
@@ -207,6 +293,9 @@ namespace DesktopAICompanion
             /// </summary>
         public void Dispose()
         {
+            disposed = true;
+            pendingBalloon = null;
+            pendingStartup = false;
             StopPresenceVerification();
             if (taskbarWatcher != null)
             {
@@ -305,6 +394,7 @@ namespace DesktopAICompanion
                 // restart while a question waited would file that tooltip as the icon's permanent name (app 1.6.0).
                 icon.Text = TrayDisplayName;
                 ReassertSequence(new NotifyIconVisibility(icon));
+                FlushPendingBalloon();
                 // A fresh shell can file a brand new registry entry, and a new entry has no IsPromoted
                 // value -- the very case PromoteOnce exists for -- so the once-per-process guard has to
                 // be lifted or the icon stays buried in the overflow flyout.
@@ -925,6 +1015,7 @@ namespace DesktopAICompanion
             if (icon == null) { StopPresenceVerification(); return; }
 
             bool? present = TrayIconPresence.TryIsPresent(icon);
+            if (present == true) FlushPendingBalloon();
 
             if (TrayIconPresence.ShouldRepair(present))
             {

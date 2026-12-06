@@ -143,6 +143,10 @@ namespace DesktopAICompanion
         [JsonPropertyName("activeCompanionId"), JsonPropertyOrder(18)]
         public string ActivePetId;
 
+        // Delivered startup warnings for this selection's current fallback episode. Store fingerprints only.
+        [JsonPropertyName("startupNoticeCauses"), JsonPropertyOrder(61), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<string> StartupNoticeCauses;
+
         // Master "don't say the same message twice in a row" guard, enforced in the host's SayAll so it covers
         // every speaker (AI brain, fortunes, welcome, ...). A Preferences toggle, default ON. Nullable so a
         // doc written before this field existed loads as null (absent) — distinct from an explicit false —
@@ -1512,8 +1516,18 @@ namespace DesktopAICompanion
                     : MergeKeyedList(current.EggArrivalOff, baseline.EggArrivalOff, target.EggArrivalOff,
                         id => id.ToUpperInvariant(), (x, y) => true, id => id,
                         writes?.KeysFor(nameof(current.EggArrivalOff)));
-            if (all || Wrote(nameof(current.ActivePetId)) || !string.Equals(current.ActivePetId, baseline.ActivePetId, StringComparison.Ordinal))
+            bool activePetChanged = all || !string.Equals(current.ActivePetId, baseline.ActivePetId, StringComparison.Ordinal);
+            if (activePetChanged || Wrote(nameof(current.ActivePetId)))
+            {
+                if (activePetChanged || !string.Equals(target.ActivePetId, current.ActivePetId, StringComparison.OrdinalIgnoreCase))
+                    target.StartupNoticeCauses = null;
                 target.ActivePetId = current.ActivePetId;
+            }
+            if (string.Equals(target.ActivePetId, current.ActivePetId, StringComparison.OrdinalIgnoreCase) &&
+                (all || !StringListEquals(current.StartupNoticeCauses, baseline.StartupNoticeCauses)))
+                target.StartupNoticeCauses = current.StartupNoticeCauses == null ? null :
+                    MergeKeyedList(current.StartupNoticeCauses, all ? null : baseline.StartupNoticeCauses,
+                        target.StartupNoticeCauses, hash => hash, (x, y) => true, hash => hash);
             if (all || Wrote(nameof(current.SuppressRepeats)) || current.SuppressRepeats != baseline.SuppressRepeats)
                 target.SuppressRepeats = current.SuppressRepeats;
             if (all || Wrote(nameof(current.RandomDropEnabled)) || current.RandomDropEnabled != baseline.RandomDropEnabled)
@@ -1778,6 +1792,7 @@ namespace DesktopAICompanion
                 MutedPets = source.MutedPets == null ? null : new List<string>(source.MutedPets),
                 EggArrivalOff = source.EggArrivalOff == null ? null : new List<string>(source.EggArrivalOff),
                 ActivePetId = source.ActivePetId,
+                StartupNoticeCauses = source.StartupNoticeCauses == null ? null : new List<string>(source.StartupNoticeCauses),
                 SuppressRepeats = source.SuppressRepeats,
                 RandomDropEnabled = source.RandomDropEnabled,
                 PetSoundsEnabled = source.PetSoundsEnabled,

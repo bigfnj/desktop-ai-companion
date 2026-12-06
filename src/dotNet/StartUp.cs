@@ -286,7 +286,7 @@ namespace DesktopAICompanion
                 AddDebugInfo(DEBUG_TYPE.info, "debug window started");
             }
             
-            LoadActivePet(message => pi.ShowBalloon("Companion at startup", message, null),
+            LoadActivePet(pi.ShowStartupBalloon,
                 out xml, out animations, out activeSlotIsCustom);
 
                 // Set animation icon
@@ -415,7 +415,7 @@ namespace DesktopAICompanion
         }
 
         // Stages the startup selection before a tray icon is applied or any companion window opens.
-        internal static void LoadActivePet(Action<string> notify, out Xml xml, out Animations animations, out bool activeSlotIsCustom)
+        internal static void LoadActivePet(Action<string, Action> notify, out Xml xml, out Animations animations, out bool activeSlotIsCustom)
         {
             xml = null;
             animations = null;
@@ -441,6 +441,8 @@ namespace DesktopAICompanion
 
             string error = choice.Reason;
             string notice = null;
+            string noticeCause = null;
+            string selectedId = activeId;
             double activeFactor = Program.MyData.GetEffectivePetScaleFactorD(activeId);
             bool fellBackToBuiltIn = false;
             bool staged = candidate != null && TryStageRuntime(candidate, activeFactor, out xml, out animations, out error);
@@ -474,6 +476,7 @@ namespace DesktopAICompanion
                 string reason = choice.FileFailure == null ? error
                     : "Companion file: " + choice.FileFailure + " Saved copy: " + error;
                 notice = "Running the built-in " + CompanionCatalog.BuiltInPetId + " for '" + activeId + "'. " + reason;
+                noticeCause = "builtin:" + reason;
                 fellBackToBuiltIn = true;
                 activeId = CompanionCatalog.BuiltInPetId;
                 activeFactor = Program.MyData.GetEffectivePetScaleFactorD(activeId);
@@ -483,6 +486,7 @@ namespace DesktopAICompanion
             }
             else if (choice.FileFailure != null)
             {
+                noticeCause = "saved:" + choice.FileFailure;
                 notice = "Running the saved copy of '" + activeId + "'. Companion file: " + choice.FileFailure;
             }
             animations.PetTypeId = activeId;
@@ -508,7 +512,13 @@ namespace DesktopAICompanion
                 ? "[companions] the default companion runs as the built-in " + CompanionCatalog.BuiltInPetId +
                   " because what was configured could not run"
                 : ActiveCompanionSource.Describe(choice, activeId, persisted, keptAt));
-            if (notice != null) notify(notice);
+            if (notice == null)
+            {
+                Program.MyData.ClearStartupNotices();
+                return;
+            }
+            Action submitted = Program.MyData.PrepareStartupNotice(selectedId, ActiveCompanionSource.HashOf(noticeCause));
+            if (submitted != null) notify(notice, submitted);
         }
 
         internal static bool TryStageRuntime(
@@ -561,7 +571,10 @@ namespace DesktopAICompanion
             if (source == null ||
                 source.AnimationXML == null ||
                 source.bitmapIcon == null)
+            {
+                pi.EnsureDefaultIcon();
                 return;
+            }
             using (var iconCopy =
                 new MemoryStream(source.bitmapIcon.ToArray(), false))
             {

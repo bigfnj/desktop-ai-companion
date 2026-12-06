@@ -17,6 +17,7 @@ namespace DesktopAICompanion
         private readonly object _sync = new object();
         private readonly AppSettingsStore _store;
         private AppSettingsDocument _settings;
+        private int _startupNoticeGeneration;
 
         public string SettingsWarning { get; private set; }
         /// <summary>The store's notice that an unreadable settings.json was replaced and where it was kept
@@ -38,6 +39,7 @@ namespace DesktopAICompanion
         {
             lock (_sync)
             {
+                _startupNoticeGeneration++;
                 _settings = _store.Load() ?? AppSettingsDocument.CreateDefault();
                 SettingsWarning = _store.LastLoadWarning;
                 SettingsRecoveryNotice = _store.LastRecoveryNotice;
@@ -480,7 +482,41 @@ namespace DesktopAICompanion
             string value = AppSettingsDocument.NormalizeActivePetId(id);
             return Update(writes => writes.AddFields(nameof(AppSettingsDocument.ActivePetId)),
                 delegate { return !string.Equals(AppSettingsDocument.NormalizeActivePetId(_settings.ActivePetId), value, StringComparison.Ordinal); },
-                delegate { _settings.ActivePetId = value; });
+                delegate
+                {
+                    _settings.ActivePetId = value;
+                    _settings.StartupNoticeCauses = null;
+                    _startupNoticeGeneration++;
+                });
+        }
+
+        // A healthy launch ends the episode, including any delivery still waiting for its tray icon.
+        internal void ClearStartupNotices()
+        {
+            lock (_sync)
+            {
+                _startupNoticeGeneration++;
+                Update(writes => writes.AddFields(nameof(AppSettingsDocument.StartupNoticeCauses)),
+                    () => _settings.StartupNoticeCauses != null, () => _settings.StartupNoticeCauses = null, reapplyUnchanged: false);
+            }
+        }
+
+        // Called on delivery to the tray sink, which can occur after startup when the tray icon becomes ready.
+        internal Action PrepareStartupNotice(string id, string causeHash)
+        {
+            lock (_sync)
+            {
+                int generation = ++_startupNoticeGeneration;
+                bool AlreadySubmitted() { return _settings.StartupNoticeCauses != null && _settings.StartupNoticeCauses.Contains(causeHash); }
+                if (AlreadySubmitted()) return null;
+                return () => Update(writes => writes.AddFields(nameof(AppSettingsDocument.StartupNoticeCauses)),
+                    () => generation == _startupNoticeGeneration && string.Equals(GetActivePetId(), id, StringComparison.OrdinalIgnoreCase) && !AlreadySubmitted(),
+                    () =>
+                    {
+                        if (_settings.StartupNoticeCauses == null) _settings.StartupNoticeCauses = new List<string>();
+                        _settings.StartupNoticeCauses.Add(causeHash);
+                    }, reapplyUnchanged: false);
+            }
         }
 
         /// <summary>Global master switch for the pet's own animation SFX (the &lt;sound&gt; in a pet's XML).
