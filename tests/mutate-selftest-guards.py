@@ -984,7 +984,15 @@ CASES = (
      b"",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "unmarked staging folder older than the age limit is swept"),
+     # Declared by marathon-1201 lane w2-hostmods round 7 (routed from Codex C's after-seal grading of round 6), measured
+     # COLLATERAL with exactly these four: with no sweep, the previous copy beside an installed module stays (SweepStrands'
+     # .replaced branch; the check came with c9e609c2), the marked folder past the age limit stays once its marker reads
+     # (d171bc4c), and an attempt folder a dead process left stays (SweepStrands' .attempt branch; added by this lane at
+     # f1985e24). Each is a sweep outcome, so each is a genuine owner.
+     ("unmarked staging folder older than the age limit is swept",
+      "update: a previous copy left beside an installed module is removed on the next launch",
+      "update: WITNESS the same stale folder is swept once the marker is readable",
+      "update-attempts: the launch applies the published payload, sweeps an abandoned attempt's folder and keeps a fresh one")),
 
     # F343: the refusal is filed under Info.Id again, which the pane cannot match to a folder.
     ("a MinHostVersion refusal is keyed by Info.Id again",
@@ -6080,6 +6088,10 @@ CASES = (
     # A marker naming several ids, which the Modules pane's Update all writes. The applier stops after the first
     # id (the single-update assumption the brief warned about): the locked id is first, so it stays marked and
     # only the "all applied" line can see it.
+    # Round 7 of marathon-1201 lane w2-hostmods (routed from Codex C's after-seal grading of round 6): "only" holds for
+    # that fixture alone. Measured COLLATERAL with exactly these four: both F-B13 checks (ef39b8a0) mark several names and
+    # read the marker back, which keeps only the first; and this lane's F-V02 cleanup check (f1985e24) marks its id behind
+    # one left marked earlier, so its swap never runs. Each reads what the loop over every id does, so each is an owner.
     ("feature/modules-update-all: the startup applier swaps only the first marked id",
      PENDING_UPDATES,
      b"            foreach (string id in ids)\n"
@@ -6090,7 +6102,10 @@ CASES = (
      b"                try\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "several ids marked at once (Update all) are all applied"),
+     ("several ids marked at once (Update all) are all applied",
+      "F-B13 ALL_UPDATE_TARGETS_CHECKED",
+      "F-B13 MARKER_RETAINS_ORIGINAL_NAMES",
+      "update-report: a swap whose new copy is in place and only the old copy's delete fails is applied, not reported failed")),
     # One swap of several fails and the marker is deleted anyway, so the locked id's update is forgotten.
     ("feature/modules-update-all: a failed swap among several loses its marker line",
      PENDING_UPDATES,
@@ -38313,6 +38328,10 @@ CASES += (
     # through PlacementStepForSelfTest after the cancel and after the move, then runs a real ProcessPending. The first two
     # mutants take the intent away (never written; never read at a start), so all three checks that leave one behind fail:
     # both stop checks and round 5's write-back failure, whose words now promise the next start puts the uninstall back.
+    # Round 7 adds three owners to each of these two, read from source before the regrade: with no intent written, round 7's
+    # held-intent checks find none to hold or defer for (both routes) and the unreadable-intent confirmation finds none to
+    # refuse over; with intents never settled, every one stays, so its folder's lines wait at every start (both routes, and
+    # the confirmation's next start and its readable control never finish).
     ("w2-hostmods r6: a placement records no intent before its cancel",
      PENDING_REMOVALS,
      b"                if (!DesktopAICompanion.ModuleKit.AtomicFile.TryWriteAllText(intent, string.Join(\"\\n\", mine) + \"\\n\", null))\n",
@@ -38320,7 +38339,10 @@ CASES += (
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      ("placement-stop: a start after a placement that stopped between its cancel and its move puts the uninstall back and finishes it",
       "placement-stop: a start after a placement that stopped once the module was in place keeps the module and clears the old receipt",
-      "placement-receipt: a move that fails after the cancel puts the uninstall back, and the next start finishes it; one that cannot be put back says so")),
+      "placement-receipt: a move that fails after the cancel puts the uninstall back, and the next start finishes it; one that cannot be put back says so",
+      "placement-stop: an intent a start cannot clear keeps the uninstall it put back marked for the next start, which finishes it",
+      "placement-stop: an intent a start cannot clear keeps a later uninstall of the placed module marked for the next start, which removes it",
+      "placement-stop: a confirmation while the placement's intent cannot be read is refused and changes nothing; a readable one keeps the receipt and finishes")),
     ("w2-hostmods r6: a start never settles the placements an earlier process left",
      PENDING_REMOVALS,
      b"            ReconcilePlacements(modulesRoot, markerPath, log);\n",
@@ -38328,40 +38350,53 @@ CASES += (
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      ("placement-stop: a start after a placement that stopped between its cancel and its move puts the uninstall back and finishes it",
       "placement-stop: a start after a placement that stopped once the module was in place keeps the module and clears the old receipt",
-      "placement-receipt: a move that fails after the cancel puts the uninstall back, and the next start finishes it; one that cannot be put back says so")),
+      "placement-receipt: a move that fails after the cancel puts the uninstall back, and the next start finishes it; one that cannot be put back says so",
+      "placement-stop: an intent a start cannot clear keeps the uninstall it put back marked for the next start, which finishes it",
+      "placement-stop: an intent a start cannot clear keeps a later uninstall of the placed module marked for the next start, which removes it",
+      "placement-stop: a confirmation while the placement's intent cannot be read is refused and changes nothing; a readable one keeps the receipt and finishes")),
     # The stop before the move (the first leg): the start finds no module and does not put the cancelled lines back. Round 5's
-    # write-back failure leaves the same state, so its check fails too.
+    # write-back failure leaves the same state, so its check fails too. Round 7 adds the two of its checks that need a
+    # cancelled line put back over an absent folder: the held intent's first route, and the next start after the refused
+    # unreadable-intent confirmation.
     ("w2-hostmods r6: a start after a stop before the move leaves the uninstall cancelled",
      PENDING_REMOVALS,
      b"                WriteIds(marker, restored);\n",
      b"                GC.KeepAlive(restored);\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      ("placement-stop: a start after a placement that stopped between its cancel and its move puts the uninstall back and finishes it",
-      "placement-receipt: a move that fails after the cancel puts the uninstall back, and the next start finishes it; one that cannot be put back says so")),
+      "placement-receipt: a move that fails after the cancel puts the uninstall back, and the next start finishes it; one that cannot be put back says so",
+      "placement-stop: an intent a start cannot clear keeps the uninstall it put back marked for the next start, which finishes it",
+      "placement-stop: a confirmation while the placement's intent cannot be read is refused and changes nothing; a readable one keeps the receipt and finishes")),
     # The stop after the move (the second leg): the start takes a placed module for one never moved in and puts the old lines
     # back over it, whose receipt then refuses it as a different installation; the second mutant keeps that receipt.
+    # Round 7 adds its held intent's second route to each: there the old receipt must be gone at start N, and both mutants
+    # keep it (the first by taking the placed folder for an absent one, whose branch never deletes the receipt).
     ("w2-hostmods r6: a start after a stop once placed takes the module for one never moved in",
      PENDING_REMOVALS,
      b"            if (Directory.Exists(Path.Combine(modulesRoot, folder)))\n",
      b"            if (Directory.Exists(Path.Combine(modulesRoot, folder, \"-\")))\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     "placement-stop: a start after a placement that stopped once the module was in place keeps the module and clears the old receipt"),
+     ("placement-stop: a start after a placement that stopped once the module was in place keeps the module and clears the old receipt",
+      "placement-stop: an intent a start cannot clear keeps a later uninstall of the placed module marked for the next start, which removes it")),
     ("w2-hostmods r6: a start keeps the removed folder's receipt under the module placed since",
      PENDING_REMOVALS,
      b"                File.Delete(ModuleRemovalTarget.ReceiptPath(marker, folder));\n",
      b"                GC.KeepAlive(marker);\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     "placement-stop: a start after a placement that stopped once the module was in place keeps the module and clears the old receipt"),
+     ("placement-stop: a start after a placement that stopped once the module was in place keeps the module and clears the old receipt",
+      "placement-stop: an intent a start cannot clear keeps a later uninstall of the placed module marked for the next start, which removes it")),
     # The same uninstall confirmed again before that start: the mutant deletes its receipt, so after a stop before the move the
     # confirmation can never finish (no folder, no receipt), and after a stop once placed the stale receipt the second check
-    # needs as its witness is never there.
+    # needs as its witness is never there. Round 7 adds the readable control of its unreadable-intent confirmation, which
+    # requires the receipt kept after the same confirmation.
     ("w2-hostmods r6: a confirmation during a stopped placement forgets the receipt it cancelled",
      PENDING_REMOVALS,
      b"marked.Concat(cancelledByPlacement).Any(",
      b"marked.Concat(cancelledByPlacement.Take(0)).Any(",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      ("placement-stop: a start after a placement that stopped between its cancel and its move puts the uninstall back and finishes it",
-      "placement-stop: a start after a placement that stopped once the module was in place keeps the module and clears the old receipt")),
+      "placement-stop: a start after a placement that stopped once the module was in place keeps the module and clears the old receipt",
+      "placement-stop: a confirmation while the placement's intent cannot be read is refused and changes nothing; a readable one keeps the receipt and finishes")),
     # LOW: the refusal's words about the install folder come from a look once the placement refused. The mutant takes them
     # from nothing, which is round 5's claim that the folder is not there, false once another copy has filled it.
     ("w2-hostmods r6: the reinstall refusal says the folder is not there without looking",
@@ -38370,6 +38405,27 @@ CASES += (
      b"                if (IsUp) _status.Text = NothingToReinstallText(module, false);\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "reinstall-folder-refilled: a reinstall refused over a folder another copy filled meanwhile says the folder has something in it, never that it is not there"),
+    # ---- marathon-1201 lane w2-hostmods, round 7 (Codex C's sealed review of 36c3eeae) ----
+    # MEDIUM 1: an intent a start cannot delete. Every marker line whose folder still has an intent after ReconcilePlacements
+    # waits for the next start (PendingModuleRemovals.PlacementsLeft), marker line and receipt kept. The self-test holds the
+    # intent open through start N and releases it before start N+1, through real ProcessPending, on both routes the lead
+    # traced: the folder absent with the restored line, and the folder present with a later uninstall. The mutant drops the
+    # wait whenever the intents could be listed, so start N consumes the line and start N+1 restores it again and strands it.
+    ("w2-hostmods r7: a start consumes the lines of a folder whose placement intent it could not clear",
+     PENDING_REMOVALS,
+     b"                if (placing == null || placing.Contains(ModuleRemovalTarget.PlacementPath(Path.GetFullPath(markerPath), id)))\n",
+     b"                if (placing == null)\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("placement-stop: an intent a start cannot clear keeps the uninstall it put back marked for the next start, which finishes it",
+      "placement-stop: an intent a start cannot clear keeps a later uninstall of the placed module marked for the next start, which removes it")),
+    # MEDIUM 2: a confirmation reads the placement's intent with the marker's bounded re-read and refuses while it stays
+    # unreadable. The mutant puts back round 6's "unreadable is empty", so the same request looks new and its receipt goes.
+    ("w2-hostmods r7: a confirmation takes an unreadable placement intent for an empty one",
+     PENDING_REMOVALS,
+     b"            List<string> cancelledByPlacement = ReadIdsReReading(ModuleRemovalTarget.PlacementPath(Path.GetFullPath(markerPath), f), beforeReRead);\n",
+     b"            List<string> cancelledByPlacement = ReadIdsReReading(ModuleRemovalTarget.PlacementPath(Path.GetFullPath(markerPath), f), beforeReRead) ?? new List<string>();\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "placement-stop: a confirmation while the placement's intent cannot be read is refused and changes nothing; a readable one keeps the receipt and finishes"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

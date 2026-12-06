@@ -9791,7 +9791,7 @@ Assert-True ($w2r2Publish -cmatch 'PublishStaged\(folder, attempt, reviewedRemov
     $w2r4PublicationHands -and $w2r4PlacementHands -and $w2r5Refuses -and
     $w2r3LeaseAt -ge 0 -and $w2r3RefuseAt -gt $w2r3LeaseAt -and $w2r2PublishAt -gt $w2r3RefuseAt -and $w2r2UnmarkAt -gt $w2r2PublishAt -and
     $w2r5LeaseAt -ge 0 -and $w2r5RefuseAt -gt $w2r5LeaseAt -and $w2r6IntentAt -gt $w2r5RefuseAt -and $w2r5CancelAt -gt $w2r6IntentAt -and $w2r5PlaceAt -gt $w2r5CancelAt) (
-    'lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets the pending removal it reviewed, under the removal lease, and a placement records its intent, then forgets it before the move (N-audit-1201-F-C04)' +
+    'lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets the pending removal it reviewed, under the removal lease, and a placement records its intent, then cancels the uninstall it reviewed before the move, the intent kept through the move (N-audit-1201-F-C04)' +
     " -- lease at $w2r3LeaseAt, refusal at $w2r3RefuseAt, publication at $w2r2PublishAt, removal at $w2r2UnmarkAt" +
     "; placement lease at $w2r5LeaseAt, refusal at $w2r5RefuseAt, intent at $w2r6IntentAt, removal at $w2r5CancelAt, move at $w2r5PlaceAt" +
     ", update hands over $w2r4PublicationHands, placement hands over $w2r4PlacementHands, refusal checked $w2r5Refuses")

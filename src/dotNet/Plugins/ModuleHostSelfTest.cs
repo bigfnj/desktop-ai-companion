@@ -4913,7 +4913,11 @@ namespace DesktopAICompanion.Plugins
         /// process stops after the cancel and before the move, or after the move and before the receipt goes, through
         /// PendingModuleRemovals.PlacementStepForSelfTest; a real ProcessPending as the next start puts the uninstall back and
         /// finishes it in the first case, and keeps the module and clears the receipt in the second, with an unrelated line,
-        /// another copy's install and a later confirmation of the same uninstall each kept to.
+        /// another copy's install and a later confirmation of the same uninstall each kept to. (4) Round 7, the review's first
+        /// point: an intent a start cannot delete (held open for reading through start N, released before N+1), with the folder
+        /// absent and its lines put back, and with the module placed and a later uninstall of it; the folder's lines wait at N
+        /// while an unrelated uninstall finishes, and run at N+1. (5) Its second point: the same uninstall confirmed again while
+        /// the intent cannot be read is refused with every file as it was; the readable control keeps the receipt and finishes.
         /// </summary>
         private static bool PlacementKeepsWhatItFinds(StringBuilder sb)
         {
@@ -5002,8 +5006,13 @@ namespace DesktopAICompanion.Plugins
                 var stoppedAfterMove = receipted("stopped-after-move");
                 var stoppedThenInstalled = receipted("stopped-then-installed");
                 var stoppedThenUninstalled = receipted("stopped-then-uninstalled");
+                // Round 7's (the review's two points): an intent a start cannot clear, and one a confirmation cannot read.
+                var heldBeforeMove = receipted("held-before-move");
+                var heldAfterMove = receipted("held-after-move");
+                var heldUnreadable = receipted("held-unreadable");
+                var readableAgain = receipted("readable-again");
                 var fixtures = new[] { cancelFails, moveFails, lost, placed, stoppedBeforeMove, stoppedConfirmedAgain, stoppedAfterMove,
-                    stoppedThenInstalled, stoppedThenUninstalled };
+                    stoppedThenInstalled, stoppedThenUninstalled, heldBeforeMove, heldAfterMove, heldUnreadable, readableAgain };
                 string setUp = string.Join("; ", Array.ConvertAll(fixtures, f => state(f)));
                 bool receiptedAll = Array.TrueForAll(fixtures, f => state(f) == receiptedState);
                 ok &= Check(sb, "placement-receipt: SETUP a real uninstall whose data cleanup waits leaves its line and its receipt (round 5; " +
@@ -5174,6 +5183,106 @@ namespace DesktopAICompanion.Plugins
                     uninstalledStop == "the process stops at placed" &&
                     uninstalledLeft == "installed True, marked True, receipt True, data True, intent True" &&
                     uninstalledNext == "left 0, installed False, marked False, receipt False, data False, intent False");
+
+                // (4) ROUND 7, THE REVIEW'S FIRST POINT: an intent a start cannot clear. It is held open for reading only through
+                // start N, so that start reads and settles it but cannot delete it, and released before start N+1. Its folder's
+                // lines must wait at N (still marked, the receipt kept, the folder reported unfinished) while an unrelated
+                // uninstall finishes, and run at N+1; never finish at N and come back at N+1 over no folder and no receipt.
+                Func<RemovalGrantFixture, FileShare, FileStream> holdIntent = delegate (RemovalGrantFixture f, FileShare share)
+                {
+                    string path = ModuleRemovalTarget.PlacementPath(Path.GetFullPath(f.Marker), "demo");
+                    try { return new FileStream(path, FileMode.Open, FileAccess.Read, share); }
+                    catch (FileNotFoundException) { return null; }   // no intent to hold: the state recorded says so
+                };
+                Func<RemovalGrantFixture, string> startHeld = delegate (RemovalGrantFixture f)
+                {
+                    using (FileStream hold = holdIntent(f, FileShare.Read))
+                    {
+                        IReadOnlyList<string> unfinished = start(f);
+                        return "held " + (hold != null) + ", left " + string.Join(",", unfinished) + ", " + left(f) + ", other " +
+                            Directory.Exists(Path.Combine(f.Modules, "other"));
+                    }
+                };
+                // (4a) The folder is absent, so the start puts the cancelled lines back, then cannot delete the intent.
+                InstallRemovalFixture(heldBeforeMove.Modules, "other");
+                PendingModuleRemovals.MarkForRemoval("other", "other", heldBeforeMove.Marker);
+                string heldAbsentStop = stopAt(heldBeforeMove, "cancelled");
+                string heldAbsentN = startHeld(heldBeforeMove);
+                string heldAbsentNext = settled(heldBeforeMove);
+                ok &= Check(sb, "placement-stop: an intent a start cannot clear keeps the uninstall it put back marked for the next start, which finishes it (round 7; " +
+                    heldAbsentStop + "; start N " + heldAbsentN + "; start N+1 " + heldAbsentNext + ")",
+                    heldAbsentStop == "the process stops at cancelled" &&
+                    heldAbsentN == "held True, left demo, installed False, marked True, receipt True, data True, intent True, other False" &&
+                    heldAbsentNext == "left 0, installed False, marked False, receipt False, data False, intent False");
+                // (4b) The module was placed and an uninstall of it confirmed since, so the start clears the old receipt, then
+                // cannot delete the intent: the later uninstall waits, and N+1 removes the module. The later line is the one
+                // that waits, as the only line for the folder, and the older one the intent holds never comes back (the shape
+                // the reviewer's native run showed: without the wait, N finished the later uninstall and N+1 restored the
+                // older operation over no folder and no receipt).
+                string heldPresentStop = stopAt(heldAfterMove, "placed");
+                PendingModuleRemovals.MarkForRemoval("demo", "demo", heldAfterMove.Marker);
+                InstallRemovalFixture(heldAfterMove.Modules, "other");
+                PendingModuleRemovals.MarkForRemoval("other", "other", heldAfterMove.Marker);
+                string laterLine = PendingModuleRemovals.RevisionOf("demo", heldAfterMove.Marker);
+                string olderLine = PendingModuleRemovals.RevisionOf("demo", ModuleRemovalTarget.PlacementPath(Path.GetFullPath(heldAfterMove.Marker), "demo"));
+                Func<string> demoLines = delegate
+                {
+                    List<string> lines = PendingModuleUpdates.ReadMarkerShared(heldAfterMove.Marker, null);
+                    if (lines == null) return "unreadable";
+                    int later = lines.FindAll(line => line == laterLine).Count, older = lines.FindAll(line => line == olderLine).Count;
+                    return "demo lines " + lines.FindAll(line => line.StartsWith("demo", StringComparison.OrdinalIgnoreCase)).Count +
+                        ", later " + later + ", older " + older;
+                };
+                string heldPresentBefore = "installed " + Directory.Exists(Path.Combine(heldAfterMove.Modules, "demo")) + ", marked " +
+                    PendingModuleRemovals.IsMarked("demo", heldAfterMove.Marker) + ", intent " + intended(heldAfterMove) +
+                    ", operations differ " + (laterLine != null && olderLine != null && laterLine != olderLine) + ", " + demoLines();
+                string heldPresentN = startHeld(heldAfterMove) + ", demo.dll " + ReadOr(Path.Combine(heldAfterMove.Modules, "demo", "demo.dll")) +
+                    ", " + demoLines();
+                string heldPresentNext = settled(heldAfterMove) + ", " + demoLines();
+                ok &= Check(sb, "placement-stop: an intent a start cannot clear keeps a later uninstall of the placed module marked for the next start, which removes it (round 7; " +
+                    heldPresentStop + ": " + heldPresentBefore + "; start N " + heldPresentN + "; start N+1 " + heldPresentNext + ")",
+                    heldPresentStop == "the process stops at placed" &&
+                    heldPresentBefore == "installed True, marked True, intent True, operations differ True, demo lines 1, later 1, older 0" &&
+                    heldPresentN == "held True, left demo, installed True, marked True, receipt False, data True, intent True, other False, demo.dll new, " +
+                        "demo lines 1, later 1, older 0" &&
+                    heldPresentNext == "left 0, installed False, marked False, receipt False, data False, intent False, demo lines 0, later 0, older 0");
+
+                // (5) ROUND 7, THE REVIEW'S SECOND POINT: the same uninstall confirmed again while the intent cannot be read (held
+                // with no sharing): refused, with the marker, the receipt and the intent as they were, and the next start still
+                // puts the uninstall back and finishes it. The readable control keeps the receipt and finishes.
+                string unreadStop = stopAt(heldUnreadable, "cancelled");
+                string unreadReceipt = ModuleRemovalTarget.ReceiptPath(heldUnreadable.Marker, "demo");
+                string unreadIntent = ModuleRemovalTarget.PlacementPath(Path.GetFullPath(heldUnreadable.Marker), "demo");
+                byte[] unreadReceiptBefore = File.Exists(unreadReceipt) ? File.ReadAllBytes(unreadReceipt) : new byte[0];
+                byte[] unreadIntentBefore = File.Exists(unreadIntent) ? File.ReadAllBytes(unreadIntent) : new byte[0];
+                string unreadOutcome = "confirmed";
+                using (FileStream hold = holdIntent(heldUnreadable, FileShare.None))
+                {
+                    if (hold == null) unreadOutcome = "no intent to hold";
+                    else
+                    {
+                        try { PendingModuleRemovals.MarkForRemoval("demo", "demo", heldUnreadable.Marker); }
+                        catch (IOException ex) { unreadOutcome = "refused: " + ex.Message; }
+                    }
+                }
+                string unreadGot = "marker " + File.Exists(heldUnreadable.Marker) + ", receipt intact " + SameBytes(unreadReceiptBefore, unreadReceipt) +
+                    ", intent intact " + SameBytes(unreadIntentBefore, unreadIntent);
+                string unreadNext = settled(heldUnreadable);
+                string readableStop = stopAt(readableAgain, "cancelled");
+                PendingModuleRemovals.MarkForRemoval("demo", "demo", readableAgain.Marker);
+                string readableLeft = left(readableAgain);
+                string readableNext = settled(readableAgain);
+                ok &= Check(sb, "placement-stop: a confirmation while the placement's intent cannot be read is refused and changes nothing; a readable one keeps the receipt and finishes (round 7; " +
+                    unreadStop + "; " + unreadOutcome + "; " + unreadGot + "; next start " + unreadNext + "; readable, " + readableStop + ": " +
+                    readableLeft + "; next start " + readableNext + ")",
+                    unreadStop == "the process stops at cancelled" &&
+                    unreadOutcome == "refused: The record an interrupted install of this module left could not be read, so the list of " +
+                        "uninstalls was left as it was. Try the uninstall again in a moment." &&
+                    unreadGot == "marker False, receipt intact True, intent intact True" &&
+                    unreadNext == "left 0, installed False, marked False, receipt False, data False, intent False" &&
+                    readableStop == "the process stops at cancelled" &&
+                    readableLeft == "installed False, marked True, receipt True, data True, intent True" &&
+                    readableNext == "left 0, installed False, marked False, receipt False, data False, intent False");
             }
             catch (Exception ex)
             {

@@ -156,7 +156,14 @@ namespace DesktopAICompanion.Plugins
             // A placement that stopped after cancelling this folder's uninstall (round 6) holds the cancelled lines in its intent
             // until the next start settles it; the same request confirmed again meanwhile keeps the receipt too, so the removal
             // that was under way still finishes (ReconcilePlacement then leaves the lines to this confirmation).
-            List<string> cancelledByPlacement = ReadIds(ModuleRemovalTarget.PlacementPath(Path.GetFullPath(markerPath), f)) ?? new List<string>();
+            // READ AS THE MARKER IS (round 7, the review's second point): an intent this account cannot read now is not "no
+            // intent". Taken as none, a confirmation of the very request the intent holds deleted the receipt that request's
+            // removal needs, and the folder's cleanup could never finish. So it is read again as the marker is, and one still
+            // unreadable refuses the confirmation with the marker, the receipt and the intent left as they were.
+            List<string> cancelledByPlacement = ReadIdsReReading(ModuleRemovalTarget.PlacementPath(Path.GetFullPath(markerPath), f), beforeReRead);
+            if (cancelledByPlacement == null)
+                throw new IOException("The record an interrupted install of this module left could not be read, so the list of " +
+                    "uninstalls was left as it was. Try the uninstall again in a moment.");
             bool sameRequest = marked.Concat(cancelledByPlacement).Any(line => string.Equals(FolderOf(line), f, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(ReceiptBindingOf(line), ReceiptBindingOf(entry), StringComparison.Ordinal));
             marked.RemoveAll(line => string.Equals(FolderOf(line), f, StringComparison.OrdinalIgnoreCase));
@@ -471,7 +478,8 @@ namespace DesktopAICompanion.Plugins
         /// since stays marked and removes the folder there now. No folder means the move never happened: the cancelled lines go
         /// back behind every line there now, unless a later uninstall of the folder is marked (it supersedes them, and keeps
         /// the receipt when it is the same request, MarkForRemovalLocked), and the uninstall runs at this start. An intent that
-        /// cannot be read or settled stays for the next start, and says so.
+        /// cannot be read, settled or deleted stays for the next start, and says so, and its folder's lines wait for that start
+        /// too (PlacementsLeft, round 7).
         /// </summary>
         private static void ReconcilePlacements(string modulesRoot, string markerPath, Action<string> log)
         {
@@ -494,6 +502,27 @@ namespace DesktopAICompanion.Plugins
                         "); it is settled at the next start");
                 }
             }
+        }
+
+        /// <summary>The placement intents still beside the marker once ReconcilePlacements has run (round 7), as full paths:
+        /// whatever kept one there (it could not be read, settled or deleted), its folder's lines wait for the next start.
+        /// Null when they cannot be looked for: then every line waits.</summary>
+        private static HashSet<string> PlacementsLeft(string markerPath, Action<string> log)
+        {
+            string marker = Path.GetFullPath(markerPath);
+            var left = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string directory = Path.GetDirectoryName(marker);
+            try
+            {
+                foreach (string intent in Directory.GetFiles(directory, Path.GetFileName(marker) + ".*.placing"))
+                    left.Add(Path.GetFullPath(intent));
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke("could not look for module placements left unsettled (" + ex.Message + "); every uninstall waits for the next start");
+                return null;
+            }
+            return left;
         }
 
         private static void ReconcilePlacement(string modulesRoot, string marker, string intent, Action<string> log)
@@ -770,6 +799,14 @@ namespace DesktopAICompanion.Plugins
                 return unfinished;
             }
             if (ids.Count == 0) return unfinished;
+            // A FOLDER WHOSE PLACEMENT INTENT IS STILL THERE WAITS (round 7, the review's first point). Settling an intent and
+            // running its folder's lines are one step that must be retried together: an intent whose delete failed outlived
+            // the lines it had put back, which then finished and took their receipt with them, and the next start put the
+            // same lines back once more over no folder and no receipt, an uninstall stuck for good. The same happened after
+            // a later uninstall of a placed module, and after a placement's own delete of its intent failed. Now every line
+            // of a folder with an intent left after ReconcilePlacements stays marked, with its receipt, and is reported
+            // unfinished this start; the next start settles the intent and runs the lines. Other folders go on.
+            HashSet<string> placing = PlacementsLeft(markerPath, log);
             // A LINE AN OLDER APP WROTE GETS ITS OPERATION FIRST, durably (round 3, the review's third point): "folder\tid" with
             // no op would record a fresh revocation at every attempt, and a replay after its finish would forget an answer
             // given since. So each such line is given one and the marker rewritten BEFORE any revocation is recorded; when that
@@ -808,6 +845,15 @@ namespace DesktopAICompanion.Plugins
                 string id = FolderOf(line);
                 string identity = IdentityOf(line);
                 bool installRemoved = false;
+                if (placing == null || placing.Contains(ModuleRemovalTarget.PlacementPath(Path.GetFullPath(markerPath), id)))
+                {
+                    unfinished.Add(id);
+                    unfinishedLines.Add(line);
+                    string waits = id + " was not removed: a record an interrupted install of it left could not be cleared at this start.";
+                    log?.Invoke(waits + " The uninstall stays marked for the next start.");
+                    reportFailure?.Invoke(id, waits);
+                    continue;
+                }
                 if (notMigrated.Contains(line))
                 {
                     unfinished.Add(id);
