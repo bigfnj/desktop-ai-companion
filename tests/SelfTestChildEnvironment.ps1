@@ -207,7 +207,9 @@ function Enter-SelfTestChildEnvironment([string]$MarkerDirectory, [Parameter(Man
             # Kept failures and crash orphans keep this exact path for later inspection and manual removal.
             $path = Join-Path $parent.FullName ('sd-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
             # The derived path is absolute. A protected overlap throws with the caller's marker name.
-            [void](Test-SelfTestDataRoot $path $defaults -MarkerDirectory $MarkerDirectory)
+            if (-not (Test-SelfTestDataRoot $path $defaults -MarkerDirectory $MarkerDirectory)) {
+                throw "Marker directory '$MarkerDirectory' did not yield a valid private child data root."
+            }
             $state.OwnedData = (New-Item -ItemType Directory -Path $path -ErrorAction Stop).FullName
             $env:DESKTOP_AI_COMPANION_DATA_ROOT = $state.OwnedData
         }

@@ -205,8 +205,9 @@ Check ($moduleTries.Count -eq 1) 'MODULE_ARTIFACT_COVERED_TRY_SINGLE'
 $moduleTry = $moduleTries[0]
 
 # Run the actual watch notice and the covered module's finally with an invented target.
-# Only the filesystem operations are substituted. A failure must identify the same target as the notice.
+# Only the filesystem operations are substituted. Known-folder discovery supplies a private comparison value.
 & {
+    Set-StrictMode -Version Latest
     $watchNotices = @($syntax.FindAll({ param($node)
         $node -is [Management.Automation.Language.IfStatementAst] -and $node.Clauses[0].Item1.Extent.Text -ceq '$watchParent'
     }, $true))
@@ -214,6 +215,9 @@ $moduleTry = $moduleTries[0]
     $noticeCode = [scriptblock]::Create($watchNotices[0].Extent.Text)
     $finishCode = [scriptblock]::Create(($moduleTry.Finally.Statements.Extent.Text -join [Environment]::NewLine))
     $watchParent = 'C:\synthetic-watch-canary\Documents'
+    . ([scriptblock]::Create((Assignment 'documentsFolder')))
+    $platformDocuments = [Environment]::GetFolderPath('MyDocuments')
+    if (-not $documentsFolder) { $documentsFolder = 'C:\synthetic-resolved-canary\Documents' }
     $watchName = 'Remembrance'
     $realRemembranceWatched = @('remembrance')
     $reads = New-Object 'Collections.Generic.List[string]'
@@ -223,18 +227,23 @@ $moduleTry = $moduleTries[0]
     }
     function Stop-DocumentsWatch($State) { return 'synthetic change' }
 
-    $notice = @(. $noticeCode 6>&1) -join [Environment]::NewLine
+    $notice = @(. $noticeCode *>&1) -join [Environment]::NewLine
     $id = 'remembrance'; $documentsWatch = [pscustomobject]@{}; $problems = @()
-    $finishOutput = @(. $finishCode 6>&1) -join [Environment]::NewLine
+    $finishOutput = @(. $finishCode *>&1) -join [Environment]::NewLine
     Check ($reads.Count -eq 1 -and $reads[0] -ceq ($watchParent + '\Remembrance') -and
         $notice.Contains('synthetic listing') -and $problems.Count -eq 1 -and $problems[0].Contains('synthetic change')) 'MODULE_DOCUMENTS_WATCH_ACTUAL_REPORTS'
-    $expected = 'Remembrance (path SHA-256 3132F7DE1D48CBF965064FFA60EF1A41E8FC9664A417AA8447841EF81DC22E82)'
-    Check ($notice.Contains($expected) -and $problems[0].Contains($expected) -and
-        ($notice + $finishOutput + $problems[0]).IndexOf('synthetic-watch-canary', [StringComparison]::OrdinalIgnoreCase) -lt 0) 'MODULE_DOCUMENTS_WATCH_PATH_PRIVACY'
-
     $watchParent = $null
-    $missing = @(. $noticeCode 6>&1) -join [Environment]::NewLine
+    $missing = @(. $noticeCode *>&1) -join [Environment]::NewLine
     Check ($reads.Count -eq 1 -and $missing.StartsWith('DOCUMENTS WATCH: NOT WATCHED:')) 'MODULE_DOCUMENTS_WATCH_UNRESOLVED'
+    $reports = (@($notice, $finishOutput, $problems[0], $missing) -join [Environment]::NewLine).Replace('/', '\')
+    $privateText = @('synthetic-watch-canary', $documentsFolder, $platformDocuments, $env:USERPROFILE)
+    $disclosed = @($privateText | Where-Object {
+        $_ -and $reports.IndexOf($_.Replace('/', '\'), [StringComparison]::OrdinalIgnoreCase) -ge 0
+    })
+    # The stub listing has no hashes. This also rejects a SHA-256 of any watched path without printing the value.
+    Check ($disclosed.Count -eq 0 -and $reports -notmatch '[0-9a-f]{64}' -and
+        $notice.Contains('DOCUMENTS WATCH: Remembrance is watched') -and
+        $problems[0].Contains('(Remembrance: synthetic change)')) 'MODULE_DOCUMENTS_WATCH_PATH_PRIVACY'
 }
 
 $invokeAssignments = @($moduleTry.Body.Statements | Where-Object {

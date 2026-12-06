@@ -3682,10 +3682,24 @@ Assert-True ($ciReleaseTest.Count -eq 1 -and
     [regex]::Matches($ciReleaseTest[0], $ciForeach + ($ciDispatch -join '\r?\n') + '\r?$').Count -eq 1) (
     'release.yml passes the inherited environment switch only to the module self-tests in its script loop')
 
-# Count direct writes to literal policy destinations in the runners. Reads can legitimately appear
-# in assignments, messages and command values, so inspect the destination of each operation.
+# Inspect direct destinations and the module runner's literal-bound variable. Command aliases,
+# splats, wildcard paths and arbitrary computed names are outside this source check.
 $ciPolicyName = 'DESKTOP_AI_COMPANION_(?:DATA_ROOT|SELFTEST_NO_REAL_INPUT)'
+function Test-CiPolicyName($Expression, $NameBinding) {
+    if ($Expression -is [Management.Automation.Language.StringConstantExpressionAst]) {
+        return $Expression.Value -match ('^' + $ciPolicyName + '\z')
+    }
+    return $null -ne $NameBinding -and $Expression -is [Management.Automation.Language.VariableExpressionAst] -and
+        $Expression.VariablePath.UserPath -eq 'noRealInputVariable'
+}
 function Get-CiPolicyWrites($Syntax) {
+    $nameBinding = $Syntax.EndBlock.Statements | Where-Object {
+        $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Operator -eq 'Equals' -and
+        $_.Left -is [Management.Automation.Language.VariableExpressionAst] -and $_.Left.VariablePath.UserPath -eq 'noRealInputVariable' -and
+        $_.Right -is [Management.Automation.Language.CommandExpressionAst] -and
+        $_.Right.Expression -is [Management.Automation.Language.StringConstantExpressionAst] -and
+        $_.Right.Expression.Value -match ('^' + $ciPolicyName + '\z')
+    }
     $Syntax.FindAll({ param($n)
         if ($n -is [Management.Automation.Language.AssignmentStatementAst]) {
             return $n.Left -is [Management.Automation.Language.VariableExpressionAst] -and
@@ -3696,8 +3710,7 @@ function Get-CiPolicyWrites($Syntax) {
                 $n.Expression.TypeName.FullName -in @('Environment', 'System.Environment') -and
                 $n.Member -is [Management.Automation.Language.StringConstantExpressionAst] -and
                 $n.Member.Value -eq 'SetEnvironmentVariable' -and $n.Arguments.Count -in @(2, 3) -and
-                $n.Arguments[0] -is [Management.Automation.Language.StringConstantExpressionAst] -and
-                $n.Arguments[0].Value -match ('^' + $ciPolicyName + '\z')
+                (Test-CiPolicyName $n.Arguments[0] $nameBinding)
         }
         if ($n -isnot [Management.Automation.Language.CommandAst] -or $n.GetCommandName() -notmatch
                 '^(?:Microsoft\.PowerShell\.Management\\)?(?:Set-Item|Remove-Item|Clear-Item|New-Item|Set-Content)\z') {
@@ -3705,13 +3718,23 @@ function Get-CiPolicyWrites($Syntax) {
         }
         # Bind named and positional arguments to their cmdlet parameters without running the command.
         $parameters = [Management.Automation.Language.StaticParameterBinder]::BindCommand($n).BoundParameters
+        $separateName = $n.GetCommandName() -match '(?:^|\\)New-Item\z' -and $parameters.ContainsKey('Name')
         foreach ($parameter in @('Path', 'LiteralPath')) {
             if (-not $parameters.ContainsKey($parameter)) { continue }
             $path = $parameters[$parameter].Value
             $paths = if ($path -is [Management.Automation.Language.ArrayLiteralAst]) { $path.Elements } else { $path }
             foreach ($item in $paths) {
+                if ($separateName) {
+                    if ($item -is [Management.Automation.Language.StringConstantExpressionAst] -and
+                        $item.Value -match '^Env:[\\/]?\z' -and
+                        (Test-CiPolicyName $parameters['Name'].Value $nameBinding)) { return $true }
+                    continue
+                }
                 if ($item -is [Management.Automation.Language.StringConstantExpressionAst] -and
                     $item.Value -match ('^Env:[\\/]?' + $ciPolicyName + '\z')) { return $true }
+                if ($item -is [Management.Automation.Language.ExpandableStringExpressionAst] -and
+                    $item.Value -match '^Env:[\\/]?\$(?:\w+|\{\w+\})\z' -and $item.NestedExpressions.Count -eq 1 -and
+                    (Test-CiPolicyName $item.NestedExpressions[0] $nameBinding)) { return $true }
             }
         }
         return $false
@@ -3727,6 +3750,12 @@ $ciWriteExamples = @(
     'Set-Content Env:DESKTOP_AI_COMPANION_DATA_ROOT "scratch"'
     'Set-Content -Value "1" -LiteralPath "Env:\DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT"'
     'Remove-Item -LiteralPath Env:\DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT'
+    '[Environment]::SetEnvironmentVariable($noRealInputVariable, "1", "Process")'
+    'Set-Item "Env:$noRealInputVariable" "1"'
+    'Clear-Item Env:DESKTOP_AI_COMPANION_DATA_ROOT'
+    'New-Item Env:DESKTOP_AI_COMPANION_DATA_ROOT -Value "scratch"'
+    'New-Item -Name DESKTOP_AI_COMPANION_DATA_ROOT -Value "scratch" -Path Env:'
+    'Clear-Item -LiteralPath Env:OTHER,Env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT'
 )
 $ciReadExamples = @(
     '$value = ${env:DESKTOP_AI_COMPANION_DATA_ROOT}'
@@ -3737,21 +3766,36 @@ $ciReadExamples = @(
     'Get-Content Env:DESKTOP_AI_COMPANION_DATA_ROOT'
     'Set-Content -Value "Env:DESKTOP_AI_COMPANION_DATA_ROOT" -Path note.txt'
     'Set-Item Env:OTHER "Env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT"'
+    '[Environment]::GetEnvironmentVariable($noRealInputVariable)'
+    '[Environment]::SetEnvironmentVariable($otherVariable, $noRealInputVariable)'
+    'Set-Item "Env:$otherVariable" "1"'
+    'Set-Item "Env:$noRealInputVariable.other" "1"'
+    'Set-Item Env:OTHER "Env:$noRealInputVariable"'
+    'New-Item -Path . -Name DESKTOP_AI_COMPANION_DATA_ROOT'
+    'New-Item -Path Env: -Name OTHER -Value DESKTOP_AI_COMPANION_DATA_ROOT'
+    'Clear-Item -LiteralPath Env:OTHER,Env:ANOTHER'
     'Set-Content Env:DESKTOP_AI_COMPANION_DATA_ROOT.suffix "scratch"'
     'Write-Output "Set-Content Env:DESKTOP_AI_COMPANION_DATA_ROOT"'
     '# ${env:DESKTOP_AI_COMPANION_DATA_ROOT} = "scratch"'
 )
-$ciExampleAst = [scriptblock]::Create(($ciWriteExamples + $ciReadExamples) -join [Environment]::NewLine).Ast
+$ciExampleBinding = '$noRealInputVariable = "DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT"'
+$ciExampleAst = [scriptblock]::Create((@($ciExampleBinding) + $ciWriteExamples + $ciReadExamples) -join [Environment]::NewLine).Ast
 $ciExampleWrites = @(Get-CiPolicyWrites $ciExampleAst | ForEach-Object { $_.Extent.Text })
-Assert-True (($ciExampleWrites -join ',') -ceq ($ciWriteExamples -join ',')) (
+$ciOtherBinding = [scriptblock]::Create('$noRealInputVariable = "OTHER"; [Environment]::SetEnvironmentVariable($noRealInputVariable, "1"); Set-Item "Env:$noRealInputVariable" "1"').Ast
+Assert-True (($ciExampleWrites -join ',') -ceq ($ciWriteExamples -join ',') -and @(Get-CiPolicyWrites $ciOtherBinding).Count -eq 0) (
     'The CI policy-write audit identifies direct assignments, environment setters and provider destinations')
 
 # The template also writes computed names. Its setup loop takes names from one literal table;
 # its restore loop uses just the values saved by that setup. Audit that specific provenance.
 function Test-CiTemplateHomePolicy($Syntax) {
     $homeAssignments = @($Syntax.FindAll({ param($node)
-        $node -is [Management.Automation.Language.AssignmentStatementAst] -and
-            $node.Left.Extent.Text -match '^\$templateHomeEnvironment(?:\[|\z)'
+        if ($node -is [Management.Automation.Language.AssignmentStatementAst]) {
+            return $node.Left.Extent.Text -match '^\$templateHomeEnvironment(?:\[|\.|\z)'
+        }
+        return $node -is [Management.Automation.Language.InvokeMemberExpressionAst] -and
+            $node.Expression -is [Management.Automation.Language.VariableExpressionAst] -and
+            $node.Expression.VariablePath.UserPath -eq 'templateHomeEnvironment' -and
+            $node.Member -is [Management.Automation.Language.StringConstantExpressionAst] -and $node.Member.Value -eq 'Add'
     }, $true))
     if ($homeAssignments.Count -ne 1 -or $homeAssignments[0].Left.Extent.Text -ne '$templateHomeEnvironment' -or
         $homeAssignments[0].Operator -ne 'Equals' -or

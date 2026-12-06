@@ -457,23 +457,32 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
     def test_documents_watch_reports_hide_the_watched_path(self):
         harness = self.harness
         path = "C:/synthetic-watch-canary/Documents/SyntheticLeaf"
-        label = "SyntheticLeaf (path SHA-256 944E13828F4785AD8BF375C04DE7003834F271FA212B965A19ECB85A24F565D0)"
-        with patch.object(harness, "DOCUMENTS_REMEMBRANCE", path), \
+        # The resolver is independent of the watched path. It can be unavailable on a headless host.
+        resolved = harness.documents_folder() or "C:/synthetic-resolved-canary/Documents"
+        messages = io.StringIO()
+        with contextlib.redirect_stdout(messages), contextlib.redirect_stderr(messages), \
+                patch.object(harness, "documents_folder", return_value=resolved), \
+                patch.object(harness, "DOCUMENTS_REMEMBRANCE", path), \
                 patch.object(harness, "folder_footprint", return_value=(True, "synthetic listing")) as footprint, \
                 patch.object(harness, "DocumentsWatch") as watch, \
                 patch.object(harness, "selftest", return_value=("synthetic report", 0)):
             watch.return_value.finish.return_value = "synthetic change"
             notice = harness.documents_watch_notice()
             report, code, problem = harness.watched_selftest("--synthetic-selftest", "synthetic-marker")
+            with patch.object(harness, "DOCUMENTS_REMEMBRANCE", None):
+                missing = harness.documents_watch_notice()
 
-        footprint.assert_called_once_with(path)
-        watch.assert_called_once_with(path)
-        self.assertEqual((report, code), ("synthetic report", 0))
-        for surface, output, status in (("notice", notice, "synthetic listing"), ("failure", problem, "synthetic change")):
-            with self.subTest(surface=surface):
-                self.assertNotIn("synthetic-watch-canary", output.casefold(), "PYTHON_DOCUMENTS_WATCH_PATH_PRIVACY")
-                self.assertIn(label, output)
-                self.assertIn(status, output)
+        self.assertTrue(footprint.call_count == watch.call_count == 1
+                        and footprint.call_args.args == watch.call_args.args == (path,))
+        self.assertTrue((report, code) == ("synthetic report", 0))
+        reports = "\n".join((notice, problem, missing, messages.getvalue())).replace("\\", "/").casefold()
+        private = ("synthetic-watch-canary", resolved, os.environ.get("USERPROFILE"))
+        # Boolean assertions keep private output and path fingerprints out of a failing test's traceback.
+        self.assertTrue(all(value.replace("\\", "/").casefold() not in reports for value in private if value)
+                        and re.search(r"[0-9a-f]{64}", reports) is None
+                        and notice.startswith("DOCUMENTS WATCH: SyntheticLeaf is watched")
+                        and "(SyntheticLeaf: synthetic change)" in problem, "PYTHON_DOCUMENTS_WATCH_PATH_PRIVACY")
+        self.assertTrue("synthetic listing" in notice and missing.startswith("DOCUMENTS WATCH: NOT WATCHED:"))
 
     def test_guards_child_receives_its_private_data_root_before_launch(self):
         harness = self.harness

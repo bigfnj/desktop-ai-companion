@@ -364,6 +364,71 @@ CASES += tuple(
 )
 
 
+CASES += tuple(
+    ("tests-followups-r2: %s (%s)" % (name, edition), os.path.join(TESTS, target), old, new,
+     os.path.join(TESTS, suite), edition, expected)
+    for name, target, old, new, suite, expected in (
+        ('missing alias hidden behind extra checks', 'Invoke-OfflineScriptChecks.ps1',
+         b'$reportedRan -cne $expectedRan -or ',
+         b'',
+         'Test-ChildEnvironmentAliasContract.ps1', 'Child environment dispatch summary contract failed: unconditional count hides missing alias.'),
+        ('independent alias capability check dropped', 'Invoke-OfflineScriptChecks.ps1',
+         b'return $reportedRan -ceq (Get-ChildEnvironmentAvailableAliases)',
+         b'return $true',
+         'Test-ChildEnvironmentAliasContract.ps1', 'Child environment dispatch summary contract failed: available alias skipped, skips=8.3 directory alias.'),
+        ('short folder leaf mistaken for a full alias', 'Test-SelfTestChildEnvironment.ps1',
+         b'$short = $Folder.ShortPath',
+         b'$short = $Folder.ShortName',
+         'Test-ChildEnvironmentAliasContract.ps1', 'Child environment contract: the 8.3 probe uses the full short directory path.'),
+        ('fallback validator false is ignored', 'SelfTestChildEnvironment.ps1',
+         b'if (-not (Test-SelfTestDataRoot $path $defaults -MarkerDirectory $MarkerDirectory)) {',
+         b'if ((-not (Test-SelfTestDataRoot $path $defaults -MarkerDirectory $MarkerDirectory)) -and $false) {',
+         'Test-ChildEnvironmentAliasContract.ps1', 'Child environment contract: a false validator result refuses fallback creation.'),
+        ('the protected fallback loses its caller spelling', 'SelfTestChildEnvironment.ps1',
+         b'Test-SelfTestDataRoot $path $defaults -MarkerDirectory $MarkerDirectory',
+         b'Test-SelfTestDataRoot $path $defaults -MarkerDirectory $markerPath',
+         'Test-ChildEnvironmentAliasContract.ps1', 'Child environment contract: a protected fallback identifies the caller-relative marker.'),
+        ('skip-aware floor is one too low', 'Invoke-OfflineScriptChecks.ps1',
+         b'$unconditionalChecks -lt 19',
+         b'$unconditionalChecks -lt 18',
+         'Test-ChildEnvironmentAliasContract.ps1', 'Child environment dispatch summary contract failed: historic unconditional floor.'),
+        ('total exceeds measured unconditional and ran aliases', 'Invoke-OfflineScriptChecks.ps1',
+         b'$ranChecks -ne ($unconditionalChecks + $active.Count)',
+         b'$ranChecks -lt ($unconditionalChecks + $active.Count)',
+         'Test-ChildEnvironmentAliasContract.ps1', 'Child environment dispatch summary contract failed: unexplained surplus, skips=none.'),
+        ('valid environment summary masks malformed sibling', 'Invoke-OfflineScriptChecks.ps1',
+         b"$Lines -clike 'SelfTestChildEnvironmentChecks*'",
+         b"$Lines -clike 'SelfTestChildEnvironmentChecks=*'",
+         'Test-ChildEnvironmentAliasContract.ps1', 'Child environment dispatch summary contract failed: valid plus colon-delimited summary.'),
+        ('child forgets observations when reporting aliases', 'Test-SelfTestChildEnvironment.ps1',
+         b"if ($checks.Contains('Observed ' + $name)) { $name }",
+         b'if ($false) { $name }',
+         'Test-ChildEnvironmentAliasContract.ps1', 'Child environment contract: observed checks determine the ran alias list.'),
+        ('an alias skip omits its reason', 'Invoke-OfflineScriptChecks.ps1',
+         b'substituted drive): \\S.*$',
+         b'substituted drive): .*$',
+         'Test-ChildEnvironmentAliasContract.ps1', 'Child environment dispatch summary contract failed: empty reason in skip line.'),
+        ('the unconditional count includes alias checks', 'Test-SelfTestChildEnvironment.ps1',
+         b"$unconditional = @($checks.Keys | Where-Object { $_ -cnotlike 'Observed *' }).Count",
+         b'$unconditional = $checks.Count',
+         'Test-ChildEnvironmentAliasContract.ps1', 'Child environment contract: real unconditional check keys determine the core count.'),
+        ('failure reveals resolved Documents', 'Test-ModuleSelfTests.ps1',
+         b'$problems += "$id : $documentsProblem"',
+         b'$problems += "$id : $documentsProblem$documentsFolder"',
+         'Test-ModuleAssertionContracts.ps1', 'ModuleAssertionContracts: MODULE_DOCUMENTS_WATCH_PATH_PRIVACY'),
+        ('notice reveals the platform Documents path', 'Test-ModuleSelfTests.ps1',
+         b'$($realStart.Text) now',
+         b"$($realStart.Text) now$([Environment]::GetFolderPath('MyDocuments'))",
+         'Test-ModuleAssertionContracts.ps1', 'ModuleAssertionContracts: MODULE_DOCUMENTS_WATCH_PATH_PRIVACY'),
+        ('notice reveals the plain watched path digest', 'Test-ModuleSelfTests.ps1',
+         b'$($realStart.Text) now',
+         b"$($realStart.Text) now$([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($watchPath))).Replace('-', ''))",
+         'Test-ModuleAssertionContracts.ps1', 'ModuleAssertionContracts: MODULE_DOCUMENTS_WATCH_PATH_PRIVACY'),
+    )
+    for edition in ("desktop", "pwsh")
+)
+
+
 def windows_powershell_env():
     """Windows PowerShell's own module path for a 5.1 child (N-fortunes-01; tests/mutate-hardening-guards.py says why)."""
     env = dict(os.environ)

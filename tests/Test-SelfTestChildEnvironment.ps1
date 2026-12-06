@@ -10,6 +10,10 @@ function Write-AliasSkip([string]$Name, [string]$Reason) {
     $skippedAliases.Add($Name)
     Write-Output ("SKIP: {0}: {1}" -f $Name, $Reason)
 }
+function Get-ChildEnvironmentShortAlias($Folder, [string]$LongPath) {
+    $short = $Folder.ShortPath
+    if ($short -and [IO.Path]::IsPathRooted($short) -and $short -ine $LongPath -and [IO.Directory]::Exists($short)) { return $short }
+}
 function Check-ChildEnvironment([string]$Name, [bool]$Condition) {
     if (-not $checks.Contains($Name)) { $checks[$Name] = $true }
     if (-not $Condition) { $checks[$Name] = $false }
@@ -202,8 +206,8 @@ try {
     $fso = $null
     try {
         $fso = New-Object -ComObject Scripting.FileSystemObject
-        $short = $fso.GetFolder($physical).ShortPath
-        if ($short -and $short -ine $physical -and [IO.Directory]::Exists($short)) {
+        $short = Get-ChildEnvironmentShortAlias ($fso.GetFolder($physical)) $physical
+        if ($short) {
             Check-PhysicalRoot 'Observed 8.3 directory alias' (Join-Path $short 'future') $physical $false
         } else { Write-AliasSkip '8.3 directory alias' 'the fixture volume supplied no distinct short name.' }
     } catch [System.Runtime.InteropServices.COMException] {
@@ -336,5 +340,10 @@ foreach ($name in $checks.Keys) {
 }
 if ($checks.Values -contains $false) { exit 1 }
 $skipSummary = if ($skippedAliases.Count) { $skippedAliases -join ',' } else { 'none' }
-Write-Output ("SelfTestChildEnvironmentChecks={0}; SkippedAliases={1}" -f $checks.Count, $skipSummary)
+$ranAliases = @(foreach ($name in '8.3 directory alias', 'directory symbolic link', 'substituted drive') {
+    if ($checks.Contains('Observed ' + $name)) { $name }
+})
+$ranSummary = if ($ranAliases.Count) { $ranAliases -join ',' } else { 'none' }
+$unconditional = @($checks.Keys | Where-Object { $_ -cnotlike 'Observed *' }).Count
+Write-Output ("SelfTestChildEnvironmentChecks={0}; UnconditionalChecks={1}; RanAliases={2}; SkippedAliases={3}" -f $checks.Count, $unconditional, $ranSummary, $skipSummary)
 $global:LASTEXITCODE = 0

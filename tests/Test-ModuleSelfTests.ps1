@@ -544,7 +544,7 @@ $runFinished = $false
 # entry's path, size and write time (names and contents are never recorded), and a listing that could not be read whole
 # is a failure too: two partial listings that agree prove nothing. Both halves are checked on scratch folders at the start
 # of every run (Test-DocumentsWatch), so a watch that cannot see is a problem before any module runs.
-# The notice and any failure identify the watched folder by its leaf name and the SHA-256 of its full path.
+# The notice and any failure identify the watched folder by its leaf name.
 # If the known folder cannot be resolved, the notice says that the watch is unavailable.
 $documentsFolder = [Environment]::GetFolderPath('MyDocuments')
 $watchParent = $null
@@ -772,10 +772,7 @@ try {
     if ($watchParent) {
         $watchPath = Join-Path $watchParent $watchName
         $realStart = Get-FolderFootprint $watchPath
-        $sha = [Security.Cryptography.SHA256]::Create()
-        try { $digest = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($watchPath)) }
-        finally { $sha.Dispose() }
-        $watchLabel = '{0} (path SHA-256 {1})' -f [IO.Path]::GetFileName($watchPath), [BitConverter]::ToString($digest).Replace('-', '')
+        $watchLabel = $watchName
         Write-Host ("DOCUMENTS WATCH: $watchLabel is watched for any change from before the " +
                     "$($realRemembranceWatched -join ', ') self-test starts until after it exits, then listed again; it reads $($realStart.Text) now")
     }

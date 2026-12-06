@@ -7,7 +7,7 @@
     Compare the checked-child registrations and fixture names without starting a child process.
 #>
 [CmdletBinding()]
-param([string]$PythonExecutable = '', [switch]$HealthyOnly, [switch]$CheckTableOnly, [switch]$CheckChildEnvironmentOnly)
+param([string]$PythonExecutable = '', [switch]$HealthyOnly, [switch]$CheckTableOnly)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'HarnessOutput.ps1')
@@ -34,7 +34,7 @@ $checks = @(
     @{ Name = 'Test-GateDispatchContracts.ps1'; Relative = 'tests/Test-GateDispatchContracts.ps1'; Summary = 'GateDispatchChecks=1'; New = $true },
     @{ Name = 'Test-HostSelfTestAssertionFloors.ps1'; Relative = 'tests/Test-HostSelfTestAssertionFloors.ps1'; Summary = 'HostMarkerChecks=1'; New = $true },
     @{ Name = 'Test-StandaloneHarnessEnvironment.ps1'; Relative = 'tests/Test-StandaloneHarnessEnvironment.ps1'; Summary = 'StandaloneHarnessEnvironmentChecks=1'; New = $true },
-    @{ Name = 'Test-SelfTestChildEnvironment.ps1'; Relative = 'tests/Test-SelfTestChildEnvironment.ps1'; Summary = 'SelfTestChildEnvironmentChecks=22; SkippedAliases=none'; New = $true },
+    @{ Name = 'Test-SelfTestChildEnvironment.ps1'; Relative = 'tests/Test-SelfTestChildEnvironment.ps1'; Summary = 'SelfTestChildEnvironmentChecks=22; UnconditionalChecks=19; RanAliases=8.3 directory alias,directory symbolic link,substituted drive; SkippedAliases=none'; New = $true },
     @{ Name = 'Test-HarnessOutputContracts.ps1'; Relative = 'tests/Test-HarnessOutputContracts.ps1'; Summary = 'HarnessOutputChecks=1'; New = $true },
     @{ Name = 'Install-LocalAgentBroker.ps1'; Relative = 'tools/agentbroker/Install-LocalAgentBroker.ps1'; Summary = 'PathPolicyChecks=1'; SelfTest = $true; New = $true },
     @{ Name = 'Grant-ClaudeLocalMcpAllowance.ps1'; Relative = 'tools/agentbroker/Grant-ClaudeLocalMcpAllowance.ps1'; Summary = '{"SelfTestPassed":true,"Checks":1,"LiveSettingsReadOrChanged":false,"FixtureCleaned":true}'; SelfTest = $true; New = $true },
@@ -53,7 +53,7 @@ $checks = @(
     @{ Name = 'Test-MutationTempBudget.ps1'; Relative = 'tests/Test-MutationTempBudget.ps1'; Summary = 'Checks=1'; New = $true },
     @{ Name = 'Test-IsolatedDotnetEnvironment.ps1'; Relative = 'tests/Test-IsolatedDotnetEnvironment.ps1'; Summary = '{"Result":"PASS","Checks":1,"Synthetic":true}'; New = $true },
     @{ Name = 'Test-OfflineScriptCheckDispatch.ps1'; Relative = 'tests/Test-OfflineScriptCheckDispatch.ps1'; Summary = 'OfflineDispatchChecks=1'; New = $true },
-    @{ Name = 'run_installer_shutdown_mutations.py --self-test'; Relative = 'tests/run_installer_shutdown_mutations.py'; Summary = 'PASS 1 restoration cases (synthetic)'; SelfTest = $true; New = $true },
+    @{ Name = 'run_installer_shutdown_mutations.py --self-test'; Relative = 'tests/run_installer_shutdown_mutations.py'; Summary = 'PASS 8 restoration and plan cases (3 of main itself)'; InvalidSummary = 'FAIL 1 of 8'; SelfTest = $true; New = $true },
     @{ Name = 'Test-MutationHarnessRestoration.py'; Relative = 'tests/Test-MutationHarnessRestoration.py'; Summary = 'MutationRestorationChecks=1'; New = $true },
     @{ Name = 'run_mutation_capture_checks.py'; Relative = 'tests/run_mutation_capture_checks.py'; Summary = 'MutationCaptureChecks=1; Failures=0; Errors=0; Skipped=0'; Args = @('--skip-pin-diagnostics'); New = $true },
     @{ Name = 'mutate-selftest-guards.py --check-patterns'; Relative = 'tests/mutate-selftest-guards.py'; Summary = '1 cases, 0 not matching exactly once.'; Args = @('--check-patterns'); New = $true },
@@ -82,12 +82,17 @@ $parseErrors = $null
 $runnerAst = [Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $PSScriptRoot 'Invoke-OfflineScriptChecks.ps1'), [ref]$null, [ref]$parseErrors)
 if ($parseErrors.Count) { throw $parseErrors[0].Message }
+$summaryPatterns = @{}
 $registered = @(foreach ($call in $runnerAst.FindAll({
     param($node)
     $node -is [Management.Automation.Language.CommandAst] -and $node.GetCommandName() -ceq 'Invoke-CheckedChild'
 }, $true)) {
     $name = $call.CommandElements[1]
-    if ($name -is [Management.Automation.Language.StringConstantExpressionAst]) { $name.Value; continue }
+    if ($name -is [Management.Automation.Language.StringConstantExpressionAst]) {
+        $summaryPatterns[$name.Value] = $call.CommandElements[-1].SafeGetValue()
+        $name.Value
+        continue
+    }
     # Expand the table consumed by this call's foreach, including each Python script's mode.
     $loop = $call.Parent
     while ($null -ne $loop -and $loop -isnot [Management.Automation.Language.ForEachStatementAst]) { $loop = $loop.Parent }
@@ -100,12 +105,20 @@ $registered = @(foreach ($call in $runnerAst.FindAll({
     if ($table.Count -ne 1) { throw ('Expected one checked-child registration table: ' + $tableName) }
     if ($tableName -ceq '$powerShellChecks' -and $name.Extent.Text -ceq '$check.Name') {
         foreach ($row in $table[0].Right.FindAll({ param($node) $node -is [Management.Automation.Language.HashtableAst] }, $true)) {
-            foreach ($pair in $row.KeyValuePairs) {
-                if ($pair.Item1.Value -ceq 'Name') { $pair.Item2.PipelineElements[0].Expression.SafeGetValue() }
+            $fields = @{}
+            foreach ($pair in $row.KeyValuePairs) { $fields[$pair.Item1.Value] = $pair.Item2.PipelineElements[0].Expression }
+            $routeName = $fields.Name.SafeGetValue()
+            if ($routeName -cne 'Test-SelfTestChildEnvironment.ps1') {
+                $summaryPatterns[$routeName] = $fields.Summary.SafeGetValue()
             }
+            $routeName
         }
     } elseif ($tableName -ceq '$mutationPython' -and $name.Extent.Text -ceq '$label') {
-        foreach ($row in $table[0].Right.Expression.SafeGetValue()) { $row[0] + ' ' + $row[1] }
+        foreach ($row in $table[0].Right.Expression.SafeGetValue()) {
+            $routeName = $row[0] + ' ' + $row[1]
+            $summaryPatterns[$routeName] = $row[2]
+            $routeName
+        }
     } else { throw ('Unknown checked-child registration: ' + $call.Extent.Text) }
 })
 $expected = @($checks | Where-Object { $_.New } | ForEach-Object { $_.Name })
@@ -117,70 +130,43 @@ if ($differences.Count) {
     }
     throw ('Offline dispatch table mismatch: ' + ($details -join ', '))
 }
+# Exercise each generic route's real grader without spawning its child. A valid result plus a
+# conflicting one must fail even when both came from a child which exited successfully.
+& {
+    $grader = $runnerAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -ceq 'Invoke-CheckedChild' }, $true)
+    . ([scriptblock]::Create($grader.Extent.Text))
+    function Write-SummaryFixture { $global:LASTEXITCODE = 0; $fixtureOutput }
+    $script:ran = 0
+    foreach ($check in $checks) {
+        if (-not $check.New -or $check.Name -ceq 'Test-SelfTestChildEnvironment.ps1') { continue }
+        $patterns = $summaryPatterns[$check.Name]
+        if ($patterns.Count -ne 2) { throw ('Generic summary patterns missing for ' + $check.Name) }
+        $valid = $check.Summary
+        $invalid = if ($check.ContainsKey('InvalidSummary')) { $check.InvalidSummary }
+                   elseif ($valid -cmatch '^(\w+)=') { $Matches[1] + '=invalid' }
+                   else {
+                       $valid -creplace 'passed', 'failed' -creplace 'PASS', 'FAIL' -creplace ':true', ':false' -creplace ', 0 ', ', 1 '
+                   }
+        if ($valid -ceq $invalid -or $invalid -cmatch $patterns[1]) { throw ('Invalid generic summary fixture for ' + $check.Name) }
+        foreach ($mixed in $false, $true) {
+            $fixtureOutput = @($valid)
+            if ($mixed) { $fixtureOutput += $invalid }
+            $script:failures = [Collections.Generic.List[string]]::new()
+            Invoke-CheckedChild $check.Name 'Write-SummaryFixture' @() $patterns *> $null
+            if ($script:failures.Count -ne [int]$mixed) {
+                throw ('GENERIC_CHILD_SUMMARY: ' + $check.Name + ' mishandled ' + $(if ($mixed) { 'conflicting summaries.' } else { 'a single passing summary.' }))
+            }
+        }
+    }
+    if ($script:ran -ne 2 * $summaryPatterns.Count) { throw 'Generic child verdict fixtures did not exercise every registration.' }
+}
 if ($CheckTableOnly) {
     Write-Output "OfflineDispatchTableRoutes=$($registered.Count)"
     return
 }
 
-# Exercise the actual checked-child loop and its one environment row. Only the child producing
-# stdout is substituted, so these floor and skip cases can run without starting the other checks.
-& {
-    foreach ($functionName in 'Test-ChildEnvironmentSummary', 'Invoke-CheckedChild') {
-        $definition = $runnerAst.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $functionName }, $true)
-        . ([scriptblock]::Create($definition.Extent.Text))
-    }
-    $row = $runnerAst.Find({ param($n) $n -is [Management.Automation.Language.HashtableAst] -and
-        $n.Extent.Text -match "Name\s*=\s*'Test-SelfTestChildEnvironment\.ps1'" }, $true)
-    # A projected scriptblock has no file of its own. Use the actual runner's directory for its path.
-    $sourceTests = [IO.Path]::GetDirectoryName($runnerAst.Extent.File)
-    $powerShellChecks = @(& ([scriptblock]::Create($row.Extent.Text.Replace('$PSScriptRoot', '$sourceTests'))))
-    $loop = $runnerAst.Find({ param($n) $n -is [Management.Automation.Language.ForEachStatementAst] -and
-        $n.Condition.Extent.Text -ceq '$powerShellChecks' }, $true)
-    $dispatch = [scriptblock]::Create($loop.Extent.Text)
-    $pwshPath = 'Write-EnvironmentFixture'
-    function Write-EnvironmentFixture {
-        if ($args[-1] -cne $powerShellChecks[0].Path) { throw 'Wrong environment fixture child path.' }
-        $global:LASTEXITCODE = 0
-        $lines
-    }
-    function Assert-EnvironmentDispatch([string]$Case, [string[]]$Lines, [bool]$ShouldPass) {
-        $script:ran = 0
-        $script:failures = [Collections.Generic.List[string]]::new()
-        $signals = @(. $dispatch 6>$null)
-        $expectedSignal = 'OFFLINE-SUMMARY-MISSING:Test-SelfTestChildEnvironment.ps1'
-        $valid = if ($ShouldPass) { $script:failures.Count -eq 0 -and $signals.Count -eq 0 }
-                 else { $script:failures.Count -eq 1 -and $signals.Count -eq 1 -and $signals[0] -ceq $expectedSignal }
-        if ($script:ran -ne 1 -or -not $valid) { throw "Child environment dispatch summary contract failed: $Case." }
-    }
-    $aliases = '8.3 directory alias', 'directory symbolic link', 'substituted drive'
-    for ($mask = 0; $mask -lt 8; $mask++) {
-        $skipped = @(for ($i = 0; $i -lt $aliases.Count; $i++) {
-            if ($mask -band (1 -shl $i)) { $aliases[$i] }
-        })
-        $reasons = @($skipped | ForEach-Object { "SKIP: ${_}: fixture capability unavailable." })
-        $names = if ($skipped.Count) { $skipped -join ',' } else { 'none' }
-        $floor = 22 - $skipped.Count
-        Assert-EnvironmentDispatch "earned floor, skips=$names" ($reasons + "SelfTestChildEnvironmentChecks=$floor; SkippedAliases=$names") $true
-        Assert-EnvironmentDispatch "additional check, skips=$names" ($reasons + "SelfTestChildEnvironmentChecks=$($floor + 1); SkippedAliases=$names") $true
-        Assert-EnvironmentDispatch "one missing check, skips=$names" ($reasons + "SelfTestChildEnvironmentChecks=$($floor - 1); SkippedAliases=$names") $false
-    }
-    $oneSkipped = 'SelfTestChildEnvironmentChecks=21; SkippedAliases=substituted drive'
-    $oneReason = 'SKIP: substituted drive: fixture capability unavailable.'
-    Assert-EnvironmentDispatch 'skip without its reason' @($oneSkipped) $false
-    Assert-EnvironmentDispatch 'wrong reported alias' @('SKIP: directory symbolic link: unavailable.', $oneSkipped) $false
-    Assert-EnvironmentDispatch 'unknown alias' @('SKIP: other: unavailable.', 'SelfTestChildEnvironmentChecks=21; SkippedAliases=other') $false
-    Assert-EnvironmentDispatch 'duplicate alias' @($oneReason, $oneReason, 'SelfTestChildEnvironmentChecks=20; SkippedAliases=substituted drive,substituted drive') $false
-    Assert-EnvironmentDispatch 'ambiguous summary' @($oneReason, $oneSkipped, $oneSkipped) $false
-    $healthy = 'SelfTestChildEnvironmentChecks=22; SkippedAliases=none'
-    Assert-EnvironmentDispatch 'valid plus malformed equals summary' @($healthy, 'SelfTestChildEnvironmentChecks=broken') $false
-    Assert-EnvironmentDispatch 'valid plus colon-delimited summary' @($healthy, 'SelfTestChildEnvironmentChecks:22') $false
-    Assert-EnvironmentDispatch 'valid plus bare summary stem' @($healthy, 'SelfTestChildEnvironmentChecks') $false
-    Assert-EnvironmentDispatch 'old one-check summary' @('SelfTestChildEnvironmentChecks=1') $false
-}
-if ($CheckChildEnvironmentOnly) {
-    Write-Output 'PASS: child environment dispatch summary contract.'
-    return
-}
+Invoke-CheckedHarnessScript -Path (Join-Path $PSScriptRoot 'Test-ChildEnvironmentAliasContract.ps1') -SummaryName 'ChildEnvironmentAliasContractChecks'
 $pwsh = @(Get-Command -Name 'pwsh' -CommandType Application -ErrorAction SilentlyContinue) | Select-Object -First 1
 if ($null -eq $pwsh) { throw 'Dispatch fixtures require PowerShell 7.' }
 $runnerShell = if ($PSVersionTable.PSEdition -eq 'Desktop') { Join-Path $PSHOME 'powershell.exe' } else { $pwsh.Source }
@@ -221,6 +207,9 @@ try {
     [void][IO.Directory]::CreateDirectory((Join-Path $scratch 'tests'))
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-OfflineScriptChecks.ps1') -Destination (Join-Path $scratch 'tests/Invoke-OfflineScriptChecks.ps1')
     # Capture the thrown message before either shell's error view wraps it at the console width.
+    # The fake environment child declares all three capabilities. Give the independent observer that same fixture model.
+    [IO.File]::WriteAllText((Join-Path $scratch 'tests/Get-ChildEnvironmentAliasCapabilities.ps1'),
+        "Write-Output 'ChildEnvironmentAvailableAliases=8.3 directory alias,directory symbolic link,substituted drive'", $utf8)
     $fixtureRunner = Join-Path $scratch 'tests/Run-DispatchFixture.ps1'
     [IO.File]::WriteAllText($fixtureRunner, @'
 param([string]$PythonExecutable)

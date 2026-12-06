@@ -93,12 +93,26 @@ $failures = New-Object 'Collections.Generic.List[string]'
 $ran = 0
 
 $pwsh = @(Get-Command -Name 'pwsh' -CommandType Application -ErrorAction SilentlyContinue) | Select-Object -First 1
+function Get-ChildEnvironmentAvailableAliases {
+    # Match the child edition and token. Probe a separate directory on its TEMP volume.
+    $probe = Join-Path $PSScriptRoot 'Get-ChildEnvironmentAliasCapabilities.ps1'
+    try { $observation = @(& $pwshPath -NoProfile -ExecutionPolicy Bypass -File $probe) }
+    catch { Write-Warning 'The independent child environment capability probe could not start.'; return $null }
+    if ($LASTEXITCODE -ne 0 -or $observation.Count -ne 1 -or $observation[0] -cnotmatch '^ChildEnvironmentAvailableAliases=(.+)$') {
+        Write-Warning 'The independent child environment capability probe did not report one observation.'
+        return $null
+    }
+    return $Matches[1]
+}
 function Test-ChildEnvironmentSummary([string[]]$Lines) {
     $summaries = @($Lines -clike 'SelfTestChildEnvironmentChecks*')
-    if ($summaries.Count -ne 1 -or $summaries[0] -cnotmatch '^SelfTestChildEnvironmentChecks=(?<ran>[1-9][0-9]*); SkippedAliases=(?<skipped>.+)$') { return $false }
+    if ($summaries.Count -ne 1 -or $summaries[0] -cnotmatch '^SelfTestChildEnvironmentChecks=(?<count>[1-9][0-9]*); UnconditionalChecks=(?<core>[0-9]+); RanAliases=(?<ran>[^;]+); SkippedAliases=(?<skipped>[^;]+)$') { return $false }
     $ranChecks = 0
-    if (-not [int]::TryParse($Matches['ran'], [ref]$ranChecks)) { return $false }
-    $reported = $Matches['skipped']
+    if (-not [int]::TryParse($Matches['count'], [ref]$ranChecks)) { return $false }
+    $unconditionalChecks = 0
+    if (-not [int]::TryParse($Matches['core'], [ref]$unconditionalChecks) -or $unconditionalChecks -lt 19) { return $false }
+    $reportedRan = $Matches['ran']
+    $reportedSkipped = $Matches['skipped']
     $observed = [Collections.Generic.List[string]]::new()
     foreach ($line in @($Lines -clike 'SKIP:*')) {
         if ($line -cnotmatch '^SKIP: (?<alias>8\.3 directory alias|directory symbolic link|substituted drive): \S.*$') { return $false }
@@ -106,9 +120,11 @@ function Test-ChildEnvironmentSummary([string[]]$Lines) {
         if ($observed.Contains($alias)) { return $false }
         $observed.Add($alias)
     }
-    $expected = if ($observed.Count) { $observed -join ',' } else { 'none' }
-    # 19 unconditional named checks plus one for each of the three available aliases.
-    return $reported -ceq $expected -and $ranChecks -ge (22 - $observed.Count)
+    $expectedSkipped = if ($observed.Count) { $observed -join ',' } else { 'none' }
+    $active = @('8.3 directory alias', 'directory symbolic link', 'substituted drive' | Where-Object { -not $observed.Contains($_) })
+    $expectedRan = if ($active.Count) { $active -join ',' } else { 'none' }
+    if ($reportedSkipped -cne $expectedSkipped -or $reportedRan -cne $expectedRan -or $ranChecks -ne ($unconditionalChecks + $active.Count)) { return $false }
+    return $reportedRan -ceq (Get-ChildEnvironmentAvailableAliases)
 }
 
 function Invoke-CheckedChild([string]$Name, [string]$Executable, [string[]]$Arguments, $Summary) {
@@ -133,7 +149,11 @@ function Invoke-CheckedChild([string]$Name, [string]$Executable, [string[]]$Argu
     if ($null -eq $childExit -or $childExit -ne 0) { $script:failures.Add("$Name (exit $childExit)") }
     else {
         $passed = if ($Summary -is [scriptblock]) { & $Summary $output }
-                  else { @($output | Where-Object { "$_" -match $Summary }).Count -eq 1 }
+                  else {
+                      # Count every summary for this child, including a malformed or failing sibling.
+                      $candidates = @($output -match $Summary[0])
+                      $candidates.Count -eq 1 -and $candidates[0] -match $Summary[1]
+                  }
         if (-not $passed) {
             # A short plain discriminator survives either shell's formatted exception wrapping.
             Write-Output ('OFFLINE-SUMMARY-MISSING:' + $Name)
@@ -289,39 +309,39 @@ else {
 # fails on either half.
 if (-not $ParityOnly) {
 $powerShellChecks = @(
-    @{ Name = 'Test-AgentBrokerReleaseProvenanceRules.ps1'; Path = (Join-Path $PSScriptRoot 'Test-AgentBrokerReleaseProvenanceRules.ps1'); Args = @(); Summary = '^PROVENANCE_RULES=55 checks passed; no SDK build; owned fixture removed$' },
-    @{ Name = 'Test-AgentBrokerReleaseTestRules.ps1'; Path = (Join-Path $PSScriptRoot 'Test-AgentBrokerReleaseTestRules.ps1'); Args = @(); Summary = '^AgentBroker release test rules: 3 passed\.$' },
-    @{ Name = 'Test-AgentBrokerFixtureReadiness.ps1'; Path = (Join-Path $PSScriptRoot 'Test-AgentBrokerFixtureReadiness.ps1'); Args = @(); Summary = '^PASS: 3 fixture readiness checks; owned children and fixture files cleaned\.$' },
-    @{ Name = 'Test-ModulePublishCommit.ps1'; Path = (Join-Path $PSScriptRoot 'Test-ModulePublishCommit.ps1'); Args = @(); Summary = '^SUMMARY: Test-ModulePublishCommit passed [1-9][0-9]* checks\.$' },
-    @{ Name = 'Test-ModulePublishCommitCleanup.ps1'; Path = (Join-Path $PSScriptRoot 'Test-ModulePublishCommitCleanup.ps1'); Args = @(); Summary = '^ModuleCommitCleanupChecks=[1-9][0-9]*$' },
-    @{ Name = 'Test-BuildSdkPin.ps1'; Path = (Join-Path $PSScriptRoot 'Test-BuildSdkPin.ps1'); Args = @(); Summary = '^BuildSdkPinChecks=[1-9][0-9]*$' },
-    @{ Name = 'Test-ReleasePublicationRules.ps1'; Path = (Join-Path $PSScriptRoot 'Test-ReleasePublicationRules.ps1'); Args = @('-CheckMutations'); Summary = '^ReleasePublicationMutations=drop-create-draft,publish-before-upload,allow-synthetic-side-branch,omit-ancestry-step,drop-current-tag-exclusion,accept-moved-tag,omit-final-tag-check$' },
-    @{ Name = 'Test-ReleaseNotesRefresh.ps1'; Path = (Join-Path $PSScriptRoot 'Test-ReleaseNotesRefresh.ps1'); Args = @(); Summary = '^ReleaseNotesChecks=[1-9][0-9]*$' },
-    @{ Name = 'Test-CatalogDeadChild.ps1'; Path = (Join-Path $PSScriptRoot 'Test-CatalogDeadChild.ps1'); Args = @(); Summary = '^SUMMARY: Test-CatalogDeadChild passed [1-9][0-9]* checks; owned children disposed\.$' },
-    @{ Name = 'Test-GrantClaudeLocalMcpReadiness.ps1'; Path = (Join-Path $PSScriptRoot 'Test-GrantClaudeLocalMcpReadiness.ps1'); Args = @(); Summary = '^SUMMARY: Test-GrantClaudeLocalMcpReadiness passed [1-9][0-9]* checks; no live policy, CLI or settings access\.$' },
-    @{ Name = 'Refresh-AgentBrokerStatus.ps1'; Path = (Join-Path $PSScriptRoot '..\tools\agentbroker\Refresh-AgentBrokerStatus.ps1'); Args = @('-SelfTest'); Summary = '^\{"SelfTestPassed":true,"Checks":[1-9][0-9]*\}$' },
-    @{ Name = 'Test-LocalAgentBrokerHealth.ps1'; Path = (Join-Path $PSScriptRoot '..\tools\agentbroker\Test-LocalAgentBrokerHealth.ps1'); Args = @('-SelfTest'); Summary = '^PublicMetadataChecks=[1-9][0-9]*$' },
-    @{ Name = 'Test-CompletedWorkerBinaryCleanup.ps1'; Path = (Join-Path $PSScriptRoot 'Test-CompletedWorkerBinaryCleanup.ps1'); Args = @(); Summary = '^\s*"Result":\s*"PASS",?$' },
-    @{ Name = 'Test-BacklogCriteriaSources.ps1'; Path = (Join-Path $PSScriptRoot 'Test-BacklogCriteriaSources.ps1'); Args = @(); Summary = '^CriteriaSourceChecks=[1-9][0-9]*$' },
-    @{ Name = 'Test-CodexEditorProbePreparation.ps1'; Path = (Join-Path $PSScriptRoot 'Test-CodexEditorProbePreparation.ps1'); Args = @(); Summary = '^PASS: [1-9][0-9]* preparation checks; no GUI launched\.$' },
-    @{ Name = 'Test-OwnedTestTree.ps1'; Path = (Join-Path $PSScriptRoot 'Test-OwnedTestTree.ps1'); Args = @(); Summary = '^OwnedTreeChecks=[1-9][0-9]*$' },
-    @{ Name = 'Test-GateDispatchContracts.ps1'; Path = (Join-Path $PSScriptRoot 'Test-GateDispatchContracts.ps1'); Args = @(); Summary = '^GateDispatchChecks=[1-9][0-9]*$' },
-    @{ Name = 'Test-HostSelfTestAssertionFloors.ps1'; Path = (Join-Path $PSScriptRoot 'Test-HostSelfTestAssertionFloors.ps1'); Args = @(); Summary = '^HostMarkerChecks=[1-9][0-9]*$' },
-    @{ Name = 'Test-StandaloneHarnessEnvironment.ps1'; Path = (Join-Path $PSScriptRoot 'Test-StandaloneHarnessEnvironment.ps1'); Args = @(); Summary = '^StandaloneHarnessEnvironmentChecks=[1-9][0-9]*$' },
+    @{ Name = 'Test-AgentBrokerReleaseProvenanceRules.ps1'; Path = (Join-Path $PSScriptRoot 'Test-AgentBrokerReleaseProvenanceRules.ps1'); Args = @(); Summary = @('^PROVENANCE_RULES\b', '^PROVENANCE_RULES=55 checks passed; no SDK build; owned fixture removed$') },
+    @{ Name = 'Test-AgentBrokerReleaseTestRules.ps1'; Path = (Join-Path $PSScriptRoot 'Test-AgentBrokerReleaseTestRules.ps1'); Args = @(); Summary = @('^AgentBroker release test rules', '^AgentBroker release test rules: 3 passed\.$') },
+    @{ Name = 'Test-AgentBrokerFixtureReadiness.ps1'; Path = (Join-Path $PSScriptRoot 'Test-AgentBrokerFixtureReadiness.ps1'); Args = @(); Summary = @('^(?:PASS|FAIL):\s+\S+\s+fixture readiness checks\b', '^PASS: 3 fixture readiness checks; owned children and fixture files cleaned\.$') },
+    @{ Name = 'Test-ModulePublishCommit.ps1'; Path = (Join-Path $PSScriptRoot 'Test-ModulePublishCommit.ps1'); Args = @(); Summary = @('^SUMMARY:', '^SUMMARY: Test-ModulePublishCommit passed [1-9][0-9]* checks\.$') },
+    @{ Name = 'Test-ModulePublishCommitCleanup.ps1'; Path = (Join-Path $PSScriptRoot 'Test-ModulePublishCommitCleanup.ps1'); Args = @(); Summary = @('^ModuleCommitCleanupChecks\b', '^ModuleCommitCleanupChecks=[1-9][0-9]*$') },
+    @{ Name = 'Test-BuildSdkPin.ps1'; Path = (Join-Path $PSScriptRoot 'Test-BuildSdkPin.ps1'); Args = @(); Summary = @('^BuildSdkPinChecks\b', '^BuildSdkPinChecks=[1-9][0-9]*$') },
+    @{ Name = 'Test-ReleasePublicationRules.ps1'; Path = (Join-Path $PSScriptRoot 'Test-ReleasePublicationRules.ps1'); Args = @('-CheckMutations'); Summary = @('^ReleasePublicationMutations\b', '^ReleasePublicationMutations=drop-create-draft,publish-before-upload,allow-synthetic-side-branch,omit-ancestry-step,drop-current-tag-exclusion,accept-moved-tag,omit-final-tag-check$') },
+    @{ Name = 'Test-ReleaseNotesRefresh.ps1'; Path = (Join-Path $PSScriptRoot 'Test-ReleaseNotesRefresh.ps1'); Args = @(); Summary = @('^ReleaseNotesChecks\b', '^ReleaseNotesChecks=[1-9][0-9]*$') },
+    @{ Name = 'Test-CatalogDeadChild.ps1'; Path = (Join-Path $PSScriptRoot 'Test-CatalogDeadChild.ps1'); Args = @(); Summary = @('^SUMMARY:', '^SUMMARY: Test-CatalogDeadChild passed [1-9][0-9]* checks; owned children disposed\.$') },
+    @{ Name = 'Test-GrantClaudeLocalMcpReadiness.ps1'; Path = (Join-Path $PSScriptRoot 'Test-GrantClaudeLocalMcpReadiness.ps1'); Args = @(); Summary = @('^SUMMARY:', '^SUMMARY: Test-GrantClaudeLocalMcpReadiness passed [1-9][0-9]* checks; no live policy, CLI or settings access\.$') },
+    @{ Name = 'Refresh-AgentBrokerStatus.ps1'; Path = (Join-Path $PSScriptRoot '..\tools\agentbroker\Refresh-AgentBrokerStatus.ps1'); Args = @('-SelfTest'); Summary = @('^\{"SelfTestPassed"', '^\{"SelfTestPassed":true,"Checks":[1-9][0-9]*\}$') },
+    @{ Name = 'Test-LocalAgentBrokerHealth.ps1'; Path = (Join-Path $PSScriptRoot '..\tools\agentbroker\Test-LocalAgentBrokerHealth.ps1'); Args = @('-SelfTest'); Summary = @('^PublicMetadataChecks\b', '^PublicMetadataChecks=[1-9][0-9]*$') },
+    @{ Name = 'Test-CompletedWorkerBinaryCleanup.ps1'; Path = (Join-Path $PSScriptRoot 'Test-CompletedWorkerBinaryCleanup.ps1'); Args = @(); Summary = @('^\s*"Result"', '^\s*"Result":\s*"PASS",?$') },
+    @{ Name = 'Test-BacklogCriteriaSources.ps1'; Path = (Join-Path $PSScriptRoot 'Test-BacklogCriteriaSources.ps1'); Args = @(); Summary = @('^CriteriaSourceChecks\b', '^CriteriaSourceChecks=[1-9][0-9]*$') },
+    @{ Name = 'Test-CodexEditorProbePreparation.ps1'; Path = (Join-Path $PSScriptRoot 'Test-CodexEditorProbePreparation.ps1'); Args = @(); Summary = @('^(?:PASS|FAIL):\s+\S+\s+preparation checks\b', '^PASS: [1-9][0-9]* preparation checks; no GUI launched\.$') },
+    @{ Name = 'Test-OwnedTestTree.ps1'; Path = (Join-Path $PSScriptRoot 'Test-OwnedTestTree.ps1'); Args = @(); Summary = @('^OwnedTreeChecks\b', '^OwnedTreeChecks=[1-9][0-9]*$') },
+    @{ Name = 'Test-GateDispatchContracts.ps1'; Path = (Join-Path $PSScriptRoot 'Test-GateDispatchContracts.ps1'); Args = @(); Summary = @('^GateDispatchChecks\b', '^GateDispatchChecks=[1-9][0-9]*$') },
+    @{ Name = 'Test-HostSelfTestAssertionFloors.ps1'; Path = (Join-Path $PSScriptRoot 'Test-HostSelfTestAssertionFloors.ps1'); Args = @(); Summary = @('^HostMarkerChecks\b', '^HostMarkerChecks=[1-9][0-9]*$') },
+    @{ Name = 'Test-StandaloneHarnessEnvironment.ps1'; Path = (Join-Path $PSScriptRoot 'Test-StandaloneHarnessEnvironment.ps1'); Args = @(); Summary = @('^StandaloneHarnessEnvironmentChecks\b', '^StandaloneHarnessEnvironmentChecks=[1-9][0-9]*$') },
     @{ Name = 'Test-SelfTestChildEnvironment.ps1'; Path = (Join-Path $PSScriptRoot 'Test-SelfTestChildEnvironment.ps1'); Args = @(); Summary = ${function:Test-ChildEnvironmentSummary} },
-    @{ Name = 'Test-HarnessOutputContracts.ps1'; Path = (Join-Path $PSScriptRoot 'Test-HarnessOutputContracts.ps1'); Args = @(); Summary = '^HarnessOutputChecks=[1-9][0-9]*$' },
-    @{ Name = 'Install-LocalAgentBroker.ps1'; Path = (Join-Path $PSScriptRoot '..\tools\agentbroker\Install-LocalAgentBroker.ps1'); Args = @('-SelfTest'); Summary = '^PathPolicyChecks=[1-9][0-9]*$' },
-    @{ Name = 'Grant-ClaudeLocalMcpAllowance.ps1'; Path = (Join-Path $PSScriptRoot '..\tools\agentbroker\Grant-ClaudeLocalMcpAllowance.ps1'); Args = @('-SelfTest'); Summary = '^\{"SelfTestPassed":true,"Checks":[1-9][0-9]*,"LiveSettingsReadOrChanged":false,"FixtureCleaned":true\}$' },
-    @{ Name = 'Inspect-ClaudeMcpPolicy.ps1'; Path = (Join-Path $PSScriptRoot '..\tools\agentbroker\Inspect-ClaudeMcpPolicy.ps1'); Args = @('-SelfTest'); Summary = '^\{"SelfTestPassed":true,"Checks":[1-9][0-9]*,"LivePolicyRead":false\}$' },
-    @{ Name = 'Test-PublicCommitPrivacy.ps1'; Path = (Join-Path $PSScriptRoot 'Test-PublicCommitPrivacy.ps1'); Args = @('-SelfTest'); Summary = '^Public privacy self-test passed: [1-9][0-9]* cases ' },
-    @{ Name = 'Inspect-CodexMcpExposure.ps1'; Path = (Join-Path $PSScriptRoot '..\tools\agentbroker\Inspect-CodexMcpExposure.ps1'); Args = @('-SelfTest'); Summary = '^PASS: [1-9][0-9]* exposure classification controls; no client or endpoint invoked\.$' },
-    @{ Name = 'Invoke-MutationShards.ps1'; Path = (Join-Path $PSScriptRoot '..\tools\agentbroker\Invoke-MutationShards.ps1'); Args = @('-SelfTest'); Summary = '^SelfTestChecks=[1-9][0-9]*$' },
-    @{ Name = 'Test-MutationShardRemainder.ps1'; Path = (Join-Path $PSScriptRoot 'Test-MutationShardRemainder.ps1'); Args = @(); Summary = '^RemainderSyntheticChecks=[1-9][0-9]*$' },
-    @{ Name = 'Test-MutationTempBudget.ps1'; Path = (Join-Path $PSScriptRoot 'Test-MutationTempBudget.ps1'); Args = @(); Summary = '^Checks=[1-9][0-9]*$' },
-    @{ Name = 'Test-IsolatedDotnetEnvironment.ps1'; Path = (Join-Path $PSScriptRoot 'Test-IsolatedDotnetEnvironment.ps1'); Args = @(); Summary = '^\{"Result":"PASS","Checks":[1-9][0-9]*,' },
-    @{ Name = 'Test-IsolatedMsiApiLogging.ps1'; Path = (Join-Path $PSScriptRoot 'Test-IsolatedMsiApiLogging.ps1'); Args = @(); Summary = '^PASS: [1-9][0-9]* in-memory MSI API logging checks; no MSI, registry, process, GUI, configuration or protected fixture access\.$' },
-    @{ Name = 'Test-IsolatedMsiApiLoggingCase.ps1'; Path = (Join-Path $PSScriptRoot 'Test-IsolatedMsiApiLoggingCase.ps1'); Args = @(); Summary = '^PASS: [1-9][0-9]* in-memory orchestration checks; no install, process, MSI, registry, GUI, configuration or protected fixtures accessed\.$' },
-    @{ Name = 'Test-OfflineScriptCheckDispatch.ps1'; Path = (Join-Path $PSScriptRoot 'Test-OfflineScriptCheckDispatch.ps1'); Args = @('-PythonExecutable', $PythonExecutable); Summary = '^OfflineDispatchChecks=[1-9][0-9]*$' }
+    @{ Name = 'Test-HarnessOutputContracts.ps1'; Path = (Join-Path $PSScriptRoot 'Test-HarnessOutputContracts.ps1'); Args = @(); Summary = @('^HarnessOutputChecks\b', '^HarnessOutputChecks=[1-9][0-9]*$') },
+    @{ Name = 'Install-LocalAgentBroker.ps1'; Path = (Join-Path $PSScriptRoot '..\tools\agentbroker\Install-LocalAgentBroker.ps1'); Args = @('-SelfTest'); Summary = @('^PathPolicyChecks\b', '^PathPolicyChecks=[1-9][0-9]*$') },
+    @{ Name = 'Grant-ClaudeLocalMcpAllowance.ps1'; Path = (Join-Path $PSScriptRoot '..\tools\agentbroker\Grant-ClaudeLocalMcpAllowance.ps1'); Args = @('-SelfTest'); Summary = @('^\{"SelfTestPassed"', '^\{"SelfTestPassed":true,"Checks":[1-9][0-9]*,"LiveSettingsReadOrChanged":false,"FixtureCleaned":true\}$') },
+    @{ Name = 'Inspect-ClaudeMcpPolicy.ps1'; Path = (Join-Path $PSScriptRoot '..\tools\agentbroker\Inspect-ClaudeMcpPolicy.ps1'); Args = @('-SelfTest'); Summary = @('^\{"SelfTestPassed"', '^\{"SelfTestPassed":true,"Checks":[1-9][0-9]*,"LivePolicyRead":false\}$') },
+    @{ Name = 'Test-PublicCommitPrivacy.ps1'; Path = (Join-Path $PSScriptRoot 'Test-PublicCommitPrivacy.ps1'); Args = @('-SelfTest'); Summary = @('^Public privacy self-test', '^Public privacy self-test passed: [1-9][0-9]* cases ') },
+    @{ Name = 'Inspect-CodexMcpExposure.ps1'; Path = (Join-Path $PSScriptRoot '..\tools\agentbroker\Inspect-CodexMcpExposure.ps1'); Args = @('-SelfTest'); Summary = @('^(?:PASS|FAIL):\s+\S+\s+exposure classification controls\b', '^PASS: [1-9][0-9]* exposure classification controls; no client or endpoint invoked\.$') },
+    @{ Name = 'Invoke-MutationShards.ps1'; Path = (Join-Path $PSScriptRoot '..\tools\agentbroker\Invoke-MutationShards.ps1'); Args = @('-SelfTest'); Summary = @('^SelfTestChecks\b', '^SelfTestChecks=[1-9][0-9]*$') },
+    @{ Name = 'Test-MutationShardRemainder.ps1'; Path = (Join-Path $PSScriptRoot 'Test-MutationShardRemainder.ps1'); Args = @(); Summary = @('^RemainderSyntheticChecks\b', '^RemainderSyntheticChecks=[1-9][0-9]*$') },
+    @{ Name = 'Test-MutationTempBudget.ps1'; Path = (Join-Path $PSScriptRoot 'Test-MutationTempBudget.ps1'); Args = @(); Summary = @('^Checks\b', '^Checks=[1-9][0-9]*$') },
+    @{ Name = 'Test-IsolatedDotnetEnvironment.ps1'; Path = (Join-Path $PSScriptRoot 'Test-IsolatedDotnetEnvironment.ps1'); Args = @(); Summary = @('^\{"Result"', '^\{"Result":"PASS","Checks":[1-9][0-9]*,') },
+    @{ Name = 'Test-IsolatedMsiApiLogging.ps1'; Path = (Join-Path $PSScriptRoot 'Test-IsolatedMsiApiLogging.ps1'); Args = @(); Summary = @('^(?:PASS|FAIL):\s+\S+\s+in-memory MSI API logging checks\b', '^PASS: [1-9][0-9]* in-memory MSI API logging checks; no MSI, registry, process, GUI, configuration or protected fixture access\.$') },
+    @{ Name = 'Test-IsolatedMsiApiLoggingCase.ps1'; Path = (Join-Path $PSScriptRoot 'Test-IsolatedMsiApiLoggingCase.ps1'); Args = @(); Summary = @('^(?:PASS|FAIL):\s+\S+\s+in-memory orchestration checks\b', '^PASS: [1-9][0-9]* in-memory orchestration checks; no install, process, MSI, registry, GUI, configuration or protected fixtures accessed\.$') },
+    @{ Name = 'Test-OfflineScriptCheckDispatch.ps1'; Path = (Join-Path $PSScriptRoot 'Test-OfflineScriptCheckDispatch.ps1'); Args = @('-PythonExecutable', $PythonExecutable); Summary = @('^OfflineDispatchChecks\b', '^OfflineDispatchChecks=[1-9][0-9]*$') }
 )
 foreach ($check in $powerShellChecks) {
     Invoke-CheckedChild $check.Name $pwshPath (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $check.Path) + $check.Args) $check.Summary
@@ -329,59 +349,59 @@ foreach ($check in $powerShellChecks) {
 $node = @(Get-Command -Name 'node' -CommandType Application -ErrorAction SilentlyContinue) | Select-Object -First 1
 $nodePath = if ($null -eq $node) { '' } else { $node.Source }
 Invoke-CheckedChild 'Inspect-ClaudeMcpEntry.mjs' $nodePath `
-    @((Join-Path $PSScriptRoot '..\tools\agentbroker\Inspect-ClaudeMcpEntry.mjs'), '--self-test') '^\{"status":"self_test_passed","checks":[1-9][0-9]*\}$'
+    @((Join-Path $PSScriptRoot '..\tools\agentbroker\Inspect-ClaudeMcpEntry.mjs'), '--self-test') @('^\{"status"', '^\{"status":"self_test_passed","checks":[1-9][0-9]*\}$')
 Invoke-CheckedChild 'Probe-IsolatedClaudeMcpSetup.mjs' $nodePath `
-    @((Join-Path $PSScriptRoot '..\tools\agentbroker\Probe-IsolatedClaudeMcpSetup.mjs'), '--self-test') '^\{"status":"self_test_passed","checks":[1-9][0-9]*,"fixtureRemoved":true,"publicFilesOpened":false,"cliLaunched":false\}$'
+    @((Join-Path $PSScriptRoot '..\tools\agentbroker\Probe-IsolatedClaudeMcpSetup.mjs'), '--self-test') @('^\{"status"', '^\{"status":"self_test_passed","checks":[1-9][0-9]*,"fixtureRemoved":true,"publicFilesOpened":false,"cliLaunched":false\}$')
 # The burn-down's installer runner prints "PASS N restoration and plan cases" (abb3401a), master's "PASS N restoration
 # cases"; both spellings are the one summary (RULINGS R-2).
 Invoke-CheckedChild 'run_installer_shutdown_mutations.py --self-test' $PythonExecutable `
-    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_installer_shutdown_mutations.py'), '--self-test') '^PASS [1-9][0-9]* restoration (?:and plan )?cases '
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_installer_shutdown_mutations.py'), '--self-test') @('^(?:(?:PASS|FAIL)\s+\S+\s+restoration\b|FAIL [0-9]+ of [0-9]+$)', '^PASS [1-9][0-9]* restoration (?:and plan )?cases ')
 Invoke-CheckedChild 'Test-MutationHarnessRestoration.py' $PythonExecutable `
-    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'Test-MutationHarnessRestoration.py')) '^MutationRestorationChecks=[1-9][0-9]*$'
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'Test-MutationHarnessRestoration.py')) @('^MutationRestorationChecks\b', '^MutationRestorationChecks=[1-9][0-9]*$')
 Invoke-CheckedChild 'run_mutation_capture_checks.py' $PythonExecutable `
-    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_mutation_capture_checks.py'), '--skip-pin-diagnostics') '^MutationCaptureChecks=[1-9][0-9]*; Failures=0; Errors=0; Skipped=[0-9]+$'
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_mutation_capture_checks.py'), '--skip-pin-diagnostics') @('^MutationCaptureChecks\b', '^MutationCaptureChecks=[1-9][0-9]*; Failures=0; Errors=0; Skipped=[0-9]+$')
 # Pattern staleness (AgentBroker 1.10.5 marathon, lane T). Every guards case and every hygiene witness anchor must match
 # exactly as its harness will meet it, or the case guards nothing while its harness prints one NO-OP line among thousands;
 # N-audit-1106-344 found the agentflow harness's check of this kind called by nothing. Read-only, about a second each.
 Invoke-CheckedChild 'mutate-selftest-guards.py --check-patterns' $PythonExecutable `
-    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'mutate-selftest-guards.py'), '--check-patterns') '^[1-9][0-9]* cases, 0 not matching exactly once\.$'
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'mutate-selftest-guards.py'), '--check-patterns') @('^\S+\s+cases\b', '^[1-9][0-9]* cases, 0 not matching exactly once\.$')
 # The hardening harness's cases too (N-guards-hardening-check-patterns-01): it had no read-only mode, so a case whose bytes
 # moved was a NO-OP line in a whole run, and one whose replacement function raised stopped every whole run.
 Invoke-CheckedChild 'mutate-hardening-guards.py --check-patterns' $PythonExecutable `
-    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'mutate-hardening-guards.py'), '--check-patterns') '^[1-9][0-9]* cases, 0 not matching exactly once\.$'
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'mutate-hardening-guards.py'), '--check-patterns') @('^\S+\s+cases\b', '^[1-9][0-9]* cases, 0 not matching exactly once\.$')
 # And the harness of the offline scripts no other harness runs (N-guards-unharnessed-scripts-01): Test-ModuleAssertionContracts,
 # Test-IsolatedDotnetEnvironment, Test-ModulePublishFreshnessRules and Test-InstallerNativeCheckTimeout. Its cases run one by
 # one with --only (a whole run is a lane check, not a gate step); here only their patterns are counted.
 Invoke-CheckedChild 'mutate-offline-scripts.py --check-patterns' $PythonExecutable `
-    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'mutate-offline-scripts.py'), '--check-patterns') '^[1-9][0-9]* cases, 0 not matching exactly once\.$'
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'mutate-offline-scripts.py'), '--check-patterns') @('^\S+\s+cases\b', '^[1-9][0-9]* cases, 0 not matching exactly once\.$')
 Invoke-CheckedChild 'run_agentbroker_fixture_key_mutations.py --check' $PythonExecutable `
-    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_agentbroker_fixture_key_mutations.py'), '--check') '^[1-9][0-9]* witnesses, 0 stale$'
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_agentbroker_fixture_key_mutations.py'), '--check') @('^\S+\s+witnesses\b', '^[1-9][0-9]* witnesses, 0 stale$')
 Invoke-CheckedChild 'run_agentbroker_hygiene_mutations.py --check' $PythonExecutable `
-    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_agentbroker_hygiene_mutations.py'), '--check') '^[1-9][0-9]* witnesses, 0 stale$'
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_agentbroker_hygiene_mutations.py'), '--check') @('^\S+\s+witnesses\b', '^[1-9][0-9]* witnesses, 0 stale$')
 Invoke-CheckedChild 'run_codex_tolerant_note_mutations.py --check-anchors' $PythonExecutable `
-    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_codex_tolerant_note_mutations.py'), '--check-anchors') '^[1-9][0-9]* witnesses, 0 stale$'
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_codex_tolerant_note_mutations.py'), '--check-anchors') @('^\S+\s+witnesses\b', '^[1-9][0-9]* witnesses, 0 stale$')
 # The pin-diagnostic runner's anchors too (N-bd-int-w3-15, AgentBroker 1.10.8 lane T): it had no read-only mode, so a
 # rewritten anchor was noticed only by an --apply run, which builds and mutates for an hour.
 Invoke-CheckedChild 'run_agentbroker_pin_diagnostic_mutations.py --check' $PythonExecutable `
-    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_agentbroker_pin_diagnostic_mutations.py'), '--check') '^[1-9][0-9]* witnesses, 0 stale$'
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'run_agentbroker_pin_diagnostic_mutations.py'), '--check') @('^\S+\s+witnesses\b', '^[1-9][0-9]* witnesses, 0 stale$')
 Invoke-CheckedChild 'test_pin_diagnostic_harness.py' $PythonExecutable `
-    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'test_pin_diagnostic_harness.py')) '^PASS PIN_NOOP_AFTER_CHANGED_ROW_REQUIRES_HEALTHY_BASELINE$'
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'test_pin_diagnostic_harness.py')) @('^(?:PASS|FAIL) PIN_NOOP_AFTER_CHANGED_ROW', '^PASS PIN_NOOP_AFTER_CHANGED_ROW_REQUIRES_HEALTHY_BASELINE$')
 # The parity policy registry build proof and its declaration grammar and CLI isolation units (N-parity-1107-03 C8,
 # N-bd-host-policy-1-03). run-gate.ps1 ran both modes and CI neither, so a change that broke the REGISTRY.json build proof
 # or the grammar passed CI and failed only the local gate. Here, in the runner both the gate and build.yml call, judged by
 # exit code and the script's RESULT=PASS line; the gate's own step is gone. --check runs both modes in one process; neither
 # builds or launches anything (the CLI legs need a built exe and run by hand).
 Invoke-CheckedChild 'test_shimeji_parity_policy.py --check' $PythonExecutable `
-    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'test_shimeji_parity_policy.py'), '--check') '^RESULT=PASS$'
+    @('-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'test_shimeji_parity_policy.py'), '--check') @('^RESULT\b', '^RESULT=PASS$')
 
 # The parity fixtures and the source-IR verifier start Windows PowerShell. Give their Python
 # parents the Windows module path so the child can load cmdlets such as Get-FileHash.
 $mutationPython = @(
-    @('test_source_ir_dispatch.py', '--check-anchors', '^SOURCE-IR ANCHORS PASS: [1-9][0-9]* mutation anchors and [1-9][0-9]* witness names$'),
-    @('mutate-agentflow.py', '--check-patterns', '^[1-9][0-9]* cases, 0 not matching exactly once\.$'),
-    @('mutate-diagnostics.py', '--check-patterns', '^[1-9][0-9]* cases, 0 not matching exactly once\.$'),
-    @('run_codex_tolerant_note_mutations.py', '--self-test', '^\s*"result":\s*"PASS",?$'),
-    @('test_shimeji_parity_scripts.py', '--only=offline-runner', '^SHIMEJI PARITY SCRIPT CHECKS PASS; tracked source unchanged$'))
+    @('test_source_ir_dispatch.py', '--check-anchors', @('^SOURCE-IR ANCHORS', '^SOURCE-IR ANCHORS PASS: [1-9][0-9]* mutation anchors and [1-9][0-9]* witness names$')),
+    @('mutate-agentflow.py', '--check-patterns', @('^\S+\s+cases\b', '^[1-9][0-9]* cases, 0 not matching exactly once\.$')),
+    @('mutate-diagnostics.py', '--check-patterns', @('^\S+\s+cases\b', '^[1-9][0-9]* cases, 0 not matching exactly once\.$')),
+    @('run_codex_tolerant_note_mutations.py', '--self-test', @('^\s*"result"', '^\s*"result":\s*"PASS",?$')),
+    @('test_shimeji_parity_scripts.py', '--only=offline-runner', @('^SHIMEJI PARITY SCRIPT CHECKS', '^SHIMEJI PARITY SCRIPT CHECKS PASS; tracked source unchanged$')))
 $runnerModulePath = $env:PSModulePath
 try {
     $env:PSModulePath = $windowsModulePath

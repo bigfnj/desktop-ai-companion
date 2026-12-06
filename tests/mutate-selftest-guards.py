@@ -37447,17 +37447,12 @@ class DocumentsWatch(object):
         return "; ".join(found) or None
 
 
-def documents_watch_label(path):
-    digest = hashlib.sha256(path.encode("utf-8", errors="surrogatepass")).hexdigest().upper()
-    return "%s (path SHA-256 %s)" % (os.path.basename(path), digest)
-
-
 def documents_watch_notice():
     """The line printed before the baseline: what is watched, and how it reads now, or that nothing is."""
     if DOCUMENTS_REMEMBRANCE is None:
         return ("DOCUMENTS WATCH: NOT WATCHED: the Documents known folder could not be resolved, so a run writing into a real "
                 "Documents\\Remembrance would go unseen")
-    label = documents_watch_label(DOCUMENTS_REMEMBRANCE)
+    label = os.path.basename(DOCUMENTS_REMEMBRANCE)
     return ("DOCUMENTS WATCH: %s is watched for any change from before every child run starts until after it exits, then "
             "listed again; it reads %s now" % (label, folder_footprint(DOCUMENTS_REMEMBRANCE)[1]))
 
@@ -37500,7 +37495,7 @@ def _run_watched_selftest(flag, marker, *, attended=False):
             if change:
                 leak = ("the real Documents\\Remembrance changed during this run, or could not be watched (%s: %s): a check "
                         "or a mutant recorded outside its scratch folder, or the installed app recorded there meanwhile"
-                        % (documents_watch_label(DOCUMENTS_REMEMBRANCE), change))
+                        % (os.path.basename(DOCUMENTS_REMEMBRANCE), change))
     return report, code, leak
 
 
