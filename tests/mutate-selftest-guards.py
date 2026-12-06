@@ -36045,6 +36045,10 @@ CASES += (
         'catalog install: F-C36 R7 a cancel over a record set aside under a numbered name names that copy',
         "catalog install: F-C36 R8 a cancel over set-aside copies that are not all the record's says these files were set aside",
         "catalog install: F-C36 R8 a conflict marker's set-aside copy is listed as a conflict marker, never as a record",
+        # Measured again (marathon-1201 w2-catalog round 11, r11-m-blc-s2, on c198386c): an 18-label owner. Round 11's
+        # two legs on a folder holding only an archived record (R11-3's cancel, R11-4's uninstall) find it NotCatalog.
+        "catalog install: R11 a cancel over a completed install's record set aside alone names the companion and the copy",
+        "catalog install: R11 an uninstall of a companion whose folder holds only an archived record says it found no record",
      )),
     ('bl/c r5: S3 a drop removes a file that changed since the app wrote it',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
@@ -39840,6 +39844,7 @@ W2_R11_DONE_CARD = "catalog uninstall (pane): R11 the card and the cancel of a c
 W2_R11_CONFLICT_CARD = "catalog uninstall (pane): R11 the card of a record that reads whole in conflict, its main file gone, says it reads whole, never that it is damaged"
 W2_R8_MIXED_CANCEL = "catalog install: F-C36 R8 a cancel over set-aside copies that are not all the record's says these files were set aside"
 W2_R3_LEGACY_BOTH = "catalog install: R3 a set-aside it cannot take back keeps its copy and says so"
+W2_R3_LEGACY_LATE = "catalog install: R3 an unreleased build's record changed before its removal undoes the set-aside"
 W2_PANE_UNINSTALL_1 = "catalog uninstall (pane): 1 the pane's uninstall keeps the main file edited during its question, a sidecar and a set-aside record, and says so"
 W2_PANE_ASIDE_SHOW = "catalog uninstall (pane): F-C36 a set-aside card's Show what stays changes nothing and lists what stays"
 CASES += (
@@ -39882,7 +39887,9 @@ CASES += (
      b'                    outcome.Refusal = "your companion library changed since the plan was made; try again";\n',
      b'                    outcome.Refusal = "your companion library changed since the plan was made, so nothing was written; try again";\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     W2_R10_STALE),
+     # Measured (w2-catalog round 11, r11-m-r1x, on c198386c): a 2-label owner. R11-5 compares the R10 marker leg's
+     # stale-plan answer whole, and that answer carries this refusal.
+     (W2_R10_STALE, W2_R10_MARKER)),
     ("w2-catalog: F-C36 an error after a set-aside says nothing was written again (w2 r10)",
      W2_CATALOG_INSTALL,
      b'                if (stop != null) { outcome.Error = stop + ", so the app stopped before writing any of the companion\'s files"; return outcome; }\n',
@@ -39910,7 +39917,9 @@ CASES += (
      b'                if (read.Status == CatalogRecordStatus.Unreadable && name.Length == 0)\n'
      b'                    return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.Unreadable, Detail = read.Reason };\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     (W2_R10_LIST, W2_R10_UNINSTALL)),
+     # Measured (w2-catalog round 11, r11-m-r1x, on c198386c): a 3-label owner. R11-4's cancel over a locked record
+     # lists the same item and is compared whole.
+     (W2_R10_LIST, W2_R10_UNINSTALL, W2_R11_LOCKED_CANCEL)),
     ("w2-catalog: F-C45 Show what stays says the other files' record is damaged when it could not be read again (w2 r10)",
      W2_CATALOG_INSTALL,
      b'            if (read.Status == CatalogRecordStatus.Unreadable)\n'
@@ -39918,13 +39927,16 @@ CASES += (
      b'            if (read.Status == CatalogRecordStatus.Unreadable && name.Length == 0)\n'
      b'                return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.CannotShow, Detail = RecordNotReadDetail };\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     (W2_R10_LIST, W2_R10_UNINSTALL)),
+     # Measured (w2-catalog round 11, r11-m-r1x, on c198386c): a 3-label owner, as the row above.
+     (W2_R10_LIST, W2_R10_UNINSTALL, W2_R11_LOCKED_CANCEL)),
     ("w2-catalog: F-C45 an uninstall calls a record that could not be read damaged again (w2 r10)",
      W2_CATALOG_INSTALL,
      b'                outcome.RecordNotRead = entryRead.Status == CatalogRecordStatus.Unreadable;\n',
      b'                outcome.RecordNotRead = entryRead.Status == CatalogRecordStatus.Unreadable && entry.Length == 0;\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     (W2_R10_UNINSTALL, W2_R10_STATUS)),
+     # Measured (w2-catalog round 11, r11-m-r1x, on c198386c): a 3-label owner. Cancel reads the same flag, and R11-4's
+     # cancel over a locked record is compared whole.
+     (W2_R10_UNINSTALL, W2_R10_STATUS, W2_R11_LOCKED_CANCEL)),
     # A record-only archive: the card, its list, and the other files in it, graded by what the pane renders.
     # Round 11 (cat10 R11-3): the card's words changed (the companion named, no download), so the pattern is now the
     # heading's first line, with the same added claim; round 11's completed-install archive renders the same card and
@@ -39940,7 +39952,9 @@ CASES += (
      b' : "a record the app set aside";\n',
      b' : "a damaged record the app set aside";\n',
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     (W2_R10_ASIDE_LIST, W2_PANE_UNINSTALL_1)),
+     # Measured (w2-catalog round 11, r11-m-r1x, on c198386c): a 3-label owner. R11-3's completed-install archive
+     # compares its cancel, which lists the copy, whole.
+     (W2_R10_ASIDE_LIST, W2_PANE_UNINSTALL_1, W2_R11_DONE_CARD)),
     ("w2-catalog: F-C36 the files beside a record's set-aside copy alone are said to have a damaged record again (w2 r10)",
      W2_CATALOG_INSTALL,
      b'            if (read.Status == CatalogRecordStatus.Absent)\n'
@@ -39948,7 +39962,9 @@ CASES += (
      b'            if (read.Status == CatalogRecordStatus.Absent && name.Length == 0)\n'
      b'                return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.CannotShow, Detail = RecordAbsentDetail };\n',
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     (W2_R10_ASIDE_OTHERS, W2_R10_ASIDE_LIST, W2_PANE_ASIDE_SHOW)),
+     # Measured (w2-catalog round 11, r11-m-r1x, on c198386c): a 4-label owner. R11-3's completed-install archive
+     # compares its cancel, which lists the stamp beside the copy, whole.
+     (W2_R10_ASIDE_OTHERS, W2_R10_ASIDE_LIST, W2_PANE_ASIDE_SHOW, W2_R11_DONE_CARD)),
     # The planner's newest look at a name listed as no plain file.
     ("w2-catalog: F-C45 a name listed as a folder and gone at the planner's look is said as occupied again (w2 r10)",
      W2_CATALOG_INSTALL,
@@ -40011,7 +40027,9 @@ CASES += (
      b'            return why + ", so the record was not set aside";\n',
      b'            return why + ", so nothing was set aside";\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     W2_R10_NO_COPY),
+     # Measured (w2-catalog round 11, r11-m-r1x, on c198386c): a 2-label owner. Round 3's unreleased-record leg reads
+     # the same tail ("so the record was not set aside").
+     (W2_R10_NO_COPY, W2_R3_LEGACY_LATE)),
     # R11-2: a replace that happened is said as one.
     ("w2-catalog: F-C36 a record replace that displaced another writer's record is not seen as done again (w2 r11)",
      W2_CATALOG_INSTALL,
