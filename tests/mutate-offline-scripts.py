@@ -82,6 +82,14 @@ CASES = tuple(
     for edition in ("desktop", "pwsh")
 ) + (
     (
+        "petload r2: accept any NOT RUN as a valid shard verdict",
+        os.path.join(REPO, "tools", "agentbroker", "Invoke-MutationShards.ps1"),
+        b"        elseif ($row.Groups['outcome'].Value -ceq 'NOT RUN' -and $id -cin $allowedWithheld) {\n            Assert-Fixed ($row.Groups['details'].Value.Contains('DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1')) 'withheld_reason_invalid'\n",
+        b"        elseif ($row.Groups['outcome'].Value -ceq 'NOT RUN') {\n",
+        os.path.join(TESTS, "Test-MutationShardRemainder.ps1"), "pwsh",
+        "gallery skip cannot excuse another planned case",
+    ),
+    (
         "isolated gate allows MSBuild nodes to outlive its private SDK home",
         os.path.join(TESTS, "Invoke-IsolatedGate.ps1"),
         b"    MSBUILDDISABLENODEREUSE = '1'\n", b"",

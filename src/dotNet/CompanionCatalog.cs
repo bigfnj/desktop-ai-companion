@@ -158,8 +158,8 @@ namespace DesktopAICompanion
         /// </summary>
         internal static event Action<string> Forgotten;
 
-        /// <summary>The pet's own header name, located the same way <see cref="TryReadPetXml"/> locates its
-        /// xml (library root first, then bundled), or null when the pet is not on disk.</summary>
+        /// <summary>Best-effort display text from the first file reported present, library before bundled.
+        /// A label needs only the bounded header. Loading the pet separately checks the entry and the full file.</summary>
         private static string ReadHeaderNameForId(string id, string libraryRoot, string bundledRoot, out bool unavailable)
         {
             unavailable = false;

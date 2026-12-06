@@ -972,6 +972,99 @@ class GuardsScoreCarryOver(ScratchCase):
                 rows[current][1] = [] if text == "none" else text.split(" | ")
         return code, out.getvalue(), rows
 
+    def gallery_score(self, available, alter=None, prepared=False):
+        guards = self.guards
+        linked = "GALLERY_LINKED_XML"
+        labels = list(dict.fromkeys(label for c in guards.CASES if c[6] == guards.GALLERY_FLAG
+                                    for label in guards.gallery_expectations(c[8])))
+        self.assertIn(linked, labels)
+        self.assertGreater(len(labels), 1)
+        # A future row outside this shard must still have observable evidence in every partial baseline.
+        future = "GALLERY_FUTURE_UNSELECTED"
+        labels.append(future)
+        all_labels = labels + ["OTHER_FIXTURE"]
+        project, (artifact,) = self.tree.project("gallery.csproj", [
+            ("gallery.dll", [label + ".cs" for label in all_labels], "Gallery")])
+        plan = [(label, self.tree.source(label + ".cs"), b"clean", ("MUTANT-" + label).encode(), project,
+                 artifact, "--other-fixture" if label == "OTHER_FIXTURE" else guards.GALLERY_FLAG,
+                 "fixture.txt", label) for label in all_labels]
+        def report(flag, marker):
+            loaded = Path(artifact).read_bytes().split(b"+")
+            active = next((label for label in all_labels if any(
+                segment.removeprefix(b"BUILT ").strip() == ("MUTANT-" + label).encode() for segment in loaded)), None)
+            if flag == "--other-fixture":
+                if active == "OTHER_FIXTURE":
+                    return "FAIL: OTHER_FIXTURE\nRESULT=FAIL\n", 1, None
+                return "PASS: OTHER_FIXTURE\nRESULT=PASS\n", 0, None
+            self.assertEqual(flag, guards.GALLERY_FLAG)
+            lines = ["GALLERY_HOST_SHA256=" + "a" * 64]
+            for label in labels:
+                if label == linked and not available:
+                    lines.append(guards.GALLERY_LINK_MARKER)
+                else:
+                    lines.append(("FAIL: " if active == label else "PASS: ") + label)
+            code = 1 if active or not available else 0
+            lines.append("RESULT=FAIL" if active else ("RESULT=PASS" if available else "RESULT=NOT_RUN"))
+            if alter:
+                lines, code = alter(lines, code, active)
+            return "\n".join(lines) + "\n", code, None
+        child = {"DESKTOP_AI_COMPANION_GALLERY_LINK_FIXTURE": str(self.scratch / "gallery-link-fixture")} if prepared else {}
+        self.tree.watched_selftest = report
+        selected = [case for case in plan if case[0] != future]
+        return self.score(selected, catalogue=plan, patches=((guards, "CHILD_ENV", child),)), [c[0] for c in selected]
+
+    def test_GUARDS_GALLERY_MISSING_LINK_GRADES_RUNNABLE_ROWS(self):
+        (code, text, rows), labels = self.gallery_score(False)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(rows["GALLERY_LINKED_XML"][0], self.guards.GALLERY_LINK_OUTCOME)
+        for label in labels:
+            if label != "GALLERY_LINKED_XML":
+                self.assertEqual(rows[label], ["FIRED", ["FAIL: " + label]], text)
+        self.assertEqual(len(self.tree.builds), len(labels) - 1)
+        self.assertIn("%d/%d fired." % (len(labels) - 1, len(labels) - 1), text)
+        self.assertIn("1 case(s) NOT RUN: " + self.guards.GALLERY_LINK_REASON, text)
+
+    def test_GUARDS_GALLERY_PREPARED_LINK_GRADES_EVERY_ROW(self):
+        (code, text, rows), labels = self.gallery_score(True, prepared=True)
+        self.assertEqual(code, 0, text)
+        for label in labels:
+            self.assertEqual(rows[label], ["FIRED", ["FAIL: " + label]], text)
+        self.assertEqual(len(self.tree.builds), len(labels))
+        self.assertNotIn("case(s) NOT RUN:", text)
+
+    def test_GUARDS_GALLERY_REFUSES_UNPROVEN_BASELINES(self):
+        for name, available, prepared, old, new in (
+            ("missing sibling", False, False, "PASS: GALLERY_LINKED_ENTRY", ""),
+            ("missing unselected future witness", False, False, "PASS: GALLERY_FUTURE_UNSELECTED", ""),
+            ("duplicate sibling", False, False, "PASS: GALLERY_LINKED_ENTRY", "PASS: GALLERY_LINKED_ENTRY\nPASS: GALLERY_LINKED_ENTRY"),
+            ("missing strong proof", True, True, "PASS: GALLERY_LINKED_XML", ""),
+            ("malformed claim", True, True, "PASS: GALLERY_LINKED_XML", "FAIL: GALLERY_LINKED_XML"),
+            ("claimed unavailable", False, True, "", ""),
+            ("failing sibling", False, False, "PASS: GALLERY_LINKED_ENTRY", "FAIL: GALLERY_LINKED_ENTRY"),
+            ("unknown prerequisite", False, False, self.guards.GALLERY_LINK_MARKER, "NOT RUN: unknown"),
+        ):
+            with self.subTest(name=name):
+                def alter(lines, code, active):
+                    lines = [line.replace(old, new) for line in lines] if old else lines
+                    if any(line.startswith("FAIL:") for line in lines):
+                        lines[-1] = "RESULT=FAIL"
+                        code = 1
+                    return lines, code
+                (code, text, _), _ = self.gallery_score(available, alter, prepared)
+                self.assertEqual(code, 2, text)
+                self.assertIn("BASELINE NOT GREEN for " + self.guards.GALLERY_FLAG, text)
+                self.assertFalse(self.tree.builds)
+
+    def test_GUARDS_GALLERY_PASSING_SIBLING_MUTANT_STILL_SURVIVES(self):
+        def alter(lines, code, active):
+            if active == "GALLERY_LINKED_ENTRY":
+                lines = [line.replace("FAIL: GALLERY_LINKED_ENTRY", "PASS: GALLERY_LINKED_ENTRY") for line in lines]
+                lines[-1] = "RESULT=NOT_RUN"
+            return lines, code
+        (code, text, rows), _ = self.gallery_score(False, alter)
+        self.assertEqual(code, 1, text)
+        self.assertEqual(rows["GALLERY_LINKED_ENTRY"], ["SURVIVED", []], text)
+
     def restore_lines(self, text):
         return [line for line in text.splitlines() if line.startswith("        switch restore of ")]
 

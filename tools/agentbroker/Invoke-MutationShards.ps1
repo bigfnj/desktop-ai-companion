@@ -49,6 +49,8 @@ $guardWithheldIds = @(
     'the SendInput P/Invoke resolves against a DLL that does not exist',
     "the self-test's pairing keypress is deleted"
 )
+$galleryFileLinkCase = 'w2-petload: classify a refused XML link as unreadable'
+$galleryFileLinkReason = '(GALLERY_LINKED_XML: Windows file symlink privilege unavailable, error 1314)'
 function Get-SuitePolicy([ValidateSet('Guards', 'AgentFlow')][string]$Name) {
     if ($Name -eq 'AgentFlow') { return @{ Harness = 'tests/mutate-agentflow.py'; WithheldIds = @() } }
     return @{ Harness = 'tests/mutate-selftest-guards.py'; WithheldIds = $guardWithheldIds }
@@ -346,6 +348,7 @@ function Test-ShardVerdict([string]$Text, $Plan, [int]$ExitCode,
         $id = $row.Groups['id'].Value
         Assert-Fixed ($expected.ContainsKey($id) -and $seen.Add($id)) 'unexpected_or_duplicate_verdict'
         if ($row.Groups['outcome'].Value -ceq 'FIRED') {
+            Assert-Fixed ($id -cnotin $allowedWithheld) 'real_input_case_ran'
             $suffix = $row.Groups['details'].Value.Trim()
             Assert-Fixed ($suffix.Length -eq 0 -or ($SuiteName -eq 'AgentFlow' -and
                 $suffix -cmatch '^\(\+[1-9][0-9]* other failures\)$')) 'unexpected_verdict_suffix'
@@ -353,6 +356,10 @@ function Test-ShardVerdict([string]$Text, $Plan, [int]$ExitCode,
         }
         elseif ($row.Groups['outcome'].Value -ceq 'NOT RUN' -and $id -cin $allowedWithheld) {
             Assert-Fixed ($row.Groups['details'].Value.Contains('DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1')) 'withheld_reason_invalid'
+            $withheld++
+        }
+        elseif ($SuiteName -ceq 'Guards' -and $row.Groups['outcome'].Value -ceq 'NOT RUN' -and $id -ceq $galleryFileLinkCase) {
+            Assert-Fixed ($row.Groups['details'].Value.Trim() -ceq $galleryFileLinkReason) 'withheld_reason_invalid'
             $withheld++
         }
         else { throw 'mutation_verdict_failed' }
@@ -563,6 +570,14 @@ function Run-SelfTest {
     $log = "PREBUILD START`nPREBUILD EXIT=0`nCASEPLAN $runtime`n  baseline clean`n  first synthetic case                                 FIRED`n  $($guardWithheldIds[1]) NOT RUN (DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1)`nrestoring and rebuilding the clean tree`n1/1 fired.`n"
     $result = Test-ShardVerdict $log $first 0
     Assert-Fixed ($result.Fired -eq 1 -and $result.Withheld -eq 1) 'selftest_safe_verdict_failed'; $checks++
+    $galleryPlan = Plan @(@{ index = 1L; id = $galleryFileLinkCase }, $allCases[2]) $first.selection
+    $galleryLog = $log.Replace('first synthetic case                                 FIRED', "$galleryFileLinkCase NOT RUN $galleryFileLinkReason").Replace('1/1 fired.', '0/0 fired.')
+    $galleryVerdict = Test-ShardVerdict $galleryLog $galleryPlan 0
+    Assert-Fixed ($galleryVerdict.Fired -eq 0 -and $galleryVerdict.Withheld -eq 2) 'selftest_gallery_privilege_verdict'; $checks++
+    foreach ($badGallery in @($galleryLog.Replace('error 1314', 'error 5'), $log.Replace('first synthetic case', $galleryFileLinkCase).Replace("NOT RUN (DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1)", 'FIRED').Replace('1/1 fired.', '2/2 fired.'))) {
+        $refused = $false; try { $null = Test-ShardVerdict $badGallery $galleryPlan 0 } catch { $refused = $true }
+        Assert-Fixed $refused 'selftest_gallery_invalid_verdict'; $checks++
+    }
     foreach ($badLog in @($log.Replace('FIRED', 'SURVIVED'), $log.Replace('FIRED', 'NO-OP'), $log.Replace('FIRED', 'BROKEN'),
         $log.Replace('1/1 fired.', '0/1 fired.'), $log.Replace('  baseline clean', 'baseline missing'),
         $log.Replace('first synthetic case', 'unselected synthetic case'), $log.Replace('NOT RUN', 'WRONG'),
@@ -898,9 +913,12 @@ print(json.dumps(sorted({os.path.relpath(case[1],root).replace(os.sep,"/") for c
     Assert-Fixed ($results.Count -eq $jobs.Count + $imported.Count -and @($results.Where({ -not $_.Success })).Count -eq 0) 'one_or_more_shards_failed'
     $fired = [int]($results | Measure-Object Fired -Sum).Sum
     $withheld = [int]($results | Measure-Object Withheld -Sum).Sum
-    Assert-Fixed ($withheld -eq $withheldIds.Count -and $fired + $withheld -eq $whole.inventoryCount) 'complete_inventory_verdict_unproven'
+    # Required real-input cases cannot fire. The only additional permitted skip is the exact gallery privilege verdict.
+    $galleryWithheld = $withheld - $withheldIds.Count
+    $hasGalleryCase = $Suite -ceq 'Guards' -and $galleryFileLinkCase -cin $whole.cases.id
+    Assert-Fixed (($galleryWithheld -eq 0 -or ($galleryWithheld -eq 1 -and $hasGalleryCase)) -and $fired + $withheld -eq $whole.inventoryCount) 'complete_inventory_verdict_unproven'
     $summary = @{ Result = $(if ($withheld -eq 0) { 'PASS' } else { 'PASS_WITH_WITHHELD' }); Suite = $Suite; SourceCommit = $Commit; InventorySha256 = $whole.inventorySha256;
-        InventoryCount = $whole.inventoryCount; Fired = $fired; Withheld = $withheld; RealInputAllowed = $false; SourcesRestored = $true; TargetBytesRestored = $true }
+        InventoryCount = $whole.inventoryCount; Fired = $fired; Withheld = $withheld; GalleryFileLinkWithheld = $galleryWithheld; RealInputAllowed = $false; SourcesRestored = $true; TargetBytesRestored = $true }
     Write-NewUtf8 (Join-Path $pool 'summary.json') ($summary | ConvertTo-Json -Compress)
     $summary | ConvertTo-Json -Compress
     exit 0

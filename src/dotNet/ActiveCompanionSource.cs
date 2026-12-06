@@ -77,7 +77,7 @@ namespace DesktopAICompanion
 
         internal enum Kind
         {
-            /// <summary>Nothing to run: no copy in settings and no companion file. The caller runs the built-in.</summary>
+            /// <summary>Nothing to run: no copy in settings and no readable companion file. The caller runs the built-in.</summary>
             None,
             /// <summary>The localxml= file the app was started with.</summary>
             LocalXmlArgument,
@@ -108,6 +108,8 @@ namespace DesktopAICompanion
             public string Fallback;
             /// <summary>Why the settings copy runs, for the log line (<see cref="Kind.SettingsCopy"/> only).</summary>
             public string Reason;
+            /// <summary>Reason an installed definition failed when the saved copy is being tried in its place.</summary>
+            public string FileFailure;
         }
 
         internal static string PackMarker(string xml) { return PackPrefix + HashOf(xml); }
@@ -184,7 +186,15 @@ namespace DesktopAICompanion
             bool haveFile = false;
             if (readPack != null)
             {
-                try { haveFile = readPack(activeId, out fileXml, out fileError) && !string.IsNullOrWhiteSpace(fileXml); }
+                try
+                {
+                    haveFile = readPack(activeId, out fileXml, out fileError);
+                    if (haveFile && string.IsNullOrWhiteSpace(fileXml))
+                    {
+                        haveFile = false;
+                        fileError = "The companion file contains no XML text.";
+                    }
+                }
                 catch (Exception ex) { haveFile = false; fileError = ex.Message; }
             }
             if (!haveFile && string.IsNullOrEmpty(fileError)) fileError = "it was not found";
@@ -193,7 +203,7 @@ namespace DesktopAICompanion
             {
                 if (haveFile)
                     return new Choice { Xml = fileXml, Source = PackMarker(fileXml), Kind = Kind.CompanionFile };
-                return new Choice { Kind = Kind.None, Reason = "there is no companion file (" + fileError + ") and no copy in settings" };
+                return new Choice { Kind = Kind.None, Reason = "The companion file could not be read (" + fileError + "). There is no copy in settings." };
             }
 
             string cachedHash = HashOf(cached);
@@ -218,6 +228,7 @@ namespace DesktopAICompanion
                 {
                     Xml = cached, Source = cachedSource ?? "", Kind = Kind.SettingsCopy,
                     Reason = "its companion file could not be read (" + fileError + ")",
+                    FileFailure = fileError,
                 };
 
             // A declared copy of the file, or an undeclared one (1.5.0 and earlier) of the same companion, that differs

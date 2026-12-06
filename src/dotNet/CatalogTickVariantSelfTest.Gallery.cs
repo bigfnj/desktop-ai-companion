@@ -3,6 +3,8 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Security.Cryptography;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -16,10 +18,13 @@ namespace DesktopAICompanion
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool GetVolumeNameForVolumeMountPoint(string mount, StringBuilder volume, int capacity);
 
+        private const string GalleryLinkNotRun =
+            "NOT RUN: GALLERY_LINKED_XML (Windows file symlink privilege unavailable, error 1314)";
+
         internal static bool RunGallery()
         {
             var report = new StringBuilder();
-            bool ok = true;
+            bool ok = true, complete = false;
             void Check(string name, bool passed)
             {
                 report.AppendLine((passed ? "PASS: " : "FAIL: ") + name);
@@ -29,20 +34,21 @@ namespace DesktopAICompanion
             {
                 using (var assembly = File.OpenRead(typeof(CatalogTickVariantSelfTest).Assembly.Location))
                     report.AppendLine("GALLERY_HOST_SHA256=" + Convert.ToHexString(SHA256.HashData(assembly)));
-                GalleryFileAccess(Check, true, note => report.AppendLine(note));
+                complete = GalleryFileAccess(Check, true, note => report.AppendLine(note));
             }
             catch (Exception ex) { Check("Gallery fixture threw " + ex.GetType().Name + ": " + ex.Message, false); }
-            report.AppendLine(ok ? "RESULT=PASS" : "RESULT=FAIL");
+            report.AppendLine(!ok ? "RESULT=FAIL" : complete ? "RESULT=PASS" : "RESULT=NOT_RUN");
             Console.Out.Write(report.ToString());
             try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "dp-catalog-gallery-selftest.txt"), report.ToString()); }
             catch (IOException) { return false; }
             catch (UnauthorizedAccessException) { return false; }
-            return ok;
+            return ok && complete;
         }
 
         // All files and alias targets are newly created under this invocation's private temporary directory.
-        private static void GalleryFileAccess(Action<string, bool> check, bool requireFileLink, Action<string> note)
+        private static bool GalleryFileAccess(Action<string, bool> check, bool requireFileLink, Action<string> note)
         {
+            bool complete = true;
             string scratch = Path.Combine(Path.GetTempPath(), "gallery-files-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(scratch);
             try
@@ -66,12 +72,16 @@ namespace DesktopAICompanion
                 bool junctionRefused = false;
                 WithGalleryJunction(leafAlias, folderTarget, () => junctionRefused = GalleryLeafRefused(pets));
                 string prepared = requireFileLink ? Environment.GetEnvironmentVariable("DESKTOP_AI_COMPANION_GALLERY_LINK_FIXTURE") : null;
-                bool? fileRefused = string.IsNullOrEmpty(prepared)
-                    ? ProbeNewGalleryLink(pets, leafAlias, sameEntry, note)
+                bool? fileRefused = prepared == null
+                    ? ProbeNewGalleryLink(pets, leafAlias, sameEntry)
                     : ProbePreparedGalleryLink(prepared, note);
                 if (fileRefused.HasValue) check("GALLERY_LINKED_XML", junctionRefused && fileRefused.Value);
-                else if (requireFileLink) check("GALLERY_LINKED_XML", false);
-                else check("GALLERY_LINKED_XML (junction at XML leaf)", junctionRefused);
+                else
+                {
+                    complete = false;
+                    note(GalleryLinkNotRun);
+                    if (!requireFileLink || !junctionRefused) check("GALLERY_XML_LEAF_JUNCTION", junctionRefused);
+                }
 
                 string entryAlias = Path.Combine(pets, "gallery-alias");
                 WithGalleryJunction(entryAlias, entry, delegate
@@ -102,6 +112,8 @@ namespace DesktopAICompanion
                         id, smallLimit, out byte[] volumeBytes, out _) == CatalogActResult.Done &&
                     volumeBytes != null && volumeBytes.SequenceEqual(content);
                 check("GALLERY_REDIRECTED_ROOT", direct && ancestor && volumeRoot);
+                check("GALLERY_DANGLING_ROOT", GalleryDanglingRoot(scratch, id));
+                check("GALLERY_KNOWN_FILE_READ_RIGHTS", GalleryKnownFileReadRights(scratch, id, content));
 
                 const int prefixLength = 5;
                 int observations = 0;
@@ -138,6 +150,69 @@ namespace DesktopAICompanion
             finally { Directory.Delete(scratch, true); }
 
             GalleryUse(check);
+            return complete;
+        }
+
+        private static bool GalleryDanglingRoot(string scratch, string id)
+        {
+            string removed = Directory.CreateDirectory(Path.Combine(scratch, "detached-library")).FullName;
+            string configured = Path.Combine(scratch, "configured-library");
+            bool matched = false;
+            WithGalleryJunction(configured, removed, delegate
+            {
+                // Model a disconnected private library. Only the explicit, newly created empty target is removed.
+                Directory.Delete(removed, false);
+                bool stillConfigured = (File.GetAttributes(configured) & FileAttributes.ReparsePoint) != 0;
+                CatalogActResult dangling = CatalogFiles.ReadGalleryPetXml(configured, id, 4096,
+                    out byte[] danglingBytes, out string reason);
+                CatalogActResult absent = CatalogFiles.ReadGalleryPetXml(removed, id, 4096,
+                    out byte[] absentBytes, out _);
+                matched = stillConfigured && !Directory.Exists(removed) && dangling == CatalogActResult.Unsafe &&
+                    danglingBytes == null && !string.IsNullOrWhiteSpace(reason) &&
+                    absent == CatalogActResult.AlreadyAbsent && absentBytes == null;
+            });
+            return matched;
+        }
+
+        private static bool GalleryKnownFileReadRights(string scratch, string id, byte[] content)
+        {
+            string library = Directory.CreateDirectory(Path.Combine(scratch, "known-file-library")).FullName;
+            string entry = Directory.CreateDirectory(Path.Combine(library, id)).FullName;
+            string leaf = Path.Combine(entry, "animations.xml");
+            try
+            {
+                File.WriteAllBytes(leaf, content);
+                using (var identity = WindowsIdentity.GetCurrent())
+                {
+                    foreach (string path in new[] { entry, library })
+                    {
+                        var dir = new DirectoryInfo(path);
+                        var acl = dir.GetAccessControl(AccessControlSections.Access);
+                        // This deny applies only to listing this fresh directory. Its known child keeps its own permissions.
+                        acl.AddAccessRule(new FileSystemAccessRule(identity.User, FileSystemRights.ListDirectory,
+                            InheritanceFlags.None, PropagationFlags.None, AccessControlType.Deny));
+                        dir.SetAccessControl(acl);
+                    }
+                }
+                bool ListingDenied(string directory)
+                {
+                    try { Directory.GetFileSystemEntries(directory); return false; }
+                    catch (UnauthorizedAccessException) { return true; }
+                }
+                bool rootListingDenied = ListingDenied(library);
+                bool entryListingDenied = ListingDenied(entry);
+                CatalogActResult read = CatalogFiles.ReadGalleryPetXml(library, id, 4096,
+                    out byte[] bytes, out string error);
+                return rootListingDenied && entryListingDenied && read == CatalogActResult.Done &&
+                    error == null && bytes != null && bytes.SequenceEqual(content);
+            }
+            finally
+            {
+                // No enumeration or permission reset is needed to retire these three known, owned paths.
+                File.Delete(leaf);
+                Directory.Delete(entry, false);
+                Directory.Delete(library, false);
+            }
         }
 
         private static bool GalleryLeafRefused(string pets)
@@ -146,12 +221,11 @@ namespace DesktopAICompanion
                 CatalogActResult.NotAFile && bytes == null && error == CatalogFiles.LinkReason;
         }
 
-        private static bool? ProbeNewGalleryLink(string pets, string link, string target, Action<string> note)
+        private static bool? ProbeNewGalleryLink(string pets, string link, string target)
         {
             try { File.CreateSymbolicLink(link, target); }
             catch (IOException ex) when ((ex.HResult & 0xffff) == 1314)
             {
-                note("INFO: GALLERY_LINKED_XML file symlink unavailable: Windows did not grant link creation privilege.");
                 return null;
             }
             try { return GalleryLeafRefused(pets); }
@@ -161,6 +235,15 @@ namespace DesktopAICompanion
         // A focused verifier can prepare the one file symlink while the application remains unelevated.
         // Inspect only the agreed sibling of its private marker directory, without writing into it.
         private static bool ProbePreparedGalleryLink(string supplied, Action<string> note)
+        {
+            try { return PreparedGalleryLinkRefused(supplied, note); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            note("INFO: GALLERY_LINKED_XML prepared file symlink could not be inspected.");
+            return false;
+        }
+
+        private static bool PreparedGalleryLinkRefused(string supplied, Action<string> note)
         {
             string parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetTempPath()));
             if (parent != null)

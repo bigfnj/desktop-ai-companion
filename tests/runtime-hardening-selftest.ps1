@@ -2731,12 +2731,14 @@ Assert-True (
 # (ActiveCompanionSource) and is skipped when the copy already in settings is what runs (persistCandidate); since
 # the lane's fix round it goes through ActiveCompanionSource.Commit, handed the store's SetXml and the data folder.
 $startUpCtorBody = Get-MethodBody $startUpCodeHost 'public StartUp(ProcessIcon processIcon)' @("`n        private ", "`n        internal ", "`n        public ")
-Assert-True ($startUpCtorBody.Length -gt 0) 'the StartUp constructor was located'
-$rekey = $startUpCtorBody.IndexOf('activeId = CompanionCatalog.BuiltInPetId;')
-$keyed = $startUpCtorBody.IndexOf('animations.PetTypeId = activeId;')
+$startupSelection = Get-MethodBody $startUpCodeHost 'internal static void LoadActivePet(' @("`n        private ", "`n        internal ", "`n        public ")
+$startupSelectionWired = $startUpCtorBody -cmatch 'LoadActivePet\(message => pi\.ShowBalloon\("Companion at startup", message, null\),\s*out xml, out animations, out activeSlotIsCustom\);\s*ApplyTrayIcon\(xml\);'
+Assert-True ($startupSelectionWired -and $startupSelection.Length -gt 0) 'the StartUp constructor was located and stages the active pet with its tray notification'
+$rekey = $startupSelection.IndexOf('activeId = CompanionCatalog.BuiltInPetId;')
+$keyed = $startupSelection.IndexOf('animations.PetTypeId = activeId;')
 Assert-True (
     $rekey -ge 0 -and $keyed -gt $rekey -and
-    $startUpCtorBody -cmatch 'if \(!fellBackToBuiltIn && persistCandidate\)\s*\{\s*string persistWarning;\s*persisted = ActiveCompanionSource\.Commit\(choice, activeId, Program\.MyData\.SetXml,'
+    $startupSelection -cmatch 'if \(!fellBackToBuiltIn && persistCandidate\)\s*\{\s*string persistWarning;\s*persisted = ActiveCompanionSource\.Commit\(choice, activeId, Program\.MyData\.SetXml,'
 ) 'a rejected configured pet leaves the built-in keyed as the built-in and the rejected XML unpersisted'
 
 # The preview registry entry goes on the THROW path too (F307), not only on the null return.
@@ -5679,7 +5681,7 @@ Assert-True ($briRealInputLine.Success -and $briFirstModuleAt -gt $briRealInputL
 # and the store's plumbing; what no self-test can reach is the WIRING inside the StartUp constructor and the two
 # callers' declarations, which need a live runtime. So the ARGUMENTS and the ORDER are pinned here, on comment-stripped
 # sources, with the old shape's absence. Positive control first: the constructor was located and still stages a pet.
-$sspCtor = Get-MethodBody $startUpCodeHost 'public StartUp(ProcessIcon processIcon)' @("`n        private ", "`n        internal ", "`n        public ")
+$sspCtor = $startupSelection
 Assert-True ($sspCtor.Length -gt 0 -and
     $sspCtor.Contains('bool staged = candidate != null && TryStageRuntime(candidate, activeFactor, out xml, out animations, out error);')) (
     'stale-pet-xml: the StartUp constructor was located, and it stages the resolved companion only when there is one')

@@ -286,86 +286,8 @@ namespace DesktopAICompanion
                 AddDebugInfo(DEBUG_TYPE.info, "debug window started");
             }
             
-            // Key the active/default pet by its real id (persisted activePetId) so per-pet size/sound follow
-            // the actual pet, not the "" active-slot placeholder. Defaults to the built-in pet.
-            string activeId = Program.MyData != null ? Program.MyData.GetActivePetId() : CompanionCatalog.BuiltInPetId;
-
-            // WHICH DEFINITION THE DEFAULT COMPANION RUNS (app 1.5.1, BACKLOG N-stale-pet-xml-01). Until 1.5.1 this
-            // took the full copy saved in settings.json whenever there was one and never read the companion's own
-            // file, so a companion updated after it was picked kept its old definition through every restart, the
-            // owner's pink_sheep three weeks behind its fix. Now the companion file wins over a copy OF it that differs
-            // from it, a companion XML loaded by hand is kept, and localxml= still comes first. The rule and the cost
-            // that remains are on ActiveCompanionSource: an undeclared 1.5.0 copy is judged by its header name, which
-            // different companions can share and a hand-edit keeps, so such a copy is replaced too, and is first kept
-            // in a side file in the data folder (Commit, below).
-            ActiveCompanionSource.Choice choice = ActiveCompanionSource.Resolve(
-                Program.InitialXmlOverride, activeId, Program.MyData.GetXml(), Program.MyData.GetXmlSource(),
-                CompanionCatalog.TryReadPetXml);
-            string candidate = choice.Xml;
-            string candidateSource = choice.Source;
-            // False only when the copy already in settings is what runs after the file was rejected: nothing to write.
-            bool persistCandidate = true;
-
-            string error = choice.Reason;
-            double activeFactor = Program.MyData.GetEffectivePetScaleFactorD(activeId);
-            bool fellBackToBuiltIn = false;
-            bool staged = candidate != null && TryStageRuntime(candidate, activeFactor, out xml, out animations, out error);
-            if (!staged && choice.Fallback != null)
-            {
-                // The companion file did not stage. The copy in settings ran before this launch and still can, which
-                // is never worse than 1.5.0 was; it stays in settings exactly as it is.
-                AddDebugInfo(DEBUG_TYPE.warning,
-                    "[companions] the companion file for '" + activeId + "' was rejected (" + error +
-                    "); running the copy saved in settings instead");
-                candidate = choice.Fallback;
-                persistCandidate = false;
-                choice = new ActiveCompanionSource.Choice
-                {
-                    Xml = candidate, Source = Program.MyData.GetXmlSource(),
-                    Kind = ActiveCompanionSource.Kind.SettingsCopy, Reason = "its companion file was rejected",
-                };
-                candidateSource = choice.Source;
-                staged = TryStageRuntime(candidate, activeFactor, out xml, out animations, out error);
-            }
-            if (!staged)
-            {
-                AddDebugInfo(DEBUG_TYPE.warning, "Configured pet rejected: " + error);
-                // The BUILT-IN is what runs now, so it is keyed and scaled as the built-in (F305): the
-                // rejected pet's id used to stay on PetTypeId, so its per-pet size, mute and speech routing
-                // applied to a sheep, and its XML was then re-persisted under that id. The rejected XML is
-                // left in settings untouched instead, so a host that later accepts it brings it back, which
-                // is the promise the persist-failure warning (ActiveCompanionSource.Commit) makes for a pet
-                // that is not its companion file.
-                fellBackToBuiltIn = true;
-                activeId = CompanionCatalog.BuiltInPetId;
-                activeFactor = Program.MyData.GetEffectivePetScaleFactorD(activeId);
-                candidate = Properties.Resources.animations;
-                if (!TryStageRuntime(candidate, activeFactor, out xml, out animations, out error))
-                    throw new InvalidDataException("The built-in pet failed validation: " + error);
-            }
-            animations.PetTypeId = activeId;
-            animations.Activate();
-            activeSlotIsCustom = !fellBackToBuiltIn && ActiveCompanionSource.IsCustomMarker(candidateSource);
-            // The launch's write, then its one line naming where the default companion came from. Commit keeps a copy
-            // replaced on its header name alone in a side file in the data folder BEFORE it saves the replacement, and
-            // saves nothing if that side file cannot be written, so a user's own XML is never lost to the name rule. The
-            // line comes AFTER the write and says a copy was replaced only when the write succeeded: logged before it,
-            // a failed write left a line claiming a replacement that the next launch would announce again. The write
-            // makes the copy current, so the next launch does not say it again. A failed write is warned by Commit's
-            // own sentence, which says what the next launch will really run.
-            bool persisted = false;
-            string keptAt = null;
-            if (!fellBackToBuiltIn && persistCandidate)
-            {
-                string persistWarning;
-                persisted = ActiveCompanionSource.Commit(choice, activeId, Program.MyData.SetXml, AppPaths.DataRoot,
-                                                         out keptAt, out persistWarning);
-                if (!persisted) AddDebugInfo(DEBUG_TYPE.warning, persistWarning);
-            }
-            AddDebugInfo(DEBUG_TYPE.info, fellBackToBuiltIn
-                ? "[companions] the default companion runs as the built-in " + CompanionCatalog.BuiltInPetId +
-                  " because what was configured could not run"
-                : ActiveCompanionSource.Describe(choice, activeId, persisted, keptAt));
+            LoadActivePet(message => pi.ShowBalloon("Companion at startup", message, null),
+                out xml, out animations, out activeSlotIsCustom);
 
                 // Set animation icon
             ApplyTrayIcon(xml);
@@ -490,6 +412,103 @@ namespace DesktopAICompanion
             return "tick companion '" + name + "' is drawn at " + Math.Round(staged.ScaleFactorD * 100.0).ToString(inv)
                 + "%, not the " + Math.Round(staged.SizeLoweredForBudgetFrom * 100.0).ToString(inv)
                 + "% asked for: its frames at that size would pass the runtime's frame pixel budget";
+        }
+
+        // Stages the startup selection before a tray icon is applied or any companion window opens.
+        internal static void LoadActivePet(Action<string> notify, out Xml xml, out Animations animations, out bool activeSlotIsCustom)
+        {
+            xml = null;
+            animations = null;
+            // Key the active/default pet by its real id (persisted activePetId) so per-pet size/sound follow
+            // the actual pet, not the "" active-slot placeholder. Defaults to the built-in pet.
+            string activeId = Program.MyData != null ? Program.MyData.GetActivePetId() : CompanionCatalog.BuiltInPetId;
+
+            // WHICH DEFINITION THE DEFAULT COMPANION RUNS (app 1.5.1, BACKLOG N-stale-pet-xml-01). Until 1.5.1 this
+            // took the full copy saved in settings.json whenever there was one and never read the companion's own
+            // file, so a companion updated after it was picked kept its old definition through every restart, the
+            // owner's pink_sheep three weeks behind its fix. Now the companion file wins over a copy OF it that differs
+            // from it, a companion XML loaded by hand is kept, and localxml= still comes first. The rule and the cost
+            // that remains are on ActiveCompanionSource: an undeclared 1.5.0 copy is judged by its header name, which
+            // different companions can share and a hand-edit keeps, so such a copy is replaced too, and is first kept
+            // in a side file in the data folder (Commit, below).
+            ActiveCompanionSource.Choice choice = ActiveCompanionSource.Resolve(
+                Program.InitialXmlOverride, activeId, Program.MyData.GetXml(), Program.MyData.GetXmlSource(),
+                CompanionCatalog.TryReadPetXml);
+            string candidate = choice.Xml;
+            string candidateSource = choice.Source;
+            // False only when the copy already in settings is what runs after the file was rejected: nothing to write.
+            bool persistCandidate = true;
+
+            string error = choice.Reason;
+            string notice = null;
+            double activeFactor = Program.MyData.GetEffectivePetScaleFactorD(activeId);
+            bool fellBackToBuiltIn = false;
+            bool staged = candidate != null && TryStageRuntime(candidate, activeFactor, out xml, out animations, out error);
+            if (!staged && choice.Fallback != null)
+            {
+                // The companion file did not stage. The copy in settings ran before this launch and still can, which
+                // is never worse than 1.5.0 was; it stays in settings exactly as it is.
+                AddDebugInfo(DEBUG_TYPE.warning,
+                    "[companions] the companion file for '" + activeId + "' was rejected (" + error +
+                    "); running the copy saved in settings instead");
+                candidate = choice.Fallback;
+                persistCandidate = false;
+                choice = new ActiveCompanionSource.Choice
+                {
+                    Xml = candidate, Source = Program.MyData.GetXmlSource(),
+                    Kind = ActiveCompanionSource.Kind.SettingsCopy, Reason = "its companion file was rejected",
+                    FileFailure = error,
+                };
+                candidateSource = choice.Source;
+                staged = TryStageRuntime(candidate, activeFactor, out xml, out animations, out error);
+            }
+            if (!staged)
+            {
+                AddDebugInfo(DEBUG_TYPE.warning, "Configured pet rejected: " + error);
+                // The BUILT-IN is what runs now, so it is keyed and scaled as the built-in (F305): the
+                // rejected pet's id used to stay on PetTypeId, so its per-pet size, mute and speech routing
+                // applied to a sheep, and its XML was then re-persisted under that id. The rejected XML is
+                // left in settings untouched instead, so a host that later accepts it brings it back, which
+                // is the promise the persist-failure warning (ActiveCompanionSource.Commit) makes for a pet
+                // that is not its companion file.
+                string reason = choice.FileFailure == null ? error
+                    : "Companion file: " + choice.FileFailure + " Saved copy: " + error;
+                notice = "Running the built-in " + CompanionCatalog.BuiltInPetId + " for '" + activeId + "'. " + reason;
+                fellBackToBuiltIn = true;
+                activeId = CompanionCatalog.BuiltInPetId;
+                activeFactor = Program.MyData.GetEffectivePetScaleFactorD(activeId);
+                candidate = Properties.Resources.animations;
+                if (!TryStageRuntime(candidate, activeFactor, out xml, out animations, out error))
+                    throw new InvalidDataException("The built-in pet failed validation: " + error);
+            }
+            else if (choice.FileFailure != null)
+            {
+                notice = "Running the saved copy of '" + activeId + "'. Companion file: " + choice.FileFailure;
+            }
+            animations.PetTypeId = activeId;
+            animations.Activate();
+            activeSlotIsCustom = !fellBackToBuiltIn && ActiveCompanionSource.IsCustomMarker(candidateSource);
+            // The launch's write, then its one line naming where the default companion came from. Commit keeps a copy
+            // replaced on its header name alone in a side file in the data folder BEFORE it saves the replacement, and
+            // saves nothing if that side file cannot be written, so a user's own XML is never lost to the name rule. The
+            // line comes AFTER the write and says a copy was replaced only when the write succeeded: logged before it,
+            // a failed write left a line claiming a replacement that the next launch would announce again. The write
+            // makes the copy current, so the next launch does not say it again. A failed write is warned by Commit's
+            // own sentence, which says what the next launch will really run.
+            bool persisted = false;
+            string keptAt = null;
+            if (!fellBackToBuiltIn && persistCandidate)
+            {
+                string persistWarning;
+                persisted = ActiveCompanionSource.Commit(choice, activeId, Program.MyData.SetXml, AppPaths.DataRoot,
+                                                         out keptAt, out persistWarning);
+                if (!persisted) AddDebugInfo(DEBUG_TYPE.warning, persistWarning);
+            }
+            AddDebugInfo(DEBUG_TYPE.info, fellBackToBuiltIn
+                ? "[companions] the default companion runs as the built-in " + CompanionCatalog.BuiltInPetId +
+                  " because what was configured could not run"
+                : ActiveCompanionSource.Describe(choice, activeId, persisted, keptAt));
+            if (notice != null) notify(notice);
         }
 
         internal static bool TryStageRuntime(

@@ -8652,6 +8652,15 @@ CASES = (
 )
 
 
+CASES += (
+    ("w2-petload r2: startup does not deliver the fallback notice to the tray",
+     STARTUP,
+     b'LoadActivePet(message => pi.ShowBalloon("Companion at startup", message, null),',
+     b'LoadActivePet(message => { },',
+     "the StartUp constructor was located and stages the active pet with its tray notification"),
+)
+
+
 # The ONE baseline failure a branch is allowed to carry, and the reason it is safe to score
 # against. The self-test compares SMOKETEST.md's "N source invariants" figure to its own
 # assertion count, so a branch that ADDS an assertion cannot be green until the doc is updated --

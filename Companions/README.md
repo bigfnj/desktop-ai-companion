@@ -13,7 +13,7 @@ that the app verifies before install.
 
 ## Author and test a companion
 
-A runtime companion is one bounded UTF-8 `animations.xml` file containing:
+Author a companion as one bounded UTF-8 `animations.xml` file with these elements.
 
 - header metadata and a base64-encoded **48x48 ICO** tray icon;
 - a base64-encoded PNG sprite sheet with equal-sized grid cells;
@@ -33,7 +33,9 @@ To test one, drag a local `animations.xml` onto a running companion, or start:
 Only bounded, reparse-free local XML files are accepted. Remote `webxml=` and legacy `install=`
 arguments are recognised and refused. A rejected dropped file leaves the current companion unchanged.
 
-In the gallery, **Use** looks for the selected pet in the configured library first. The library can be redirected to another local folder. The pet's own directory and its `animations.xml` must be ordinary filesystem entries beneath that root. A missing library copy lets the gallery use the bundled copy. If the library copy exists but cannot be loaded, the gallery shows the reason and keeps the current companion.
+In the gallery, **Use** looks for the selected pet in the configured library first. The configured library can be a local folder, a mapped drive or a UNC share. The pet's own directory and its `animations.xml` must be ordinary filesystem entries beneath that root. A missing library copy lets the gallery use the bundled copy. If the library copy cannot be read or decoded, the gallery shows the read error and keeps the current companion. If the XML is readable but fails validation or staging, the gallery reports that it could not apply the companion.
+
+Startup, extra pets, module requests for pet XML, and tick settings in the Companions pane now read installed definitions only from ordinary files beneath the configured root, using valid UTF-8 (with or without a BOM) or BOM-marked UTF-16 or UTF-32 in either byte order. At startup, an unreadable installed definition can still run from its saved XML copy. If neither definition can run, the app starts the built-in eSheep and keeps the saved selection. A tray notification identifies the fallback and its reason.
 
 There is no separate validator executable. The previous instructions here built a `Tools\PetTester.sln`
 against a `.\Pets\` directory; neither has existed since the rename, and validation now lives in the app

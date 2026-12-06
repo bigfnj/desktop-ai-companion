@@ -280,6 +280,8 @@
         'packaging/New-AgentBrokerIcon.ps1'
         'tests/Measure-AgentBrokerCoordination.ps1'
         'tests/Measure-CiJobBudget.ps1'
+        # Prepared by hand for gallery guard mutations. The gate only parses this helper with the other PowerShell scripts.
+        'tests/New-GalleryFileLinkFixture.ps1'
         'tests/Test-AgentBrokerFixtureReadinessMutations.ps1'
         'tests/Test-CodexTransportSummary.ps1'
         'tests/Test-GateCacheCleanup.ps1'

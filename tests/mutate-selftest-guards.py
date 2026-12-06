@@ -39540,6 +39540,40 @@ CASES += (
      "A refused birth of another type was silenced by the first type's repeats"),
 )
 
+# Confirm the outcome of a disconnected configured library and least-privilege known-file reads.
+CASES += (
+    ("w2-petload R2: misclassify a disconnected configured library as an unreadable file",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'error = "The configured pet library or one of its parents could not be resolved.";\n                        return CatalogActResult.Unsafe;',
+     b'error = "The configured pet library or one of its parents could not be resolved.";\n                        return CatalogActResult.Unreadable;',
+     HOST_CSPROJ, HOST_DLL, "--catalog-gallery-selftest", "dp-catalog-gallery-selftest.txt", "GALLERY_DANGLING_ROOT"),
+    ("w2-petload R2: require directory listing to read a known file below the library",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'OpenRoot(path, id, out root, out rootFinal, FileTraverse | FileReadAttributes);',
+     b'OpenRoot(path, id, out root, out rootFinal, FileTraverse | FileReadAttributes | FileListDirectory);',
+     HOST_CSPROJ, HOST_DLL, "--catalog-gallery-selftest", "dp-catalog-gallery-selftest.txt", "GALLERY_KNOWN_FILE_READ_RIGHTS"),
+    ("w2-petload R2: require directory listing to read a known file inside the pet entry",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'CreateFile(entryPath, FileTraverse | FileReadAttributes, ShareRead | ShareWrite, IntPtr.Zero,',
+     b'CreateFile(entryPath, FileTraverse | FileReadAttributes | FileListDirectory, ShareRead | ShareWrite, IntPtr.Zero,',
+     HOST_CSPROJ, HOST_DLL, "--catalog-gallery-selftest", "dp-catalog-gallery-selftest.txt", "GALLERY_KNOWN_FILE_READ_RIGHTS"),
+)
+
+CASES += (
+    ("w2-petload r2: startup omits the built-in fallback reason",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b'notice = "Running the built-in " + CompanionCatalog.BuiltInPetId + " for \'" + activeId + "\'. " + reason;',
+     b'notice = "Running the built-in " + CompanionCatalog.BuiltInPetId + " for \'" + activeId + "\'.";',
+     HOST_CSPROJ, HOST_DLL, "--catalog-gallery-selftest", "dp-catalog-gallery-selftest.txt",
+     "GALLERY_STARTUP_BUILTIN_NOTICE"),
+    ("w2-petload r2: startup suppresses the saved-snapshot notification",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b'else if (choice.FileFailure != null)',
+     b'else if (choice.FileFailure != null && !staged)',
+     HOST_CSPROJ, HOST_DLL, "--catalog-gallery-selftest", "dp-catalog-gallery-selftest.txt",
+     "GALLERY_STARTUP_SNAPSHOT_NOTICE"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this
@@ -40790,6 +40824,45 @@ def case_order(plan):
     return sorted(zip(plan.indices, plan.cases), key=lambda pair: (pair[1][4] is None, pair[1][4] or ""))
 
 
+GALLERY_FLAG = "--catalog-gallery-selftest"
+GALLERY_LINK_LABEL = "GALLERY_LINKED_XML"
+GALLERY_LINK_REASON = "Windows file symlink privilege unavailable, error 1314"
+GALLERY_LINK_MARKER = "NOT RUN: %s (%s)" % (GALLERY_LINK_LABEL, GALLERY_LINK_REASON)
+GALLERY_LINK_OUTCOME = "NOT RUN (%s: %s)" % (GALLERY_LINK_LABEL, GALLERY_LINK_REASON)
+
+
+def gallery_expectations(expect):
+    return (expect,) if isinstance(expect, str) else expect
+
+
+def gallery_link_prerequisite(report, code):
+    """Return (withheld, error). A partial marker needs a verdict for every other Gallery mutation target."""
+    lines = report.splitlines()
+    notes = [line for line in lines if line.startswith("NOT RUN")]
+    footers = [line for line in lines if line.startswith("RESULT=")]
+    statuses = [line.split(": ", 1)[1] for line in lines if line.startswith(("PASS: ", "FAIL: "))]
+    targets = {fragment for case in CASES if case[6] == GALLERY_FLAG
+               for fragment in gallery_expectations(case[8])}
+    def witnessed(fragment):
+        return sum(fragment in label for label in statuses) == 1
+    hashes = [line for line in lines if line.startswith("GALLERY_HOST_SHA256=")]
+    has_hash = len(hashes) == 1 and re.fullmatch(r"GALLERY_HOST_SHA256=[0-9A-Fa-f]{64}", hashes[0])
+    if not notes and "RESULT=NOT_RUN" not in footers:
+        # A purported healthy report must include the strong assertion as well as every sibling.
+        if code == 0 and (not has_hash or footers != ["RESULT=PASS"] or lines[-1] != footers[0] or
+                          not all(witnessed(label) for label in targets)):
+            return False, "incomplete Gallery baseline or mutant report"
+        return False, None
+    child_env = CHILD_ENV if CHILD_ENV is not None else os.environ
+    valid = ("DESKTOP_AI_COMPANION_GALLERY_LINK_FIXTURE" not in child_env and
+             notes == [GALLERY_LINK_MARKER] and code == 1 and has_hash and
+             not any(GALLERY_LINK_LABEL in label for label in statuses) and
+             all(witnessed(label) for label in targets - {GALLERY_LINK_LABEL}) and
+             not aborted_lines(report) and footers == ["RESULT=FAIL" if has_failure(report) else "RESULT=NOT_RUN"] and
+             lines[-1] == footers[0])
+    return (True, None) if valid else (False, "inconsistent Gallery file-link prerequisite evidence")
+
+
 def score(plan, *, allow_real_input=False):
     cases = plan.cases
     policy, attended = plan_input_policy(cases, allow_real_input)
@@ -40810,6 +40883,7 @@ def score(plan, *, allow_real_input=False):
     attended_run = partial(watched_selftest, attended=True)
     baselines = [(flag, marker, watched_selftest) for flag, marker in baselines_for(c for c in cases if c[0] not in attended)]
     baselines.extend((flag, marker, attended_run) for flag, marker in baselines_for(c for c in cases if c[0] in attended))
+    gallery_link_withheld = False
     for flag, marker, run in baselines:
         report, code, leak = run(flag, marker)
         if leak:
@@ -40819,6 +40893,14 @@ def score(plan, *, allow_real_input=False):
             print("BASELINE NOT GREEN for", flag, "--", code)
             return 2
         why = unhealthy(report, code)
+        if flag == GALLERY_FLAG:
+            gallery_link_withheld, invalid = gallery_link_prerequisite(report, code)
+            if gallery_link_withheld:
+                print(GALLERY_LINK_MARKER)
+                if not has_failure(report):
+                    why = None
+            if invalid:
+                why = invalid
         if why:
             print("BASELINE NOT GREEN for", flag, "--", why)
             # Script baselines capture their diagnostics instead of writing a marker. Keep the
@@ -40876,6 +40958,7 @@ def score(plan, *, allow_real_input=False):
 
     fired = 0
     not_run = 0
+    gallery_not_run = 0
     leaked = None
     rebuilt = True
     dirty = None
@@ -40884,6 +40967,10 @@ def score(plan, *, allow_real_input=False):
     restore_stopped = False
     try:
         for index, (name, path, old, new, csproj, artifact, flag, marker, expect) in case_order(plan):
+            if gallery_link_withheld and flag == GALLERY_FLAG and GALLERY_LINK_LABEL in gallery_expectations(expect):
+                gallery_not_run += 1
+                print("  %-52s %s" % (name, GALLERY_LINK_OUTCOME))
+                continue
             not_run_outcome = real_input_outcome(name, policy)
             if not_run_outcome is not None:
                 not_run += 1
@@ -40986,6 +41073,19 @@ def score(plan, *, allow_real_input=False):
             # Module lines arrive as '  [<id>] FAIL: ...', which failure_lines() reads through the '[<id>] ' prefix; a
             # label containing the word 'failed' is a PASS line and never counts.
             outcome, labels = grade(report, code, expect)
+            if flag == GALLERY_FLAG:
+                withheld, invalid = gallery_link_prerequisite(report, code)
+                if invalid:
+                    outcome = "BROKEN (%s)" % invalid
+                elif withheld:
+                    print(GALLERY_LINK_MARKER)
+                    if not labels:
+                        if GALLERY_LINK_LABEL in gallery_expectations(expect):
+                            outcome = GALLERY_LINK_OUTCOME
+                            gallery_not_run += 1
+                        else:
+                            # All runnable siblings, including this mutant's target, ran and passed.
+                            outcome = "SURVIVED"
             if outcome == "FIRED" or outcome.startswith("FIRED-IN-GROUP ("):
                 fired += 1
             print("  %-52s %s" % (name, outcome))
@@ -41022,10 +41122,13 @@ def score(plan, *, allow_real_input=False):
     if leaked is not None:
         print("STOPPED after the case %r: the real Documents\\Remembrance changed while it ran (above), so no further case "
               "was run" % leaked)
-    print("%d/%d fired." % (fired, len(cases) - not_run))
+    graded = len(cases) - not_run - gallery_not_run
+    print("%d/%d fired." % (fired, graded))
+    if gallery_not_run:
+        print("%d case(s) NOT RUN: %s." % (gallery_not_run, GALLERY_LINK_REASON))
     if not_run:
         print("%d case(s) NOT RUN: real input was withheld %s." % (not_run, withheld_input_reason(allow_real_input)))
-    return 0 if fired == len(cases) - not_run and rebuilt and leaked is None else 1
+    return 0 if fired == graded and rebuilt and leaked is None else 1
 
 
 def repair_stranded_mutant():

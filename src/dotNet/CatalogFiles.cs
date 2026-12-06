@@ -777,7 +777,7 @@ namespace DesktopAICompanion
         }
 
         /// <summary>Read the named installed pet from one configured root. Only a genuine absence
-        /// permits the caller to try its next root. The installed root may itself be redirected locally.</summary>
+        /// permits the caller to try its next root. The configured root is followed and held, including on a network share.</summary>
         internal static CatalogActResult ReadGalleryPetXml(string libraryRoot, string id, int maximumBytes,
             out byte[] bytes, out string error, Action<SafeFileHandle> afterAdmission = null)
         {
@@ -785,9 +785,9 @@ namespace DesktopAICompanion
             error = null;
             try
             {
-                if (!SecureDownload.IsSafeId(id) || !GalleryRootSpelling(libraryRoot) || maximumBytes < 0)
+                if (!SecureDownload.IsSafeId(id) || string.IsNullOrEmpty(libraryRoot) || !Path.IsPathFullyQualified(libraryRoot) || maximumBytes < 0)
                 {
-                    error = "The installed pet needs a valid ID and an absolute local library path.";
+                    error = "The installed pet needs a valid ID and an absolute library path.";
                     return CatalogActResult.Unsafe;
                 }
                 string path = Path.GetFullPath(libraryRoot);
@@ -806,12 +806,6 @@ namespace DesktopAICompanion
                 }
                 using (root)
                 {
-                    // FinalPathOf trims a trailing separator, including the one on a drive root.
-                    if (!LocalGalleryDrive(rootFinal + "\\"))
-                    {
-                        error = "The configured pet library does not resolve to a local drive.";
-                        return CatalogActResult.Unsafe;
-                    }
                     string rootId = IdentityOf(root);
                     string rootPath = rootFinal.EndsWith(":", StringComparison.Ordinal) ? rootFinal + "\\" : rootFinal;
                     string entryPath = rootFinal + "\\" + id;
@@ -865,28 +859,6 @@ namespace DesktopAICompanion
             }
         }
 
-        // A local volume can be named by its GUID even when it has a drive letter. The
-        // opened root must still yield the same local DOS final path the catalog requires.
-        private static bool GalleryRootSpelling(string path)
-        {
-            const string prefix = @"\\?\Volume";
-            const int bracedGuidLength = 38;
-            int separator = prefix.Length + bracedGuidLength;
-            return LocalGalleryDrive(path) || (path != null && path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-                path.Length > separator && path[separator] == '\\' &&
-                Guid.TryParseExact(path.AsSpan(prefix.Length, bracedGuidLength), "B", out _));
-        }
-
-        private static bool LocalGalleryDrive(string path)
-        {
-            if (string.IsNullOrEmpty(path)) return false;
-            if (path.StartsWith(@"\\?\", StringComparison.Ordinal)) path = path.Substring(4);
-            if (path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' ||
-                (path[2] != '\\' && path[2] != '/')) return false;
-            DriveType type = new DriveInfo(path.Substring(0, 3)).DriveType;
-            return type == DriveType.Fixed || type == DriveType.Removable || type == DriveType.CDRom || type == DriveType.Ram;
-        }
-
         private static bool GalleryParentIs(SafeFileHandle child, string heldParentId)
         {
             string final = FinalPathOf(child);
@@ -895,7 +867,7 @@ namespace DesktopAICompanion
         }
 
         // A failed following open can also mean a dangling configured link. Locate the nearest
-        // existing component without following its last segment. A missing child of a live local
+        // existing component without following its last segment. A missing child of a resolved
         // directory is absent; an existing but unreachable component is a refusal.
         private static bool GalleryRootWasMissing(string root)
         {
@@ -917,7 +889,7 @@ namespace DesktopAICompanion
                         ByHandleFileInformation info;
                         return !parent.IsInvalid && GetFileInformationByHandle(parent, out info) &&
                             ((FileAttributes)info.FileAttributes & FileAttributes.Directory) != 0 &&
-                            LocalGalleryDrive(FinalPathOf(parent) + "\\");
+                            FinalPathOf(parent) != null;
                     }
                 }
             }

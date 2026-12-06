@@ -74,6 +74,15 @@ $runtime = @{ schemaVersion = 1; sourceCommit = $pin; inventorySha256 = $whole.i
 $log = "PREBUILD START`nPREBUILD EXIT=0`nCASEPLAN $runtime`n  baseline clean`n"
 foreach ($case in $import.cases) { $log += "  $($case.id) FIRED`n" }
 $log += "restoring and rebuilding the clean tree`n4/4 fired.`n"
+# Keep the selected case and denominator internally consistent. Only the case's eligibility distinguishes this skip.
+$firstId = [string]$import.cases[0].id
+$unexpectedSkip = $log.Replace("$firstId FIRED", "$firstId NOT RUN $galleryFileLinkReason").Replace('4/4 fired.', '3/3 fired.')
+Refuses { Test-ShardVerdict $unexpectedSkip $import 0 Guards } 'gallery skip cannot excuse another planned case' 'mutation_verdict_failed'
+$galleryPlan = Clone $import
+$galleryPlan.cases[0].id = $galleryFileLinkCase
+$eligibleSkip = $unexpectedSkip.Replace("  $firstId NOT RUN", "  $galleryFileLinkCase NOT RUN")
+$galleryCounts = Test-ShardVerdict $eligibleSkip $galleryPlan 0 Guards
+Check ($galleryCounts.Fired -eq 3 -and $galleryCounts.Withheld -eq 1) 'gallery privilege skip leaves every sibling graded'
 $goodRecord = @{ Index = 1; Success = $true; Code = 0; Fired = 4; Withheld = 0; SourceRestored = $true; TargetBytesRestored = $true }
 $goodSnapshot = @(@{ Path = 'src/known.cs'; Sha256 = 'A' * 64 })
 function Set-Fixture {
