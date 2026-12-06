@@ -39435,17 +39435,21 @@ CASES += (
      b"                            markerLeft = null;\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      # Round 11 (cat10 R11-5, on R10-6): the R10 marker check now fails when the marker that stayed is not reported, so
-     # this mutant fails it too.
+     # this mutant fails it too. Round 11 closing fix (r11f-p4): so do the answer and the prefix, compared whole (F3).
      ("catalog install: F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can",
-      "catalog install: F-C36 R10 a stale plan after a set-aside whose conflict marker stayed says the marker could not be set aside then, never that it is still in conflict")),
+      "catalog install: F-C36 R10 a stale plan after a set-aside whose conflict marker stayed says the marker could not be set aside then, never that it is still in conflict",
+      "catalog install: F-C36 R10 the completed answer after a set-aside with a marker that stayed",
+      "catalog install: F-C36 R10 the error prefix after a set-aside with a marker that stayed")),
     ("w2-catalog: F-C36 a set-aside's answer leaves out the marker that stayed again (r6)",
      W2_CATALOG_INSTALL,
      b"                if (markerLeft != null) outcome.MarkerLeft = ",
      b"                if (markerLeft == \"never\") outcome.MarkerLeft = ",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     # Round 11 (cat10 R11-5, on R10-6): as the row above.
+     # Round 11 (cat10 R11-5, on R10-6): as the row above. Round 11 closing fix (r11f-p2): as the row above.
      ("catalog install: F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can",
-      "catalog install: F-C36 R10 a stale plan after a set-aside whose conflict marker stayed says the marker could not be set aside then, never that it is still in conflict")),
+      "catalog install: F-C36 R10 a stale plan after a set-aside whose conflict marker stayed says the marker could not be set aside then, never that it is still in conflict",
+      "catalog install: F-C36 R10 the completed answer after a set-aside with a marker that stayed",
+      "catalog install: F-C36 R10 the error prefix after a set-aside with a marker that stayed")),
     ("w2-catalog: F-C36 Show what stays compares the token only after the list is built again (r6)",
      W2_CATALOG_INSTALL,
      b"            if (!string.Equals(shown.Count == 0 ? NoCard : shown[0].Token, token, StringComparison.Ordinal)) return null;\n",
@@ -39494,7 +39498,10 @@ CASES += (
      b"            return \", but its conflict marker was not set aside, so it is still in conflict: \" + outcome.MarkerLeft;\n",
      b"            return \", but its conflict marker was not set aside\";\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can"),
+     # Round 11 closing fix (r11f-p2): the answer and the prefix are compared whole now (F3), so they fail with R6.
+     ("catalog install: F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can",
+      "catalog install: F-C36 R10 the completed answer after a set-aside with a marker that stayed",
+      "catalog install: F-C36 R10 the error prefix after a set-aside with a marker that stayed")),
     ("w2-catalog: F-C45 the uninstall question says a main file that stays changed again (r7)",
      W2_CATALOG_INSTALL,
      b"? The app cannot show it wrote its file as it is now, so ",
@@ -39586,6 +39593,9 @@ CASES += (
         "F-C36 R10 the completed answer after a set-aside with a marker that stayed",
         "F-C36 R10 the error prefix after a set-aside with a marker that stayed",
         "R10 a set-aside then a plan that changed before Execute is said whole",
+        # Round 11 closing fix (r11f-p5): the stale plan's marker answer, and R6's answer, compared whole.
+        "F-C36 R10 a stale plan after a set-aside whose conflict marker stayed",
+        "F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can",
      )),
     # F1's fixture: a fresh record that exists and differs from the damaged bytes, but names the wrong operation. Measured
     # (r8-p-r8): a 2-label owner; round three's R3 leg reads the operation of a completed set-aside, and round 8's check
@@ -39678,6 +39688,10 @@ W2_R10F_BUSY = "R10 a download refused while another instance holds the library"
 W2_R10F_REPAIRED = "R10 a set-aside whose record was repaired while asked"
 W2_R10F_RACE = "R10 a set-aside whose record changed before its copy"
 W2_R10F_UNREAD = "R10 a download refused because the record could not be read"
+# Round 11 closing fix (lead row 507): measured at r11f-p1 to p5, with the D and E answers compared whole (F3).
+W2_R10F_STALE_MARKER = "F-C36 R10 a stale plan after a set-aside whose conflict marker stayed"
+W2_R10F_R6 = "F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can"
+W2_R10F_ERROR = "R10 an error after a set-aside says only that the app stopped before writing the companion's files"
 W2_R9_LEFT = "catalog install: F-C36 R9 a set-aside of a record that read whole in conflict that left its copy says what the question was about and only the boundary that holds"
 W2_R9_GONE = "catalog install: F-C45 R9 a stand-in a later look found gone is said as gone, never with its name's history"
 W2_R9_NOT_A_FILE = "catalog install: F-C45 R9 a stand-in a later look found no longer a file is said as what occupies the name, never with a file's history"
@@ -39695,13 +39709,15 @@ CASES += (
      b'                return SetAsideSubject(display, outcome) + " was set aside as " + outcome.SetAsideAs + MarkerClause(outcome) +\n',
      b'                return "The damaged record of " + display + " was set aside as " + outcome.SetAsideAs + MarkerClause(outcome) +\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     (W2_R10F_ANSWER, W2_R10F_STALE)),
+     # Round 11 closing fix (r11f-p2): measured with the answers compared whole (F3); R6 reads the answer too.
+     (W2_R10F_ANSWER, W2_R10F_STALE, W2_R10F_STALE_MARKER, W2_R10F_R6)),
     ("w2-catalog: F-C36 a completed set-aside's refusal says nothing else was changed again (w2 r9)",
      W2_CATALOG_INSTALL,
      b'                    ". " + StoppedBefore + ": " + outcome.Refusal + ".";\n',
      b'                    "; nothing else was changed: " + outcome.Refusal + ".";\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     (W2_R10F_ANSWER, W2_R10F_STALE)),
+     # Round 11 closing fix (r11f-p2): measured with the answers compared whole (F3); R6 reads the answer too.
+     (W2_R10F_ANSWER, W2_R10F_STALE, W2_R10F_STALE_MARKER, W2_R10F_R6)),
     ("w2-catalog: F-C36 a set-aside that left its copy calls a record in conflict damaged again (w2 r9)",
      W2_CATALOG_INSTALL,
      b'                return SetAsideSubject(display, outcome) + " was not set aside: " + outcome.Refusal + ". " + StoppedBefore + ".";\n',
@@ -39725,7 +39741,8 @@ CASES += (
      b'            return SetAsideSubject(display, outcome) + " was set aside as " + outcome.SetAsideAs + MarkerClause(outcome) + ". ";\n',
      b'            return "The damaged record of " + display + " was set aside as " + outcome.SetAsideAs + MarkerClause(outcome) + ". ";\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     W2_R10F_PREFIX),
+     # Round 11 closing fix (r11f-p1): the error after a set-aside is compared whole now, set-aside sentence and all.
+     (W2_R10F_PREFIX, W2_R10F_ERROR)),
     # Round 10: every refusal with nothing set aside opens with this, and round 10 reads five of them whole.
     ("w2-catalog: F-C36 a download stopped with nothing set aside says nothing was changed again (w2 r9)",
      W2_CATALOG_INSTALL,
@@ -40124,7 +40141,8 @@ CASES += (
      b'                outcome.RecordAbsent = entryRead.Status == CatalogRecordStatus.Absent;\n',
      b'                outcome.RecordAbsent = entryRead.Status == CatalogRecordStatus.Absent && entry.Length == 0;\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     (W2_R11_DENIED_UNINSTALL, W2_R11_DENIED_CANCEL, W2_R11_ARCHIVE_UNINSTALL, W2_R11_PEER)),
+     # Round 11 closing fix (r11f-p6): the failed-listing peer's uninstall status is read through this too.
+     (W2_R11_DENIED_UNINSTALL, W2_R11_DENIED_CANCEL, W2_R11_ARCHIVE_UNINSTALL, W2_R11_PEER, W2_R11_PEER_UNLISTED)),
     ("w2-catalog: F-C45 an uninstall that found no record calls it damaged again (w2 r11)",
      W2_CATALOG_INSTALL,
      b'            if (outcome.Damaged && outcome.RecordAbsent)\n            {\n',
@@ -40136,7 +40154,8 @@ CASES += (
      b'            if (outcome.Damaged && outcome.RecordAbsent)\n                return ',
      b'            if (outcome.Damaged && outcome.RecordAbsent && display.Length == 0)\n                return ',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     (W2_R11_DENIED_UNINSTALL, W2_R11_ARCHIVE_UNINSTALL, W2_R11_PEER)),
+     # Round 11 closing fix (r11f-p6): as the row above.
+     (W2_R11_DENIED_UNINSTALL, W2_R11_ARCHIVE_UNINSTALL, W2_R11_PEER, W2_R11_PEER_UNLISTED)),
     ("w2-catalog: F-C45 a cancel over a record it could not read calls it damaged again (w2 r11)",
      W2_CATALOG_INSTALL,
      b'                if (outcome.RecordNotRead)\n',
@@ -40166,7 +40185,8 @@ CASES += (
      b'            if (plan.RecordProblem != null) return plan.SetAsideFile != null ? CompanionFreshness.RecordDamaged',
      b'            if (plan.RecordProblem != null) return plan.SetAsideFile != null || plan.RecordProblem.Length > 0 ? CompanionFreshness.RecordDamaged',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     W2_R11_UPDATES),
+     # Round 11 closing fix (r11f-m2): the folder at the record's name ranks with the same freshness.
+     (W2_R11_UPDATES, W2_R11_UPD_FOLDER)),
     ("w2-catalog: F-C45 the card is not told its record reads whole in conflict (w2 r11)",
      W2_CATALOG_INSTALL,
      b'Reason = ConflictProblem, InConflict = true };\n',

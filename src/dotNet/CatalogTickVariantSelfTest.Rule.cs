@@ -3073,16 +3073,19 @@ namespace DesktopAICompanion
                 string dStayed = ", but its conflict marker was not set aside, so it is still in conflict: " + EntryId + "\\catalog.install.json.conflict " +
                     "(catalog.install.json.conflict is in use by another program; try again when it is closed).";
                 string dPrefix = CatalogTickInstall.SetAsideSentence("Tick pet", dOut);
+                // The answer as the pane shows it; the reason in words chosen here (the replan still finds the marker beside the
+                // fresh record). R6 reads it whole for the marker that stayed (its reach), R10 for the record and the boundary.
+                string dAnswer = dSubject + dStayed + " The app stopped before installing or updating any of the companion's files: an interrupted replace left it in conflict.";
                 check("catalog install: F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can, and its answer names a marker that stayed (" +
                       (dOut.SetAsideAs ?? "not set aside") + "; " + (dOut.MarkerLeft ?? "no marker left") + "; said: " + dText + ")",
                       dAsked == dQuestion &&
                       dConsent == null && dOut.SetAsideAs == EntryId + "\\" + CatalogTickInstall.RecordFileName + ".damaged" &&
                       dOut.MarkerLeft == EntryId + "\\catalog.install.json.conflict (catalog.install.json.conflict is in use by another program; try again when it is closed)" &&
+                      dText == dAnswer &&
                       File.Exists(conflictMarker) && !File.Exists(conflictMarker + ".damaged") && File.Exists(recordFile + ".damaged"));
                 check("catalog install: F-C36 R10 the completed answer after a set-aside with a marker that stayed calls the record what the question called it and says only the boundary that holds (" +
                       dText + ")",
-                      // The reason in words chosen here (the replan still finds the marker beside the fresh record).
-                      dText == dSubject + dStayed + " The app stopped before installing or updating any of the companion's files: an interrupted replace left it in conflict.");
+                      dText == dAnswer);
                 check("catalog install: F-C36 R10 the error prefix after a set-aside with a marker that stayed calls the record what the question called it (" +
                       dPrefix + ")",
                       dPrefix == dSubject + dStayed + " ");
