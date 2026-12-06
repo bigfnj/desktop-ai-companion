@@ -101,7 +101,8 @@ $Covered = @('agentbroker', 'agentflow', 'aibrain', 'blinkingled', 'fortunes', '
 # a module's limit, never shorten it below what the caller asked for.
 $ModuleTimeoutSeconds = @{ 'fortunes' = 300 }
 # 2026-11-12: Root's unstamped G2 module measurement is 631; the historical 1.10.4 floor was 520.
-$moduleAssertionFloors = @{ 'agentbroker' = 632 }
+# The first-offer health check adds one assertion to the AgentBroker pane fixture.
+$moduleAssertionFloors = @{ 'agentbroker' = 633 }
 
 # The EXACT set of failures each uncovered module is expected to report -- not merely "it failed",
 # and not just its first failure. The first draft of this file matched the first FAIL line only, and

@@ -120,6 +120,16 @@ if (args.SequenceEqual(["--discovery-trace-only"]))
     try { await RuntimeLifecycleChecks.DiscoveryTraceAsync(Check); scratchAudit.PassAfterCleanup(assertions); return 0; }
     catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
+if (args.SequenceEqual(["--claude-trace-census-only"]))
+{
+    try { await RuntimeLifecycleChecks.TraceClaudeAdapterAsync(Check); scratchAudit.PassAfterCleanup(assertions); return 0; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
+if (args.SequenceEqual(["--claude-trace-capacity-only"]))
+{
+    try { await RuntimeLifecycleChecks.TraceClaudeCapacityAsync(Check); scratchAudit.PassAfterCleanup(assertions); return 0; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
 // Lane 1108-n: a restarted worker needs no re-initialize from an HTTP client (N-broker-long-outage-client-recovery-01).
 if (args.SequenceEqual(["--http-restart-only"]))
 {

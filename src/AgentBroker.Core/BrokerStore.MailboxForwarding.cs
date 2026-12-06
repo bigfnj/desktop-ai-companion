@@ -57,7 +57,9 @@ public sealed partial class BrokerStore
     {
         lock (gate)
         {
-            var receipt = FindReceiptWithText(id);
+            EnsureOpen();
+            ExpireReceipts();
+            var receipt = state.Messages.Find(r => r.Message.Id == id);
             if (receipt is null || IsConflicted(id) || receipt.IncompletePublication) return null;
             if (receipt.Message.AmendsMessageId.HasValue != amendment) return null;
             // A remote sender already knows its message and may reconcile the recipient's manual acknowledgement.

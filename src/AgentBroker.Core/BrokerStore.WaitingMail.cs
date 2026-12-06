@@ -43,7 +43,7 @@ public sealed partial class BrokerStore
         internal long LastTimestamp, LastCountedTimestamp;
         internal long? BusyTimestamp, AdapterBusyTimestamp;
         internal long? QueuedWakeTimestamp;
-        internal DateTimeOffset QueuedSettlement;
+        internal DateTimeOffset? QueuedSettlement;
         internal DateTimeOffset? BusyAt;
         internal bool NoticeAdmitted;
     }
@@ -115,7 +115,12 @@ public sealed partial class BrokerStore
         if (queued)
         {
             // A durable submission is one observation. Re-reading it neither counts another wake nor proves vendor activity.
-            if (observation.QueuedWakeTimestamp.HasValue && observation.QueuedSettlement == receipt.UpdatedAt) return;
+            if (observation.QueuedSettlement == receipt.UpdatedAt)
+            {
+                // Eligibility can lapse and return without a new submission. Only its advisory clock restarts.
+                observation.QueuedWakeTimestamp ??= timestamp;
+                return;
+            }
             observation.QueuedWakeTimestamp = timestamp;
             observation.QueuedSettlement = receipt.UpdatedAt;
         }

@@ -138,7 +138,67 @@ internal static class PeerReceiptChecks
         }
         Check(FinalRetryRetires(MessageStatus.Delivered) && FinalRetryRetires(MessageStatus.Refused),
             "ACK_FINAL_RETENTION: a paired message's duplicate final acknowledgement is retained one tick before its deadline and absent at the deadline");
+        foreach (bool amendment in new[] { false, true })
+            foreach (bool peerFirst in new[] { false, true })
+                Check(PeerReadBoundaries(root, amendment, peerFirst),
+                    "PEER_RECEIPT_READ_BOUNDARY: a paired receipt read expires and prunes ordinary and corrected messages on the local deadline while preserving peer visibility");
+
         return passed;
+    }
+
+    private static bool PeerReadBoundaries(string root, bool amendment, bool peerFirst)
+    {
+        var clock = new Clock();
+        using var store = new BrokerStore(Path.Combine(root, $"peer-read-{amendment}-{peerFirst}"), clock: clock);
+        var peer = Guid.NewGuid();
+        var otherPeer = Guid.NewGuid();
+        var remote = new SessionAddress(peer, "codex:peer-author", Guid.NewGuid());
+        var recipient = new BrokerSession(new(store.BrokerId, "codex:peer-reader", Guid.NewGuid()), "Reader", "codex-native",
+            SessionCapabilities.Receive | SessionCapabilities.WakeIdle, SessionActivity.Idle, clock.Now.AddMinutes(2));
+        store.AuthorizePeer(new(peer, "Peer", "https://192.0.2.9/", new string('F', 64), clock.Now));
+        store.AuthorizePeer(new(otherPeer, "Other peer", "https://192.0.2.10/", new string('E', 64), clock.Now));
+        store.Register(recipient);
+        var original = new BrokerMessage(Guid.NewGuid(), Guid.NewGuid(), null, remote, recipient.Address, "Synthetic original.",
+            clock.Now, clock.Now.AddMinutes(1));
+        store.Accept(original, peer);
+        var target = original;
+        if (amendment)
+        {
+            target = original with { Id = Guid.NewGuid(), Text = "Synthetic correction.", AmendsMessageId = original.Id };
+            store.Accept(target, peer);
+        }
+        store.RecordRecipientReceipt(target.Id, recipient.Address, store.BrokerId, MessageStatus.Held);
+        var privateOutbound = original with { Id = Guid.NewGuid(), Sender = recipient.Address, Recipient = remote };
+        store.Accept(privateOutbound, store.BrokerId, SenderPrincipal.Unverified);
+        var tombstoned = original with { Id = Guid.NewGuid(), Sender = recipient.Address, Recipient = remote };
+        var outbound = store.Accept(tombstoned, store.BrokerId);
+        store.RecordPeerReceipt(outbound, remote, peer, MessageStatus.Delivered);
+        if (store.PeerReceiptWithText(privateOutbound.Id, peer) is not null ||
+            store.PeerReceiptWithText(tombstoned.Id, peer) is not null || store.FindReceipt(tombstoned.Id)?.Message.Text != "") return false;
+
+        var cutoff = target.ExpiresAt.AddDays(1);
+        foreach (var now in new[] { target.ExpiresAt.AddTicks(-1), target.ExpiresAt, cutoff.AddTicks(-1), cutoff })
+        {
+            clock.Now = now;
+            // Capture the first result before the other lookup can advance this store.
+            MessageReceipt? local = null;
+            if (!peerFirst) local = store.FindReceipt(target.Id);
+            var paired = store.PeerReceiptWithText(target.Id, peer, amendment);
+            if (peerFirst) local = store.FindReceipt(target.Id);
+            if (now == cutoff)
+            {
+                if (paired is not null || local is not null) return false;
+            }
+            else
+            {
+                var expected = now < target.ExpiresAt ? MessageStatus.Held : MessageStatus.Expired;
+                if (paired?.Status != expected || paired.Message != target ||
+                    local?.Status != expected || local.Message != target) return false;
+            }
+            if (store.PeerReceiptWithText(target.Id, otherPeer, amendment) is not null ||
+                store.PeerReceiptWithText(target.Id, peer, !amendment) is not null) return false;
+        }
+        return true;
     }
 
     private sealed class Clock : TimeProvider

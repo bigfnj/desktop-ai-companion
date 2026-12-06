@@ -715,14 +715,22 @@ internal static class WaitingMailChecks
         }
         using (var f = new Fixture(Path.Combine(root, "queued-codex-policy"), adapter: "codex-native"))
         {
-            Submit(f);
+            var submitted = Submit(f);
+            bool CountedOnce() => f.Store.ReadMessageWait(submitted) is
+                { Waits: [{ Reason: "codex_wake_queued", Source: "receipt", Count: 1 }] };
             f.Tick(TimeSpan.Zero);
+            bool countedBeforeLapse = CountedOnce();
             Ticks(f, 29);
             var original = f.Target;
             f.Target = original with { Capabilities = SessionCapabilities.Receive };
             Ticks(f, 2);
+            bool countedDuringLapse = CountedOnce();
             f.Target = original;
             f.Tick(TimeSpan.Zero);
+            var durable = f.Store.FindReceipt(submitted.Message.Id);
+            check(countedBeforeLapse && countedDuringLapse && CountedOnce() && submitted.Attempts == 1 &&
+                durable is { Status: MessageStatus.Submitted, Attempts: 1 } && durable.UpdatedAt == submitted.UpdatedAt,
+                "WAITING_CODEX_QUEUE_POLICY_REOBSERVES_ONCE");
             Ticks(f, 29);
             bool restarted = f.Notices() == 0;
             f.Tick(TimeSpan.FromSeconds(10));

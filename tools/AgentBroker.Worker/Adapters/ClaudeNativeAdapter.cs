@@ -53,7 +53,8 @@ public sealed class ClaudeNativeAdapter : ILocalAgentAdapter
     private bool discoveryCensusComplete;
     // The trace reports this pass's observed rows. Only a complete census can establish an absence.
     private volatile IReadOnlyList<DiscoveryTraceRow>? lastDiscoveryTrace;
-    private Dictionary<string, Guid> lastCompleteCensus = new(StringComparer.Ordinal);
+    // Most recently observed IDs first, with ordinal session ID breaking ties within a pass.
+    private KeyValuePair<string, Guid>[] traceCensus = [];
     public IReadOnlyList<DiscoveryTraceRow>? LastDiscoveryTrace => lastDiscoveryTrace;
     public string Id => "claude-native";
     public IReadOnlyList<AdapterDiscoveryDiagnostic> DiscoveryDiagnostics => provider.DiscoveryDiagnostics;
@@ -100,12 +101,16 @@ public sealed class ClaudeNativeAdapter : ILocalAgentAdapter
             discoveryCensusComplete = complete;
             var renewed = new Dictionary<string, Guid>(StringComparer.Ordinal);
             foreach (var session in result) renewed[session.Address.SessionId] = session.Address.Incarnation;
+            var omitted = traceCensus.Where(pair => !renewed.ContainsKey(pair.Key));
             lastDiscoveryTrace = renewed.Select(pair => new DiscoveryTraceRow(pair.Key, pair.Value, "renewed"))
-                .Concat(lastCompleteCensus.Where(pair => complete && !renewed.ContainsKey(pair.Key))
+                .Concat(omitted.Where(pair => complete)
                     .Select(pair => new DiscoveryTraceRow(pair.Key, pair.Value, "absent")))
                 .OrderBy(row => row.SessionId, StringComparer.Ordinal).ToArray();
-            if (complete)
-                lastCompleteCensus = renewed;
+            var observed = renewed.OrderBy(pair => pair.Key, StringComparer.Ordinal);
+            // History evicted during partial scans has no evidence of closure. A complete scan
+            // has just reported its missing IDs and must not report them again.
+            traceCensus = complete ? observed.ToArray()
+                : observed.Concat(omitted).Take(ClaudeNativeProvider.MaximumCandidateCount).ToArray();
             return result;
         }
         finally { gate.Release(); }

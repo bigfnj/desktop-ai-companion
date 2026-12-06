@@ -984,10 +984,16 @@ public sealed partial class BrokerStore : IDisposable
             EnsureOpen();
             evidence.CheckAvailability();
             // A passed deadline reads as Expired at once rather than after the next delivery pass, and owes its notice.
-            var messages = Expire(state.Messages);
-            if (!messages.SequenceEqual(state.Messages)) Commit(state with { Messages = messages });
+            ExpireReceipts();
             return WithWaitReason(Stored(messageId, null, out _));
         }
+    }
+
+    // Both receipt queries hold the store gate. Only local callers render tombstones and wait reasons.
+    private void ExpireReceipts()
+    {
+        var messages = Expire(state.Messages);
+        if (!messages.SequenceEqual(state.Messages)) Commit(state with { Messages = messages });
     }
 
     // N-broker-next-01: BeginDelivery skips a message whose native recipient is not Ready without a word, so a message to a
@@ -1166,7 +1172,13 @@ public sealed partial class BrokerStore : IDisposable
             }
             if (messages[index].Message.Recipient != recipient) Fail("recipient_mismatch");
             var previous = messages[index];
-            if (previous.Status == MessageStatus.Held && previous.Message.ExpiresAt <= Now)
+            var decidedAt = Now;
+            if (previous.Message.ExpiresAt <= decidedAt - RecordGrace)
+            {
+                changed = false;
+                Fail("recipient_mismatch");
+            }
+            if (previous.Status == MessageStatus.Held && previous.Message.ExpiresAt <= decidedAt)
             {
                 // Use the same expiry, retention and sender-notice path as a receipt read.
                 Commit(state with { Messages = Expire(messages) });
@@ -1174,26 +1186,23 @@ public sealed partial class BrokerStore : IDisposable
             }
             if (previous.Status == outcome)
             {
-                // Full receipts from paired senders expire on the same boundary as a lookup.
-                if (previous.Message.ExpiresAt <= Now - RecordGrace && FindReceipt(messageId) is null)
-                    Fail("recipient_mismatch");
                 changed = false;
                 return previous;
             }
             if (previous.Status is MessageStatus.Delivered or MessageStatus.Refused or MessageStatus.Expired) Fail("receipt_final");
-            if (previous.Status == MessageStatus.Accepted && previous.Message.ExpiresAt <= Now) Fail("message_expired");
+            if (previous.Status == MessageStatus.Accepted && previous.Message.ExpiresAt <= decidedAt) Fail("message_expired");
             // A local Held past the deadline (on a Submitted or Uncertain record) would be rewritten to Expired by the next
             // read, after which the recipient's own Delivered fails receipt_final: refuse it as a late Accepted is refused
             // (X1, AgentBroker next campaign 2026-11-08). A late Delivered or Refused still settles the record, and a paired
             // broker's receipt keeps its own path; Held never extends a message's lifetime.
-            if (outcome == MessageStatus.Held && authenticatedBroker == state.BrokerId && previous.Message.ExpiresAt <= Now)
+            if (outcome == MessageStatus.Held && authenticatedBroker == state.BrokerId && previous.Message.ExpiresAt <= decidedAt)
                 Fail("message_expired");
-            var next = previous with { Status = outcome, UpdatedAt = Now, Reason = reason, Attempts = 1 };
-            // The answer is what the store now holds: for a Delivered or Refused message this broker sent, a tombstone.
+            var next = previous with { Status = outcome, UpdatedAt = decidedAt, Reason = reason, Attempts = 1 };
             messages[index] = next;
             Commit(state with { Messages = messages });
             changed = true;
-            return Stored(messageId, null, out _)!;
+            // The acknowledgement was in retention when decided, even if its commit crossed the cutoff.
+            return Tombstoned(next) ? Render(ToTombstone(next), "") : next;
         }
     }
 
