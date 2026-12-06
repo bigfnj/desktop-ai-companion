@@ -9000,6 +9000,20 @@ Decisions a later reader could take for defects, or re-propose:
   it refuses, not from the check made before the unpack, since another copy of the app may fill the folder meanwhile:
   "something was put in its install folder after the download finished" when it is there, "its install folder was not
   there when the app looked" when it is not.
+  Round 7 (2026-12-05, the review of round 6: two points and a wording nit). Settling an intent and running its folder's
+  lines were separate steps, retried separately. An intent whose delete failed at a start outlived the lines it had put
+  back; they finished and took their receipt with them, and the next start put the same lines back over no folder and no
+  receipt, an uninstall stuck for good. A later uninstall of a placed module did the same with the older operation. Now a
+  start lists the intents still there once `ReconcilePlacements` has run (`PlacementsLeft`), and every marker line of a
+  folder that still has one waits: it stays marked, nothing of its removal is touched, and the folder is reported
+  unfinished ("<id> was not removed: a record an interrupted install of it left could not be cleared at this start.").
+  Other folders go on. A directory that cannot be listed makes every line wait, as an unreadable marker does, and an
+  intent that can never be deleted keeps its folder's uninstall waiting, said at every start. A second listing was taken
+  over a flag from each branch of `ReconcilePlacement`: whichever step kept the intent, the rule is the same. A
+  confirmation now reads the intent as it reads the marker (`ReadIdsReReading`) and refuses while it stays unreadable,
+  with the marker, the receipt and the intent left as they were ("The record an interrupted install of this module left
+  could not be read, so the list of uninstalls was left as it was. Try the uninstall again in a moment."): read as empty,
+  the same request looked new and lost the receipt its removal needed.
 - **The last accepted update survives a publication that fails (round 3, the review's sixth point).** `PublishStaged`
   deleted the payload it superseded before its own move, and wrote the marker in place, so a failed move, a process that
   ended in between, or a marker write that failed part-way lost an update the user had accepted. Now the earlier payload is
