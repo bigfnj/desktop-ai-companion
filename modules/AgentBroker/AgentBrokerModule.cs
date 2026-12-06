@@ -44,7 +44,21 @@ public sealed partial class AgentBrokerModule : IModule
     {
         Id = "agentbroker",
         Name = "AgentBroker",
-        Version = "2.0.0",   // File attachments now follow pairing when the 2.0.0 broker is running. With "Allow file attachments with paired
+        Version = "2.0.1",   // Acknowledgements: from one day after a message expires, the end of its retention, a recipient's first or
+                             //        repeated acknowledgement is refused (recipient_mismatch) and changes nothing; 2.0.0 could still record
+                             //        a first one then. A Delivered or Refused acknowledgement that passes its checks just before that cutoff
+                             //        returns its receipt even if saving it finishes just after. Receipts: a paired broker's receipt lookup
+                             //        on this broker now applies the same expiry and retention as a local lookup, for ordinary messages and
+                             //        linked corrections. Waiting mail: when a Codex chat loses and regains wake eligibility with the same
+                             //        submitted wake receipt, the sender's receipt now counts that submission once in its waits, not twice;
+                             //        the five-minute advisory clock restarts, as before. Pairing: while the first pairing offer is pending,
+                             //        incoming, outgoing or already approved here, the Pairing row shows the offer followed by any discovery
+                             //        health note, once, instead of the offer alone. Discovery trace (broker-events.jsonl, report only):
+                             //        Claude discovery now remembers the latest observed incarnation for up to 32 session IDs, so a complete
+                             //        scan reports a missing remembered session as absent once with that incarnation, including one first
+                             //        seen in a partial scan. A partial scan never reports absence, and at the limit partial scans can drop
+                             //        older IDs without an absent row (the backlog marathon of 2026-12-01).
+                             // 2.0.0: File attachments now follow pairing when the 2.0.0 broker is running. With "Allow file attachments with paired
                              //        brokers" on, any paired broker with attachments on may send files here, even one you stopped or never
                              //        allowed in 1.10.5 to 1.10.17. The old list is ignored and "Allow or stop attachments" is gone. The
                              //        switch defaults to off if no choice was saved. A saved On stays on. If you relied on a stop, act before
