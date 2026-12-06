@@ -40420,6 +40420,40 @@ CASES += (
      "private-dacl-readback: the witness parent has its protected explicit access rule"),
 )
 
+PREFERENCES_SHELL = os.path.join(REPO, "src", "Portable", "Wpf", "OptionsShell.cs")
+CASES += (
+    ("w2-hostrt-b: speaker selection is posted even when unchanged", PREFERENCES_SHELL,
+     b'if (values.TryGetValue("defaultSpeakingCompanion", out s) && s != shownSpeaker)',
+     b'if (values.TryGetValue("defaultSpeakingCompanion", out s))',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "C21 unrelated Apply preserves the speaker"),
+    ("w2-hostrt-b: trigger module is posted even when unchanged", PREFERENCES_SHELL,
+     b'if (values.TryGetValue("triggerSpeech", out s) && s != shownModule)',
+     b'if (values.TryGetValue("triggerSpeech", out s))',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "C21 unrelated Apply preserves the trigger module"),
+    ("w2-hostrt-b: audio device is posted even when unchanged", PREFERENCES_SHELL,
+     b'&& s != shownDevice && nameToGuid.TryGetValue(s, out devGuid)',
+     b'&& nameToGuid.TryGetValue(s, out devGuid)',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "C21 unrelated Apply preserves the audio device"),
+    ("w2-hostrt-b: missing module is omitted from the dropdown", PREFERENCES_SHELL,
+     b'                labels.Add(missing);\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "V04 missing module is a selectable option even on a display-name collision"),
+    ("w2-hostrt-b: missing module displays the default label", PREFERENCES_SHELL,
+     b'd["triggerSpeech"] = shownModule = speechModuleToLabel.TryGetValue(savedModule ?? "", out savedLabel)',
+     b'd["triggerSpeech"] = shownModule = speechModuleToLabel.TryGetValue(savedModule ?? "", out savedLabel) && !string.Equals(savedLabel, savedModule + " (not installed)", StringComparison.Ordinal)',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "V04 Load selects the missing module and explicit Default clears its ID"),
+    ("w2-hostrt-b: successful Apply keeps the prior audio comparison point", PREFERENCES_SHELL,
+     b'                        shownDevice = nextDevice;\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "C21 successive Applies can explicitly change selections back"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this

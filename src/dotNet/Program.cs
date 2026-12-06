@@ -68,6 +68,11 @@ namespace DesktopAICompanion
                 Environment.Exit(Plugins.PetStudioModuleSelfTest.RunFiles() ? 0 : 1);
                 return;
             }
+            if (args != null && Array.IndexOf(args, WpfOptionsSelfTest.PreferencesSelectionFlag) >= 0)
+            {
+                Environment.Exit(WpfOptionsSelfTest.RunPreferencesSelection() ? 0 : 1);
+                return;
+            }
             // net10 no longer reads DPI awareness from app.config's ApplicationConfigurationSection
             // (defaults to SystemAware otherwise), so set PerMonitorV2 explicitly before any UI.
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
@@ -511,6 +516,7 @@ namespace DesktopAICompanion
                 FactoryReset.Flag, "--pettyperegistry-selftest", "--hardening-selftest", "--audio-selftest",
                 "--module-host-selftest", "--fortunes-selftest", "--fortunes-engine-selftest",
                 "--fortunes-smart-progress-selftest", "--aibrain-selftest", "--petstudio-selftest", Plugins.PetStudioModuleSelfTest.FilesFlag,
+                WpfOptionsSelfTest.PreferencesSelectionFlag,
                 "--wpf-options-selftest", "--trayquestions-selftest", "--fullscreen-selftest",
                 "--desktopwindows-selftest", "--traywatcher-selftest", "--catalog-selftest", "--catalog-gallery-selftest", "--catalog-peer",
                 "--online-selftest", "--security-selftest", "--resource-churn-selftest",

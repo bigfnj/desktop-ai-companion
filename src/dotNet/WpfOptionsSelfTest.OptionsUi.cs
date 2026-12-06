@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,6 +11,134 @@ namespace DesktopAICompanion
 {
     internal static partial class WpfOptionsSelfTest
     {
+        internal const string PreferencesSelectionFlag = "--preferences-selection-selftest";
+
+        internal static bool RunPreferencesSelection()
+        {
+            var report = new StringBuilder();
+            using (var stream = File.OpenRead(typeof(WpfOptionsSelfTest).Assembly.Location))
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                report.AppendLine("PREFERENCES_ASSEMBLY_SHA256=" + BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", ""));
+            bool ok = PreferencesSelectionChecks(report);
+            report.AppendLine(ok ? "RESULT=PASS" : "RESULT=FAIL");
+            Console.Out.Write(report.ToString());
+            try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "dp-preferences-selection.txt"), report.ToString()); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            return ok;
+        }
+
+        // Exercise the schema's Load/Save without a window or hardware. Post the three enum
+        // values just as Apply does, but leave the unrelated Windows startup registration out.
+        private static bool PreferencesSelectionChecks(StringBuilder sb)
+        {
+            const string speaker = "defaultSpeakingCompanion", module = "triggerSpeech", device = "audioDevice";
+            const string missingModule = "absent-module", missingLabel = missingModule + " (not installed)";
+            const string audioId = "21111111-1111-1111-1111-111111111111";
+            const string missingAudio = "31111111-1111-1111-1111-111111111111";
+            const string newerAudio = "41111111-1111-1111-1111-111111111111";
+            var scratch = Path.Combine(Path.GetTempPath(), "dp-pref-select-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Combine(scratch, "settings.json");
+            LocalData previous = Program.MyData;
+            string library = AppPaths.LibraryOverrideForSelfTest;
+            LocalData ReadDisk() { return new LocalData(new AppSettingsStore(path, new string[0])); }
+            bool ok = true;
+            try
+            {
+                Directory.CreateDirectory(scratch);
+                AppPaths.LibraryOverrideForSelfTest = scratch;
+                LocalData data = Program.MyData = ReadDisk();
+                if (!data.SetDefaultSpeakingPet("absent-speaker") || !data.SetTriggerSpeechModule("", missingModule) ||
+                    !data.SetAudioDeviceId(missingAudio))
+                    throw new IOException("Could not seed unavailable choices.");
+                var devices = new[] { new KeyValuePair<string, string>(Guid.Empty.ToString(), "System default"),
+                    new KeyValuePair<string, string>(audioId, "Fixture output") };
+                var responders = new List<KeyValuePair<string, string>> {
+                    new KeyValuePair<string, string>("other-module", missingLabel) };
+                var audioChanges = new List<string>();
+                var pane = Wpf.OptionsShell.BuildPreferencesPane(devices, () => responders, audioChanges.Add,
+                    () => new List<CompanionCountEntry> { new CompanionCountEntry { Id = "fixture-speaker", Count = 1 } });
+                var shown = pane.Load();
+                var speechField = pane.Schema.Single(f => f.Id == module);
+                var deviceField = pane.Schema.Single(f => f.Id == device);
+                string alternateSpeaker = pane.Schema.Single(f => f.Id == speaker).Options
+                    .Single(s => s != Wpf.OptionsShell.SpeakerDefaultLabel);
+                string otherLabel = missingLabel + " (other-module)";
+                ok &= Check(sb, "V04 missing module is a selectable option even on a display-name collision",
+                    speechField.Options.Count(s => s == missingLabel) == 1 && speechField.Options.Contains(otherLabel));
+                bool missingSelected = shown[module] == missingLabel;
+                if (shown[speaker] != Wpf.OptionsShell.SpeakerDefaultLabel || shown[device] != "System default" ||
+                    !deviceField.Options.Contains("Fixture output")) throw new InvalidDataException("Unexpected fixture options.");
+
+                // The tray and Preferences share this LocalData. An unconditional stale module setter
+                // would write the old missing ID even when the new dropdown displays that ID correctly.
+                if (!data.SetTriggerSpeechModule("", "newer-module") || !data.SetDefaultSpeakingPet("newer-speaker") ||
+                    !data.SetAudioDeviceId(newerAudio)) throw new IOException("Could not simulate a later tray change.");
+                bool newSpeech = !data.GetSpeechEnabled();
+                bool posted = pane.Save(new Dictionary<string, string> {
+                    { speaker, shown[speaker] }, { module, shown[module] }, { device, shown[device] },
+                    { "speech", newSpeech ? "true" : "false" } });
+                var disk = ReadDisk();
+                ok &= Check(sb, "C21 unrelated Apply writes the changed speech setting", posted && disk.GetSpeechEnabled() == newSpeech);
+                ok &= Check(sb, "C21 unrelated Apply preserves the speaker", posted && disk.GetDefaultSpeakingPet() == "newer-speaker");
+                ok &= Check(sb, "C21 unrelated Apply preserves the trigger module", posted && disk.GetTriggerSpeechModule("") == "newer-module");
+                ok &= Check(sb, "C21 unrelated Apply preserves the audio device", posted &&
+                    disk.GetAudioDeviceId() == newerAudio && audioChanges.Count == 0);
+
+                if (!data.SetTriggerSpeechModule("", missingModule)) throw new IOException("Could not restore the missing ID.");
+                pane.Load();
+                bool cleared = pane.Save(new Dictionary<string, string> { { module, Wpf.OptionsShell.TriggerSpeechDefaultLabel } });
+                ok &= Check(sb, "V04 Load selects the missing module and explicit Default clears its ID",
+                    missingSelected && cleared && ReadDisk().GetTriggerSpeechModule("") == "");
+                // The explicit-choice controls start from a known durable state even if the earlier clear failed.
+                if (!data.SetTriggerSpeechModule("", "")) throw new IOException("Could not seed the explicit-choice control.");
+                pane.Load();
+                bool chosen = pane.Save(new Dictionary<string, string> {
+                    { speaker, alternateSpeaker }, { module, missingLabel }, { device, "Fixture output" } });
+                disk = ReadDisk();
+                bool changed = chosen && disk.GetDefaultSpeakingPet() == "fixture-speaker" &&
+                    disk.GetTriggerSpeechModule("") == "other-module" &&
+                    disk.GetAudioDeviceId() == audioId && audioChanges.LastOrDefault() == audioId;
+                // The colliding responder loses its suffix once the missing ID is no longer saved.
+                // Rebuild with an unavailable ID so the actual field includes both exact labels again.
+                if (!data.SetTriggerSpeechModule("", missingModule)) throw new IOException("Could not prepare both module labels.");
+                pane.Load();
+                bool other = pane.Save(new Dictionary<string, string> { { module, otherLabel } });
+                bool resolvedOther = other && ReadDisk().GetTriggerSpeechModule("") == "other-module";
+                bool back = pane.Save(new Dictionary<string, string> { { module, missingLabel } });
+                bool resolvedMissing = back && ReadDisk().GetTriggerSpeechModule("") == missingModule;
+                ok &= Check(sb, "V04 choosing either colliding label round-trips its own module ID", resolvedOther && resolvedMissing);
+
+                // No intervening Load: going back to the option shown before the first Apply is deliberate.
+                pane.Load();
+                bool defaults = pane.Save(new Dictionary<string, string> {
+                    { speaker, Wpf.OptionsShell.SpeakerDefaultLabel }, { device, "System default" } });
+                bool selectedAgain = pane.Save(new Dictionary<string, string> {
+                    { speaker, alternateSpeaker }, { device, "Fixture output" } });
+                disk = ReadDisk();
+                ok &= Check(sb, "C21 successive Applies can explicitly change selections back", changed && defaults &&
+                    selectedAgain && disk.GetDefaultSpeakingPet() == "fixture-speaker" && disk.GetAudioDeviceId() == audioId);
+                responders.Add(new KeyValuePair<string, string>(missingModule, "Restored module"));
+                var reloaded = pane.Load();
+                ok &= Check(sb, "V04 reinstall shows the installed responder name on reload",
+                    reloaded[module] == "Restored module" && speechField.Options.Contains("Restored module"));
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXC: preferences selection: " + ex.GetType().Name + ": " + ex.Message);
+                ok = false;
+            }
+            finally
+            {
+                Program.MyData = previous;
+                AppPaths.LibraryOverrideForSelfTest = library;
+                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
+                catch (IOException ex) { sb.AppendLine("EXC: preferences cleanup: " + ex.Message); ok = false; }
+                catch (UnauthorizedAccessException ex) { sb.AppendLine("EXC: preferences cleanup: " + ex.Message); ok = false; }
+            }
+            return ok;
+        }
+
         /// <summary>
         /// N-audit-1106-033: after a successful Apply on a pane that is not rebuilt (no Info or Header field), the view
         /// measured edits against its PRE-Apply baseline, so a field changed back to what it was before the Apply left

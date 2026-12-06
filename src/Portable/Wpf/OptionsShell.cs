@@ -386,9 +386,15 @@ namespace DesktopAICompanion.Wpf
         /// above until RA-319 moved it here.)</summary>
         internal static OptionsPane BuildPreferencesPane()
         {
+            return BuildPreferencesPane(AudioOutput.EnumerateDevices(), null, null);
+        }
+
+        internal static OptionsPane BuildPreferencesPane(IEnumerable<KeyValuePair<string, string>> devices,
+            Func<IEnumerable<KeyValuePair<string, string>>> responders, Action<string> applyDevice,
+            Func<List<CompanionCountEntry>> onScreenMix = null)
+        {
             // Audio output devices for the picker (enumerated fresh each open; first entry = default device).
             // Display names are de-duplicated so the enum options are unique; each maps back to its GUID.
-            var devices = AudioOutput.EnumerateDevices();
             var deviceNames = new List<string>();
             var nameToGuid = new Dictionary<string, string>(StringComparer.Ordinal);
             var guidToName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -405,18 +411,21 @@ namespace DesktopAICompanion.Wpf
 
             // "Trigger Speech": which installed module speaks the pet's first right-click. Built from the
             // live poke-responder registrations, so a freshly-installed module appears here with no base
-            // change and an uninstalled one disappears. Always offers "Default & Random" (= let any of them
-            // win, including none), so with zero modules installed this is a single harmless entry.
+            // change. A saved module that is no longer installed stays visible. "Default & Random" lets
+            // any responder handle the poke.
             List<string> speechSourceLabels;
             Dictionary<string, string> speechLabelToModule;
             Dictionary<string, string> speechModuleToLabel;
-            BuildTriggerSpeechOptions(out speechSourceLabels, out speechLabelToModule, out speechModuleToLabel);
+            BuildTriggerSpeechOptions(out speechSourceLabels, out speechLabelToModule, out speechModuleToLabel,
+                responders: responders);
+            var speechField = new SettingField { Id = "triggerSpeech", Label = "Trigger Speech", Kind = SettingKind.Enum,
+                Options = speechSourceLabels.ToArray(), Group = "Speech" };
 
             // The speaker list is rebuilt inside Load() as well, because the pets on screen change while the
             // app runs; this first build is only what the field is constructed with.
             List<string> speakerLabels;
             Dictionary<string, string> speakerLabelToType, speakerTypeToLabel;
-            BuildSpeakerOptions(out speakerLabels, out speakerLabelToType, out speakerTypeToLabel);
+            BuildSpeakerOptions(out speakerLabels, out speakerLabelToType, out speakerTypeToLabel, onScreenMix);
             // Held by reference so Load() can refresh its Options in place before the field is rendered.
             var speakerField = new SettingField
             {
@@ -426,6 +435,10 @@ namespace DesktopAICompanion.Wpf
                 Options = speakerLabels.ToArray(),
                 Group = "Speech",
             };
+
+            // Apply posts all three labels, including fallbacks for unavailable choices. Compare against
+            // this pane's display snapshot even if the tray has since changed the same LocalData object.
+            string shownSpeaker = null, shownModule = null, shownDevice = null;
 
             return new OptionsPane
             {
@@ -466,7 +479,7 @@ namespace DesktopAICompanion.Wpf
                     // App 1.6.0: a module's question is a card by the clock, never a bubble; this only adds a plain
                     // line in a visible companion's bubble when the card first appears. Off by default (owner, 2026-10-15).
                     new SettingField { Id = "questionHeadsUp", Label = "When a module asks you something by the clock, a companion mentions it", Kind = SettingKind.Bool, Group = "Speech" },
-                    new SettingField { Id = "triggerSpeech", Label = "Trigger Speech", Kind = SettingKind.Enum, Options = speechSourceLabels.ToArray(), Group = "Speech" },
+                    speechField,
                     // Which pet speaks a message addressed to nobody in particular (a reminder, a fortune, the
                     // speech test). Every pet used to say it at the same instant, which read as a bug. Its
                     // Options are rebuilt on each open from the pets actually on screen, which works because
@@ -509,18 +522,18 @@ namespace DesktopAICompanion.Wpf
                         d["speechSeconds"] = data.GetSpeechDuration().ToString(CultureInfo.InvariantCulture);
                         d["noRepeat"] = data.GetSuppressRepeats() ? "true" : "false";
                         d["questionHeadsUp"] = data.GetQuestionHeadsUp() ? "true" : "false";
-                        // "" (default & random) and an id whose module is no longer installed both fall
-                        // back to the default label, without clearing the stored choice (a module can be
-                        // reinstalled later and its preference should survive that round trip).
                         string savedModule = data.GetTriggerSpeechModule("");
+                        BuildTriggerSpeechOptions(out speechSourceLabels, out speechLabelToModule, out speechModuleToLabel,
+                            savedModule, responders);
+                        speechField.Options = speechSourceLabels.ToArray();
                         string savedLabel;
-                        d["triggerSpeech"] = speechModuleToLabel.TryGetValue(savedModule ?? "", out savedLabel)
+                        d["triggerSpeech"] = shownModule = speechModuleToLabel.TryGetValue(savedModule ?? "", out savedLabel)
                             ? savedLabel
                             : TriggerSpeechDefaultLabel;
                         string savedGuid = data.GetAudioDeviceId();
                         if (string.IsNullOrEmpty(savedGuid)) savedGuid = Guid.Empty.ToString();
                         string curName;
-                        d["audioDevice"] = guidToName.TryGetValue(savedGuid, out curName)
+                        d["audioDevice"] = shownDevice = guidToName.TryGetValue(savedGuid, out curName)
                             ? curName
                             : (deviceNames.Count > 0 ? deviceNames[0] : "");
                     }
@@ -550,14 +563,14 @@ namespace DesktopAICompanion.Wpf
                         // Options in place. Safe because Build() calls this before it reads Schema; if that
                         // order ever changed the dropdown would silently freeze at its construction-time list,
                         // which is why a source invariant pins it.
-                        BuildSpeakerOptions(out speakerLabels, out speakerLabelToType, out speakerTypeToLabel);
+                        BuildSpeakerOptions(out speakerLabels, out speakerLabelToType, out speakerTypeToLabel, onScreenMix);
                         speakerField.Options = speakerLabels.ToArray();
                         // An unset choice, or one whose pet is no longer out, both show the default label
                         // WITHOUT clearing the stored id: that pet may come back and the preference should
-                        // survive the round trip (same rule as Trigger Speech above).
+                        // survive the round trip.
                         string savedSpeaker = data.GetDefaultSpeakingPet();
                         string speakerLabel;
-                        d["defaultSpeakingCompanion"] = speakerTypeToLabel.TryGetValue(savedSpeaker ?? "", out speakerLabel)
+                        d["defaultSpeakingCompanion"] = shownSpeaker = speakerTypeToLabel.TryGetValue(savedSpeaker ?? "", out speakerLabel)
                             ? speakerLabel
                             : SpeakerDefaultLabel;
                     }
@@ -587,6 +600,7 @@ namespace DesktopAICompanion.Wpf
                     // memory; batch.Commit() is the write whose result `ok` carries, and it rolls every
                     // setter back on failure, so the read-back and dialog below keep meaning what they say.
                     bool audioDeviceChosen = false;   // set inside the batch, acted on after its commit (RA-322)
+                    string nextSpeaker = shownSpeaker, nextModule = shownModule, nextDevice = shownDevice;
                     // Apply submits the entire form. Fields still showing this instance's old values
                     // must leave another instance's newer edits intact. Reset explicitly reapplies defaults.
                     using (LocalData.Batch batch = data.BeginBatch(reapplyUnchanged: false))
@@ -637,30 +651,37 @@ namespace DesktopAICompanion.Wpf
                         ok &= data.SetDiagnosticLogKeep(n);
                     ok &= data.SetDiagnosticLogMutedCategories(CollectMutedCategories(values));
                     ok &= data.SetDiagnosticLogMutedModules(CollectMutedModules(values));
-                    if (values.TryGetValue("defaultSpeakingCompanion", out s))
+                    if (values.TryGetValue("defaultSpeakingCompanion", out s) && s != shownSpeaker)
                     {
                         string chosenType;
                         // An unrecognized label (the pet was removed while the window was open) leaves the
                         // saved choice alone rather than silently rewriting it to the default.
                         if (speakerLabelToType.TryGetValue(s ?? "", out chosenType))
+                        {
                             ok &= data.SetDefaultSpeakingPet(chosenType);
+                            nextSpeaker = s;
+                        }
                     }
-                    if (values.TryGetValue("triggerSpeech", out s))
+                    if (values.TryGetValue("triggerSpeech", out s) && s != shownModule)
                     {
                         string chosenModule;
                         // An unrecognized label (a module uninstalled while the window was open) leaves the
                         // saved choice alone rather than silently rewriting it to the default.
                         if (speechLabelToModule.TryGetValue(s ?? "", out chosenModule))
+                        {
                             ok &= data.SetTriggerSpeechModule("", chosenModule);
+                            nextModule = s;
+                        }
                     }
                     string devGuid;
-                    if (values.TryGetValue("audioDevice", out s) && nameToGuid.TryGetValue(s, out devGuid))
+                    if (values.TryGetValue("audioDevice", out s) && s != shownDevice && nameToGuid.TryGetValue(s, out devGuid))
                     {
                         Guid gg;
                         // Store "" for the default device so it keeps following the default across device changes.
                         string toStore = (Guid.TryParse(devGuid, out gg) && gg == Guid.Empty) ? "" : devGuid;
                         ok &= data.SetAudioDeviceId(toStore);
                         audioDeviceChosen = true;
+                        nextDevice = s;
                     }
 
                     // Random-drop cadence lives in settings.json now (S5c); edit the three fields as a set
@@ -675,6 +696,12 @@ namespace DesktopAICompanion.Wpf
 
                     if (ok) ok &= batch.Commit();
                     }   // the batch: every data.Set above is one write, committed on the line before this one
+                    if (ok)
+                    {
+                        shownSpeaker = nextSpeaker;
+                        shownModule = nextModule;
+                        shownDevice = nextDevice;
+                    }
 
                     // Apply immediately rather than at the next launch. The thing most often being
                     // diagnosed IS a launch, so "change the setting, reproduce, read the log" has to work
@@ -693,7 +720,12 @@ namespace DesktopAICompanion.Wpf
                     // the new device and the store on the old, behind a dialog saying nothing was saved.
                     if (audioDeviceChosen)
                     {
-                        try { if (Program.Mainthread != null) Program.Mainthread.ApplyAudioDevice(data.GetAudioDeviceId()); } catch { }
+                        try
+                        {
+                            if (applyDevice != null) applyDevice(data.GetAudioDeviceId());
+                            else if (Program.Mainthread != null) Program.Mainthread.ApplyAudioDevice(data.GetAudioDeviceId());
+                        }
+                        catch { }
                     }
                     // Through the concrete type: the ICompanionRuntime cast this went through was a cast of
                     // the same public method on the same object (RA-311).
@@ -734,15 +766,15 @@ namespace DesktopAICompanion.Wpf
         internal static void BuildSpeakerOptions(
             out List<string> labels,
             out Dictionary<string, string> labelToType,
-            out Dictionary<string, string> typeToLabel)
+            out Dictionary<string, string> typeToLabel, Func<List<CompanionCountEntry>> onScreenMix = null)
         {
             labels = new List<string> { SpeakerDefaultLabel };
             labelToType = new Dictionary<string, string>(StringComparer.Ordinal) { { SpeakerDefaultLabel, "" } };
             typeToLabel = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "", SpeakerDefaultLabel } };
 
-            if (Program.Mainthread == null) return;
+            if (Program.Mainthread == null && onScreenMix == null) return;
             List<CompanionCountEntry> mix = null;
-            try { mix = Program.Mainthread.OnScreenMix(); } catch { }
+            try { mix = onScreenMix == null ? Program.Mainthread.OnScreenMix() : onScreenMix(); } catch { }
             if (mix == null) return;
 
             foreach (CompanionCountEntry entry in mix)
@@ -770,19 +802,47 @@ namespace DesktopAICompanion.Wpf
         /// responder this run. The label shown is the module's own display name (from its ModuleInfo) where
         /// one is known, else its id; the stored value is always the module id, so a rename of the display
         /// name never invalidates a saved setting. Always includes <see cref="TriggerSpeechDefaultLabel"/>
-        /// first, mapping to "" — with no modules installed that's the only entry.
+        /// first, mapping to "". A saved id with no responder keeps its own selectable label.
         /// </summary>
         internal static void BuildTriggerSpeechOptions(
             out List<string> labels,
             out Dictionary<string, string> labelToModule,
-            out Dictionary<string, string> moduleToLabel)
+            out Dictionary<string, string> moduleToLabel, string savedModule = null,
+            Func<IEnumerable<KeyValuePair<string, string>>> responders = null)
         {
             labels = new List<string> { TriggerSpeechDefaultLabel };
             labelToModule = new Dictionary<string, string>(StringComparer.Ordinal) { { TriggerSpeechDefaultLabel, "" } };
             moduleToLabel = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "", TriggerSpeechDefaultLabel } };
 
+            var available = (responders == null ? TriggerSpeechResponders() : responders()).ToList();
+            if (!string.IsNullOrEmpty(savedModule) &&
+                !available.Any(pair => string.Equals(pair.Key, savedModule, StringComparison.OrdinalIgnoreCase)))
+            {
+                string missing = savedModule + " (not installed)";
+                labels.Add(missing);
+                labelToModule.Add(missing, savedModule);
+                moduleToLabel.Add(savedModule, missing);
+            }
+
+            foreach (var pair in available)
+            {
+                string moduleId = pair.Key;
+                if (string.IsNullOrEmpty(moduleId) || moduleToLabel.ContainsKey(moduleId)) continue;
+                string name = string.IsNullOrWhiteSpace(pair.Value) ? moduleId : pair.Value;
+                string label = name;
+                if (labelToModule.ContainsKey(label)) label = name + " (" + moduleId + ")";
+                int suffix = 2;
+                while (labelToModule.ContainsKey(label)) label = name + " (" + moduleId + ", " + suffix++ + ")";
+                labels.Add(label);
+                labelToModule.Add(label, moduleId);
+                moduleToLabel.Add(moduleId, label);
+            }
+        }
+
+        private static IEnumerable<KeyValuePair<string, string>> TriggerSpeechResponders()
+        {
             DesktopAICompanion.Plugins.CompanionHost host = Program.Mainthread != null ? Program.Mainthread.Host : null;
-            if (host == null) return;
+            if (host == null) yield break;
 
             // Module id -> display name, for the modules currently loaded.
             var displayNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -796,15 +856,9 @@ namespace DesktopAICompanion.Wpf
 
             foreach (string moduleId in host.PokeResponderModuleIds)
             {
-                if (string.IsNullOrEmpty(moduleId) || moduleToLabel.ContainsKey(moduleId)) continue;
+                if (string.IsNullOrEmpty(moduleId)) continue;
                 string name;
-                string label = displayNames.TryGetValue(moduleId, out name) ? name : moduleId;
-                // Keep labels unique so the closed Enum dropdown can round-trip them unambiguously.
-                if (labelToModule.ContainsKey(label)) label = label + " (" + moduleId + ")";
-                if (labelToModule.ContainsKey(label)) continue;
-                labels.Add(label);
-                labelToModule[label] = moduleId;
-                moduleToLabel[moduleId] = label;
+                yield return new KeyValuePair<string, string>(moduleId, displayNames.TryGetValue(moduleId, out name) ? name : moduleId);
             }
         }
 

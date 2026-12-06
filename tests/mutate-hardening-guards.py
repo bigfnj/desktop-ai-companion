@@ -8699,6 +8699,21 @@ CASES = (
      b'            if (directoryBytes > maximumDirectoryBytes) throw MetadataLimit(maximumDirectoryBytes);\n',
      b'',
      "w2-studio R5: the ZIP checks use independently decoded end records and the record reader bounds its physical span"),
+    ("w2-hostrt-b: preferences wrongly advances displayed choices after a failed batch",
+     OPTIONS_SHELL,
+     b'                    if (ok)\n                    {\n                        shownSpeaker = nextSpeaker;',
+     b'                    if (!ok)\n                    {\n                        shownSpeaker = nextSpeaker;',
+     "preferences advances the three displayed choices only after the batch commits successfully"),
+    ("w2-hostrt-b: preferences selector ignores its only argument",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b'Array.IndexOf(args, WpfOptionsSelfTest.PreferencesSelectionFlag) >= 0',
+     b'Array.IndexOf(args, WpfOptionsSelfTest.PreferencesSelectionFlag) > 0',
+     "the headless preferences selector exits before UI startup and the stock WPF suite grades the same checks"),
+    ("w2-hostrt-b: preferences stock suite ignores the selection fixture verdict",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.cs"),
+     b'ok &= PreferencesSelectionChecks(sb);',
+     b'PreferencesSelectionChecks(sb);',
+     "the headless preferences selector exits before UI startup and the stock WPF suite grades the same checks"),
 )
 
 

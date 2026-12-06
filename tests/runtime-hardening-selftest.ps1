@@ -9743,6 +9743,23 @@ Assert-True ($traySpeechSave -cmatch 'if \(data != null && save\(data\)\) return
 Assert-True ($traySpeechReset -cmatch 'SavePetSpeech\(data =>\s*\{\s*using \(LocalData\.Batch batch = data\.BeginBatch\(reapplyUnchanged: true\)\)\s*\{\s*foreach \(string key in data\.TriggerSpeechPetIds\(\)\)\s*if \(!data\.SetTriggerSpeechModule\(key, ""\)\) return false;\s*return data\.SetTriggerSpeechModule\("", ""\) && batch\.Commit\(\);'
 ) 'w2-hostrt-a: resetting tray speech reports any refused setting or commit'
 
+# ---- marathon-1201 lane w2-hostrt-b: Preferences selections ----
+# Save may roll a batch back. Only a successful commit advances the displayed comparison points.
+$prefsSource = Remove-LineComments $optionsShellSource
+Assert-True ($prefsSource -cmatch ('if\s*\(ok\)\s*ok\s*&=\s*batch\.Commit\(\);\s*\}\s*if\s*\(ok\)\s*\{\s*' +
+    'shownSpeaker\s*=\s*nextSpeaker;\s*shownModule\s*=\s*nextModule;\s*shownDevice\s*=\s*nextDevice;\s*\}')) (
+    'preferences advances the three displayed choices only after the batch commits successfully')
+
+# The narrow mutation route must exit with the same fixture's result before Windows UI setup.
+$preferencesProgram = Remove-LineComments $programSource
+$preferencesDispatch = [regex]::Match($preferencesProgram,
+    'if\s*\(args\s*!=\s*null\s*&&\s*Array\.IndexOf\(args,\s*WpfOptionsSelfTest\.PreferencesSelectionFlag\)\s*>=\s*0\)\s*\{\s*Environment\.Exit\(WpfOptionsSelfTest\.RunPreferencesSelection\(\)\s*\?\s*0\s*:\s*1\);\s*return;\s*\}')
+$firstUi = $preferencesProgram.IndexOf('Application.SetHighDpiMode(')
+$fullOptionsTest = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\WpfOptionsSelfTest.cs') -Raw)
+Assert-True ($preferencesDispatch.Success -and $firstUi -ge $preferencesDispatch.Index + $preferencesDispatch.Length -and
+    $fullOptionsTest -cmatch '(?m)^\s*ok\s*&=\s*PreferencesSelectionChecks\(sb\);') (
+    'the headless preferences selector exits before UI startup and the stock WPF suite grades the same checks')
+
 # ---- marathon-1201 lane w2-hostmods ----
 # ONE SUMMARY PER MEMBER in the module host's sources (N-audit-1201-F-C11). AdmittedIdOf carried AdmitForSelfTest's summary
 # as a first block above its own, so its documentation said it admits a module, and AdmitForSelfTest had none; the Modules
