@@ -9026,6 +9026,12 @@ Decisions a later reader could take for defects, or re-propose:
   interrupted installs leave could not be looked for at this start"), not a record it may never have left, and a
   cancelled uninstall put back over an absent folder is said to be back on the list, not to run now, since the intent's
   delete can still make it wait.
+  Round 9 (2026-12-05, the re-review of round 8: one test-only point). Nothing the app does changed. The self-test's two
+  cases of a marker folder a start cannot list (with no placement record, and with one) were graded under one condition,
+  so when either case's deny could not be applied both were set aside and the other's result went unchecked. Each case
+  is now graded on its own: one whose deny could not be applied is noted as not exercised under its own name, and one
+  whose deny applied must read as designed whatever the other did. A scratch folder's access rules are now compared
+  after they are put back when a case throws, as well as when it returns.
 - **The last accepted update survives a publication that fails (round 3, the review's sixth point).** `PublishStaged`
   deleted the payload it superseded before its own move, and wrote the marker in place, so a failed move, a process that
   ended in between, or a marker write that failed part-way lost an update the user had accepted. Now the earlier payload is
