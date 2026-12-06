@@ -113,10 +113,10 @@ namespace DesktopAICompanion
         }
 
         /// <summary>
-        /// FAULT INJECTION, for the self-test only: remove the icon from the shell behind WinForms'
-        /// back, leaving the NotifyIcon believing it is still shown.
+        /// Remove the shell entry directly using the existing native icon identity. Fatal shutdown can call this
+        /// without marshaling to the window thread. The tray recovery self-test also uses it to simulate a lost entry.
         ///
-        /// This exists because the real failure is INTERMITTENT. Measured 2026-09-10: an
+        /// The natural failure is intermittent. Measured 2026-09-10: an
         /// msiexec-launched start dropped the icon once and then, on a later identical install, accepted
         /// it first try. A repair path that only runs during a flaky natural failure is a repair path
         /// that is never actually tested, so the self-test manufactures the exact state instead:

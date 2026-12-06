@@ -27,6 +27,24 @@ namespace DesktopAICompanion
         internal const string ProbeMessage = "last-chance probe";
 
         private static int _handling;
+        private static Action exitStep;
+
+        internal static void RegisterExitStep(Action action)
+        {
+            Interlocked.Exchange(ref exitStep, action);
+        }
+
+        internal static void RunExitStep()
+        {
+            Action action = Interlocked.Exchange(ref exitStep, null);
+            try { if (action != null) action(); }
+            catch (Exception failure) { ReportExitFailure(failure); }
+        }
+
+        internal static void ReportExitFailure(Exception failure)
+        {
+            try { Console.Error.WriteLine("Fatal shutdown: " + failure.Message); } catch { }
+        }
 
         internal static void Install()
         {
@@ -34,7 +52,7 @@ namespace DesktopAICompanion
             try { Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException); } catch (InvalidOperationException) { }
         }
 
-        private static void OnUnhandled(object sender, UnhandledExceptionEventArgs e)
+        internal static void OnUnhandled(object sender, UnhandledExceptionEventArgs e)
         {
             Handle(e == null ? null : e.ExceptionObject as Exception, Console.Error,
                 delegate (string line) { DiagnosticLog.Write(LogCategory.App, "error", null, line); }, Environment.Exit);
@@ -52,6 +70,7 @@ namespace DesktopAICompanion
             string line = Describe(ex);
             try { if (error != null) { error.WriteLine(line); error.Flush(); } } catch { }
             try { if (log != null) log(line + (ex == null ? "" : Environment.NewLine + ex)); } catch { }
+            RunExitStep();
             exit(ExitCode);
         }
 

@@ -19,6 +19,12 @@ namespace DesktopAICompanion
         private Action pendingBalloon;
         private bool pendingStartup;
         private bool disposed;
+
+        internal void RemoveForFatalExit()
+        {
+            TrayIconPresence.TryDeleteBehindWinForms(ni);
+        }
+
         ContextMenus menus;
         TaskbarWatcher taskbarWatcher;
         System.Windows.Forms.Timer presenceTimer;

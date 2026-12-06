@@ -9914,6 +9914,25 @@ Assert-True ($rtPokeDispatch.Success -and
     $formPetCodeCore -cmatch 'ReportPokeToHost\(FormCompanion pet\)\s*\{\s*if \(Program\.Mainthread != null\) Program\.Mainthread\.OnPetPoked\(pet\);') (
     'w2-hostrt-b C28: the normal right branch rejects child effects before forwarding the clicked pet')
 
+# The headless child enters OnUnhandled directly. Check the actual subscription and the two resources
+# supplied only on the normal launch path, which this fixture deliberately never creates.
+$c25Crash = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot 'src/dotNet/LastChance.cs')))
+$c25Program = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot 'src/dotNet/Program.cs')))
+$c25Tray = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot 'src/dotNet/ProcessIcon.cs')))
+$c25Shell = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot 'src/dotNet/TrayIconPresence.cs')))
+Assert-True ($c25Program -cmatch 'static void Main\(string\[\] args\)\s*\{\s*LastChance\.Install\(\);' -and
+    $c25Crash -cmatch 'static void Install\(\)\s*\{\s*AppDomain\.CurrentDomain\.UnhandledException \+= OnUnhandled;' -and
+    $c25Crash -cmatch 'static void OnUnhandled\([^)]+\)\s*\{\s*Handle\(e == null \? null : e\.ExceptionObject as Exception, Console\.Error,\s*delegate \(string line\) \{ DiagnosticLog\.Write\(LogCategory\.App, "error", null, line\); \}, Environment\.Exit\);\s*\}' -and
+    $c25Crash -cmatch 'try \{ if \(log != null\) log\([^\r\n]+\); \} catch \{ \}\s*RunExitStep\(\);\s*exit\(ExitCode\);') 'w2-hostrt-b C25: the subscribed unhandled event logs and enters the fatal step before exit'
+Assert-True ($c25Program -cmatch 'using \(ProcessIcon pi = new ProcessIcon\(\)\)\s*\{\s*RegisterFatalExit\(pi\.RemoveForFatalExit, StartReplacement\);\s*pi\.Display\(\);' -and
+    $c25Tray -cmatch 'void RemoveForFatalExit\(\)\s*\{\s*TrayIconPresence\.TryDeleteBehindWinForms\(ni\);\s*\}' -and
+    $c25Shell -cmatch 'return Shell_NotifyIconW\(NimDelete, ref data\);' -and
+    $c25Program -cmatch 'void RegisterFatalExit\(Action removeTray, Action<string> startReplacement\)\s*\{\s*LastChance\.RegisterExitStep\(delegate\s*\{\s*try \{ removeTray\(\); \}\s*catch \(Exception failure\) \{ LastChance\.ReportExitFailure\(failure\); \}\s*LaunchRequestedReplacement\(startReplacement\);\s*\}\);\s*\}' -and
+    $c25Program -cmatch 'void RequestRestart\(string reopenPane = null\)\s*\{\s*Interlocked\.Exchange\(ref pendingRestart, new RestartRequest\(reopenPane\)\);\s*\}' -and
+    $c25Program -cmatch 'void LaunchRequestedReplacement\(Action<string> startReplacement\)\s*\{\s*RestartRequest request = Interlocked\.Exchange\(ref pendingRestart, null\);\s*if \(request != null\) startReplacement\(request\.ReopenPane\);\s*\}' -and
+    $c25Program -cmatch 'instanceLease\.Dispose\(\);\s*LaunchRequestedReplacement\(launchReplacement\);' -and
+    $c25Program -cmatch 'void StartReplacement\(string reopenPane\)\s*\{\s*ProcessStartInfo info;\s*using \(Process self = Process\.GetCurrentProcess\(\)\)\s*info = ReplacementStartInfo\(Application\.ExecutablePath, reopenPane, self\.Id, StartTicksOf\(self\)\);\s*using \(Process replacement = Process\.Start\(info\)\)\s*\{\s*\}\s*\}') 'w2-hostrt-b C25: the live tray and predecessor-aware launcher supply the fatal step'
+
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
 # adds one carries this failure until then. The self-test aborts at its first failure, so whatever

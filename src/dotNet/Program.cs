@@ -26,8 +26,13 @@ namespace DesktopAICompanion
 
         public static LocalData MyData;
         public static string InitialXmlOverride = "";
-        private static int restartRequested;
-        private static string restartReopenPane;
+        // A request may deliberately have no pane. Publish its payload in the same operation as the request.
+        private sealed class RestartRequest
+        {
+            internal readonly string ReopenPane;
+            internal RestartRequest(string reopenPane) { ReopenPane = reopenPane; }
+        }
+        private static RestartRequest pendingRestart;
         /// <summary>Parsed from <c>--reopen-options=&lt;pane&gt;</c> on this launch (set by the previous
         /// instance's <see cref="LaunchReplacement"/> after a module-install restart). Consumed once, after
         /// the tray/host are up, to reopen Settings on the same pane the user was just on.</summary>
@@ -49,6 +54,11 @@ namespace DesktopAICompanion
             // FIRST, before any window or dispatch: an exception no catch takes is logged and ends the process with a named
             // exit, never the runtime's own message and 0xE0434352 (N-bd-host-policy-1-07). See LastChance.
             LastChance.Install();
+            if (args != null && Array.IndexOf(args, FatalExitSelfTest.Flag) >= 0)
+            {
+                Environment.ExitCode = FatalExitSelfTest.Run(args);
+                return;
+            }
             if (args != null && Array.IndexOf(args, LastChance.SelfTestFlag) >= 0)
             {
                 LastChance.ThrowForSelfTest();
@@ -465,6 +475,7 @@ namespace DesktopAICompanion
                 // Show the system tray icon.
                 using (ProcessIcon pi = new ProcessIcon())
                 {
+                    RegisterFatalExit(pi.RemoveForFatalExit, StartReplacement);
                     pi.Display();
 
                     RuntimeResourceChurn resourceChurnRunner = null;
@@ -509,7 +520,6 @@ namespace DesktopAICompanion
             {
                 CompleteInstanceLifecycle(
                     instanceLease,
-                    ConsumeRestartRequest,
                     LaunchReplacement);
             }
         }
@@ -543,7 +553,7 @@ namespace DesktopAICompanion
                 WpfOptionsSelfTest.ResultDialogFlag, "--wpf-options-selftest", "--trayquestions-selftest", "--fullscreen-selftest",
                 "--desktopwindows-selftest", "--traywatcher-selftest", ProcessIcon.StartupExitTestFlag, "--catalog-selftest", "--catalog-gallery-selftest", "--catalog-peer",
                 "--online-selftest", "--security-selftest", "--resource-churn-selftest",
-                Shimeji.ParityRunCommand.Flag, Shimeji.ShimejiWindowSelfTest.Flag, LastChance.SelfTestFlag
+                Shimeji.ParityRunCommand.Flag, Shimeji.ShimejiWindowSelfTest.Flag, LastChance.SelfTestFlag, FatalExitSelfTest.Flag
             };
             foreach (string arg in args)
             {
@@ -618,13 +628,12 @@ namespace DesktopAICompanion
         /// same as a normal launch.</param>
         internal static void RequestRestart(string reopenPane = null)
         {
-            restartReopenPane = reopenPane;
-            Interlocked.Exchange(ref restartRequested, 1);
+            Interlocked.Exchange(ref pendingRestart, new RestartRequest(reopenPane));
         }
 
         /// <summary>The pane title threaded into the next <see cref="LaunchReplacement"/>'s
         /// <c>--reopen-options=</c> argument, for self-test verification only.</summary>
-        internal static string RestartReopenPaneForSelfTest { get { return restartReopenPane; } }
+        internal static string RestartReopenPaneForSelfTest { get { return Volatile.Read(ref pendingRestart)?.ReopenPane; } }
 
         internal static bool TryRequestRestartAfterSave(
             Func<bool> save,
@@ -640,37 +649,30 @@ namespace DesktopAICompanion
 
         internal static void CompleteInstanceLifecycle(
             IDisposable instanceLease,
-            Func<bool> consumeRestartRequest,
-            Action launchReplacement)
+            Action<string> launchReplacement)
         {
             if (instanceLease == null)
                 throw new ArgumentNullException("instanceLease");
-            if (consumeRestartRequest == null)
-                throw new ArgumentNullException("consumeRestartRequest");
             if (launchReplacement == null)
                 throw new ArgumentNullException("launchReplacement");
 
             instanceLease.Dispose();
-            if (consumeRestartRequest())
-                launchReplacement();
+            LaunchRequestedReplacement(launchReplacement);
         }
 
-        private static bool ConsumeRestartRequest()
+        // Once one thread claims this request, the other cannot repeat its launch. A fatal exit need not wait
+        // for an orderly launch already in flight; the OS might not have created that process yet.
+        private static void LaunchRequestedReplacement(Action<string> startReplacement)
         {
-            return Interlocked.Exchange(ref restartRequested, 0) != 0;
+            RestartRequest request = Interlocked.Exchange(ref pendingRestart, null);
+            if (request != null) startReplacement(request.ReopenPane);
         }
 
-        private static void LaunchReplacement()
+        private static void LaunchReplacement(string reopenPane)
         {
             try
             {
-                ProcessStartInfo info;
-                using (Process self = Process.GetCurrentProcess())
-                    info = ReplacementStartInfo(Application.ExecutablePath, restartReopenPane, self.Id, StartTicksOf(self));
-                using (Process replacement = Process.Start(info))
-                {
-                    // Release only our process handle. The replacement keeps running.
-                }
+                StartReplacement(reopenPane);
             }
             catch (Exception ex)
             {
@@ -683,11 +685,34 @@ namespace DesktopAICompanion
             }
         }
 
+        /// <summary>The fatal thread can own neither the instance lease nor the UI. Only the native tray removal
+        /// and a replacement already requested by this process belong here. A tray failure still permits restart.</summary>
+        internal static void RegisterFatalExit(Action removeTray, Action<string> startReplacement)
+        {
+            LastChance.RegisterExitStep(delegate
+            {
+                try { removeTray(); }
+                catch (Exception failure) { LastChance.ReportExitFailure(failure); }
+                LaunchRequestedReplacement(startReplacement);
+            });
+        }
+
+        private static void StartReplacement(string reopenPane)
+        {
+            ProcessStartInfo info;
+            using (Process self = Process.GetCurrentProcess())
+                info = ReplacementStartInfo(Application.ExecutablePath, reopenPane, self.Id, StartTicksOf(self));
+            using (Process replacement = Process.Start(info))
+            {
+                // Release only our process handle. The replacement keeps running.
+            }
+        }
+
         /// <summary>
         /// The replacement's start (N-audit-1201-F-C29): <c>--reopen-options=</c> as before, and
         /// <c>--replaces-process=&lt;pid&gt;:&lt;start ticks&gt;</c>, this process's id and its start time (UTC ticks, 0 when it
         /// could not be read). The replacement waits for this process to exit, bounded, before its launch-time module removals
-        /// and update swaps (StartUp.ApplyPendingModuleChanges): it was launched the moment the instance lease was released, so
+        /// and update swaps (StartUp.ApplyPendingModuleChanges): even on an orderly restart the instance lease can be released while
         /// a module DLL this process had loaded (a foreground thread a module left, a slow shutdown) could still block the
         /// Directory.Move the swap makes, and the update stayed staged with the reason in the log only. The start time keeps a
         /// reused process id from being waited for; with no start time (0) the replacement waits for nothing at all. Pure.

@@ -8864,6 +8864,34 @@ def line_ending_variant(base, old, new):
         return crlf_old, crlf_new
     return old, new
 
+CASES += (
+    ("w2-hostrt-b C25: the application does not subscribe to unhandled faults",
+     os.path.join(REPO, "src", "dotNet", "LastChance.cs"),
+     b"AppDomain.CurrentDomain.UnhandledException += OnUnhandled;",
+     b"GC.KeepAlive(typeof(LastChance));",
+     "w2-hostrt-b C25: the subscribed unhandled event logs and enters the fatal step before exit"),
+    ("w2-hostrt-b C25: the event discards its exception",
+     os.path.join(REPO, "src", "dotNet", "LastChance.cs"),
+     b"e == null ? null : e.ExceptionObject as Exception, Console.Error,",
+     b"null, Console.Error,",
+     "w2-hostrt-b C25: the subscribed unhandled event logs and enters the fatal step before exit"),
+    ("w2-hostrt-b C25: fatal startup wires the orderly dialog launcher",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b"RegisterFatalExit(pi.RemoveForFatalExit, StartReplacement);",
+     b"RegisterFatalExit(pi.RemoveForFatalExit, LaunchReplacement);",
+     "w2-hostrt-b C25: the live tray and predecessor-aware launcher supply the fatal step"),
+    ("w2-hostrt-b C25: normal shutdown consumes a different request from the fatal path",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b"LaunchRequestedReplacement(launchReplacement);",
+     b"launchReplacement(null);",
+     "w2-hostrt-b C25: the live tray and predecessor-aware launcher supply the fatal step"),
+    ("w2-hostrt-b C25: the live tray adapter skips shell removal",
+     os.path.join(REPO, "src", "dotNet", "ProcessIcon.cs"),
+     b"TrayIconPresence.TryDeleteBehindWinForms(ni);",
+     b"GC.KeepAlive(ni);",
+     "w2-hostrt-b C25: the live tray and predecessor-aware launcher supply the fatal step"),
+)
+
 def repair_stranded_mutant():
     """Put back a mutant a hard-killed run left (N-bd-w6-tests-harness-1-01). Returns None to go on, or the exit code to
     stop with: 2 when the record cannot be acted on, or when the file it put back is one this process already imported,

@@ -5893,17 +5893,9 @@ CASES = (
     # ladder reads as BROKEN (no verdict), never as a firing.
     ("deadcode: a security self-test section throws",
      SECURITY_SELFTEST,
-     b"        private static void CheckRestartLifecycle(\n"
-     b"            ref int failures,\n"
-     b"            TextWriter output)\n"
-     b"        {\n"
-     b"            var events = new List<string>();\n",
-     b"        private static void CheckRestartLifecycle(\n"
-     b"            ref int failures,\n"
-     b"            TextWriter output)\n"
-     b"        {\n"
-     b"            var events = new List<string>();\n"
-     b"            if (events.Count == 0) throw new InvalidOperationException(\"mutation: the section throws\");\n",
+     b"            CheckRestartRequests(ref failures, output);\n"
+     b"            CheckPokeArbitration(ref failures, output);\n",
+     b"            throw new InvalidOperationException(\"mutation: the section throws\");\n",
      HOST_CSPROJ, HOST_DLL,
      SECURITY, None, "CheckRestartLifecycle threw InvalidOperationException"),
 
@@ -40533,6 +40525,45 @@ CASES += (
      W2_PROGRAM, b"if (!pi.ExitRequested) run(lifetime);", b"run(lifetime);",
      HOST_CSPROJ, HOST_DLL, "--startup-exit-selftest", "dp-startup-exit-selftest.txt",
      "C31 exit during final setup skips Run"),
+)
+
+CASES += (
+    ("w2-hostrt-b C25: the fatal step is omitted before exit",
+     os.path.join(REPO, "src", "dotNet", "LastChance.cs"),
+     b"            RunExitStep();\n            exit(ExitCode);",
+     b"            exit(ExitCode);",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
+     "C25_FATAL_AFTER_LOG"),
+    ("w2-hostrt-b C25: the tray removal is skipped",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b"                try { removeTray(); }",
+     b"                try { GC.KeepAlive(removeTray); }",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
+     "C25_TRAY_ONCE"),
+    ("w2-hostrt-b C25: the fatal step remains registered after its first attempt",
+     os.path.join(REPO, "src", "dotNet", "LastChance.cs"),
+     b"Interlocked.Exchange(ref exitStep, null)",
+     b"Interlocked.CompareExchange(ref exitStep, null, null)",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
+     "C25_TRAY_ONCE"),
+    ("w2-hostrt-b C25: a replacement starts without a request",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b"if (request != null) startReplacement(request.ReopenPane);",
+     b"startReplacement(request == null ? null : request.ReopenPane);",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
+     ("C25_RESTART_ONCE", "C25_RESTART_HANDOFF")),
+    ("w2-hostrt-b C25: the restart request is consumed twice",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b"if (request != null) startReplacement(request.ReopenPane);",
+     b"if (request != null && Interlocked.Exchange(ref pendingRestart, null) != null) startReplacement(request.ReopenPane);",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
+     ("C25_RESTART_ONCE", "C25_RESTART_HANDOFF")),
+    ("w2-hostrt-b C25: the claimant loses the captured reopen pane",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b"if (request != null) startReplacement(request.ReopenPane);",
+     b"if (request != null) startReplacement(null);",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
+     "C25_RESTART_HANDOFF"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
