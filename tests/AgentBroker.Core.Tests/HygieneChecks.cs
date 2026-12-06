@@ -255,6 +255,8 @@ internal static class HygieneChecks
         // Renew just before the clock jump so this acknowledgement is the first store call at the tested instant.
         clock.Advance(decidedAt - clock.GetUtcNow() - TimeSpan.FromSeconds(1));
         store.Register(recipient with { LeaseUntil = cutoff.AddMinutes(1) });
+        var original = store.FindReceiptWithText(message.Id);
+        if (original?.Status != MessageStatus.Submitted) throw new InvalidOperationException("Synthetic acknowledgement setup lost its submitted record.");
         clock.Advance(TimeSpan.FromSeconds(1));
         long commits = store.CommitTimings().Completed;
         bool crossed = false, changed = false;
@@ -270,7 +272,7 @@ internal static class HygieneChecks
         }
         catch (BrokerException error) when (error.Code == "recipient_mismatch" && atCutoff)
         {
-            return store.CommitTimings().Completed == commits && store.FindReceipt(message.Id) is null;
+            return store.CommitTimings().Completed == commits && store.FindReceiptWithText(message.Id) == original;
         }
         finally { store.CommitStageProbe = null; }
 

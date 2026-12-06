@@ -3967,6 +3967,11 @@ WITNESSES += (
             (("previous.Message.ExpiresAt <= decidedAt - RecordGrace",
               "previous.Status == outcome && previous.Message.ExpiresAt <= decidedAt - RecordGrace", 1),),
             "ACK_FIRST_RETENTION: a first final acknowledgement is retained one tick before its cutoff and refused without a transition at the cutoff"),
+    Witness("ack-cutoff-prunes-submitted", STORE, "core", ("--hygiene-only",),
+            (("if (previous.Message.ExpiresAt <= decidedAt - RecordGrace)\n            {",
+              "if (previous.Message.ExpiresAt <= decidedAt - RecordGrace)\n            {\n"
+              "                if (previous.Status == MessageStatus.Submitted) state.Messages.Remove(previous);", 1),),
+            "ACK_FIRST_RETENTION: a first final acknowledgement is retained one tick before its cutoff and refused without a transition at the cutoff"),
     Witness("ack-commit-retention", STORE, "core", ("--hygiene-only",),
             (("return Tombstoned(next) ? Render(ToTombstone(next), \"\") : next;",
               "return Stored(messageId, null, out _)!;", 1),),
