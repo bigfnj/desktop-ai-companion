@@ -272,9 +272,12 @@ namespace DesktopAICompanion.Wpf
                     action = "Show what stays";
                     break;
                 case CatalogUnfinishedState.SetAside:
-                    // Round 9: by what was set aside, as Cancel says it; a damaged record only when every copy is the record's.
+                    // Round 9: by what was set aside, as Cancel says it; the record only when every copy is the record's. Round 10
+                    // (Codex D's review of d937db83): never "damaged", which the copy's name does not show (a record that read
+                    // whole, in conflict, is copied by the same name); worded as Cancel's opening.
                     text = CatalogTickInstall.AllRecordCopies(unfinished.Copies)
-                        ? "A damaged record of “" + entryId + "” was set aside. The app cannot tell which files it wrote, and removes none of them."
+                        ? "The record of what the unfinished download of “" + entryId + "” wrote was set aside as " + string.Join(", ", unfinished.Copies.ToArray()) +
+                          ". The app cannot tell which files it wrote, and removes none of them."
                         : "These files were set aside: " + string.Join(", ", unfinished.Copies.ToArray()) +
                           ". The app cannot tell which files the unfinished download of “" + entryId + "” wrote, and removes none of them.";
                     action = "Show what stays";

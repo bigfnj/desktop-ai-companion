@@ -166,7 +166,7 @@ namespace DesktopAICompanion
                     File.Exists(Path.Combine(recordedDir, "notes.txt")) && File.Exists(Path.Combine(recordedDir, CatalogTickInstall.RecordFileName + ".damaged")) &&
                     said.IndexOf("is still installed", StringComparison.Ordinal) >= 0 &&
                     said.IndexOf(recorded + "\\notes.txt (not written by the app)", StringComparison.Ordinal) >= 0 &&
-                    said.IndexOf(recorded + "\\" + CatalogTickInstall.RecordFileName + ".damaged (a damaged record the app set aside)", StringComparison.Ordinal) >= 0);
+                    said.IndexOf(recorded + "\\" + CatalogTickInstall.RecordFileName + ".damaged (a record the app set aside)", StringComparison.Ordinal) >= 0);
 
                 // A5: every file is listed (22 here, past bl/c's cap of 20), and the dialog scrolls and copies the whole text.
                 string manyDir = Path.Combine(library, many);
@@ -511,8 +511,10 @@ namespace DesktopAICompanion
                 reload.Invoke(pane, null);
                 FrameworkElement asideCard = unfinishedCard(showAside);
                 List<string> asideButtons = ButtonsIn(asideCard);
+                // Round 10 (Codex D's review of d937db83): the copy's name shows a record set aside, never that it was damaged.
                 bool asideWorded = asideCard != null && TextOf(asideCard).Exists(t =>
-                    t.IndexOf("A damaged record of “" + showAside + "” was set aside.", StringComparison.Ordinal) == 0);
+                    t == "The record of what the unfinished download of “" + showAside + "” wrote was set aside as " + showAside + "\\catalog.install.json.damaged. " +
+                         "The app cannot tell which files it wrote, and removes none of them.");
                 string asideBefore = libraryFiles();
                 informed.Clear();
                 Button asideAction = FirstButton(asideCard);
@@ -522,12 +524,31 @@ namespace DesktopAICompanion
                 ok &= Check(sb, "catalog uninstall (pane): F-C36 a set-aside card's Show what stays changes nothing and lists what stays (" +
                     (asideCard == null ? "no card" : string.Join(", ", asideButtons.ToArray())) + "; " + (asideSame ? "unchanged" : "CHANGED") + "; shown: " +
                     asideShown.Replace("\n", " ") + "; taken off the screen: " + string.Join(", ", showScreened.ToArray()) + ")",
-                    asideWorded && asideButtons.Count == 1 && asideButtons[0] == "Show what stays" && asideSame &&
+                    asideButtons.Count == 1 && asideButtons[0] == "Show what stays" && asideSame &&
                     asideShown.IndexOf("The app removes none of these files.", StringComparison.Ordinal) == 0 &&
                     asideShown.IndexOf(showAside + "\\" + CatalogTickInstall.RecordFileName + ".damaged" + because(CatalogLeftReason.SetAside, null), StringComparison.Ordinal) >= 0 &&
-                    asideShown.IndexOf(showAside + "\\notes.txt" + because(CatalogLeftReason.CannotShow, null), StringComparison.Ordinal) >= 0 &&
+                    asideShown.IndexOf(showAside + "\\notes.txt" + because(CatalogLeftReason.CannotShow, CatalogTickInstall.RecordAbsentDetail), StringComparison.Ordinal) >= 0 &&
                     CatalogTickInstall.UnfinishedInstalls(library).Exists(u => u.Id == showAside && u.State == CatalogUnfinishedState.SetAside) &&
                     showScreened.Count == 0);
+                // Round 10 (Codex D's review of d937db83): a record-only archive is not known to be damaged (the writer gives a
+                // record that read whole in conflict the same copy name). The card's heading and its list, each read as the
+                // words the user sees; two checks, as they are rendered apart (cat9 Q1).
+                ok &= Check(sb, "catalog uninstall (pane): F-C36 R10 the card of a record's set-aside copy alone says the record was set aside, never that it was damaged (" +
+                    (asideCard == null ? "no card" : string.Join(" | ", TextOf(asideCard).ToArray())) + ")",
+                    asideWorded);
+                // The check above owns that the button shows what stays; these own the list's words, once it does.
+                bool asideListShown = asideShown.StartsWith("The app removes none of these files.", StringComparison.Ordinal);
+                ok &= Check(sb, "catalog uninstall (pane): F-C36 R10 Show what stays lists a record's set-aside copy as a record the app set aside, never as damaged (" +
+                    asideShown.Replace("\n", " ") + ")",
+                    !asideListShown ||
+                    (asideShown.IndexOf("- " + showAside + "\\catalog.install.json.damaged (a record the app set aside)\n", StringComparison.Ordinal) > 0 &&
+                     asideShown.IndexOf("damaged record", StringComparison.Ordinal) < 0 && asideShown.IndexOf("is damaged", StringComparison.Ordinal) < 0));
+                // ...and every other file there as one the app cannot show it wrote because it has no record, never because a
+                // record is damaged: the folder holds no record, and the copy's name does not show damage.
+                ok &= Check(sb, "catalog uninstall (pane): F-C36 R10 Show what stays of a record's set-aside copy alone says the other files have no record, never a damaged one (" +
+                    asideShown.Replace("\n", " ") + ")",
+                    !asideListShown ||
+                    asideShown.IndexOf("- " + showAside + "\\notes.txt (the app cannot show it wrote it, because the app's record of what it installed is not there)\n", StringComparison.Ordinal) > 0);
                 string markerDir = Path.Combine(library, showMarker);
                 const string mixedMarker = "Catalog.Install.JSON.Conflict";
                 Directory.CreateDirectory(markerDir);
