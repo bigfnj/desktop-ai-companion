@@ -6132,7 +6132,16 @@ CASES = (
      b"                if (string.Equals(id, moduleId + \"-\", StringComparison.OrdinalIgnoreCase)) { marked = true; break; }\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "WITNESS IsStaged answers true for a marked id whose payload is in the staging folder"),
+     # Lane w2-hostmods (rounds 2 to 4) added five checks that each assert PendingModuleUpdates.IsStaged directly: the
+     # failed swap's "stays staged", both attempt checks, the reviewed uninstall's witness and the failed publication's
+     # "marked". Measured by round 6 on 857e742d (r6-touch-host-b.log): COLLATERAL with exactly these five beside the
+     # original label, which had not been regraded since those checks landed.
+     ("WITNESS IsStaged answers true for a marked id whose payload is in the staging folder",
+      "update-report: a swap that fails at launch is reported for its folder, with the reason, and stays staged",
+      "update-attempts: two attempts at one folder unpack into folders of their own, and publishing one leaves the other's",
+      "update-attempts: WITNESS a failed attempt's cleanup leaves the payload another published",
+      "update-removal: WITNESS the uninstall the update reviewed is the one it cancels",
+      "update-publish: a publication whose move fails leaves the update accepted before it applicable at the next start")),
     # ---- lane feature/aibrain-standdown ----
     # The stand-down's second reason, Remembrance's busy flag (aibrain 1.2.0, Addendum 1 of the lane's brief): read at
     # use and never subscribed to, declines on the LOCAL slot only, releases and evicts nothing while busy, and holds a
@@ -38252,7 +38261,11 @@ CASES += (
      b"            await InstallModuleAsync(module, repair, reviewedRemoval, true);\n",
      b"            await InstallModuleAsync(module, repair, reviewedRemoval, false);\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "reinstall-uninstall-finished: a reinstall whose install folder a later uninstall removed and finished puts nothing back, and says so"),
+     # Round 6 measured a second owner (r6-touch-wpf.log, COLLATERAL with exactly this label): round 6's refilled-folder
+     # check relies on the same refusal. With a fresh install's precondition the placement moves onto the folder another
+     # copy filled, the move fails, and the status line is a failed install instead of the refusal's words.
+     ("reinstall-uninstall-finished: a reinstall whose install folder a later uninstall removed and finished puts nothing back, and says so",
+      "reinstall-folder-refilled: a reinstall refused over a folder another copy filled meanwhile says the folder has something in it, never that it is not there")),
     # MEDIUM-2: the cancel is durable before the move. The first mutant moves the module in when the cancel failed (round 4's
     # outcome: the old line and its receipt over a new folder); the second drops the write-back after a failed move; the third
     # reports a failed cancel as a failed install with no word of the uninstall that still runs.
