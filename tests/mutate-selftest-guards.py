@@ -35305,11 +35305,12 @@ CASES += (
     ('bl/c r12: a set-aside that left its copy is said to have changed nothing',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'            if (outcome.SetAsideLeft != null)\n'
-     b'                return "The damaged record of \xe2\x80\x9c" + display + "\xe2\x80\x9d was not set aside: " + outcome.Refusal + ".";\n',
+     b'                return SetAsideSubject(display, outcome) + " was not set aside: " + outcome.Refusal + ". " + StoppedBefore + ".";\n',
      b'',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
-     'catalog install: R4 a download stopped by a set-aside that left its copy names it, and never says nothing was changed'),
+     ('catalog install: R4 a download stopped by a set-aside that left its copy names it, and never says nothing was changed',
+      "catalog install: F-C36 R9 a set-aside of a record that read whole in conflict that left its copy says what the question was about and only the boundary that holds")),
     ('bl/c r12: Ask does not say what a failed set-aside left',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'                    if (kept != null) outcome.SetAsideLeft = plan.Entry + "\\\\" + kept;\n',
@@ -35317,7 +35318,8 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      ('catalog install: R4 a download stopped by a set-aside that left its copy names it, and never says nothing was changed',
-      'catalog install: a file in place of the backup folder leaves the named copy and the replacement intact')),
+      'catalog install: a file in place of the backup folder leaves the named copy and the replacement intact',
+      "catalog install: F-C36 R9 a set-aside of a record that read whole in conflict that left its copy says what the question was about and only the boundary that holds")),
     ('bl/c r12: Execute does not carry what Ask set aside',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'            if (asked != null && done.SetAsideAs == null) done.SetAsideAs = asked.SetAsideAs;\n',
@@ -35685,6 +35687,10 @@ CASES += (
      (
         'catalog install: R3 a download that stops after a set-aside says the record was set aside',
         'catalog install: R4 a set-aside then a plan that changed before Execute still says where the record was set aside',
+        # Round 9 (Codex D's review of c9540453, Q2): R6's answer to a set-aside whose marker stayed reads this branch
+        # too, measured by the reviewer at R6 9c5d28bb and at R7 0d823e9e (one R3, one R4 and one R6 failure each). Round
+        # 9's checks of the same two answers are clauses of the R4 and R6 checks, so the three stay this row's whole set.
+        "catalog install: F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can",
      )),
     ('bl/c r6 pane: the plain-folder delete takes no lease',
      os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
@@ -39523,10 +39529,16 @@ CASES += (
      "catalog install: F-C36 R8 a stopped set-aside says it stopped before installing or updating any companion file"),
     ("w2-catalog: F-C36 a stopped set-aside calls a record that read whole in conflict damaged again (r8)",
      W2_CATALOG_INSTALL,
-     b"                        outcome.SetAsideInConflict = plan.Record != null && plan.Record.Status == CatalogRecordStatus.Valid && plan.Record.Conflict;\n",
-     b"                        outcome.SetAsideInConflict = plan.Record == null;\n",
+     b"                outcome.SetAsideInConflict = plan.Record != null && plan.Record.Status == CatalogRecordStatus.Valid && plan.Record.Conflict;\n",
+     b"                outcome.SetAsideInConflict = plan.Record == null;\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C36 R8 a stopped set-aside of a record that read whole in conflict says so"),
+     # Round 9: set at the yes and carried, so every answer after the set-aside reads it.
+     (
+        "catalog install: F-C36 R8 a stopped set-aside of a record that read whole in conflict says so",
+        "R9: the answer and its error prefix call the record what the question called it",
+        "catalog install: F-C36 R9 a set-aside of a record that read whole in conflict that left its copy says what the question was about and only the boundary that holds",
+        "R9: and calls a record that read whole in conflict what the question called it",
+     )),
     # F1's fixture: a fresh record that exists and differs from the damaged bytes, but names the wrong operation. Measured
     # (r8-p-r8): a 2-label owner; round three's R3 leg reads the operation of a completed set-aside, and round 8's check
     # reads it from the stopped one's fresh record, which round 7's check accepted.
@@ -39557,10 +39569,14 @@ CASES += (
      "catalog install: F-C45 R8 a plain file at a stand-in name that cannot be read is that read failure in KindOf"),
     ("w2-catalog: F-C45 the unfinished card does not look at a stand-in file it cannot read (r8)",
      W2_CATALOG_INSTALL,
-     b"if (IsRecordStandIn(name)) return StandInProblem(name, files.Contains(name), StandInSeen(libraryRoot, id, name, files));\n",
-     b"if (IsRecordStandIn(name)) return StandInProblem(name, files.Contains(name), null);\n",
+     b"                    CatalogFileObservation seen = StandInSeen(libraryRoot, id, name, files);\n",
+     b"                    CatalogFileObservation seen = null;\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C45 R8 a plain file at a stand-in name that cannot be read is that read failure on its unfinished card"),
+     # Round 9: the card's look also decides that the gone file was not read.
+     (
+        "catalog install: F-C45 R8 a plain file at a stand-in name that cannot be read is that read failure on its unfinished card",
+        "catalog install: F-C45 R9 the card of a stand-in a later look found gone says it was not read, never that it is damaged",
+     )),
     ("w2-catalog: F-C45 the refusal drops the read failure the plan observed (r8)",
      W2_CATALOG_INSTALL,
      b"plan.RecordProblem = StandInProblem(name, familyFiles.Contains(name), seen);\n",
@@ -39593,6 +39609,139 @@ CASES += (
      b".Append(FileName).Append(\" where it is; it stays in your companions, and the app removes only what it can show it wrote.\");\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: F-C45 R8 an uninstall whose main file stays says the app leaves that path where it is"),
+)
+
+# ---- marathon-1201 lane w2-catalog, round 9 ---- Codex D's sealed review of c9540453 (REVIEW-cat8.sealed.md and
+# AFTER-SEAL-cat8.md, via the lead): every answer after a yes to a set-aside calls the record what the question called
+# it, carried through Ask, the replan and Execute, and says the boundary that holds, never "nothing else was changed";
+# the fallback with nothing set aside says the same boundary (Q1); the SetAside card heads what was archived and the
+# Damaged card of a stand-in the app could not read says that read failure (card); a later look at a listed stand-in
+# that finds it gone or no longer a file decides what is said of it (observation fallback); and a folder at the main
+# file's name with no written row is a folder the app did not write. Same naming, same graders; every row's name ends
+# "(r9)", so --only="(r9)" selects this block alone. Conditions stay non-constant (name.Length, entryId.Length,
+# copy.Length, asked.SetAsideAs.Length), so the build gives no unreachable-code warning.
+# Round 9's checks of answers an R4 or R6 check already reads are clauses of that check (so those checks' owners stay);
+# their rows name the clause.
+W2_R9_ANSWER = "R9: the answer and its error prefix call the record what the question called it"
+W2_R9_LEFT = "catalog install: F-C36 R9 a set-aside of a record that read whole in conflict that left its copy says what the question was about and only the boundary that holds"
+W2_R9_CARRIED = "R9: and calls a record that read whole in conflict what the question called it"
+W2_R9_NOTHING = "R9: with no copy left, only that it did not install or update the companion's files"
+W2_R9_GONE = "catalog install: F-C45 R9 a stand-in a later look found gone is said as gone, never with its name's history"
+W2_R9_NOT_A_FILE = "catalog install: F-C45 R9 a stand-in a later look found no longer a file is said as what occupies the name, never with a file's history"
+W2_R9_STAYS_GONE = "catalog install: F-C45 R9 Show what stays leaves out a stand-in a later look found gone"
+W2_R9_STAYS_NOT_A_FILE = "catalog install: F-C45 R9 Show what stays lists a stand-in a later look found no longer a file as what it is, never with a file's history"
+W2_R9_GONE_CARD = "catalog install: F-C45 R9 the card of a stand-in a later look found gone says it was not read, never that it is damaged"
+W2_R9_FOLDER = "catalog install: F-C45 R9 a folder at the main file's name with no written row is listed as a folder the app did not write, never as an interrupted write"
+W2_R9_SET_ASIDE_CARD = "catalog uninstall (pane): F-C36 R9 a set-aside card heads what was archived: a conflict marker's copy, alone or beside a record's, is never a damaged record set aside"
+W2_R9_HELD_CARD = "catalog uninstall (pane): F-C45 R9 the card of a plain file at a stand-in name that cannot be read says that read failure, never that a record is damaged"
+CASES += (
+    # Q1: the completed set-aside's refusal. The subject is read by the refusal after the replan (the R6 check's R9
+    # clause) and by the one after Execute (the R4 check's), the same branch, so a 2-label owner.
+    ("w2-catalog: F-C36 a completed set-aside's refusal calls a record in conflict damaged again (r9)",
+     W2_CATALOG_INSTALL,
+     b'                return SetAsideSubject(display, outcome) + " was set aside as " + outcome.SetAsideAs + MarkerClause(outcome) +\n',
+     b'                return "The damaged record of " + display + " was set aside as " + outcome.SetAsideAs + MarkerClause(outcome) +\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     (W2_R9_ANSWER, W2_R9_CARRIED)),
+    ("w2-catalog: F-C36 a completed set-aside's refusal says nothing else was changed again (r9)",
+     W2_CATALOG_INSTALL,
+     b'                    ". " + StoppedBefore + ": " + outcome.Refusal + ".";\n',
+     b'                    "; nothing else was changed: " + outcome.Refusal + ".";\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R9_ANSWER),
+    ("w2-catalog: F-C36 a set-aside that left its copy calls a record in conflict damaged again (r9)",
+     W2_CATALOG_INSTALL,
+     b'                return SetAsideSubject(display, outcome) + " was not set aside: " + outcome.Refusal + ". " + StoppedBefore + ".";\n',
+     b'                return "The damaged record of " + display + " was not set aside: " + outcome.Refusal + ". " + StoppedBefore + ".";\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R9_LEFT),
+    ("w2-catalog: F-C36 a set-aside that left its copy says nothing else was changed again (r9)",
+     W2_CATALOG_INSTALL,
+     b'                return SetAsideSubject(display, outcome) + " was not set aside: " + outcome.Refusal + ". " + StoppedBefore + ".";\n',
+     b'                return SetAsideSubject(display, outcome) + " was not set aside: " + outcome.Refusal + ". Nothing else was changed.";\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R9_LEFT),
+    ("w2-catalog: F-C36 Execute does not carry what the set-aside was about (r9)",
+     W2_CATALOG_INSTALL,
+     b'            if (asked != null && asked.SetAsideAs != null && done.SetAsideAs == asked.SetAsideAs) done.SetAsideInConflict = asked.SetAsideInConflict;\n',
+     b'            if (asked != null && asked.SetAsideAs != null && done.SetAsideAs == asked.SetAsideAs) done.SetAsideInConflict = asked.SetAsideInConflict && asked.SetAsideAs.Length == 0;\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R9_CARRIED),
+    ("w2-catalog: F-C36 the error prefix after a set-aside calls a record in conflict damaged again (r9)",
+     W2_CATALOG_INSTALL,
+     b'            return SetAsideSubject(display, outcome) + " was set aside as " + outcome.SetAsideAs + MarkerClause(outcome) + ". ";\n',
+     b'            return "The damaged record of " + display + " was set aside as " + outcome.SetAsideAs + MarkerClause(outcome) + ". ";\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R9_ANSWER),
+    ("w2-catalog: F-C36 a download stopped with nothing set aside says nothing was changed again (r9)",
+     W2_CATALOG_INSTALL,
+     b"        internal const string NotInstalledText = \"The app did not install or update any of the companion's files: \";\n",
+     b"        internal const string NotInstalledText = \"Nothing was changed: \";\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R9_NOTHING),
+    # The card: what the pane renders, graded by --wpf-options-selftest.
+    ("w2-catalog: F-C36 the pane heads a conflict marker's copy as a damaged record set aside again (r9)",
+     W2_CATALOG_PANE,
+     b'                    text = CatalogTickInstall.AllRecordCopies(unfinished.Copies)\n',
+     b'                    text = CatalogTickInstall.AllRecordCopies(unfinished.Copies) || entryId.Length > 0\n',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     W2_R9_SET_ASIDE_CARD),
+    ("w2-catalog: F-C36 every set-aside copy counts as the record's again (r9)",
+     W2_CATALOG_INSTALL,
+     b'            foreach (string copy in copies) if (!IsRecordCopy(Path.GetFileName(copy))) return false;\n',
+     b'            foreach (string copy in copies) if (!IsRecordCopy(Path.GetFileName(copy)) && copy.Length == 0) return false;\n',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     W2_R9_SET_ASIDE_CARD),
+    ("w2-catalog: F-C45 the pane heads a card it could not read as a damaged record again (r9)",
+     W2_CATALOG_PANE,
+     b'                    text = unfinished.NotRead\n',
+     b'                    text = unfinished.NotRead && entryId.Length == 0\n',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     W2_R9_HELD_CARD),
+    ("w2-catalog: F-C45 the card is not told a stand-in could not be read (r9)",
+     W2_CATALOG_INSTALL,
+     b'                    notRead = seen != null && (seen.State == CatalogFileState.Unreadable || seen.State == CatalogFileState.Absent);\n',
+     b'                    notRead = seen != null && seen.State == CatalogFileState.Absent;\n',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     W2_R9_HELD_CARD),
+    ("w2-catalog: F-C45 the card is not told a stand-in was gone (r9)",
+     W2_CATALOG_INSTALL,
+     b'                    notRead = seen != null && (seen.State == CatalogFileState.Unreadable || seen.State == CatalogFileState.Absent);\n',
+     b'                    notRead = seen != null && seen.State == CatalogFileState.Unreadable;\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R9_GONE_CARD),
+    # The observation fallback: the formatter (its gone reason is also the card's), and Show what stays.
+    ("w2-catalog: F-C45 a stand-in a later look found gone is given its name's history again (r9)",
+     W2_CATALOG_INSTALL,
+     b'            if (plainFile && seen != null && seen.State == CatalogFileState.Absent)\n',
+     b'            if (plainFile && seen != null && seen.State == CatalogFileState.Absent && name.Length == 0)\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     (W2_R9_GONE, W2_R9_GONE_CARD)),
+    ("w2-catalog: F-C45 a stand-in a later look found no longer a file is given a file's history again (r9)",
+     W2_CATALOG_INSTALL,
+     b'            if (plainFile && seen != null && seen.State == CatalogFileState.NotAFile) return StandInProblem(name, false);\n',
+     b'            if (plainFile && seen != null && seen.State == CatalogFileState.NotAFile && name.Length == 0) return StandInProblem(name, false);\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R9_NOT_A_FILE),
+    ("w2-catalog: F-C45 Show what stays lists a stand-in a later look found gone again (r9)",
+     W2_CATALOG_INSTALL,
+     b'                if (seen.State == CatalogFileState.Absent) return GoneItem;\n',
+     b'                if (seen.State == CatalogFileState.Absent && name.Length == 0) return GoneItem;\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R9_STAYS_GONE),
+    ("w2-catalog: F-C45 Show what stays gives a stand-in no longer a file its name's history again (r9)",
+     W2_CATALOG_INSTALL,
+     b'                if (seen.State == CatalogFileState.NotAFile) return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.Link };\n',
+     b'                if (seen.State == CatalogFileState.NotAFile && name.Length == 0) return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.Link };\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R9_STAYS_NOT_A_FILE),
+    # A folder at the main file's name with no written row.
+    ("w2-catalog: F-C45 a folder at the main name with no written row is called an interrupted write again (r9)",
+     W2_CATALOG_INSTALL,
+     b'                left.Reason = listed.Folder ? CatalogLeftReason.Link : CatalogLeftReason.Interrupted;\n',
+     b'                left.Reason = listed.Folder && name.Length == 0 ? CatalogLeftReason.Link : CatalogLeftReason.Interrupted;\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R9_FOLDER),
 )
 
 # ---- marathon-1201 lane w2-catalog, tick runtime ---- N-audit-1201-F-C38: refused births reach the host log through

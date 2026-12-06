@@ -264,11 +264,19 @@ namespace DesktopAICompanion.Wpf
                     action = "Clear";
                     break;
                 case CatalogUnfinishedState.Damaged:
-                    text = "The record of what the app installed for “" + entryId + "” is damaged (" + unfinished.Reason + "). The app removes none of its files.";
+                    // Round 9 (Codex D's review of c9540453): a reason that is what a look at a file found (it could not be
+                    // read, or was gone) is said as that, never as damage the app read.
+                    text = unfinished.NotRead
+                        ? "The app cannot tell what it installed for “" + entryId + "” (" + unfinished.Reason + "). The app removes none of its files."
+                        : "The record of what the app installed for “" + entryId + "” is damaged (" + unfinished.Reason + "). The app removes none of its files.";
                     action = "Show what stays";
                     break;
                 case CatalogUnfinishedState.SetAside:
-                    text = "A damaged record of “" + entryId + "” was set aside. The app cannot tell which files it wrote, and removes none of them.";
+                    // Round 9: by what was set aside, as Cancel says it; a damaged record only when every copy is the record's.
+                    text = CatalogTickInstall.AllRecordCopies(unfinished.Copies)
+                        ? "A damaged record of “" + entryId + "” was set aside. The app cannot tell which files it wrote, and removes none of them."
+                        : "These files were set aside: " + string.Join(", ", unfinished.Copies.ToArray()) +
+                          ". The app cannot tell which files the unfinished download of “" + entryId + "” wrote, and removes none of them.";
                     action = "Show what stays";
                     break;
                 case CatalogUnfinishedState.Leftovers:

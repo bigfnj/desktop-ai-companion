@@ -551,6 +551,62 @@ namespace DesktopAICompanion
                     markerShown.IndexOf(showMarker + "\\" + mixedMarker + because(CatalogLeftReason.RecordDamaged, CatalogTickInstall.ConflictProblem), StringComparison.Ordinal) >= 0 &&
                     showScreened.Count == 0);
 
+                // Round 9 (Codex D's review of c9540453): the rendered SetAside card heads what was archived, in CancelText's
+                // words: a conflict marker's copy, alone or beside a record's copy, is "these files were set aside", never a
+                // damaged record. And the Damaged card of a plain file at a stand-in name that another program holds open, with
+                // no record of its own, says the read failure the app observed, never that a record is damaged. Each card is
+                // read as the pane renders it, offscreen; nothing is clicked.
+                const string r9Marker = "dp-wpf-cat-r9-marker", r9Mixed = "dp-wpf-cat-r9-mixed", r9Held = "dp-wpf-cat-r9-held";
+                string r9MarkerDir = Path.Combine(library, r9Marker), r9MixedDir = Path.Combine(library, r9Mixed), r9HeldDir = Path.Combine(library, r9Held);
+                Directory.CreateDirectory(r9MarkerDir);
+                created.Add(r9MarkerDir);
+                Directory.CreateDirectory(r9MixedDir);
+                created.Add(r9MixedDir);
+                File.WriteAllText(Path.Combine(r9MarkerDir, CatalogTickInstall.ConflictFileName + ".damaged"), "{ an archived conflict marker }");
+                File.WriteAllText(Path.Combine(r9MixedDir, CatalogTickInstall.RecordFileName + ".damaged"), "{ a damaged record set aside");
+                File.WriteAllText(Path.Combine(r9MixedDir, CatalogTickInstall.ConflictFileName + ".damaged"), "{ an archived conflict marker }");
+                reload.Invoke(pane, null);
+                FrameworkElement r9MarkerCard = unfinishedCard(r9Marker), r9MixedCard = unfinishedCard(r9Mixed);
+                string r9MarkerText = r9MarkerCard == null ? "no card" : string.Join(" ", TextOf(r9MarkerCard).ToArray());
+                string r9MixedText = r9MixedCard == null ? "no card" : string.Join(" ", TextOf(r9MixedCard).ToArray());
+                string r9MarkerCopy = r9Marker + "\\" + CatalogTickInstall.ConflictFileName + ".damaged";
+                string r9MixedRecord = r9Mixed + "\\" + CatalogTickInstall.RecordFileName + ".damaged";
+                string r9MixedCopy = r9Mixed + "\\" + CatalogTickInstall.ConflictFileName + ".damaged";
+                string r9After = ". The app cannot tell which files the unfinished download of “";
+                ok &= Check(sb, "catalog uninstall (pane): F-C36 R9 a set-aside card heads what was archived: a conflict marker's copy, alone or beside a record's, is never a damaged record set aside (" +
+                    r9MarkerText + " | " + r9MixedText + ")",
+                    r9MarkerCard != null && r9MixedCard != null &&
+                    TextOf(r9MarkerCard).Exists(t => t == "These files were set aside: " + r9MarkerCopy + r9After + r9Marker + "” wrote, and removes none of them.") &&
+                    TextOf(r9MixedCard).Exists(t => t.StartsWith("These files were set aside: ", StringComparison.Ordinal) &&
+                        t.IndexOf(r9MixedRecord, StringComparison.Ordinal) > 0 && t.IndexOf(r9MixedCopy, StringComparison.Ordinal) > 0 &&
+                        t.EndsWith(r9After + r9Mixed + "” wrote, and removes none of them.", StringComparison.Ordinal)) &&
+                    r9MarkerText.IndexOf("damaged record", StringComparison.Ordinal) < 0 && r9MixedText.IndexOf("damaged record", StringComparison.Ordinal) < 0 &&
+                    CatalogTickInstall.UnfinishedInstalls(library).Exists(u => u.Id == r9Marker && u.State == CatalogUnfinishedState.SetAside) &&
+                    CatalogTickInstall.UnfinishedInstalls(library).Exists(u => u.Id == r9Mixed && u.State == CatalogUnfinishedState.SetAside));
+                Directory.CreateDirectory(r9HeldDir);
+                created.Add(r9HeldDir);
+                var r9HeldWrong = new List<string>();
+                foreach (string name in new[] { CatalogTickInstall.UnreleasedRecordFileName, CatalogTickInstall.ConflictFileName })
+                {
+                    foreach (string earlier in Directory.GetFiles(r9HeldDir)) File.Delete(earlier);
+                    string heldPath = Path.Combine(r9HeldDir, name);
+                    File.WriteAllText(heldPath, "{ held open by another program }");
+                    FrameworkElement heldCard;
+                    using (new FileStream(heldPath, FileMode.Open, FileAccess.Read, FileShare.None))
+                    {
+                        reload.Invoke(pane, null);
+                        heldCard = unfinishedCard(r9Held);
+                    }
+                    string heldText = heldCard == null ? "no card" : string.Join(" ", TextOf(heldCard).ToArray());
+                    string expected = "The app cannot tell what it installed for “" + r9Held + "” (the app could not read the file at the name " + name + ": " +
+                        CatalogFiles.InUseReason + "). The app removes none of its files.";
+                    if (heldCard == null || !TextOf(heldCard).Exists(t => t == expected) || heldText.IndexOf("damaged", StringComparison.Ordinal) >= 0)
+                        r9HeldWrong.Add(name + ": " + heldText);
+                }
+                ok &= Check(sb, "catalog uninstall (pane): F-C45 R9 the card of a plain file at a stand-in name that cannot be read says that read failure, never that a record is damaged (" +
+                    (r9HeldWrong.Count == 0 ? "both names" : string.Join(" | ", r9HeldWrong.ToArray())) + ")", r9HeldWrong.Count == 0);
+                reload.Invoke(pane, null);
+
                 // Round 5 (Codex D's review of c0e7552f): the Damaged card of a record in conflict (its main file gone), clicked
                 // after the conflict cleared. Its Show what stays labels nothing with what the card said (the record damaged,
                 // its files kept while it is in conflict): it says the entry changed since the card was shown, and the pane
