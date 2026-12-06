@@ -771,6 +771,13 @@ CASES = (
      CORETESTS_CSPROJ, CORETESTS_DLL,
      CORETESTS, None, "Settings corrupt-primary recovery"),
 
+    ("w2-hostrt-b: C22 Save replaces an unreadable primary",
+     APPSETTINGS_STORE,
+     b"            if (result == ReadResult.Unreadable) return false;\n",
+     b"",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Settings corrupt-primary recovery: C22_UNREADABLE_SAVE: each save must refuse and preserve both files for Load."),
+
     # The legacy-lookup loop compared every candidate against a file name the list never yields,
     # so it could not fail on the regression its own message named (F383).
     ("the legacy settings lookup trusts the current directory",

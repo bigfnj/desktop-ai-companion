@@ -1327,6 +1327,8 @@ namespace DesktopAICompanion
             // A file that could not be opened cannot be merged with, and writing this caller's document whole over it
             // would drop every field another instance saved (F-A32). The save fails and says so.
             if (result == ReadResult.Inaccessible) return false;
+            // Replacing malformed settings would rotate them over the last good backup. Load owns recovery.
+            if (result == ReadResult.Unreadable) return false;
 
             settings.Normalize();
             AppSettingsDocument target =

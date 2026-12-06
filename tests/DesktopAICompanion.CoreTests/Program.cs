@@ -570,8 +570,20 @@ namespace DesktopAICompanion
                 (double)JsonNode.Parse(File.ReadAllText(originalStore.BackupPath, Encoding.UTF8))["volume"],
                 "WITNESS: the backup does not hold the non-default previous value, so recovery could not be told from a reset.");
 
-            const string corrupt = "{ this is not valid json";
+            const string corrupt = "{";
             File.WriteAllText(path, corrupt, new UTF8Encoding(false));
+            byte[] corruptBytes = File.ReadAllBytes(path);
+            byte[] goodBackup = File.ReadAllBytes(originalStore.BackupPath);
+            settings.Volume = 0.6;
+            Console.WriteLine("WITNESS: C22 attempting two stale saves against an unreadable primary.");
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                AssertTrue(!originalStore.Save(settings) &&
+                    corruptBytes.AsSpan().SequenceEqual(File.ReadAllBytes(path)) &&
+                    goodBackup.AsSpan().SequenceEqual(File.ReadAllBytes(originalStore.BackupPath)) &&
+                    Directory.GetFiles(directory, "settings.corrupt-*.json").Length == 0,
+                    "C22_UNREADABLE_SAVE: each save must refuse and preserve both files for Load.");
+            }
             var recoveryStore = new AppSettingsStore(path, null);
             AppSettingsDocument recovered = recoveryStore.Load();
 
@@ -595,6 +607,10 @@ namespace DesktopAICompanion
                 0.8,
                 (double)JsonNode.Parse(File.ReadAllText(recoveryStore.BackupPath, Encoding.UTF8))["volume"],
                 "Recovery destroyed the backup it restored from.");
+            AssertTrue(Directory.GetFiles(directory, "settings.corrupt-*.json").Length == 1 &&
+                goodBackup.AsSpan().SequenceEqual(File.ReadAllBytes(recoveryStore.BackupPath)),
+                "C22_EXPLICIT_RECOVERY: Load must preserve exactly one corrupt copy and the original backup bytes.");
+            Console.WriteLine("WITNESS: C22 explicit Load restored the backup after both refusals.");
         }
 
         /// <summary>

@@ -3127,6 +3127,11 @@ CASES = (
         b"        /// <summary>Stacked.</summary>\n        /// <summary>Tick faults this pet has logged this session; the third removes it (see Timer1_Tick's catch).</summary>\n        private int _tickFaults;",
         "no <summary> block is stacked over another",
     ),
+    ("w2-hostrt-b: C22 Save normalizes before refusing an unreadable primary",
+     APP_SETTINGS_CS,
+     b"            if (result == ReadResult.Unreadable) return false;\n\n            settings.Normalize();",
+     b"            settings.Normalize();\n            if (result == ReadResult.Unreadable) return false;",
+     "F-C22: SaveMerged refuses an unreadable primary before changing settings"),
     # RA-225: the settings store's literal drifts from the validator's, and (separately) the catalog grows its
     # own literal back.
     (

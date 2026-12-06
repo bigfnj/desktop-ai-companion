@@ -9641,6 +9641,13 @@ foreach ($choice in $rtCardChoices) {
         'w2-hostrt-a: a refused ' + $choice.Name + ' save restores the stored checkbox before success')
 }
 
+$saveMerged = [regex]::Match($settingsStoreCodeCore, '(?ms)^        private bool SaveMerged\(.*?^        \}').Value
+$primaryRead = $saveMerged.IndexOf('ReadResult result = TryRead(_filePath, out existing, out changed);')
+$unreadableRefusal = $saveMerged.IndexOf('if (result == ReadResult.Unreadable) return false;')
+$firstSaveWork = [regex]::Match($saveMerged, '\b(?:settings\.Normalize|Clone|MergeChangedFields|SaveCore)\(')
+Assert-True ($primaryRead -ge 0 -and $unreadableRefusal -gt $primaryRead -and $firstSaveWork.Success -and
+    $unreadableRefusal -lt $firstSaveWork.Index) 'F-C22: SaveMerged refuses an unreadable primary before changing settings'
+
 $intentMerge = [regex]::Match($settingsStoreCodeCore, '(?ms)^        private static void MergeChangedFields\(.*?^        \}').Value
 $intentBranches = [regex]::Matches($intentMerge, '(?m)^            if \(all \|\| ([^\r\n]+)\)\r?\n                target\.(\w+) =')
 $intentExceptions = @('SchemaVersion', 'ScalePercent')
