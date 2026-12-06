@@ -603,8 +603,10 @@ Assert-True (
     # against the SHARED classifier rather than against the pane's own expression: the first form of
     # this clause pinned the literal `IsStale(FreshnessOf(pet))`, which is an implementation and not
     # the property -- so collapsing the pane's duplicate hashing onto CompanionProvenance.StaleInstalled
-    # broke the check while strictly improving what it was protecting.
-    $petsPane -match '(?s)private static List<StalePet> DiffStale\([\s\S]{0,900}?CompanionProvenance\.StaleInstalled\(' -and
+    # broke the check while strictly improving what it was protecting. Re-pointed by marathon-1201 lane w2-catalog
+    # (round 11 closing fix, F1): the pane takes the same set with each card's line, StaleInstalledDescribed, which
+    # StaleInstalled now reads its freshness from.
+    $petsPane -match '(?s)private static List<StalePet> DiffStale\([\s\S]{0,900}?CompanionProvenance\.StaleInstalled(Described)?\(' -and
     # ...and it is actually wired to the button that checks the catalog, or nothing ever populates it.
     $petsPane -match '(?s)CheckButton_Click[\s\S]{0,1600}?DiffStale\(' -and
     $petsPane -match '(?s)CheckButton_Click[\s\S]{0,1800}?RenderUpdates\(' -and
