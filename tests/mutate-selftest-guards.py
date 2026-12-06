@@ -36024,6 +36024,10 @@ CASES += (
      # later leg on a folder with no record and only record-family names finds it NotCatalog: round 3's set-aside
      # spelling, round 4's grammar and appeared record, and round 5's last look, folder that stays, set-aside-named
      # folder and the bound.
+     # Measured again (marathon-1201 w2-catalog round 10, r10-m-blc-s2, on 38457485; lead row 476 from cat9 Q3): a
+     # 16-label owner. The legs added in rounds 6 to 8 that start from a folder with no record and only record-family
+     # names find it NotCatalog too: R6's appeared record and remade folder, R7's numbered set-aside copy, and R8's
+     # mixed set-aside copies and conflict marker's copy.
      (
         'catalog install: 10 an offline cancel over a damaged or set-aside record removes nothing and says so',
         'catalog install: S2 WITNESS a plain folder is NotCatalog, and one holding only a set-aside record is not',
@@ -36036,6 +36040,11 @@ CASES += (
         'catalog install: F-C45 R5 a folder a clear could not remove is reported with what is in it',
         'catalog install: F-C45 R5 a folder named like a set-aside copy is a folder',
         "catalog install: F-C45 R5 the writers' numbers stop at 999",
+        'catalog install: F-C45 R6 a record that appeared during a removal is reported with what arrived beside it',
+        'catalog install: F-C45 R6 an empty folder made again after a removal is reported as a folder the app did not make',
+        'catalog install: F-C36 R7 a cancel over a record set aside under a numbered name names that copy',
+        "catalog install: F-C36 R8 a cancel over set-aside copies that are not all the record's says these files were set aside",
+        "catalog install: F-C36 R8 a conflict marker's set-aside copy is listed as a conflict marker, never as a record",
      )),
     ('bl/c r5: S3 a drop removes a file that changed since the app wrote it',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
