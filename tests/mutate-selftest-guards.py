@@ -35962,6 +35962,10 @@ CASES += (
         'catalog install: F-C45 R5 a folder a clear could not remove is reported with what is in it',
         'catalog install: F-C45 R5 each record-family file of a damaged folder has its own origin',
         'catalog install: F-C45 R5 a folder named like a set-aside copy is a folder',
+        # Round 9 (marathon-1201 w2-catalog): round 8's and round 9's unfinished cards of a lone stand-in (held, and
+        # gone at the look) start from a folder with no record too, and find none.
+        "catalog install: F-C45 R8 a plain file at a stand-in name that cannot be read is that read failure on its unfinished card",
+        "catalog install: F-C45 R9 the card of a stand-in a later look found gone says it was not read, never that it is damaged",
      )),
     ('bl/c r5: S1 LegacyRecord ignores the stamp',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
@@ -39490,6 +39494,8 @@ CASES += (
      (
         "catalog install: F-C45 R6 a folder at the name catalog.pack.json blocks as a stand-in",
         "catalog install: F-C45 R6 a folder at the name catalog.install.json.conflict blocks as a stand-in",
+        # Round 9: a plain file a later look found no longer a file is said through this same wording.
+        "catalog install: F-C45 R9 a stand-in a later look found no longer a file is said as what occupies the name",
      )),
     ("w2-catalog: F-C36 a no to the set-aside of a record in conflict calls it damaged again (r7)",
      W2_CATALOG_INSTALL,
