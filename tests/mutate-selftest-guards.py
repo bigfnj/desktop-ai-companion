@@ -522,18 +522,20 @@ CASES = (
     #
     # Neither mutation uses `if (false)`, which would be unreachable code and fail the build under
     # src/'s warnings-as-errors: a BROKEN verdict proves nothing about the assertion.
+    # Re-pointed by marathon-1201 lane w2-catalog (round 11 closing fix, F1): the loop moved into
+    # StaleInstalledDescribed, which keeps the Updates card's line beside each freshness.
     ("no installed companion is ever classified as stale",
      FRESHNESS,
-     b"                if (IsStale(freshness)) stale[pet.Id] = freshness;",
-     b"                if (freshness == CompanionFreshness.NotInstalled) stale[pet.Id] = freshness;",
+     b"                if (IsStale(seen.Freshness)) stale[pet.Id] = seen;",
+     b"                if (seen.Freshness == CompanionFreshness.NotInstalled) stale[pet.Id] = seen;",
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "the catalog disagrees with comes back stale"),
 
     ("every installed companion is classified as stale",
      FRESHNESS,
-     b"                if (IsStale(freshness)) stale[pet.Id] = freshness;",
-     b"                if (freshness != CompanionFreshness.NotInstalled) stale[pet.Id] = freshness;",
+     b"                if (IsStale(seen.Freshness)) stale[pet.Id] = seen;",
+     b"                if (seen.Freshness != CompanionFreshness.NotInstalled) stale[pet.Id] = seen;",
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "own hash is NOT offered as an update"),
@@ -35215,10 +35217,12 @@ CASES += (
     # ---- lane bl/c r14 pane ----
     # Codex B's review of 087f2d88 (marathon-1201 tick round five): the pane's error branch says what the set-aside did.
     # "bl/c r14 pane:" for one --only.
+    # Re-pointed by marathon-1201 lane w2-catalog (round 11 closing fix, F3): the pane's ReportUnfinished now reads its
+    # text from CatalogTickInstall.UnfinishedText, which --catalog-selftest reads too.
     ('bl/c r14 pane: the error branch says nothing of the set-aside',
-     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
-     b'                string head = setAside + "Couldn\'t finish " + (isUpdate ? "updating " : "downloading ") + display + ": ";\n',
-     b'                string head = "Couldn\'t finish " + (isUpdate ? "updating " : "downloading ") + display + ": ";\n',
+     os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     b'            string head = SetAsideSentence(display, installed) + "Couldn\'t finish " + (isUpdate ? "updating " : "downloading ") + display + ": ";\n',
+     b'            string head = "Couldn\'t finish " + (isUpdate ? "updating " : "downloading ") + display + ": ";\n',
      HOST_CSPROJ, HOST_DLL,
      "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      'catalog uninstall (pane): R5 a download stopped by an error after a set-aside says where the record was set aside'),
@@ -39850,6 +39854,37 @@ W2_R3_LEGACY_BOTH = "catalog install: R3 a set-aside it cannot take back keeps i
 W2_R3_LEGACY_LATE = "catalog install: R3 an unreleased build's record changed before its removal undoes the set-aside"
 W2_PANE_UNINSTALL_1 = "catalog uninstall (pane): 1 the pane's uninstall keeps the main file edited during its question, a sidecar and a set-aside record, and says so"
 W2_PANE_ASIDE_SHOW = "catalog uninstall (pane): F-C36 a set-aside card's Show what stays changes nothing and lists what stays"
+# Round 11 closing fix (lead DECISIONS row 507): the Updates card by what was observed of the record (F1), a pack peer
+# whose listing failed (F2), and the mixed cancel's last sentence (F4).
+W2_R11_UPD_CONFLICT = "catalog install: R11 the Updates card of a record that reads whole but is in conflict says so, and that updating asks first"
+W2_R11_UPD_STANDIN = "catalog install: R11 the Updates card of no record with a readable stand-in says what stands at the record's name, and that updating asks first"
+W2_R11_UPD_FOLDER = "catalog install: R11 the Updates card of no record with a folder at the record's name says what occupies the name and promises no question"
+W2_R11_PEER_UNLISTED = "catalog install: R11 a folder whose pack's other folder could not be listed says that listing failed, never that it holds the app's record files"
+W2_R11_MIXED_LAST = "catalog install: R11 a cancel over set-aside copies that are not all the record's ends by the folders the app may have written, never a download's"
+CASES += (
+    # Round 11 closing fix (row 507). F1: the card's line by the freshness alone, as before the fix; the Invalid case's line
+    # is the same either way, so its check is the control that stays green.
+    ("w2-catalog: F-C45 the Updates card says a record problem by its freshness alone again (w2 r11 row 507)",
+     W2_CATALOG_INSTALL,
+     b'            if (plan == null || plan.RecordProblem == null) return CompanionProvenance.Describe(freshness);\n',
+     b'            if (plan == null || plan.RecordProblem == null || plan.Entry.Length > 0) return CompanionProvenance.Describe(freshness);\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     (W2_R11_UPD_CONFLICT, W2_R11_UPD_STANDIN, W2_R11_UPDATES, W2_R11_UPD_FOLDER)),
+    # F2: a peer whose listing failed is said to hold record files again.
+    ("w2-catalog: F-C45 a pack's other folder that could not be listed is said to hold record files again (w2 r11 row 507)",
+     W2_CATALOG_INSTALL,
+     b'                        : otherFamily == null ? "could not be listed (" + otherUnlisted + ")"\n',
+     b'                        : otherFamily == null && other.Length == 0 ? "could not be listed (" + otherUnlisted + ")"\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R11_PEER_UNLISTED),
+    # F4: the mixed cancel's old last sentence put back.
+    ("w2-catalog: F-C36 a cancel over mixed copies ends by this download's folders again (w2 r11 row 507)",
+     W2_CATALOG_INSTALL,
+     b'                        LeftList(outcome.Left) + "Other folders the app may have written for it cannot be identified without its record.";\n',
+     b'                        LeftList(outcome.Left) + "Other folders this download may have written cannot be identified without its record.";\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     W2_R11_MIXED_LAST),
+)
 CASES += (
     # R9-1: each broad tail restored, one message at a time.
     ("w2-catalog: F-C36 the busy reason says nothing was changed again (w2 r10)",

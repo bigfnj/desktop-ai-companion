@@ -963,10 +963,20 @@ namespace DesktopAICompanion
         /// card say the app set a record aside).</summary>
         internal static List<string> FamilyNames(string libraryRoot, string id, HashSet<string> files)
         {
+            string unlisted;
+            return FamilyNames(libraryRoot, id, files, out unlisted);
+        }
+
+        /// <summary><see cref="FamilyNames(string, string, HashSet{string})"/>, with <paramref name="unlisted"/> the listing's
+        /// reason when the folder could not be listed (null returned), null otherwise (round 11 closing fix, F2: a failed
+        /// listing is said as that, never as record files that were found).</summary>
+        internal static List<string> FamilyNames(string libraryRoot, string id, HashSet<string> files, out string unlisted)
+        {
+            unlisted = null;
             var names = new List<string>();
             foreach (CatalogListed listed in CatalogFiles.ListFolder(libraryRoot, id))
             {
-                if (listed.Reason.Length > 0 && string.Equals(listed.Path, id, StringComparison.OrdinalIgnoreCase)) return null;
+                if (listed.Reason.Length > 0 && string.Equals(listed.Path, id, StringComparison.OrdinalIgnoreCase)) { unlisted = listed.Reason; return null; }
                 string rest = listed.Path.Length > id.Length + 1 ? listed.Path.Substring(id.Length + 1) : "";
                 // A folder that holds something is listed by what is in it (CatalogFiles.ListFolder), so its own name is the
                 // first part of those paths. That name occupies the family's name as an empty folder's does, and counts the
@@ -1065,16 +1075,20 @@ namespace DesktopAICompanion
                 foreach (string other in library)
                 {
                     if (string.Equals(other, id, StringComparison.OrdinalIgnoreCase)) continue;
-                    List<string> otherFamily = FamilyNames(libraryRoot, other);
+                    string otherUnlisted;
+                    List<string> otherFamily = FamilyNames(libraryRoot, other, null, out otherUnlisted);
                     if (otherFamily != null && otherFamily.Count == 0) continue;
                     CatalogRecordRead otherRead = ReadRecord(other, libraryRoot);
                     if (otherRead.Status == CatalogRecordStatus.Valid) continue;
                     PackHeaderFacts otherFacts = CompanionCatalog.ReadPackFacts(MemberPath(libraryRoot, other, FileName));
                     if (otherFacts == null || !string.Equals(otherFacts.PackId, facts.PackId, StringComparison.Ordinal)) continue;
                     // Round 11 (cat10 R11-4 a): that folder's record as it was read: damaged only when it was read and found so.
+                    // Closing fix (lead row 507, F2): a folder whose listing failed is said as that, with the listing's reason;
+                    // record files are said only when the listing found them.
                     return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = "another folder of its pack, " + other + ", " +
                         (otherRead.Status == CatalogRecordStatus.Invalid ? "holds a damaged record"
                         : otherRead.Status == CatalogRecordStatus.Unreadable ? "holds a record the app could not read (" + otherRead.Reason + ")"
+                        : otherFamily == null ? "could not be listed (" + otherUnlisted + ")"
                         : "holds the app's record files but no record") };
                 }
 
@@ -1876,6 +1890,29 @@ namespace DesktopAICompanion
             if (outcome.SetAsideAs == null) return "";
             // Round 9: the subject the set-aside observed, carried through Execute (Codex D's review of c9540453, Q1).
             return SetAsideSubject(display, outcome) + " was set aside as " + outcome.SetAsideAs + MarkerClause(outcome) + ". ";
+        }
+
+        /// <summary>
+        /// What the Companions pane says of a download or update that did not finish (its ReportUnfinished): the whole answer,
+        /// which the pane offers in its result dialog when the status line clips it, and in <paramref name="shown"/> the status
+        /// line. A refusal is RefusalText; an error is the set-aside sentence, "Couldn't finish", the error, and that the next
+        /// attempt finishes it. One formatter for the pane and --catalog-selftest, so the test reads what the pane shows
+        /// (round 11 closing fix, lead row 507, F3: the test built its own copy of this text).
+        /// </summary>
+        internal static string UnfinishedText(string display, TickInstallOutcome installed, bool isUpdate, out string shown)
+        {
+            if (installed.Refusal != null)
+            {
+                string refused = RefusalText(display, installed);
+                shown = Wpf.PaneText.Short(refused);
+                return refused;
+            }
+            // What a set-aside did is said on an error too, first, as on a refusal (Codex B's review of 087f2d88: a replace
+            // that failed after a set-aside said nothing of the copy).
+            string head = SetAsideSentence(display, installed) + "Couldn't finish " + (isUpdate ? "updating " : "downloading ") + display + ": ";
+            string tail = ". What was done is recorded; " + (isUpdate ? "Update" : "Download") + " again finishes it.";
+            shown = head + Wpf.PaneText.Short(installed.Error) + tail;
+            return head + installed.Error + tail;
         }
 
         /// <summary>What a set-aside's answer adds when the conflict marker stayed (round 6, Codex D's finding D): the
@@ -3807,8 +3844,9 @@ namespace DesktopAICompanion
         /// </summary>
         internal static CompanionFreshness Freshness(TickInstallPlan plan, string libraryRoot)
         {
-            // Round 11 (cat10 R11-4 d): a record problem the plan offers a set-aside for is a damaged record, whose update asks
-            // first; one it could not read (no set-aside offered; Ask refuses with the read failure) is an unreadable file.
+            // Round 11 (cat10 R11-4 d): a record problem the plan offers a set-aside for ranks as a damaged record, whose update
+            // asks first; one with no set-aside offered (Ask refuses with the problem) ranks as an unreadable file. What the
+            // Updates card says of either is FreshnessText's, by what was observed (round 11 closing fix, F1).
             if (plan.RecordProblem != null) return plan.SetAsideFile != null ? CompanionFreshness.RecordDamaged : CompanionFreshness.Unreadable;
             CatalogInstallRecord record = plan.ValidRecord;
             var writes = new List<TickWrite>();
@@ -3845,6 +3883,32 @@ namespace DesktopAICompanion
             if (record != null && record.Pending != null) worst = Worse(worst, CompanionFreshness.Incomplete);
             if (plan.Shadowed.Count > 0) worst = Worse(worst, CompanionFreshness.Shadowed);
             return worst;
+        }
+
+        /// <summary>
+        /// The line the Updates card shows for <paramref name="freshness"/> (<see cref="Freshness"/> of the same
+        /// <paramref name="plan"/>). A record problem is said by what the plan observed of the record: read and found damaged,
+        /// read whole but in conflict, not read and why, or no record with what stands at the record's name; "Updating asks
+        /// first" only where Ask asks (a set-aside is offered). Round 11 closing fix (lead row 507, F1): the card said a
+        /// record in conflict was damaged, and a folder at the record's name that one of the companion's files could not be read.
+        /// </summary>
+        internal static string FreshnessText(TickInstallPlan plan, CompanionFreshness freshness)
+        {
+            if (plan == null || plan.RecordProblem == null) return CompanionProvenance.Describe(freshness);
+            const string record = "The record of what the catalog installed for this companion";
+            CatalogRecordRead read = plan.Record;
+            if (read != null && read.Status == CatalogRecordStatus.Valid && read.Conflict)
+                return record + " reads whole, but " + plan.RecordProblem + ", so nothing is changed until it is set aside. Updating asks first.";
+            if (read != null && read.Status == CatalogRecordStatus.Invalid)
+                return record + " is damaged, so nothing is changed until it is set aside. Updating asks first.";
+            if (read != null && read.Status == CatalogRecordStatus.Unreadable)
+                return record + " could not be read (" + plan.RecordProblem + "), so whether it is current is unknown. Updating reads it " +
+                    "again, and installs or updates nothing while it cannot.";
+            if (plan.SetAsideFile != null)
+                return "The app found no record of what the catalog installed for this companion; its folder holds " + plan.SetAsideFile +
+                    " in its place (" + plan.RecordProblem + "), so nothing is changed until that file is set aside. Updating asks first.";
+            return "The app found no record of what the catalog installed for this companion, and " + plan.RecordProblem +
+                ". Updating looks again, and installs or updates nothing while that is so.";
         }
 
         private static CompanionFreshness Worse(CompanionFreshness a, CompanionFreshness b)

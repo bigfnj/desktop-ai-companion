@@ -1314,22 +1314,10 @@ namespace DesktopAICompanion.Wpf
         /// recorded in the entry's open record, which the next attempt finishes (CatalogTickInstall.Install).</summary>
         private void ReportUnfinished(TickInstallOutcome installed, string display, bool isUpdate)
         {
-            string full, shown;
-            if (installed.Refusal != null)
-            {
-                full = CatalogTickInstall.RefusalText(display, installed);
-                shown = PaneText.Short(full);
-            }
-            else
-            {
-                // What a set-aside did is said on an error too, first, as on a refusal (Codex B's review of 087f2d88: a replace
-                // that failed after a set-aside said nothing of the copy).
-                string setAside = CatalogTickInstall.SetAsideSentence(display, installed);
-                string head = setAside + "Couldn't finish " + (isUpdate ? "updating " : "downloading ") + display + ": ";
-                string tail = ". What was done is recorded; " + (isUpdate ? "Update" : "Download") + " again finishes it.";
-                full = head + installed.Error + tail;
-                shown = head + PaneText.Short(installed.Error) + tail;
-            }
+            // The text is CatalogTickInstall's, shared with --catalog-selftest so the test reads what is shown here (round 11
+            // closing fix, F3).
+            string shown;
+            string full = CatalogTickInstall.UnfinishedText(display, installed, isUpdate, out shown);
             _status.Text = shown;
             // The status line clips a long answer; the whole of it is offered in the result dialog (Codex B's review of
             // d489e9b7: the copy a set-aside left was named past the clip).
@@ -1389,6 +1377,9 @@ namespace DesktopAICompanion.Wpf
         {
             public CatalogCompanion Pet;
             public CompanionFreshness Freshness;
+            /// <summary>The card's line, worded from the same plan (CompanionProvenance.StaleInstalledDescribed; round 11
+            /// closing fix, F1: by what was observed of the record, not by the freshness alone).</summary>
+            public string Text;
         }
 
         /// <summary>
@@ -1411,13 +1402,13 @@ namespace DesktopAICompanion.Wpf
         {
             var result = new List<StalePet>();
             if (catalog == null || catalog.Pets == null) return result;
-            Dictionary<string, CompanionFreshness> stale = CompanionProvenance.StaleInstalled(catalog);
+            Dictionary<string, InstalledFreshness> stale = CompanionProvenance.StaleInstalledDescribed(catalog);
             foreach (CatalogCompanion pet in catalog.Pets)
             {
-                CompanionFreshness freshness;
+                InstalledFreshness seen;
                 if (pet == null || string.IsNullOrEmpty(pet.Id)) continue;
-                if (!stale.TryGetValue(pet.Id, out freshness)) continue;
-                result.Add(new StalePet { Pet = pet, Freshness = freshness });
+                if (!stale.TryGetValue(pet.Id, out seen)) continue;
+                result.Add(new StalePet { Pet = pet, Freshness = seen.Freshness, Text = seen.Text });
             }
             return result;
         }
@@ -1448,7 +1439,7 @@ namespace DesktopAICompanion.Wpf
             });
             sp.Children.Add(new TextBlock
             {
-                Text = CompanionProvenance.Describe(freshness),
+                Text = entry.Text,
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = CompanionProvenance.UpdateWouldDiscardChanges(freshness) ? Brushes.OrangeRed : Brushes.Gray,
                 FontSize = 11,

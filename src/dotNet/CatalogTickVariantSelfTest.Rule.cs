@@ -3054,43 +3054,38 @@ namespace DesktopAICompanion
                         delegate (string q) { if (dAsked == null) dAsked = q; return true; }, dOut);
                 }
                 finally { if (dHeld != null) dHeld.Dispose(); }
-                string dText = CatalogTickInstall.RefusalText("Tick pet", dOut);
-                // Read from the rendered answer itself (round 7, Codex D's review of 9c5d28bb, F2: the expectation came from
-                // MarkerClause, the formatter under test): the marker's path, the reason after it, and the conflict.
-                string dMarker = EntryId + "\\" + CatalogTickInstall.ConflictFileName + " (";
-                int dAt = dText.IndexOf(dMarker, StringComparison.Ordinal);
-                check("catalog install: F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can, and its answer names a marker that stayed (" +
-                      (dOut.SetAsideAs ?? "not set aside") + "; " + (dOut.MarkerLeft ?? "no marker left") + "; said: " + dText + ")",
-                      dAsked != null && dAsked.IndexOf("any conflict marker beside it is set aside too", StringComparison.Ordinal) < 0 &&
-                      dAsked.IndexOf("sets the conflict marker beside it aside when it is a plain file the app can rename; if it cannot, the app says so", StringComparison.Ordinal) >= 0 &&
-                      dConsent == null && dOut.SetAsideAs == EntryId + "\\" + CatalogTickInstall.RecordFileName + ".damaged" &&
-                      dOut.MarkerLeft != null && dOut.MarkerLeft.StartsWith(EntryId + "\\" + CatalogTickInstall.ConflictFileName + " (", StringComparison.Ordinal) &&
-                      dAt > 0 && dText.IndexOf(CatalogFiles.InUseReason, dAt, StringComparison.Ordinal) > dAt &&
-                      dText.IndexOf("still in conflict", StringComparison.Ordinal) > 0 &&
-                      File.Exists(conflictMarker) && !File.Exists(conflictMarker + ".damaged") && File.Exists(recordFile + ".damaged"));
-                // Round 9 (Codex D's review of c9540453, Q1): the same answer calls the record what the question called it, whole
-                // and in conflict, and before the reason says only the boundary that holds; the prefix an error after it gets
-                // calls it the same. Round 10 (review of d937db83, Q1): the answer and the prefix are rendered apart, so each
-                // has its own check.
+                // The answer as the pane shows it (CatalogTickInstall.UnfinishedText, the formatter ReportUnfinished calls; round 11
+                // closing fix, F3), compared whole below with words chosen here.
+                string dShown;
+                string dText = CatalogTickInstall.UnfinishedText("Tick pet", dOut, true, out dShown);
+                // The question, whole: the marker goes aside only when the app can rename it, and the app says so when it cannot.
+                string dQuestion = "The record of what the app installed for “Tick pet” reads whole, but an interrupted replace left it in conflict. " +
+                    "It still shows which files the app wrote, but while it is in conflict the app changes nothing.\n\nSet the record aside (it is " +
+                    "kept beside the files as catalog.install.json.damaged, or under a numbered name when that one is taken) and go on? The app then " +
+                    "starts a fresh record that shows none of the files the old one did, and sets the conflict marker beside it aside when it is a " +
+                    "plain file the app can rename; if it cannot, the app says so, and the companion stays in conflict. Every file stays where it " +
+                    "is; any the app can then not show it wrote is named before it is replaced, and none is removed.";
+                // Round 9 (Codex D's review of c9540453, Q1): the answer calls the record what the question called it, whole and in
+                // conflict, and before the reason says only the boundary that holds; the prefix an error after it gets calls it the
+                // same. Closing fix F3: each compared whole, the marker that stayed and why in words chosen here.
                 string dSubject = "The record of what the app installed for “Tick pet”, which read whole but was in conflict, was set aside as " +
                     EntryId + "\\catalog.install.json.damaged";
+                string dStayed = ", but its conflict marker was not set aside, so it is still in conflict: " + EntryId + "\\catalog.install.json.conflict " +
+                    "(catalog.install.json.conflict is in use by another program; try again when it is closed).";
                 string dPrefix = CatalogTickInstall.SetAsideSentence("Tick pet", dOut);
-                // The R6 check owns the reach and the marker's clause; these own the subject and the boundary, once the record was
-                // set aside (cat9 Q1: one owner each).
+                check("catalog install: F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can, and its answer names a marker that stayed (" +
+                      (dOut.SetAsideAs ?? "not set aside") + "; " + (dOut.MarkerLeft ?? "no marker left") + "; said: " + dText + ")",
+                      dAsked == dQuestion &&
+                      dConsent == null && dOut.SetAsideAs == EntryId + "\\" + CatalogTickInstall.RecordFileName + ".damaged" &&
+                      dOut.MarkerLeft == EntryId + "\\catalog.install.json.conflict (catalog.install.json.conflict is in use by another program; try again when it is closed)" &&
+                      File.Exists(conflictMarker) && !File.Exists(conflictMarker + ".damaged") && File.Exists(recordFile + ".damaged"));
                 check("catalog install: F-C36 R10 the completed answer after a set-aside with a marker that stayed calls the record what the question called it and says only the boundary that holds (" +
                       dText + ")",
-                      dOut.SetAsideAs == null ||
-                      (dOut.Refusal != null && (dText.StartsWith(dSubject + ",", StringComparison.Ordinal) || dText.StartsWith(dSubject + ".", StringComparison.Ordinal)) &&
-                       // Round 11 (cat10 R11-5): the reason in words chosen here (the replan still finds the marker beside the
-                       // fresh record), never the production refusal as the expected tail.
-                       dText.EndsWith(". The app stopped before installing or updating any of the companion's files: an interrupted replace left it in conflict.", StringComparison.Ordinal) &&
-                       dText.IndexOf("nothing", StringComparison.OrdinalIgnoreCase) < 0 && dText.IndexOf("damaged record", StringComparison.Ordinal) < 0));
+                      // The reason in words chosen here (the replan still finds the marker beside the fresh record).
+                      dText == dSubject + dStayed + " The app stopped before installing or updating any of the companion's files: an interrupted replace left it in conflict.");
                 check("catalog install: F-C36 R10 the error prefix after a set-aside with a marker that stayed calls the record what the question called it (" +
                       dPrefix + ")",
-                      dOut.SetAsideAs == null ||
-                      ((dPrefix.StartsWith(dSubject + ",", StringComparison.Ordinal) || dPrefix.StartsWith(dSubject + ".", StringComparison.Ordinal)) &&
-                       dPrefix.EndsWith(". ", StringComparison.Ordinal) &&
-                       dPrefix.IndexOf("damaged record", StringComparison.Ordinal) < 0));
+                      dPrefix == dSubject + dStayed + " ");
 
                 // ---- E: Show what stays binds the card's token to the read its list comes from -----------------------------------
                 // The Damaged card of a record in conflict (its main file gone). Before the click another program rewrites the
@@ -3525,6 +3520,13 @@ namespace DesktopAICompanion
                       mText.IndexOf("- " + recordCopy + " (a record the app set aside)\n", StringComparison.Ordinal) > 0 &&
                       oText.IndexOf("- " + markerCopy + " (a conflict marker the app set aside)\n", StringComparison.Ordinal) > 0 &&
                       oStays != null && oStays.Count == 1 && oStays[0].ToString() == markerCopy + " (a conflict marker the app set aside)");
+                // Round 11 closing fix (lead row 507, F4): the mixed cancel's last sentence, whole. It names no download the app
+                // did not see (R11-3); the copy alone ends the same way.
+                string mLast = mText.Substring(mText.LastIndexOf('\n') + 1), oLast = oText.Substring(oText.LastIndexOf('\n') + 1);
+                check("catalog install: R11 a cancel over set-aside copies that are not all the record's ends by the folders the app may have written, never a download's (" +
+                      mLast + " | " + oLast + ")",
+                      mLast == "Other folders the app may have written for it cannot be identified without its record." &&
+                      oLast == "Other folders the app may have written for it cannot be identified without its record.");
                 clear();
             }
             finally
@@ -3803,20 +3805,22 @@ namespace DesktopAICompanion
                     },
                 }, eAsk);
                 string eError = eRun == null ? "no consent: " + (eAsk.Refusal ?? "") : eRun.Error ?? "no error: " + how(eRun);
-                // Round 11 (cat10 R11-5): the whole answer the pane shows for an error (ReportUnfinished: the set-aside sentence,
-                // "Couldn't finish downloading", the error, and its tail), against words chosen here, the hashes from the bytes
-                // the fixture changed.
-                string eShown = eRun == null ? eError : CatalogTickInstall.SetAsideSentence("Tick pet", eRun) + "Couldn't finish downloading Tick pet: " +
-                    eError + ". What was done is recorded; Download again finishes it.";
+                // Round 11 (cat10 R11-5), closing fix F3: the whole answer and the status line the pane shows for an error, read
+                // from the formatter the pane's ReportUnfinished calls (CatalogTickInstall.UnfinishedText), and the set-aside
+                // sentence before it, each against words chosen here, the hashes from the bytes the fixture changed.
+                string eStatus = "no error";
+                string eShown = eRun == null || eRun.Error == null ? eError : CatalogTickInstall.UnfinishedText("Tick pet", eRun, false, out eStatus);
+                string ePrefix = eRun == null ? "no run" : CatalogTickInstall.SetAsideSentence("Tick pet", eRun);
+                string eWhole = eBefore == null || eAfter == null ? "no change was made" :
+                    "The damaged record of “Tick pet” was set aside as " + EntryId + "\\catalog.install.json.damaged. Couldn't finish downloading " +
+                    "Tick pet: the record of what the app installed changed while this was under way (sha256 " + eBefore.Substring(0, 12) + "..., now sha256 " +
+                    eAfter.Substring(0, 12) + "...), so the app stopped before writing any of the companion's files. What was done is recorded; Download " +
+                    "again finishes it.";
                 check("catalog install: R10 an error after a set-aside says only that the app stopped before writing the companion's files, never that nothing was written (" +
-                      eShown + ")",
+                      eShown + " | prefix: " + ePrefix + ")",
                       eRun != null && !eRun.Complete && eBefore != null && eAfter != null &&
-                      // The set-aside sentence is the prefix checks' (cat9 Q1: one owner each); with it as written, the rest.
-                      (!eShown.StartsWith("The damaged record of “Tick pet” was set aside as " + EntryId + "\\catalog.install.json.damaged. ", StringComparison.Ordinal) ||
-                      eShown == "The damaged record of “Tick pet” was set aside as " + EntryId + "\\catalog.install.json.damaged. Couldn't finish downloading " +
-                          "Tick pet: the record of what the app installed changed while this was under way (sha256 " + eBefore.Substring(0, 12) + "..., now sha256 " +
-                          eAfter.Substring(0, 12) + "...), so the app stopped before writing any of the companion's files. What was done is recorded; Download " +
-                          "again finishes it.") &&
+                      eShown == eWhole && eStatus == eWhole &&
+                      ePrefix == "The damaged record of “Tick pet” was set aside as " + EntryId + "\\catalog.install.json.damaged. " &&
                       File.ReadAllText(recordFile + ".damaged") == "{ damaged one" && b64(mainFile) == eMainBefore);
 
                 // ---- the planner's look at a stand-in listed as a folder -------------------------------------------------------
@@ -4102,16 +4106,66 @@ namespace DesktopAICompanion
                       vFresh == CompanionFreshness.RecordDamaged &&
                       CompanionProvenance.Describe(vFresh) == "The record of what the catalog installed for this companion is damaged, so nothing is changed until it is set aside. Updating asks first.");
 
-                // ---- R11-4 (d): the Updates card of a record the plan could not read ------------------------------------------------
+                // ---- R11-4 (d), closing fix F1: the Updates card, as the pane gets it ------------------------------------------------
+                // The freshness and the card's line come from StaleInstalledDescribed, which the pane's DiffStale calls (with the
+                // running host and library) and whose line BuildUpdateCard shows as it is. Each case has the main file installed;
+                // each line is compared whole with words chosen here: what was observed of the record, and "Updating asks first"
+                // only where Ask asks (a set-aside is offered).
+                var uCatalog = new RemoteCatalog();
+                uCatalog.Pets.Add(f.Pet);
+                Func<string> updatesNow = delegate
+                {
+                    InstalledFreshness seen;
+                    return CompanionProvenance.StaleInstalledDescribed(uCatalog, "1.13.0", library).TryGetValue(EntryId, out seen)
+                        ? seen.Freshness + ": " + seen.Text : "not on the Updates list";
+                };
+                // A whole record in conflict.
                 reset();
-                CompanionFreshness uFresh;
+                File.WriteAllText(conflictMarker, "{ conflict }");
+                string uConflict = updatesNow();
+                check("catalog install: R11 the Updates card of a record that reads whole but is in conflict says so, and that updating asks first (" + uConflict + ")",
+                      File.Exists(mainFile) &&
+                      uConflict == "RecordDamaged: The record of what the catalog installed for this companion reads whole, but an interrupted replace " +
+                          "left it in conflict, so nothing is changed until it is set aside. Updating asks first.");
+                // No record; a plain file at bl/c's record name, which the plan reads and offers for the set-aside.
+                reset();
+                File.Delete(recordFile);
+                File.WriteAllText(Path.Combine(mainDir, CatalogTickInstall.UnreleasedRecordFileName), "{ \"schema\": 2 }");
+                string uStandIn = updatesNow();
+                check("catalog install: R11 the Updates card of no record with a readable stand-in says what stands at the record's name, and that updating asks first (" +
+                      uStandIn + ")",
+                      File.Exists(mainFile) &&
+                      uStandIn == "RecordDamaged: The app found no record of what the catalog installed for this companion; its folder holds catalog.pack.json " +
+                          "in its place (it was written by an unreleased build), so nothing is changed until that file is set aside. Updating asks first.");
+                // The record held open by another program: not read, no set-aside offered.
+                reset();
+                string uLocked;
                 held = new FileStream(recordFile, FileMode.Open, FileAccess.Read, FileShare.None);
-                try { uFresh = CatalogTickInstall.Freshness(plan(f.Variant), library); }
+                try { uLocked = updatesNow(); }
                 finally { held.Dispose(); held = null; }
-                check("catalog install: R11 the update state of a record the plan could not read is not a damaged record and promises no question (" +
-                      uFresh + ": " + CompanionProvenance.Describe(uFresh) + ")",
-                      uFresh == CompanionFreshness.Unreadable &&
-                      CompanionProvenance.Describe(uFresh) == "One of this companion's files could not be read, so whether it is current is unknown. Updating says which file and why.");
+                check("catalog install: R11 the update state of a record the plan could not read is not a damaged record and promises no question (" + uLocked + ")",
+                      File.Exists(mainFile) &&
+                      uLocked == "Unreadable: The record of what the catalog installed for this companion could not be read (" + inUse + "), so whether it " +
+                          "is current is unknown. Updating reads it again, and installs or updates nothing while it cannot.");
+                // A record the app read and found damaged.
+                reset();
+                File.WriteAllText(recordFile, "{ damaged one");
+                string uInvalid = updatesNow();
+                check("catalog install: R11 the Updates card of a record the app read and found damaged says it is damaged, and that updating asks first (" + uInvalid + ")",
+                      File.Exists(mainFile) &&
+                      uInvalid == "RecordDamaged: The record of what the catalog installed for this companion is damaged, so nothing is changed until it is " +
+                          "set aside. Updating asks first.");
+                // No record; a folder at bl/c's record name: nothing was unreadable, and no set-aside is offered (lead's addendum).
+                reset();
+                File.Delete(recordFile);
+                Directory.CreateDirectory(Path.Combine(mainDir, CatalogTickInstall.UnreleasedRecordFileName));
+                string uFolder = updatesNow();
+                check("catalog install: R11 the Updates card of no record with a folder at the record's name says what occupies the name and promises no question (" +
+                      uFolder + ")",
+                      File.Exists(mainFile) &&
+                      uFolder == "Unreadable: The app found no record of what the catalog installed for this companion, and a folder or other item that is " +
+                          "not a plain file occupies the name catalog.pack.json, which the app keeps for an unreleased build's record. Updating looks " +
+                          "again, and installs or updates nothing while that is so.");
 
                 // ---- R11-4 (e): the card of a record that reads whole but is in conflict, its main file gone ----------------------
                 reset();
@@ -4151,6 +4205,36 @@ namespace DesktopAICompanion
                       pDamagedReason == "another folder of its pack, " + EntryId + ", holds a damaged record" &&
                       pNoRecordReason == "another folder of its pack, " + EntryId + ", holds the app's record files but no record" &&
                       Directory.Exists(helperDir));
+                // Closing fix F2: the same other folder (its record set aside, so no record), now with its listing denied. Its
+                // record files cannot be seen, so the reason is the failed listing with its reason, never record files found.
+                string pUnlistedReason, pUnlistedStatus;
+                try
+                {
+                    var info = new DirectoryInfo(mainDir);
+                    System.Security.AccessControl.DirectorySecurity acl = FileSystemAclExtensions.GetAccessControl(info);
+                    acl.AddAccessRule(listDeny);
+                    FileSystemAclExtensions.SetAccessControl(info, acl);
+                    denied = true;
+                    pUnlistedReason = CatalogTickInstall.KindOf(HelperId, library).Reason ?? "no reason";
+                    pUnlistedStatus = CatalogTickInstall.StatusText("Helper", CatalogTickInstall.Uninstall(HelperId, "Helper", library, yes, null));
+                }
+                finally
+                {
+                    if (denied)
+                    {
+                        var info = new DirectoryInfo(mainDir);
+                        System.Security.AccessControl.DirectorySecurity acl = FileSystemAclExtensions.GetAccessControl(info);
+                        acl.RemoveAccessRule(listDeny);
+                        FileSystemAclExtensions.SetAccessControl(info, acl);
+                        denied = false;
+                    }
+                }
+                string pUnlisted = "another folder of its pack, " + EntryId + ", could not be listed (" + EntryId + " could not be opened: Access is denied.)";
+                check("catalog install: R11 a folder whose pack's other folder could not be listed says that listing failed, never that it holds the app's record files (" +
+                      pUnlistedReason + " | " + pUnlistedStatus + ")",
+                      pUnlistedReason == pUnlisted &&
+                      pUnlistedStatus == "“Helper” was not uninstalled: the app found no record of what it installed for it (" + pUnlisted + "). Nothing was removed." &&
+                      Directory.Exists(helperDir) && File.Exists(recordFile + ".damaged"));
                 clear();
             }
             finally

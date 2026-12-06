@@ -37,6 +37,15 @@ namespace DesktopAICompanion
         Unreadable,
     }
 
+    /// <summary>An installed companion's freshness and the line the Updates card shows for it, both from one plan
+    /// (CatalogTickInstall.Freshness and FreshnessText), so the pane and the self-test read the same words (round 11
+    /// closing fix, lead row 507, F1).</summary>
+    internal struct InstalledFreshness
+    {
+        public CompanionFreshness Freshness;
+        public string Text;
+    }
+
     /// <summary>
     /// Whether an installed pet is the catalog's current version.
     ///
@@ -187,7 +196,15 @@ namespace DesktopAICompanion
         /// </summary>
         internal static CompanionFreshness FreshnessOfInstalled(CatalogCompanion pet, string hostVersion, string libraryRoot)
         {
-            if (pet == null || string.IsNullOrEmpty(pet.Id)) return CompanionFreshness.NotInstalled;
+            return DescribedOfInstalled(pet, hostVersion, libraryRoot).Freshness;
+        }
+
+        /// <summary><see cref="FreshnessOfInstalled(CatalogCompanion, string, string)"/> with the Updates card's line for it,
+        /// worded from the same plan (CatalogTickInstall.FreshnessText).</summary>
+        internal static InstalledFreshness DescribedOfInstalled(CatalogCompanion pet, string hostVersion, string libraryRoot)
+        {
+            if (pet == null || string.IsNullOrEmpty(pet.Id))
+                return new InstalledFreshness { Freshness = CompanionFreshness.NotInstalled, Text = Describe(CompanionFreshness.NotInstalled) };
             // Through the install's own plan, so freshness and the install read ownership one way: the entry's record
             // (CatalogTickInstall.RecordFileName). With no record and the classic file this is the classification it
             // always was: the main file's hash against the catalog's and its stamp.
@@ -195,7 +212,8 @@ namespace DesktopAICompanion
             TickInstallPlan plan = variant != null
                 ? CatalogTickInstall.PlanVariant(pet, variant, libraryRoot, null)
                 : CatalogTickInstall.PlanClassic(pet, libraryRoot, null);
-            return CatalogTickInstall.Freshness(plan, libraryRoot);
+            CompanionFreshness freshness = CatalogTickInstall.Freshness(plan, libraryRoot);
+            return new InstalledFreshness { Freshness = freshness, Text = CatalogTickInstall.FreshnessText(plan, freshness) };
         }
 
         /// <summary>As above, for this app against its own library.</summary>
@@ -286,13 +304,29 @@ namespace DesktopAICompanion
         internal static Dictionary<string, CompanionFreshness> StaleInstalled(RemoteCatalog catalog, string hostVersion, string libraryRoot)
         {
             var stale = new Dictionary<string, CompanionFreshness>(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, InstalledFreshness> entry in StaleInstalledDescribed(catalog, hostVersion, libraryRoot))
+                stale[entry.Key] = entry.Value.Freshness;
+            return stale;
+        }
+
+        /// <summary>The same set with the Updates card's line for each: what the Companions pane shows (round 11 closing
+        /// fix, F1: the card's words follow what the plan observed of the record).</summary>
+        internal static Dictionary<string, InstalledFreshness> StaleInstalledDescribed(RemoteCatalog catalog)
+        {
+            return StaleInstalledDescribed(catalog, CatalogTickInstall.RunningHostVersion, AppPaths.LibraryPetsDirectory);
+        }
+
+        /// <summary>As above for a given host version and library, so --catalog-selftest reads what the pane gets.</summary>
+        internal static Dictionary<string, InstalledFreshness> StaleInstalledDescribed(RemoteCatalog catalog, string hostVersion, string libraryRoot)
+        {
+            var stale = new Dictionary<string, InstalledFreshness>(StringComparer.OrdinalIgnoreCase);
             if (catalog == null || catalog.Pets == null) return stale;
             foreach (CatalogCompanion pet in catalog.Pets)
             {
                 if (pet == null || string.IsNullOrEmpty(pet.Id)) continue;
                 if (!File.Exists(Path.Combine(libraryRoot ?? "", pet.Id, "animations.xml"))) continue;
-                CompanionFreshness freshness = FreshnessOfInstalled(pet, hostVersion, libraryRoot);
-                if (IsStale(freshness)) stale[pet.Id] = freshness;
+                InstalledFreshness seen = DescribedOfInstalled(pet, hostVersion, libraryRoot);
+                if (IsStale(seen.Freshness)) stale[pet.Id] = seen;
             }
             return stale;
         }
