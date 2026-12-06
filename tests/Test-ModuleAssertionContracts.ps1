@@ -203,6 +203,40 @@ Check ($coveredLoops.Count -eq 1) 'MODULE_ARTIFACT_COVERED_CALLER_SINGLE'
 $moduleTries = @($coveredLoops[0].Body.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] })
 Check ($moduleTries.Count -eq 1) 'MODULE_ARTIFACT_COVERED_TRY_SINGLE'
 $moduleTry = $moduleTries[0]
+
+# Run the actual watch notice and the covered module's finally with an invented target.
+# Only the filesystem operations are substituted. A failure must identify the same target as the notice.
+& {
+    $watchNotices = @($syntax.FindAll({ param($node)
+        $node -is [Management.Automation.Language.IfStatementAst] -and $node.Clauses[0].Item1.Extent.Text -ceq '$watchParent'
+    }, $true))
+    Check ($watchNotices.Count -eq 1) 'MODULE_DOCUMENTS_WATCH_NOTICE_FOUND'
+    $noticeCode = [scriptblock]::Create($watchNotices[0].Extent.Text)
+    $finishCode = [scriptblock]::Create(($moduleTry.Finally.Statements.Extent.Text -join [Environment]::NewLine))
+    $watchParent = 'C:\synthetic-watch-canary\Documents'
+    $watchName = 'Remembrance'
+    $realRemembranceWatched = @('remembrance')
+    $reads = New-Object 'Collections.Generic.List[string]'
+    function Get-FolderFootprint([string]$Path) {
+        $reads.Add($Path)
+        return [pscustomobject]@{ Text = 'synthetic listing' }
+    }
+    function Stop-DocumentsWatch($State) { return 'synthetic change' }
+
+    $notice = @(. $noticeCode 6>&1) -join [Environment]::NewLine
+    $id = 'remembrance'; $documentsWatch = [pscustomobject]@{}; $problems = @()
+    $finishOutput = @(. $finishCode 6>&1) -join [Environment]::NewLine
+    Check ($reads.Count -eq 1 -and $reads[0] -ceq ($watchParent + '\Remembrance') -and
+        $notice.Contains('synthetic listing') -and $problems.Count -eq 1 -and $problems[0].Contains('synthetic change')) 'MODULE_DOCUMENTS_WATCH_ACTUAL_REPORTS'
+    $expected = 'Remembrance (path SHA-256 3132F7DE1D48CBF965064FFA60EF1A41E8FC9664A417AA8447841EF81DC22E82)'
+    Check ($notice.Contains($expected) -and $problems[0].Contains($expected) -and
+        ($notice + $finishOutput + $problems[0]).IndexOf('synthetic-watch-canary', [StringComparison]::OrdinalIgnoreCase) -lt 0) 'MODULE_DOCUMENTS_WATCH_PATH_PRIVACY'
+
+    $watchParent = $null
+    $missing = @(. $noticeCode 6>&1) -join [Environment]::NewLine
+    Check ($reads.Count -eq 1 -and $missing.StartsWith('DOCUMENTS WATCH: NOT WATCHED:')) 'MODULE_DOCUMENTS_WATCH_UNRESOLVED'
+}
+
 $invokeAssignments = @($moduleTry.Body.Statements | Where-Object {
     $_ -is [Management.Automation.Language.AssignmentStatementAst] -and
     $_.Left -is [Management.Automation.Language.VariableExpressionAst] -and

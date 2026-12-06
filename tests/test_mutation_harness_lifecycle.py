@@ -454,6 +454,27 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
     def setUpClass(cls):
         cls.harness = load("mutate-selftest-guards")
 
+    def test_documents_watch_reports_hide_the_watched_path(self):
+        harness = self.harness
+        path = "C:/synthetic-watch-canary/Documents/SyntheticLeaf"
+        label = "SyntheticLeaf (path SHA-256 944E13828F4785AD8BF375C04DE7003834F271FA212B965A19ECB85A24F565D0)"
+        with patch.object(harness, "DOCUMENTS_REMEMBRANCE", path), \
+                patch.object(harness, "folder_footprint", return_value=(True, "synthetic listing")) as footprint, \
+                patch.object(harness, "DocumentsWatch") as watch, \
+                patch.object(harness, "selftest", return_value=("synthetic report", 0)):
+            watch.return_value.finish.return_value = "synthetic change"
+            notice = harness.documents_watch_notice()
+            report, code, problem = harness.watched_selftest("--synthetic-selftest", "synthetic-marker")
+
+        footprint.assert_called_once_with(path)
+        watch.assert_called_once_with(path)
+        self.assertEqual((report, code), ("synthetic report", 0))
+        for surface, output, status in (("notice", notice, "synthetic listing"), ("failure", problem, "synthetic change")):
+            with self.subTest(surface=surface):
+                self.assertNotIn("synthetic-watch-canary", output.casefold(), "PYTHON_DOCUMENTS_WATCH_PATH_PRIVACY")
+                self.assertIn(label, output)
+                self.assertIn(status, output)
+
     def test_guards_child_receives_its_private_data_root_before_launch(self):
         harness = self.harness
         key = "DESKTOP_AI_COMPANION_DATA_ROOT"

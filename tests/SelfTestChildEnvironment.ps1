@@ -206,7 +206,8 @@ function Enter-SelfTestChildEnvironment([string]$MarkerDirectory, [Parameter(Man
             # The product and host runner sweep aged dp-* directories. An active run can be quiet for an hour.
             # Kept failures and crash orphans keep this exact path for later inspection and manual removal.
             $path = Join-Path $parent.FullName ('sd-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
-            if (-not (Test-SelfTestDataRoot $path $defaults -MarkerDirectory $MarkerDirectory)) { throw "Cannot derive private child data from marker directory: $MarkerDirectory" }
+            # The derived path is absolute. A protected overlap throws with the caller's marker name.
+            [void](Test-SelfTestDataRoot $path $defaults -MarkerDirectory $MarkerDirectory)
             $state.OwnedData = (New-Item -ItemType Directory -Path $path -ErrorAction Stop).FullName
             $env:DESKTOP_AI_COMPANION_DATA_ROOT = $state.OwnedData
         }

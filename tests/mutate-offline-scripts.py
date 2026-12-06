@@ -73,7 +73,14 @@ def line_ending_variant(base, old, new):
 
 # (name, file mutated, old bytes, new bytes, script run, edition, expected label). The script throws at its first failing
 # check, so the expected label is the one check the mutation must break.
-CASES = (
+CASES = tuple(
+    ("tests-followups: the Documents watch reveals its parent path (%s)" % edition,
+     os.path.join(TESTS, "Test-ModuleSelfTests.ps1"),
+     b"DOCUMENTS WATCH: $watchLabel is watched", b"DOCUMENTS WATCH: $watchPath $watchLabel is watched",
+     os.path.join(TESTS, "Test-ModuleAssertionContracts.ps1"), edition,
+     "ModuleAssertionContracts: MODULE_DOCUMENTS_WATCH_PATH_PRIVACY")
+    for edition in ("desktop", "pwsh")
+) + (
     (
         "isolated gate allows MSBuild nodes to outlive its private SDK home",
         os.path.join(TESTS, "Invoke-IsolatedGate.ps1"),

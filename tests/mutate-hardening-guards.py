@@ -832,6 +832,29 @@ def nuget_v7_span_variant(match, kind):
 
 
 CASES = (
+    # N-R4-3: two writes after the CI preflight, and the provider-write detector itself.
+    # Set-Content in a runner also fires the earlier file-encoding rule. The corpus isolates this detector.
+    (
+        "N-R4-3: the product runner writes an inherited variable through Environment",
+        SELFTESTS,
+        b"$gradedCount = 0\n",
+        b"$gradedCount = 0\n[Environment]::SetEnvironmentVariable('DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT', '1')\n",
+        "Invoke-SelfTests.ps1 refuses the inherited environment outside CI before launch and scopes local setup and restoration",
+    ),
+    (
+        "N-R4-3: the product runner writes a braced inherited variable",
+        SELFTESTS,
+        b"$gradedCount = 0\n",
+        b"$gradedCount = 0\n${env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT} = '1'\n",
+        "Invoke-SelfTests.ps1 refuses the inherited environment outside CI before launch and scopes local setup and restoration",
+    ),
+    (
+        "N-R4-3: the policy audit no longer recognizes Set-Content destinations",
+        HARDENING,
+        b"(?:Set-Item|Remove-Item|Clear-Item|New-Item|Set-Content)",
+        b"(?:Set-Item|Remove-Item|Clear-Item|New-Item)",
+        "The CI policy-write audit identifies direct assignments, environment setters and provider destinations",
+    ),
     # ---- lane 1129-tools ----
     # N-tools-pwsh-null-env-restore-01: a saved environment value restored with SetEnvironmentVariable again, which under
     # pwsh leaves an empty variable where the caller had none; and the scan's two halves (read-back detection, the guard's

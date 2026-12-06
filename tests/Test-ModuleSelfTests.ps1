@@ -543,9 +543,9 @@ $runFinished = $false
 # FAILED watch, never a clean one. The listing stays as the second check, with the counts and a signature over each
 # entry's path, size and write time (names and contents are never recorded), and a listing that could not be read whole
 # is a failure too: two partial listings that agree prove nothing. Both halves are checked on scratch folders at the start
-# of every run (Test-DocumentsWatch), so a watch that cannot see is a problem before any module runs. Said on every run
-# with the path, and said as well when the known folder cannot be resolved, so a run that watched nothing does not read
-# like one that saw nothing change.
+# of every run (Test-DocumentsWatch), so a watch that cannot see is a problem before any module runs.
+# The notice and any failure identify the watched folder by its leaf name and the SHA-256 of its full path.
+# If the known folder cannot be resolved, the notice says that the watch is unavailable.
 $documentsFolder = [Environment]::GetFolderPath('MyDocuments')
 $watchParent = $null
 $watchName = 'Remembrance'
@@ -770,8 +770,13 @@ try {
     }
     if (-not ('DpDocumentsWatch' -as [type])) { Add-Type -TypeDefinition $documentsWatchSource -Language CSharp }
     if ($watchParent) {
-        $realStart = Get-FolderFootprint (Join-Path $watchParent $watchName)
-        Write-Host ("DOCUMENTS WATCH: $(Join-Path $watchParent $watchName) is watched for any change from before the " +
+        $watchPath = Join-Path $watchParent $watchName
+        $realStart = Get-FolderFootprint $watchPath
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $digest = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($watchPath)) }
+        finally { $sha.Dispose() }
+        $watchLabel = '{0} (path SHA-256 {1})' -f [IO.Path]::GetFileName($watchPath), [BitConverter]::ToString($digest).Replace('-', '')
+        Write-Host ("DOCUMENTS WATCH: $watchLabel is watched for any change from before the " +
                     "$($realRemembranceWatched -join ', ') self-test starts until after it exits, then listed again; it reads $($realStart.Text) now")
     }
     else {
@@ -817,7 +822,7 @@ try {
                 $documentsChange = Stop-DocumentsWatch $documentsWatch
                 if ($documentsChange) {
                     $documentsProblem = ("the real Documents\Remembrance changed during its self-test, or could not be watched " +
-                                         "($(Join-Path $watchParent $watchName): $documentsChange): a check or a mutant recorded " +
+                                         "(${watchLabel}: $documentsChange): a check or a mutant recorded " +
                                          'outside its scratch folder, or the installed app recorded there during the run')
                     $problems += "$id : $documentsProblem"
                 }

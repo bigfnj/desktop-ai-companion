@@ -93,7 +93,25 @@ $failures = New-Object 'Collections.Generic.List[string]'
 $ran = 0
 
 $pwsh = @(Get-Command -Name 'pwsh' -CommandType Application -ErrorAction SilentlyContinue) | Select-Object -First 1
-function Invoke-CheckedChild([string]$Name, [string]$Executable, [string[]]$Arguments, [string]$Summary) {
+function Test-ChildEnvironmentSummary([string[]]$Lines) {
+    $summaries = @($Lines -clike 'SelfTestChildEnvironmentChecks*')
+    if ($summaries.Count -ne 1 -or $summaries[0] -cnotmatch '^SelfTestChildEnvironmentChecks=(?<ran>[1-9][0-9]*); SkippedAliases=(?<skipped>.+)$') { return $false }
+    $ranChecks = 0
+    if (-not [int]::TryParse($Matches['ran'], [ref]$ranChecks)) { return $false }
+    $reported = $Matches['skipped']
+    $observed = [Collections.Generic.List[string]]::new()
+    foreach ($line in @($Lines -clike 'SKIP:*')) {
+        if ($line -cnotmatch '^SKIP: (?<alias>8\.3 directory alias|directory symbolic link|substituted drive): \S.*$') { return $false }
+        $alias = $Matches['alias']
+        if ($observed.Contains($alias)) { return $false }
+        $observed.Add($alias)
+    }
+    $expected = if ($observed.Count) { $observed -join ',' } else { 'none' }
+    # 19 unconditional named checks plus one for each of the three available aliases.
+    return $reported -ceq $expected -and $ranChecks -ge (22 - $observed.Count)
+}
+
+function Invoke-CheckedChild([string]$Name, [string]$Executable, [string[]]$Arguments, $Summary) {
     Write-Host "=== $Name"
     $script:ran++
     if ([string]::IsNullOrWhiteSpace($Executable)) {
@@ -113,10 +131,14 @@ function Invoke-CheckedChild([string]$Name, [string]$Executable, [string[]]$Argu
     finally { $ErrorActionPreference = $savedPreference }
     foreach ($line in $output) { Write-Host "$line" }
     if ($null -eq $childExit -or $childExit -ne 0) { $script:failures.Add("$Name (exit $childExit)") }
-    elseif (@($output | Where-Object { "$_" -match $Summary }).Count -ne 1) {
-        # A short plain discriminator survives either shell's formatted exception wrapping.
-        Write-Output ('OFFLINE-SUMMARY-MISSING:' + $Name)
-        $script:failures.Add($Name + ': missing or ambiguous passing summary; did not prove the check ran')
+    else {
+        $passed = if ($Summary -is [scriptblock]) { & $Summary $output }
+                  else { @($output | Where-Object { "$_" -match $Summary }).Count -eq 1 }
+        if (-not $passed) {
+            # A short plain discriminator survives either shell's formatted exception wrapping.
+            Write-Output ('OFFLINE-SUMMARY-MISSING:' + $Name)
+            $script:failures.Add($Name + ': missing or ambiguous passing summary; did not prove the check ran')
+        }
     }
 }
 
@@ -286,7 +308,7 @@ $powerShellChecks = @(
     @{ Name = 'Test-GateDispatchContracts.ps1'; Path = (Join-Path $PSScriptRoot 'Test-GateDispatchContracts.ps1'); Args = @(); Summary = '^GateDispatchChecks=[1-9][0-9]*$' },
     @{ Name = 'Test-HostSelfTestAssertionFloors.ps1'; Path = (Join-Path $PSScriptRoot 'Test-HostSelfTestAssertionFloors.ps1'); Args = @(); Summary = '^HostMarkerChecks=[1-9][0-9]*$' },
     @{ Name = 'Test-StandaloneHarnessEnvironment.ps1'; Path = (Join-Path $PSScriptRoot 'Test-StandaloneHarnessEnvironment.ps1'); Args = @(); Summary = '^StandaloneHarnessEnvironmentChecks=[1-9][0-9]*$' },
-    @{ Name = 'Test-SelfTestChildEnvironment.ps1'; Path = (Join-Path $PSScriptRoot 'Test-SelfTestChildEnvironment.ps1'); Args = @(); Summary = '^SelfTestChildEnvironmentChecks=[1-9][0-9]*$' },
+    @{ Name = 'Test-SelfTestChildEnvironment.ps1'; Path = (Join-Path $PSScriptRoot 'Test-SelfTestChildEnvironment.ps1'); Args = @(); Summary = ${function:Test-ChildEnvironmentSummary} },
     @{ Name = 'Test-HarnessOutputContracts.ps1'; Path = (Join-Path $PSScriptRoot 'Test-HarnessOutputContracts.ps1'); Args = @(); Summary = '^HarnessOutputChecks=[1-9][0-9]*$' },
     @{ Name = 'Install-LocalAgentBroker.ps1'; Path = (Join-Path $PSScriptRoot '..\tools\agentbroker\Install-LocalAgentBroker.ps1'); Args = @('-SelfTest'); Summary = '^PathPolicyChecks=[1-9][0-9]*$' },
     @{ Name = 'Grant-ClaudeLocalMcpAllowance.ps1'; Path = (Join-Path $PSScriptRoot '..\tools\agentbroker\Grant-ClaudeLocalMcpAllowance.ps1'); Args = @('-SelfTest'); Summary = '^\{"SelfTestPassed":true,"Checks":[1-9][0-9]*,"LiveSettingsReadOrChanged":false,"FixtureCleaned":true\}$' },

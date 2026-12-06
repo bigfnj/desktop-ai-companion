@@ -7,7 +7,7 @@
     Compare the checked-child registrations and fixture names without starting a child process.
 #>
 [CmdletBinding()]
-param([string]$PythonExecutable = '', [switch]$HealthyOnly, [switch]$CheckTableOnly)
+param([string]$PythonExecutable = '', [switch]$HealthyOnly, [switch]$CheckTableOnly, [switch]$CheckChildEnvironmentOnly)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'HarnessOutput.ps1')
@@ -34,7 +34,7 @@ $checks = @(
     @{ Name = 'Test-GateDispatchContracts.ps1'; Relative = 'tests/Test-GateDispatchContracts.ps1'; Summary = 'GateDispatchChecks=1'; New = $true },
     @{ Name = 'Test-HostSelfTestAssertionFloors.ps1'; Relative = 'tests/Test-HostSelfTestAssertionFloors.ps1'; Summary = 'HostMarkerChecks=1'; New = $true },
     @{ Name = 'Test-StandaloneHarnessEnvironment.ps1'; Relative = 'tests/Test-StandaloneHarnessEnvironment.ps1'; Summary = 'StandaloneHarnessEnvironmentChecks=1'; New = $true },
-    @{ Name = 'Test-SelfTestChildEnvironment.ps1'; Relative = 'tests/Test-SelfTestChildEnvironment.ps1'; Summary = 'SelfTestChildEnvironmentChecks=1'; New = $true },
+    @{ Name = 'Test-SelfTestChildEnvironment.ps1'; Relative = 'tests/Test-SelfTestChildEnvironment.ps1'; Summary = 'SelfTestChildEnvironmentChecks=22; SkippedAliases=none'; New = $true },
     @{ Name = 'Test-HarnessOutputContracts.ps1'; Relative = 'tests/Test-HarnessOutputContracts.ps1'; Summary = 'HarnessOutputChecks=1'; New = $true },
     @{ Name = 'Install-LocalAgentBroker.ps1'; Relative = 'tools/agentbroker/Install-LocalAgentBroker.ps1'; Summary = 'PathPolicyChecks=1'; SelfTest = $true; New = $true },
     @{ Name = 'Grant-ClaudeLocalMcpAllowance.ps1'; Relative = 'tools/agentbroker/Grant-ClaudeLocalMcpAllowance.ps1'; Summary = '{"SelfTestPassed":true,"Checks":1,"LiveSettingsReadOrChanged":false,"FixtureCleaned":true}'; SelfTest = $true; New = $true },
@@ -119,6 +119,66 @@ if ($differences.Count) {
 }
 if ($CheckTableOnly) {
     Write-Output "OfflineDispatchTableRoutes=$($registered.Count)"
+    return
+}
+
+# Exercise the actual checked-child loop and its one environment row. Only the child producing
+# stdout is substituted, so these floor and skip cases can run without starting the other checks.
+& {
+    foreach ($functionName in 'Test-ChildEnvironmentSummary', 'Invoke-CheckedChild') {
+        $definition = $runnerAst.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $functionName }, $true)
+        . ([scriptblock]::Create($definition.Extent.Text))
+    }
+    $row = $runnerAst.Find({ param($n) $n -is [Management.Automation.Language.HashtableAst] -and
+        $n.Extent.Text -match "Name\s*=\s*'Test-SelfTestChildEnvironment\.ps1'" }, $true)
+    # A projected scriptblock has no file of its own. Use the actual runner's directory for its path.
+    $sourceTests = [IO.Path]::GetDirectoryName($runnerAst.Extent.File)
+    $powerShellChecks = @(& ([scriptblock]::Create($row.Extent.Text.Replace('$PSScriptRoot', '$sourceTests'))))
+    $loop = $runnerAst.Find({ param($n) $n -is [Management.Automation.Language.ForEachStatementAst] -and
+        $n.Condition.Extent.Text -ceq '$powerShellChecks' }, $true)
+    $dispatch = [scriptblock]::Create($loop.Extent.Text)
+    $pwshPath = 'Write-EnvironmentFixture'
+    function Write-EnvironmentFixture {
+        if ($args[-1] -cne $powerShellChecks[0].Path) { throw 'Wrong environment fixture child path.' }
+        $global:LASTEXITCODE = 0
+        $lines
+    }
+    function Assert-EnvironmentDispatch([string]$Case, [string[]]$Lines, [bool]$ShouldPass) {
+        $script:ran = 0
+        $script:failures = [Collections.Generic.List[string]]::new()
+        $signals = @(. $dispatch 6>$null)
+        $expectedSignal = 'OFFLINE-SUMMARY-MISSING:Test-SelfTestChildEnvironment.ps1'
+        $valid = if ($ShouldPass) { $script:failures.Count -eq 0 -and $signals.Count -eq 0 }
+                 else { $script:failures.Count -eq 1 -and $signals.Count -eq 1 -and $signals[0] -ceq $expectedSignal }
+        if ($script:ran -ne 1 -or -not $valid) { throw "Child environment dispatch summary contract failed: $Case." }
+    }
+    $aliases = '8.3 directory alias', 'directory symbolic link', 'substituted drive'
+    for ($mask = 0; $mask -lt 8; $mask++) {
+        $skipped = @(for ($i = 0; $i -lt $aliases.Count; $i++) {
+            if ($mask -band (1 -shl $i)) { $aliases[$i] }
+        })
+        $reasons = @($skipped | ForEach-Object { "SKIP: ${_}: fixture capability unavailable." })
+        $names = if ($skipped.Count) { $skipped -join ',' } else { 'none' }
+        $floor = 22 - $skipped.Count
+        Assert-EnvironmentDispatch "earned floor, skips=$names" ($reasons + "SelfTestChildEnvironmentChecks=$floor; SkippedAliases=$names") $true
+        Assert-EnvironmentDispatch "additional check, skips=$names" ($reasons + "SelfTestChildEnvironmentChecks=$($floor + 1); SkippedAliases=$names") $true
+        Assert-EnvironmentDispatch "one missing check, skips=$names" ($reasons + "SelfTestChildEnvironmentChecks=$($floor - 1); SkippedAliases=$names") $false
+    }
+    $oneSkipped = 'SelfTestChildEnvironmentChecks=21; SkippedAliases=substituted drive'
+    $oneReason = 'SKIP: substituted drive: fixture capability unavailable.'
+    Assert-EnvironmentDispatch 'skip without its reason' @($oneSkipped) $false
+    Assert-EnvironmentDispatch 'wrong reported alias' @('SKIP: directory symbolic link: unavailable.', $oneSkipped) $false
+    Assert-EnvironmentDispatch 'unknown alias' @('SKIP: other: unavailable.', 'SelfTestChildEnvironmentChecks=21; SkippedAliases=other') $false
+    Assert-EnvironmentDispatch 'duplicate alias' @($oneReason, $oneReason, 'SelfTestChildEnvironmentChecks=20; SkippedAliases=substituted drive,substituted drive') $false
+    Assert-EnvironmentDispatch 'ambiguous summary' @($oneReason, $oneSkipped, $oneSkipped) $false
+    $healthy = 'SelfTestChildEnvironmentChecks=22; SkippedAliases=none'
+    Assert-EnvironmentDispatch 'valid plus malformed equals summary' @($healthy, 'SelfTestChildEnvironmentChecks=broken') $false
+    Assert-EnvironmentDispatch 'valid plus colon-delimited summary' @($healthy, 'SelfTestChildEnvironmentChecks:22') $false
+    Assert-EnvironmentDispatch 'valid plus bare summary stem' @($healthy, 'SelfTestChildEnvironmentChecks') $false
+    Assert-EnvironmentDispatch 'old one-check summary' @('SelfTestChildEnvironmentChecks=1') $false
+}
+if ($CheckChildEnvironmentOnly) {
+    Write-Output 'PASS: child environment dispatch summary contract.'
     return
 }
 $pwsh = @(Get-Command -Name 'pwsh' -CommandType Application -ErrorAction SilentlyContinue) | Select-Object -First 1

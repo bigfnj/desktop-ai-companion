@@ -3682,14 +3682,118 @@ Assert-True ($ciReleaseTest.Count -eq 1 -and
     [regex]::Matches($ciReleaseTest[0], $ciForeach + ($ciDispatch -join '\r?\n') + '\r?$').Count -eq 1) (
     'release.yml passes the inherited environment switch only to the module self-tests in its script loop')
 
-# A runner can change an inherited setting after Enter. Audit the direct writes as well as the outer scopes.
+# Count direct writes to literal policy destinations in the runners. Reads can legitimately appear
+# in assignments, messages and command values, so inspect the destination of each operation.
+$ciPolicyName = 'DESKTOP_AI_COMPANION_(?:DATA_ROOT|SELFTEST_NO_REAL_INPUT)'
 function Get-CiPolicyWrites($Syntax) {
     $Syntax.FindAll({ param($n)
-        ($n -is [Management.Automation.Language.AssignmentStatementAst] -and
-            $n.Left.Extent.Text -match '^\$env:DESKTOP_AI_COMPANION_(DATA_ROOT|SELFTEST_NO_REAL_INPUT)$') -or
-        ($n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in @('Set-Item','Remove-Item','Clear-Item','New-Item') -and
-            $n.Extent.Text -match 'Env:\\?DESKTOP_AI_COMPANION_(DATA_ROOT|SELFTEST_NO_REAL_INPUT)\b')
+        if ($n -is [Management.Automation.Language.AssignmentStatementAst]) {
+            return $n.Left -is [Management.Automation.Language.VariableExpressionAst] -and
+                $n.Left.VariablePath.UserPath -match ('^env:' + $ciPolicyName + '\z')
+        }
+        if ($n -is [Management.Automation.Language.InvokeMemberExpressionAst]) {
+            return $n.Static -and $n.Expression -is [Management.Automation.Language.TypeExpressionAst] -and
+                $n.Expression.TypeName.FullName -in @('Environment', 'System.Environment') -and
+                $n.Member -is [Management.Automation.Language.StringConstantExpressionAst] -and
+                $n.Member.Value -eq 'SetEnvironmentVariable' -and $n.Arguments.Count -in @(2, 3) -and
+                $n.Arguments[0] -is [Management.Automation.Language.StringConstantExpressionAst] -and
+                $n.Arguments[0].Value -match ('^' + $ciPolicyName + '\z')
+        }
+        if ($n -isnot [Management.Automation.Language.CommandAst] -or $n.GetCommandName() -notmatch
+                '^(?:Microsoft\.PowerShell\.Management\\)?(?:Set-Item|Remove-Item|Clear-Item|New-Item|Set-Content)\z') {
+            return $false
+        }
+        # Bind named and positional arguments to their cmdlet parameters without running the command.
+        $parameters = [Management.Automation.Language.StaticParameterBinder]::BindCommand($n).BoundParameters
+        foreach ($parameter in @('Path', 'LiteralPath')) {
+            if (-not $parameters.ContainsKey($parameter)) { continue }
+            $path = $parameters[$parameter].Value
+            $paths = if ($path -is [Management.Automation.Language.ArrayLiteralAst]) { $path.Elements } else { $path }
+            foreach ($item in $paths) {
+                if ($item -is [Management.Automation.Language.StringConstantExpressionAst] -and
+                    $item.Value -match ('^Env:[\\/]?' + $ciPolicyName + '\z')) { return $true }
+            }
+        }
+        return $false
     }, $true)
+}
+
+# Parse the examples as source. Exactly the expected write expressions must come back, in order.
+$ciWriteExamples = @(
+    '${env:DESKTOP_AI_COMPANION_DATA_ROOT} = "scratch"'
+    '$env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT = "1"'
+    '[Environment]::SetEnvironmentVariable("DESKTOP_AI_COMPANION_DATA_ROOT", "scratch")'
+    '[System.Environment]::SetEnvironmentVariable("DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT", "1", "Process")'
+    'Set-Content Env:DESKTOP_AI_COMPANION_DATA_ROOT "scratch"'
+    'Set-Content -Value "1" -LiteralPath "Env:\DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT"'
+    'Remove-Item -LiteralPath Env:\DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT'
+)
+$ciReadExamples = @(
+    '$value = ${env:DESKTOP_AI_COMPANION_DATA_ROOT}'
+    '$env:DESKTOP_AI_COMPANION_DATA_ROOT_OTHER = "scratch"'
+    '[Environment]::GetEnvironmentVariable("DESKTOP_AI_COMPANION_DATA_ROOT", "Process")'
+    '[Environment]::SetEnvironmentVariable("OTHER", "DESKTOP_AI_COMPANION_DATA_ROOT")'
+    '[Other]::SetEnvironmentVariable("DESKTOP_AI_COMPANION_DATA_ROOT", "scratch")'
+    'Get-Content Env:DESKTOP_AI_COMPANION_DATA_ROOT'
+    'Set-Content -Value "Env:DESKTOP_AI_COMPANION_DATA_ROOT" -Path note.txt'
+    'Set-Item Env:OTHER "Env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT"'
+    'Set-Content Env:DESKTOP_AI_COMPANION_DATA_ROOT.suffix "scratch"'
+    'Write-Output "Set-Content Env:DESKTOP_AI_COMPANION_DATA_ROOT"'
+    '# ${env:DESKTOP_AI_COMPANION_DATA_ROOT} = "scratch"'
+)
+$ciExampleAst = [scriptblock]::Create(($ciWriteExamples + $ciReadExamples) -join [Environment]::NewLine).Ast
+$ciExampleWrites = @(Get-CiPolicyWrites $ciExampleAst | ForEach-Object { $_.Extent.Text })
+Assert-True (($ciExampleWrites -join ',') -ceq ($ciWriteExamples -join ',')) (
+    'The CI policy-write audit identifies direct assignments, environment setters and provider destinations')
+
+# The template also writes computed names. Its setup loop takes names from one literal table;
+# its restore loop uses just the values saved by that setup. Audit that specific provenance.
+function Test-CiTemplateHomePolicy($Syntax) {
+    $homeAssignments = @($Syntax.FindAll({ param($node)
+        $node -is [Management.Automation.Language.AssignmentStatementAst] -and
+            $node.Left.Extent.Text -match '^\$templateHomeEnvironment(?:\[|\z)'
+    }, $true))
+    if ($homeAssignments.Count -ne 1 -or $homeAssignments[0].Left.Extent.Text -ne '$templateHomeEnvironment' -or
+        $homeAssignments[0].Operator -ne 'Equals' -or
+        $homeAssignments[0].Right -isnot [Management.Automation.Language.CommandExpressionAst]) { return $false }
+    $table = $homeAssignments[0].Right.Expression
+    if ($table -is [Management.Automation.Language.ConvertExpressionAst] -and $table.Type.TypeName.FullName -eq 'ordered') {
+        $table = $table.Child
+    }
+    if ($table -isnot [Management.Automation.Language.HashtableAst]) { return $false }
+    foreach ($pair in $table.KeyValuePairs) {
+        if ($pair.Item1 -isnot [Management.Automation.Language.StringConstantExpressionAst] -or
+            $pair.Item1.Value -match ('^' + $ciPolicyName + '\z')) { return $false }
+    }
+    $helpers = @($Syntax.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $_.Name -eq 'Invoke-TemplateDotnetNew' })
+    if ($helpers.Count -ne 1) { return $false }
+    $body = $helpers[0].Body
+    $savedAssignments = @($body.FindAll({ param($node)
+        $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -match '^\$saved(?:\[|\z)'
+    }, $true))
+    $loops = @($body.FindAll({ param($node) $node -is [Management.Automation.Language.ForEachStatementAst] -and
+        $node.Variable.VariablePath.UserPath -eq 'name' }, $true))
+    $setup = @($loops | Where-Object { $_.Condition.Extent.Text -eq '$templateHomeEnvironment.Keys' })
+    $restore = @($loops | Where-Object { $_.Condition.Extent.Text -eq '$saved.Keys' })
+    if ($setup.Count -ne 1 -or $restore.Count -ne 1 -or $savedAssignments.Count -ne 2 -or
+        $savedAssignments[0].Extent.Text -ne '$saved = @{}') { return $false }
+    foreach ($loop in @($setup[0], $restore[0])) {
+        $reassigned = $loop.Body.Find({ param($node)
+            $node -is [Management.Automation.Language.AssignmentStatementAst] -and
+                $node.Left -is [Management.Automation.Language.VariableExpressionAst] -and
+                $node.Left.VariablePath.UserPath -eq 'name'
+        }, $true)
+        if ($null -ne $reassigned) { return $false }
+    }
+    $savedRead = '$saved[$name] = [Environment]::GetEnvironmentVariable($name, ''Process'')'
+    $setFromHome = '[Environment]::SetEnvironmentVariable($name, $templateHomeEnvironment[$name], ''Process'')'
+    $setFromSaved = '[Environment]::SetEnvironmentVariable($name, $saved[$name], ''Process'')'
+    $setupStatements = @($setup[0].Body.Statements | ForEach-Object { $_.Extent.Text })
+    $restoreCalls = @($restore[0].Body.FindAll({ param($node)
+        $node -is [Management.Automation.Language.InvokeMemberExpressionAst] }, $true) | ForEach-Object { $_.Extent.Text })
+    return $setupStatements -contains $savedRead -and $setupStatements -contains $setFromHome -and
+        $restoreCalls -contains $setFromSaved
 }
 
 $ciSwitch = @($runnerSyntax.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -ceq 'UseCiInheritedEnvironment' })
@@ -3773,7 +3877,7 @@ Assert-True ($ciModuleExeAt -ge 0 -and $ciModuleTop[$ciModuleExeAt + 1] -ceq $ci
     (Test-CiStandaloneScope $ciModuleAst '$childEnvironment = Enter-SelfTestChildEnvironment -MarkerDirectory $runTemp -ExecutablePath $exe -PreserveRealInput' 'Exit-SelfTestChildEnvironment -State $childEnvironment -KeepData:(-not $runFinished -or $problems.Count -gt 0)' 'Invoke-ModuleSelfTest $id' 2)) (
     'Test-ModuleSelfTests.ps1 preserves both inherited settings in CI through every module child and its finally')
 Assert-True ($ciTemplatePreflightAt -ge 0 -and $ciTemplateTop[$ciTemplatePreflightAt + 1] -ceq $ciTemplateNotice -and
-    @(Get-CiPolicyWrites $ciTemplateAst).Count -eq 0 -and
+    @(Get-CiPolicyWrites $ciTemplateAst).Count -eq 0 -and (Test-CiTemplateHomePolicy $ciTemplateAst) -and
     (Test-CiStandaloneScope $ciTemplateAst '$childEnvironment = Enter-SelfTestChildEnvironment -MarkerDirectory $runTemp -ExecutablePath $loaderExe' 'Exit-SelfTestChildEnvironment -State $childEnvironment -KeepData:$runTempKept' 'Start-Process -FilePath $loaderExe ' 1)) (
     'Test-ModuleTemplate.ps1 preserves both inherited settings in CI through the preflight and loader')
 

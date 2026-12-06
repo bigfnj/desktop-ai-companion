@@ -5,6 +5,11 @@ param()
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'SelfTestChildEnvironment.ps1')
 $checks = [ordered]@{}
+$skippedAliases = [Collections.Generic.List[string]]::new()
+function Write-AliasSkip([string]$Name, [string]$Reason) {
+    $skippedAliases.Add($Name)
+    Write-Output ("SKIP: {0}: {1}" -f $Name, $Reason)
+}
 function Check-ChildEnvironment([string]$Name, [bool]$Condition) {
     if (-not $checks.Contains($Name)) { $checks[$Name] = $true }
     if (-not $Condition) { $checks[$Name] = $false }
@@ -200,9 +205,9 @@ try {
         $short = $fso.GetFolder($physical).ShortPath
         if ($short -and $short -ine $physical -and [IO.Directory]::Exists($short)) {
             Check-PhysicalRoot 'Observed 8.3 directory alias' (Join-Path $short 'future') $physical $false
-        } else { Write-Output 'SKIP: 8.3 directory alias: the fixture volume supplied no distinct short name.' }
+        } else { Write-AliasSkip '8.3 directory alias' 'the fixture volume supplied no distinct short name.' }
     } catch [System.Runtime.InteropServices.COMException] {
-        Write-Output ('SKIP: 8.3 directory alias: short-name lookup is unavailable. ' + $_.Exception.GetBaseException().Message)
+        Write-AliasSkip '8.3 directory alias' ('short-name lookup is unavailable. ' + $_.Exception.GetBaseException().Message)
     } finally { if ($null -ne $fso) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($fso) } }
 
     $symbolic = Join-Path $identities 'symbolic'
@@ -213,7 +218,7 @@ try {
         $reason = $_.Exception.GetBaseException().Message
         if ($_.FullyQualifiedErrorId -notmatch 'Privilege|Elevation|Unauthorized|Permission' -and
             ($_.Exception.GetBaseException().HResult -band 0xffff) -notin 5, 50, 1314) { throw }
-        Write-Output ('SKIP: directory symbolic link: ' + $reason)
+        Write-AliasSkip 'directory symbolic link' $reason
     }
     if ($aliasLinks.Contains($symbolic)) {
         Check-PhysicalRoot 'Observed directory symbolic link' (Join-Path $symbolic 'future') $physical $false
@@ -234,20 +239,26 @@ try {
         $substitutionTested = $true
     }
     if ($LASTEXITCODE -ne 0) { throw 'Could not query existing local drive substitutions.' }
-    if (-not $substitutionTested) { Write-Output 'SKIP: substituted drive: no existing mapping covers this private fixture.' }
+    if (-not $substitutionTested) { Write-AliasSkip 'substituted drive' 'no existing mapping covers this private fixture.' }
 
     # A caller can place its markers beneath a default root. Do not create the fallback there.
     $unsafeMarker = Join-Path $portable 'markers'
     [void][IO.Directory]::CreateDirectory($unsafeMarker)
     Remove-Item -LiteralPath Env:\DESKTOP_AI_COMPANION_DATA_ROOT -ErrorAction SilentlyContinue
-    $unsafeState = $null
-    $refused = $false
-    try { $unsafeState = Enter-SelfTestChildEnvironment -MarkerDirectory $unsafeMarker -ExecutablePath $hostPath }
-    catch { $refused = $_.Exception.Message.Contains("Marker directory '$unsafeMarker' would place private child data inside the product data directory '$portable'") -and
-        $_.Exception.Message.Contains('Choose another marker directory.') -and
-        -not $_.Exception.Message.Contains('DESKTOP_AI_COMPANION_DATA_ROOT') }
-    finally { Exit-SelfTestChildEnvironment -State $unsafeState }
-    Check-ChildEnvironment 'Fallback outside product defaults' ($refused -and [IO.Directory]::GetDirectories($portable).Count -eq 1)
+    Push-Location -LiteralPath $fixture
+    try {
+        # Both spellings produce an absolute fallback. The refusal names the marker the caller supplied.
+        foreach ($markerInput in @($unsafeMarker, 'host\data\markers')) {
+            $unsafeState = $null
+            $refused = $false
+            try { $unsafeState = Enter-SelfTestChildEnvironment -MarkerDirectory $markerInput -ExecutablePath $hostPath }
+            catch { $refused = $_.Exception.Message.Contains("Marker directory '$markerInput' would place private child data inside the product data directory '$portable'") -and
+                $_.Exception.Message.Contains('Choose another marker directory.') -and
+                -not $_.Exception.Message.Contains('DESKTOP_AI_COMPANION_DATA_ROOT') }
+            finally { Exit-SelfTestChildEnvironment -State $unsafeState }
+            Check-ChildEnvironment 'Fallback outside product defaults' ($refused -and [IO.Directory]::GetDirectories($portable).Count -eq 1)
+        }
+    } finally { Pop-Location }
 
     Remove-Item -LiteralPath Env:\DESKTOP_AI_COMPANION_DATA_ROOT -ErrorAction SilentlyContinue
     $state = Enter-SelfTestChildEnvironment -MarkerDirectory $marker -ExecutablePath $hostPath
@@ -324,5 +335,6 @@ foreach ($name in $checks.Keys) {
     if (-not $checks[$name]) { Write-Output ("FAIL: " + $name) }
 }
 if ($checks.Values -contains $false) { exit 1 }
-Write-Output ("SelfTestChildEnvironmentChecks=" + $checks.Count)
+$skipSummary = if ($skippedAliases.Count) { $skippedAliases -join ',' } else { 'none' }
+Write-Output ("SelfTestChildEnvironmentChecks={0}; SkippedAliases={1}" -f $checks.Count, $skipSummary)
 $global:LASTEXITCODE = 0
