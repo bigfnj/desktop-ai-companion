@@ -75,6 +75,37 @@ namespace DesktopAICompanion.Plugins
             catch { handle.Dispose(); throw; }
         }
 
+        /// <summary>
+        /// Whether a module folder is there, from an actual open (marathon 1201 round 8, the review's point): true when a folder
+        /// (linked or not) opens at the name; false ONLY when the open answers "not found" under a modules folder that itself
+        /// opened, the rule PendingModuleRemovals.ReadIds keeps for the marker; and a throw for anything else (access denied,
+        /// an I/O error, a network data root that dropped for a moment, something other than a folder at the name), so the
+        /// caller decides nothing. Directory.Exists answered false for all of those, and a start that took a placed module for
+        /// one never moved in put back an uninstall the user had replaced, which a later start then ran on the new module.
+        /// </summary>
+        internal static bool FolderThere(string modulesRoot, string folder)
+        {
+            RequireFolderName(folder);
+            string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(modulesRoot));
+            // Held while the child is opened, so a "not found" is about this modules folder.
+            using (OpenDirectory(root, false))
+            using (SafeFileHandle child = CreateFileW(Path.Combine(root, folder), ReadAttributes,
+                FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3, OpenReparsePoint | BackupSemantics, IntPtr.Zero))
+            {
+                if (child.IsInvalid)
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error == 2) return false;
+                    throw new Win32Exception(error);
+                }
+                if (!GetFileInformationByHandleEx(child, AttributeTagInfo, out AttributeTag info, 8))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                if ((info.Attributes & FileAttributes.Directory) == 0)
+                    throw new InvalidDataException("something other than a folder has the module folder's name");
+                return true;
+            }
+        }
+
         private static string FinalPath(SafeFileHandle handle)
         {
             var buffer = new StringBuilder(512);

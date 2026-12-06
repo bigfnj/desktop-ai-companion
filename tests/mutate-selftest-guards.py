@@ -38342,7 +38342,10 @@ CASES += (
       "placement-receipt: a move that fails after the cancel puts the uninstall back, and the next start finishes it; one that cannot be put back says so",
       "placement-stop: an intent a start cannot clear keeps the uninstall it put back marked for the next start, which finishes it",
       "placement-stop: an intent a start cannot clear keeps a later uninstall of the placed module marked for the next start, which removes it",
-      "placement-stop: a confirmation while the placement's intent cannot be read is refused and changes nothing; a readable one keeps the receipt and finishes")),
+      "placement-stop: a confirmation while the placement's intent cannot be read is refused and changes nothing; a readable one keeps the receipt and finishes",
+      # Round 8: both of its checks start from a placement's intent, and with none written neither finds one.
+      "placement-unknown: a start that cannot look at a placed module's folder puts back nothing and keeps the intent, and the next start keeps the module",
+      "placement-unlisted: a start that cannot list the marker's folder keeps every uninstall marked and says the records could not be looked for, and the next start finishes them")),
     ("w2-hostmods r6: a start never settles the placements an earlier process left",
      PENDING_REMOVALS,
      b"            ReconcilePlacements(modulesRoot, markerPath, log);\n",
@@ -38353,7 +38356,11 @@ CASES += (
       "placement-receipt: a move that fails after the cancel puts the uninstall back, and the next start finishes it; one that cannot be put back says so",
       "placement-stop: an intent a start cannot clear keeps the uninstall it put back marked for the next start, which finishes it",
       "placement-stop: an intent a start cannot clear keeps a later uninstall of the placed module marked for the next start, which removes it",
-      "placement-stop: a confirmation while the placement's intent cannot be read is refused and changes nothing; a readable one keeps the receipt and finishes")),
+      "placement-stop: a confirmation while the placement's intent cannot be read is refused and changes nothing; a readable one keeps the receipt and finishes",
+      # Round 8: neither of its intents is ever settled (the folder a start could not look at says nothing in the log, and
+      # stays; the unlisted folder's record is still there after the next start).
+      "placement-unknown: a start that cannot look at a placed module's folder puts back nothing and keeps the intent, and the next start keeps the module",
+      "placement-unlisted: a start that cannot list the marker's folder keeps every uninstall marked and says the records could not be looked for, and the next start finishes them")),
     # The stop before the move (the first leg): the start finds no module and does not put the cancelled lines back. Round 5's
     # write-back failure leaves the same state, so its check fails too. Round 7 adds the two of its checks that need a
     # cancelled line put back over an absent folder: the held intent's first route, and the next start after the refused
@@ -38371,20 +38378,29 @@ CASES += (
     # back over it, whose receipt then refuses it as a different installation; the second mutant keeps that receipt.
     # Round 7 adds its held intent's second route to each: there the old receipt must be gone at start N, and both mutants
     # keep it (the first by taking the placed folder for an absent one, whose branch never deletes the receipt).
+    # Re-pointed by round 8: the look is an open with three answers (ModuleRemovalTarget.FolderThere), and the mutant asks
+    # it about a name that is not there, so a placed module is still taken for one never moved in. Round 8 adds its two
+    # checks: the folder a start cannot look at (the start puts the old line back and deletes the intent, so the line
+    # stays unfinished), and the unlisted marker folder with one record (its next start puts the old line back over the
+    # placed module, whose receipt refuses it as a different installation).
     ("w2-hostmods r6: a start after a stop once placed takes the module for one never moved in",
      PENDING_REMOVALS,
-     b"            if (Directory.Exists(Path.Combine(modulesRoot, folder)))\n",
-     b"            if (Directory.Exists(Path.Combine(modulesRoot, folder, \"-\")))\n",
+     b"            if (ModuleRemovalTarget.FolderThere(modulesRoot, folder))\n",
+     b"            if (ModuleRemovalTarget.FolderThere(modulesRoot, folder + \"-\"))\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      ("placement-stop: a start after a placement that stopped once the module was in place keeps the module and clears the old receipt",
-      "placement-stop: an intent a start cannot clear keeps a later uninstall of the placed module marked for the next start, which removes it")),
+      "placement-stop: an intent a start cannot clear keeps a later uninstall of the placed module marked for the next start, which removes it",
+      "placement-unknown: a start that cannot look at a placed module's folder puts back nothing and keeps the intent, and the next start keeps the module",
+      "placement-unlisted: a start that cannot list the marker's folder keeps every uninstall marked and says the records could not be looked for, and the next start finishes them")),
     ("w2-hostmods r6: a start keeps the removed folder's receipt under the module placed since",
      PENDING_REMOVALS,
      b"                File.Delete(ModuleRemovalTarget.ReceiptPath(marker, folder));\n",
      b"                GC.KeepAlive(marker);\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      ("placement-stop: a start after a placement that stopped once the module was in place keeps the module and clears the old receipt",
-      "placement-stop: an intent a start cannot clear keeps a later uninstall of the placed module marked for the next start, which removes it")),
+      "placement-stop: an intent a start cannot clear keeps a later uninstall of the placed module marked for the next start, which removes it",
+      # Round 8: the unlisted marker folder's record settles at the next start, which must take its old receipt with it.
+      "placement-unlisted: a start that cannot list the marker's folder keeps every uninstall marked and says the records could not be looked for, and the next start finishes them")),
     # The same uninstall confirmed again before that start: the mutant deletes its receipt, so after a stop before the move the
     # confirmation can never finish (no folder, no receipt), and after a stop once placed the stale receipt the second check
     # needs as its witness is never there. Round 7 adds the readable control of its unreadable-intent confirmation, which
@@ -38426,6 +38442,26 @@ CASES += (
      b"            List<string> cancelledByPlacement = ReadIdsReReading(ModuleRemovalTarget.PlacementPath(Path.GetFullPath(markerPath), f), beforeReRead) ?? new List<string>();\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      "placement-stop: a confirmation while the placement's intent cannot be read is refused and changes nothing; a readable one keeps the receipt and finishes"),
+    # ---- marathon-1201 lane w2-hostmods, round 8 (Codex C's sealed re-review of 1d9c4f93) ----
+    # MEDIUM: a placed module's folder a start cannot look at was taken for one never moved in. The look is an open with three
+    # answers (ModuleRemovalTarget.FolderThere); the mutant puts Directory.Exists back, which answers false under the
+    # self-test's private deny, so the start puts the replaced module's old uninstall back and deletes the intent.
+    ("w2-hostmods r8: a start takes a folder it cannot look at for one never moved in",
+     PENDING_REMOVALS,
+     b"            if (ModuleRemovalTarget.FolderThere(modulesRoot, folder))\n",
+     b"            if (Directory.Exists(Path.Combine(modulesRoot, folder)))\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "placement-unknown: a start that cannot look at a placed module's folder puts back nothing and keeps the intent, and the next start keeps the module"),
+    # COVERAGE: the null-to-empty control. A marker folder a start cannot list makes PlacementsLeft answer null, and every line
+    # waits; the mutant answers an empty set, so both uninstalls run at that start.
+    ("w2-hostmods r8: a start that cannot list the placement records takes it that there are none",
+     PENDING_REMOVALS,
+     b"                log?.Invoke(\"could not look for module placements left unsettled (\" + ex.Message + \"); every uninstall waits for the next start\");\n"
+     b"                return null;\n",
+     b"                log?.Invoke(\"could not look for module placements left unsettled (\" + ex.Message + \"); every uninstall waits for the next start\");\n"
+     b"                return left;\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "placement-unlisted: a start that cannot list the marker's folder keeps every uninstall marked and says the records could not be looked for, and the next start finishes them"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

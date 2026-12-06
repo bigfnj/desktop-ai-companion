@@ -479,7 +479,8 @@ namespace DesktopAICompanion.Plugins
         /// back behind every line there now, unless a later uninstall of the folder is marked (it supersedes them, and keeps
         /// the receipt when it is the same request, MarkForRemovalLocked), and the uninstall runs at this start. An intent that
         /// cannot be read, settled or deleted stays for the next start, and says so, and its folder's lines wait for that start
-        /// too (PlacementsLeft, round 7).
+        /// too (PlacementsLeft, round 7). "No folder" is an open's "not found" under a modules folder that opened; a folder
+        /// that cannot be looked at is neither, so its intent stays too (ModuleRemovalTarget.FolderThere, round 8).
         /// </summary>
         private static void ReconcilePlacements(string modulesRoot, string markerPath, Action<string> log)
         {
@@ -537,7 +538,14 @@ namespace DesktopAICompanion.Plugins
             List<string> marked = ReadIds(marker);
             if (marked == null) throw new IOException("the list of uninstalls waiting for the next start could not be read");
             bool later = marked.Exists(line => string.Equals(FolderOf(line), folder, StringComparison.OrdinalIgnoreCase));
-            if (Directory.Exists(Path.Combine(modulesRoot, folder)))
+            // THERE, NOT THERE, OR UNKNOWN (round 8, the review's point): only an open that answers "not found" under a modules
+            // folder that opened means the move never happened. Directory.Exists answered false when the folder could not be
+            // looked at (access denied, an I/O error, a network data root that dropped for a moment), and a replacement the
+            // user had installed was taken for one never moved in: its cancelled uninstall went back and the intent was
+            // deleted, so a later start, finding no receipt, recorded the replacement afresh and removed it with its data.
+            // Now anything but those two answers throws (FolderThere): ReconcilePlacements logs it, the intent stays, and the
+            // folder's lines wait for the next start (PlacementsLeft).
+            if (ModuleRemovalTarget.FolderThere(modulesRoot, folder))
             {
                 // The receipt names the folder the cancelled uninstall removed, never this one: it goes even under a later
                 // uninstall, whose removal records the folder there now afresh (ModuleRemovalTarget.Remove).
@@ -549,8 +557,10 @@ namespace DesktopAICompanion.Plugins
                 var restored = new List<string>(marked);
                 restored.AddRange(cancelled);
                 WriteIds(marker, restored);
+                // Said as what is now true (round 8, the review's first low point): the delete of the intent below can still
+                // fail, and then the lines wait for the next start instead of running at this one.
                 log?.Invoke("the placement of module '" + folder + "' stopped before the module was moved in; the uninstall it had " +
-                    "cancelled is put back and runs now");
+                    "cancelled is back on the list of uninstalls");
             }
             File.Delete(intent);
         }
@@ -849,7 +859,11 @@ namespace DesktopAICompanion.Plugins
                 {
                     unfinished.Add(id);
                     unfinishedLines.Add(line);
-                    string waits = id + " was not removed: a record an interrupted install of it left could not be cleared at this start.";
+                    // The reason as far as it is known (round 8, the review's second low point): with no list of the records,
+                    // nothing says this folder left one.
+                    string waits = id + " was not removed: " + (placing == null
+                        ? "the records interrupted installs leave could not be looked for at this start."
+                        : "a record an interrupted install of it left could not be cleared at this start.");
                     log?.Invoke(waits + " The uninstall stays marked for the next start.");
                     reportFailure?.Invoke(id, waits);
                     continue;

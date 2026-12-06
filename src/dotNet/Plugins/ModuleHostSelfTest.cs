@@ -4901,6 +4901,48 @@ namespace DesktopAICompanion.Plugins
         }
 
         /// <summary>
+        /// Marathon 1201 round 8: runs <paramref name="body"/> while this account is denied <paramref name="rights"/> on a folder
+        /// the self-test made under its own scratch, inherited by what is in it when <paramref name="inherited"/>, then puts the
+        /// folder's DACL back from its own Access-section SDDL in a finally. Answers "applied False (...)" when the deny could
+        /// not be set (the body is not run), else whether that folder's DACL, and each of <paramref name="alsoCompared"/>'s,
+        /// reads back byte for byte as before. Never used outside a scratch folder.
+        /// </summary>
+        private static string UnderPrivateDeny(string folder, System.Security.AccessControl.FileSystemRights rights, bool inherited,
+            Action body, params string[] alsoCompared)
+        {
+            const System.Security.AccessControl.AccessControlSections access = System.Security.AccessControl.AccessControlSections.Access;
+            var info = new DirectoryInfo(folder);
+            string sddl = FileSystemAclExtensions.GetAccessControl(info, access).GetSecurityDescriptorSddlForm(access);
+            var compared = new List<string> { folder };
+            compared.AddRange(alsoCompared);
+            Func<string> bytes = delegate
+            {
+                return string.Join("|", compared.ConvertAll(path => Convert.ToBase64String(
+                    FileSystemAclExtensions.GetAccessControl(new DirectoryInfo(path), access).GetSecurityDescriptorBinaryForm())));
+            };
+            string before = bytes();
+            try
+            {
+                System.Security.AccessControl.DirectorySecurity denied = FileSystemAclExtensions.GetAccessControl(info, access);
+                using (var user = System.Security.Principal.WindowsIdentity.GetCurrent())
+                    denied.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(user.User, rights,
+                        inherited ? System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit
+                            : System.Security.AccessControl.InheritanceFlags.None,
+                        System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Deny));
+                FileSystemAclExtensions.SetAccessControl(info, denied);
+            }
+            catch (Exception ex) { return "applied False (" + ex.GetType().Name + ")"; }
+            try { body(); }
+            finally
+            {
+                System.Security.AccessControl.DirectorySecurity restore = FileSystemAclExtensions.GetAccessControl(info, access);
+                restore.SetSecurityDescriptorSddlForm(sddl, access);
+                FileSystemAclExtensions.SetAccessControl(info, restore);
+            }
+            return "applied True, restored " + (bytes() == before);
+        }
+
+        /// <summary>
         /// Marathon 1201 round 5, the review's first and second points, at the host: a new module's placement
         /// (PendingModuleRemovals.InstallUnlessRemovedSince), with a move standing for the pane's. (1) A reinstall whose install
         /// folder a later uninstall removed AND finished, so its line went with it, puts nothing back; an Install over the same
@@ -4918,6 +4960,10 @@ namespace DesktopAICompanion.Plugins
         /// absent and its lines put back, and with the module placed and a later uninstall of it; the folder's lines wait at N
         /// while an unrelated uninstall finishes, and run at N+1. (5) Its second point: the same uninstall confirmed again while
         /// the intent cannot be read is refused with every file as it was; the readable control keeps the receipt and finishes.
+        /// (6) Round 8, the review's point: a placed module's folder a start cannot look at (a private deny on a scratch modules
+        /// folder) is not taken for one never moved in. (7) The coverage it asked for: a marker folder a start cannot list, with
+        /// no placement record and with one, keeps every uninstall marked with the right reason; both deny cases put the
+        /// folder's DACL back byte for byte (UnderPrivateDeny).
         /// </summary>
         private static bool PlacementKeepsWhatItFinds(StringBuilder sb)
         {
@@ -5011,8 +5057,12 @@ namespace DesktopAICompanion.Plugins
                 var heldAfterMove = receipted("held-after-move");
                 var heldUnreadable = receipted("held-unreadable");
                 var readableAgain = receipted("readable-again");
+                // Round 8's: a placed module's folder a start cannot look at, and a marker folder a start cannot list.
+                var probeDenied = receipted("probe-denied");
+                var unlistedOne = receipted("unlisted-one");
                 var fixtures = new[] { cancelFails, moveFails, lost, placed, stoppedBeforeMove, stoppedConfirmedAgain, stoppedAfterMove,
-                    stoppedThenInstalled, stoppedThenUninstalled, heldBeforeMove, heldAfterMove, heldUnreadable, readableAgain };
+                    stoppedThenInstalled, stoppedThenUninstalled, heldBeforeMove, heldAfterMove, heldUnreadable, readableAgain,
+                    probeDenied, unlistedOne };
                 string setUp = string.Join("; ", Array.ConvertAll(fixtures, f => state(f)));
                 bool receiptedAll = Array.TrueForAll(fixtures, f => state(f) == receiptedState);
                 ok &= Check(sb, "placement-receipt: SETUP a real uninstall whose data cleanup waits leaves its line and its receipt (round 5; " +
@@ -5283,6 +5333,90 @@ namespace DesktopAICompanion.Plugins
                     readableStop == "the process stops at cancelled" &&
                     readableLeft == "installed False, marked True, receipt True, data True, intent True" &&
                     readableNext == "left 0, installed False, marked False, receipt False, data False, intent False");
+
+                // (6) ROUND 8, THE REVIEW'S POINT: a folder a start cannot look at is not a folder that is not there. A finished
+                // replacement whose receipt went and whose intent stayed (its delete failed), then a start while this account is
+                // denied the modules folder's listing and its children's attributes, so Directory.Exists answers false for the
+                // module that is there. Start N restores nothing and keeps the intent, the replacement and its data as they were;
+                // start N+1, with the DACL back byte for byte, settles it as placed and keeps the module.
+                string deniedStop = stopAt(probeDenied, "placed");
+                File.Delete(ModuleRemovalTarget.ReceiptPath(probeDenied.Marker, "demo"));
+                string deniedBefore = left(probeDenied);
+                string deniedDemo = Path.Combine(probeDenied.Modules, "demo");
+                var deniedLog = new List<string>();
+                bool existsUnderDeny = true;
+                IReadOnlyList<string> deniedLeft = null;
+                string deniedAcl = UnderPrivateDeny(probeDenied.Modules,
+                    System.Security.AccessControl.FileSystemRights.ReadData | System.Security.AccessControl.FileSystemRights.ReadAttributes, true,
+                    delegate
+                    {
+                        existsUnderDeny = Directory.Exists(deniedDemo);
+                        deniedLeft = PendingModuleRemovals.ProcessPending(probeDenied.Modules, probeDenied.Marker, probeDenied.Data,
+                            probeDenied.Staging, deniedLog.Add);
+                    }, deniedDemo);
+                if (deniedAcl.StartsWith("applied False", StringComparison.Ordinal))
+                    sb.AppendLine("NOTE: DEGRADED: this account could not be denied a scratch modules folder (" + deniedAcl +
+                        "), so a placed module's folder a start cannot look at was NOT exercised");
+                else
+                {
+                    string deniedN = "exists " + existsUnderDeny + ", left " + (deniedLeft == null ? "none" : deniedLeft.Count.ToString()) + ", " +
+                        left(probeDenied) + ", demo.dll " + ReadOr(Path.Combine(deniedDemo, "demo.dll")) + ", logged " +
+                        deniedLog.Exists(line => line.StartsWith("could not settle the module placement recorded in", StringComparison.Ordinal));
+                    string deniedNext = settled(probeDenied) + ", demo.dll " + ReadOr(Path.Combine(deniedDemo, "demo.dll"));
+                    ok &= Check(sb, "placement-unknown: a start that cannot look at a placed module's folder puts back nothing and keeps the intent, and the next start keeps the module (round 8; " +
+                        deniedStop + ": " + deniedBefore + "; " + deniedAcl + "; start N " + deniedN + "; start N+1 " + deniedNext + ")",
+                        deniedStop == "the process stops at placed" &&
+                        deniedBefore == "installed True, marked False, receipt False, data True, intent True" &&
+                        deniedAcl == "applied True, restored True" &&
+                        deniedN == "exists False, left 0, installed True, marked False, receipt False, data True, intent True, demo.dll new, logged True" &&
+                        deniedNext == "left 0, installed True, marked False, receipt False, data True, intent False, demo.dll new");
+                }
+
+                // (7) ROUND 8, THE COVERAGE THE REVIEW ASKED FOR: a start that cannot list the folder the marker is in (this account
+                // denied that folder's listing only, so the marker still reads and writes by name), with no placement record and
+                // with one a finished replacement left. Both uninstalls wait, keep their modules, and say the records could not
+                // be looked for; with the DACL back byte for byte, the next start finishes both and settles the record.
+                var unlistedNone = new RemovalGrantFixture(root, "unlisted-none");
+                string unlistedStop = stopAt(unlistedOne, "placed");
+                Func<RemovalGrantFixture, string> unlisted = delegate (RemovalGrantFixture f)
+                {
+                    foreach (string id in new[] { "alpha", "beta" })
+                    {
+                        InstallRemovalFixture(f.Modules, id);
+                        PendingModuleRemovals.MarkForRemoval(id, id, f.Marker);
+                    }
+                    Func<string> modules = delegate
+                    {
+                        return "alpha " + Directory.Exists(Path.Combine(f.Modules, "alpha")) + " marked " + PendingModuleRemovals.IsMarked("alpha", f.Marker) +
+                            ", beta " + Directory.Exists(Path.Combine(f.Modules, "beta")) + " marked " + PendingModuleRemovals.IsMarked("beta", f.Marker) +
+                            ", demo " + left(f) + ", demo.dll " + ReadOr(Path.Combine(f.Modules, "demo", "demo.dll"));
+                    };
+                    IReadOnlyList<string> waiting = null;
+                    string acl = UnderPrivateDeny(Path.GetDirectoryName(Path.GetFullPath(f.Marker)),
+                        System.Security.AccessControl.FileSystemRights.ListDirectory, false, delegate { waiting = f.Start(); });
+                    if (acl.StartsWith("applied False", StringComparison.Ordinal)) return acl;
+                    string reason;
+                    bool said = Array.TrueForAll(new[] { "alpha", "beta" }, id => f.Reports.TryGetValue(id, out reason) &&
+                        reason == id + " was not removed: the records interrupted installs leave could not be looked for at this start.");
+                    string atN = acl + "; start N left " + (waiting == null ? "none" : string.Join(",", waiting)) + ", said " + said + ", " + modules();
+                    IReadOnlyList<string> next = f.Start();
+                    return atN + "; start N+1 left " + string.Join(",", next) + ", " + modules();
+                };
+                string unlistedNoneGot = unlisted(unlistedNone);
+                string unlistedOneGot = unlisted(unlistedOne);
+                if (unlistedNoneGot.StartsWith("applied False", StringComparison.Ordinal) || unlistedOneGot.StartsWith("applied False", StringComparison.Ordinal))
+                    sb.AppendLine("NOTE: DEGRADED: this account could not be denied a scratch marker folder's listing (" + unlistedNoneGot + "; " +
+                        unlistedOneGot + "), so a marker folder a start cannot list was NOT exercised");
+                else
+                    ok &= Check(sb, "placement-unlisted: a start that cannot list the marker's folder keeps every uninstall marked and says the records could not be looked for, and the next start finishes them (round 8; none, " +
+                        unlistedNoneGot + "; one, " + unlistedStop + ", " + unlistedOneGot + ")",
+                        unlistedNoneGot == "applied True, restored True; start N left alpha,beta, said True, alpha True marked True, beta True marked True, " +
+                            "demo installed False, marked False, receipt False, data False, intent False, demo.dll missing; start N+1 left , alpha False marked False, " +
+                            "beta False marked False, demo installed False, marked False, receipt False, data False, intent False, demo.dll missing" &&
+                        unlistedStop == "the process stops at placed" &&
+                        unlistedOneGot == "applied True, restored True; start N left alpha,beta, said True, alpha True marked True, beta True marked True, " +
+                            "demo installed True, marked False, receipt True, data True, intent True, demo.dll new; start N+1 left , alpha False marked False, " +
+                            "beta False marked False, demo installed True, marked False, receipt False, data True, intent False, demo.dll new");
             }
             catch (Exception ex)
             {
