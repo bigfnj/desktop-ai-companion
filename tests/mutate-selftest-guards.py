@@ -34764,6 +34764,8 @@ CASES += (
      # whose folder is still there at the last look says so and is not complete, so four more legs see the folder this
      # mutant leaves: item 2's cancel after the helper's row, round 4's gone-since-the-listing uninstall, and round 5's
      # last-look and folder-that-stays clears.
+     # Measured again (marathon-1201 w2-catalog round 6, r6-h-emptied): a 17-label owner. Round 6's leg of an empty folder
+     # made again after the removal expects the folder gone at the last look, which this mutant never removes.
      (
         'tick variant: an interrupted first install is listed locally and cancelled without the catalog',
         "tick variant: an interrupted update then an uninstall removes the update's own member",
@@ -34781,6 +34783,7 @@ CASES += (
         "catalog install: F-C45 a temporary the held look proved gone since the listing is listed nowhere",
         "catalog install: F-C45 R5 the last look of a clear reads through the entry's folder held",
         "catalog install: F-C45 R5 a folder a clear could not remove is reported with what is in it",
+        "catalog install: F-C45 R6 an empty folder made again after a removal is reported as a folder the app did not make",
      )),
     ('bl/c: a same-pack folder this entry did not install is no longer a conflict (review 1, 4)',
      # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine). A same-pack folder is now reported (Shadowed), never planned.
@@ -35788,6 +35791,9 @@ CASES += (
      # other.
      # Measured again (marathon-1201 tick round four, r4b-r5, the regrade with items 1-4): a 8-label owner; the legs
      # added since also fail with this mutant.
+     # Measured again (marathon-1201 w2-catalog round 6, r6-h-1b): an 11-label owner. Three legs added since round four
+     # keep a file in a helper's folder through an uninstall, which this mutant deletes with the folder: the stopped
+     # uninstall's retry keeps the edited helper-c file, round 5's helper kept copy, and round 6's kept-copy folder leg.
      (
         'catalog install: 1 an uninstall keeps the main file edited during its question, a sidecar in a member folder and a set-aside record, and lists each',
         "catalog install: 2 an interruption before the first write adopts nothing: a cancel keeps and lists the planned helper's exact bytes; WITNESS after the helper's row it removes it",
@@ -35797,6 +35803,9 @@ CASES += (
         "catalog install: A6 a pack uninstall with an edited helper leaves a tombstone naming it, and a fresh engine routes the helper's own uninstall to it, removing nothing",
         "catalog install: A6 Clear removes the tombstone only when every folder it names is gone, the entry's own record family aside",
         'catalog install: A7 a set-aside to a pack without an edited surviving helper keeps it a member of the entry, never removed',
+        "catalog install: R5 an uninstall that stops reports the files it never reached as they are now, the app's own apart",
+        "catalog install: F-C45 R5 a helper's copy the uninstall's recovery kept is listed once, in an uninstall that goes on",
+        "catalog install: F-C45 R6 a folder named like a member's kept copy is a folder, not your copy",
      )),
     ("bl/c r5: 1c the listing treats every record-family name in the entry folder as the app's own",
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
@@ -36117,7 +36126,12 @@ CASES += (
      b'                    if (match)\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: A2 a crash right after a member's replace leaves a fresh engine in conflict"),
+     # Measured (w2-catalog round 6, r6-q5-a7g, on 5f9d620a; Codex D's Q5 predicted it): a 2-label owner. Round 5's
+     # helper kept-copy leg supplies approved old bytes equal to the user's, and with this mutant recovery removes them.
+     (
+        "catalog install: A2 a crash right after a member's replace leaves a fresh engine in conflict",
+        "catalog install: F-C45 R5 a helper's copy the uninstall's recovery kept is listed once, in an uninstall that goes on",
+     )),
     ('bl/c r5: A6 the record is removed whatever survives',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      # Re-pointed in round three: the act moved into ActRemoval.
@@ -39066,7 +39080,12 @@ CASES += (
      b"                if (last.State != CatalogFileState.Absent)\n",
      b"                if (last == null)\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C45 a record that appears while a folder of temporaries is cleared is reported as there"),
+     # Measured (w2-catalog round 6, r6-h-appeared): a 2-label owner. Round 6's leg of a record that appeared beside a
+     # note expects the record reported as one that appeared, which this mutant lists as the folder's leftover instead.
+     (
+        "catalog install: F-C45 a record that appears while a folder of temporaries is cleared is reported as there",
+        "catalog install: F-C45 R6 a record that appeared during a removal is reported with what arrived beside it",
+     )),
     # Ruling 4's witness: the check already failed whenever the first temporary went; this stop deletes only the one that
     # changed while the question was open, so only the new assertion (the changed one keeps its bytes) can catch it.
     ("w2-catalog: F-C45 WITNESS a stop deletes the temporary changed during the question",
@@ -39136,7 +39155,13 @@ CASES += (
      b"                if (folderThere)\n",
      b"                if (folderThere && folderGone == null)\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C45 R5 a folder a clear could not remove is reported with what is in it"),
+     # Measured (w2-catalog round 6, r6-h-clear-done): a 3-label owner. Round 6's two last-look legs go through the same
+     # listing: the note beside a record that appeared, and the empty folder made again, which the mutant calls complete.
+     (
+        "catalog install: F-C45 R5 a folder a clear could not remove is reported with what is in it",
+        "catalog install: F-C45 R6 a record that appeared during a removal is reported with what arrived beside it",
+        "catalog install: F-C45 R6 an empty folder made again after a removal is reported as a folder the app did not make",
+     )),
     ("w2-catalog: F-C36 a damaged survey's flag reads the record again (r5)",
      W2_CATALOG_INSTALL,
      b"                outcome.RecordInConflict = entryRead.Status == CatalogRecordStatus.Valid;\n",
@@ -39212,13 +39237,24 @@ CASES += (
      b"            if (plan.Record != null && plan.Record.Status == CatalogRecordStatus.Valid && plan.Record.Conflict)\n",
      b"            if (plan.Record != null && plan.Record.Status == CatalogRecordStatus.Valid && plan.Record.Conflict && plan.Record.Sha == null)\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C45 one wording for a record in conflict"),
+     # Measured (w2-catalog round 6, r6-h-question): a 2-label owner. Round 6's set-aside leg asks the question of a
+     # record in conflict too, and the other branch says nothing of the marker.
+     (
+        "catalog install: F-C45 one wording for a record in conflict",
+        "catalog install: F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can",
+     )),
+    # Re-pointed in round 6: MainStillThere sets the outcome's three states from one held observation.
     ("w2-catalog: F-C45 still installed is read by path through a link again (r5)",
      W2_CATALOG_INSTALL,
-     b"            return ObserveHeldIn(libraryRoot, entry, FileName, null).State == CatalogFileState.Hashed;\n",
-     b"            return CatalogFiles.Observe(MemberPath(libraryRoot, entry, FileName)).State == CatalogFileState.Hashed;\n",
+     b"            CatalogFileObservation main = ObserveHeldIn(libraryRoot, entry, FileName, null);\n",
+     b"            CatalogFileObservation main = CatalogFiles.Observe(MemberPath(libraryRoot, entry, FileName));\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C45 R5 an uninstall says a companion is still installed only of a file in its own folder"),
+     # Measured (w2-catalog round 6, r6-r5-still): a 2-label owner. Round 6's main-check leg reads through the same link,
+     # and the path read finds the file there.
+     (
+        "catalog install: F-C45 R5 an uninstall says a companion is still installed only of a file in its own folder",
+        "catalog install: F-C45 R6 an uninstall says Uninstalled only of a main file confirmed gone",
+     )),
     ("w2-catalog: F-C45 a writer's number above 999 passes again (r5)",
      W2_CATALOG_INSTALL,
      b"                n >= first && n <= CatalogFiles.MaximumKept &&\n",
@@ -39234,6 +39270,102 @@ CASES += (
      b"            outcome.Left.AddRange(survey.Before);\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: F-C45 R5 a helper's copy the uninstall's recovery kept is listed once"),
+)
+
+# ---- marathon-1201 lane w2-catalog, round 6 ---- Codex D's review of 5f9d620a (CHANGES REQUESTED; A, B, D and the Q3
+# gap verified by the lead): a removal acts on the read that classified it, and a conflict that appeared since stops it
+# (A); "Uninstalled" only of a main file confirmed gone (B); a record that appeared is reported with what arrived beside
+# it, and an empty folder made again as a folder (C); the set-aside question promises only what it does, and its answer
+# names a marker that stayed (D); Show what stays binds the card's token to the read its list comes from (E); a populated
+# folder at a stand-in's name blocks (Q3); and a folder named like a member's kept copy is a folder (Q1.4). Same naming,
+# same graders; every row's name ends "(r6)", so --only="(r6)" selects this block alone.
+CASES += (
+    ("w2-catalog: F-C36 a removal's survey reads the record again after classifying it (r6)",
+     W2_CATALOG_INSTALL,
+     b"            var survey = new RemovalSurvey { Entry = entry, Read = entryRead };\n",
+     b"            var survey = new RemovalSurvey { Entry = entry, Read = ReadRecord(entry, libraryRoot) };\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C36 R6 a removal acts on the read that classified it"),
+    ("w2-catalog: F-C36 a conflict that appeared after the survey is not looked at again (r6)",
+     W2_CATALOG_INSTALL,
+     b"                : ConflictBeside(libraryRoot, entry) ? ConflictAppearedText(entry) : null;\n",
+     b"                : null;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C36 R6 a conflict marker that appears after a removal's survey read the record stops it"),
+    ("w2-catalog: F-C45 a main file that could not be checked is called gone again (r6)",
+     W2_CATALOG_INSTALL,
+     b"            outcome.InstallUnverified = main.State == CatalogFileState.Hashed || main.State == CatalogFileState.Absent ? null\n",
+     b"            outcome.InstallUnverified = main.State == CatalogFileState.Hashed || main.State != CatalogFileState.Hashed ? null\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 R6 an uninstall says Uninstalled only of a main file confirmed gone"),
+    ("w2-catalog: F-C45 the status line says Uninstalled of a main file that could not be checked again (r6)",
+     W2_CATALOG_INSTALL,
+     b"            if (outcome.InstallUnverified != null && !outcome.StillInstalled) return UnverifiedText(display, outcome) + \".\" + left;\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 R6 an uninstall says Uninstalled only of a main file confirmed gone"),
+    ("w2-catalog: F-C45 the result says Uninstalled of a main file that could not be checked again (r6)",
+     W2_CATALOG_INSTALL,
+     b"            else if (outcome.InstallUnverified != null) sb.Append(UnverifiedText(display, outcome)).Append('.');\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 R6 an uninstall says Uninstalled only of a main file confirmed gone"),
+    ("w2-catalog: F-C45 a record that appeared hides what arrived beside it again (r6)",
+     W2_CATALOG_INSTALL,
+     b"                        if (appeared && string.Equals(name, RecordFileName, StringComparison.OrdinalIgnoreCase)) continue;\n",
+     b"                        if (appeared) continue;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 R6 a record that appeared during a removal is reported with what arrived beside it"),
+    ("w2-catalog: F-C45 an empty folder made again is called unreadable again (r6)",
+     W2_CATALOG_INSTALL,
+     b"                                ? new CatalogLeft { Path = entry, Reason = CatalogLeftReason.NotWritten }\n",
+     b"                                ? new CatalogLeft { Path = entry, Reason = CatalogLeftReason.Unreadable, Detail = why }\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 R6 an empty folder made again after a removal is reported as a folder the app did not make"),
+    # The check that fails on the old promise: the question says again that any conflict marker is set aside too.
+    ("w2-catalog: F-C36 the set-aside question promises the conflict marker always goes aside again (r6)",
+     W2_CATALOG_INSTALL,
+     b"                    \"taken) and go on? The app then starts a fresh record that shows none of the files the old one did, and sets the conflict \" +\n"
+     b"                    \"marker beside it aside when it is a plain file the app can rename; if it cannot, the app says so, and the companion stays \" +\n"
+     b"                    \"in conflict. Every file stays where it is; any the app can then not show it wrote is named before it is replaced, and none is removed.\";\n",
+     b"                    \"taken) and go on? The app then starts a fresh record that shows none of the files the old one did, and any conflict marker \" +\n"
+     b"                    \"beside it is set aside too. Every file stays where it is; any the app can then not show it wrote is named before it is \" +\n"
+     b"                    \"replaced, and none is removed.\";\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can"),
+    ("w2-catalog: F-C36 a conflict marker the set-aside could not move is passed over in silence again (r6)",
+     W2_CATALOG_INSTALL,
+     b"                            markerLeft = renamed.Succeeded ? null : renamed.Reason.Length > 0 ? renamed.Reason : renamed.Result.ToString();\n",
+     b"                            markerLeft = null;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can"),
+    ("w2-catalog: F-C36 a set-aside's answer leaves out the marker that stayed again (r6)",
+     W2_CATALOG_INSTALL,
+     b"                if (markerLeft != null) outcome.MarkerLeft = ",
+     b"                if (markerLeft == \"never\") outcome.MarkerLeft = ",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can"),
+    ("w2-catalog: F-C36 Show what stays compares the token only after the list is built again (r6)",
+     W2_CATALOG_INSTALL,
+     b"            if (!string.Equals(shown.Count == 0 ? NoCard : shown[0].Token, token, StringComparison.Ordinal)) return null;\n",
+     b"            if (shown == null) return null;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C36 R6 Show what stays binds the card's token to the read its list comes from"),
+    ("w2-catalog: F-C45 a populated folder at a stand-in's name is listed only by what it holds again (r6)",
+     W2_CATALOG_INSTALL,
+     b"                    if (IsRecordFamily(top) && !names.Exists(n => string.Equals(n, top, StringComparison.OrdinalIgnoreCase))) names.Add(top);\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     (
+        "catalog install: F-C45 R6 a folder at the name catalog.pack.json blocks as a stand-in",
+        "catalog install: F-C45 R6 a folder at the name catalog.install.json.conflict blocks as a stand-in",
+     )),
+    ("w2-catalog: F-C45 a folder named like a member's kept copy is called your copy again (r6)",
+     W2_CATALOG_INSTALL,
+     b"                left.Reason = listed.Folder ? CatalogLeftReason.Link : CatalogLeftReason.YourCopy;\n",
+     b"                left.Reason = CatalogLeftReason.YourCopy;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C45 R6 a folder named like a member's kept copy is a folder"),
 )
 
 # ---- marathon-1201 lane w2-catalog, tick runtime ---- N-audit-1201-F-C38: refused births reach the host log through

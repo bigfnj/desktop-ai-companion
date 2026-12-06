@@ -1689,6 +1689,7 @@ namespace DesktopAICompanion
             AuditSlice5Round3(check, f, plan, run, faultAt, yes, clear, reset);
             AuditSlice5Round4(check, f, plan, run, yes, clear, reset);
             AuditSlice5Round5(check, f, plan, run, yes, clear, reset);
+            AuditSlice5Round6(check, f, plan, run, faultAt, yes, fresh, clear, reset);
             clear();
         }
 
@@ -2368,7 +2369,7 @@ namespace DesktopAICompanion
                   wordingQuestion.IndexOf("The record of what the app installed for “Tick pet” reads whole, but " + CatalogTickInstall.ConflictProblem + ".", StringComparison.Ordinal) == 0 &&
                   wordingQuestion.IndexOf("It still shows which files the app wrote", StringComparison.Ordinal) >= 0 &&
                   wordingQuestion.IndexOf("cannot tell which", StringComparison.Ordinal) < 0 && wordingQuestion.IndexOf("is damaged", StringComparison.Ordinal) < 0 &&
-                  wordingQuestion.IndexOf("kept beside the files as " + CatalogTickInstall.RecordFileName + ".damaged)", StringComparison.Ordinal) >= 0 &&
+                  wordingQuestion.IndexOf("kept beside the files as " + CatalogTickInstall.RecordFileName + ".damaged, or under a numbered name when that one is taken)", StringComparison.Ordinal) >= 0 &&
                   wordingQuestion.IndexOf("a fresh record that shows none of the files the old one did", StringComparison.Ordinal) >= 0 &&
                   wordingQuestion.IndexOf("and none is removed.", StringComparison.Ordinal) >= 0 &&
                   wordingOut.Damaged && wordingOut.DamagedReason == CatalogTickInstall.ConflictProblem &&
@@ -2715,6 +2716,297 @@ namespace DesktopAICompanion
                       CatalogTickInstall.IsSetAsideCopy(CatalogTickInstall.RecordFileName + ".damaged-999") && !CatalogTickInstall.IsSetAsideCopy(CatalogTickInstall.RecordFileName + ".damaged-1000") &&
                       lists(boundStays, EntryId + "\\" + CatalogTickInstall.RecordFileName + ".kept-999", CatalogLeftReason.PartialWrite) &&
                       lists(boundStays, EntryId + "\\" + CatalogTickInstall.RecordFileName + ".kept-1000", CatalogLeftReason.Unrecognised));
+                clear();
+            }
+            finally
+            {
+                CatalogTickInstall.ProofReadSeam = null;
+                foreach (string link in junctions)
+                    try { if (Directory.Exists(link)) Directory.Delete(link, false); } catch (Exception) { }
+                try { if (Directory.Exists(outside)) Directory.Delete(outside, true); } catch (Exception) { }
+            }
+        }
+
+        /// <summary>
+        /// Round 6 of audit slice 5's catalog half (Codex D's review of 5f9d620a; findings A, B, D and the Q3 gap verified by
+        /// the lead): a removal acts on the read that classified it, and a conflict that appeared since stops it (A); an
+        /// uninstall says "Uninstalled" only of a main file confirmed gone (B); a record that appeared is reported with what
+        /// arrived beside it, and an empty folder made again as a folder (C); the set-aside question promises only what the
+        /// set-aside does, and its answer names a marker that stayed (D); Show what stays binds the card's token to the read
+        /// its list comes from (E); a folder at a stand-in's name blocks whatever it holds (Q3); and a folder named like a
+        /// member's kept copy is a folder (Q1.4). Each leg starts from a known library; the link a leg makes, and the folder
+        /// outside the library it points to, are removed by exact path when the round ends.
+        /// </summary>
+        private static void AuditSlice5Round6(Action<string, bool> check, RuleFixture f, Func<CatalogTickVariant, TickInstallPlan> plan,
+            Func<TickInstallPlan, Dictionary<string, byte[]>, CatalogSeams, TickInstallOutcome> run, Func<string, CatalogSeams> faultAt,
+            Func<string, bool> yes, Action fresh, Action clear, Action reset)
+        {
+            string library = f.Library;
+            string mainDir = Path.Combine(library, EntryId);
+            string mainFile = Path.Combine(mainDir, "animations.xml");
+            string helperDir = Path.Combine(library, HelperId);
+            string helperFile = Path.Combine(helperDir, "animations.xml");
+            string recordFile = Path.Combine(mainDir, CatalogTickInstall.RecordFileName);
+            string conflictMarker = Path.Combine(mainDir, CatalogTickInstall.ConflictFileName);
+            string outside = Path.Combine(Path.GetDirectoryName(library), "r6-outside-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Func<string, string> sha = delegate (string path) { return File.Exists(path) ? CompanionProvenance.HashFile(path) : "missing"; };
+            Func<CatalogUnfinished> cardNow = delegate
+            { return CatalogTickInstall.UnfinishedInstalls(library).Find(u => string.Equals(u.Id, EntryId, StringComparison.OrdinalIgnoreCase)); };
+            Func<List<CatalogLeft>, string> said = delegate (List<CatalogLeft> left) { return CatalogTickInstall.LeftList(left).Replace("\n", " "); };
+            Func<List<CatalogLeft>, string, CatalogLeftReason, bool> lists = delegate (List<CatalogLeft> left, string path, CatalogLeftReason reason)
+            { return left.Exists(l => string.Equals(l.Path, path, StringComparison.OrdinalIgnoreCase) && l.Reason == reason); };
+            Func<TickInstallOutcome, string> how = delegate (TickInstallOutcome o)
+            { return o.Error ?? o.Refusal ?? (o.Damaged ? "damaged" : o.Complete ? "complete" : "not complete"); };
+            Func<string, string> temporary = delegate (string target) { return "." + target + "." + Guid.NewGuid().ToString("N") + ".tmp"; };
+            // As in round 5: a leg's cleanup removes only a link it put there.
+            Func<string, bool> isLink = delegate (string path)
+            { return Directory.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; };
+            var junctions = new List<string>();
+            try
+            {
+                Directory.CreateDirectory(outside);
+
+                // ---- A: a removal acts on the read that classified it ------------------------------------------------------------
+                // A first install stopped before its main file (a Pending card), cancelled through its card: no question, so no
+                // second survey. Right after the survey classifies the entry, another program rewrites the record, still whole
+                // (a space at the end). The survey is the classified read, so the guard sees the change: nothing is removed.
+                clear();
+                run(plan(f.Variant), f.Bytes, faultAt("write:" + EntryId));
+                fresh();
+                CatalogUnfinished aCard = cardNow();
+                bool aHelperBefore = File.Exists(helperFile);
+                string aChanged = File.ReadAllText(recordFile) + " ";
+                bool aFired = false;
+                TickInstallOutcome aOut = CatalogTickInstall.Cancel(EntryId, aCard == null ? null : aCard.Token, library, new CatalogSeams
+                {
+                    Fault = delegate (string step)
+                    {
+                        if (aFired || step != "survey:classified:" + EntryId) return;
+                        aFired = true;
+                        File.WriteAllText(recordFile, aChanged);
+                    },
+                });
+                check("catalog install: F-C36 R6 a removal acts on the read that classified it: a record changed in between stops a cancel, which removes nothing (" +
+                      (aCard == null ? "no card" : aCard.State + " " + aCard.Reason) + "; " + (aFired ? "changed" : "not changed") + "; " + how(aOut) + "; left: " + said(aOut.Left) + ")",
+                      aCard != null && aCard.State == CatalogUnfinishedState.Pending && aHelperBefore && aFired && !aOut.Complete && aOut.Removed.Count == 0 &&
+                      aOut.Error == "the record changed while you were deciding; nothing was removed" &&
+                      File.Exists(helperFile) && File.ReadAllText(recordFile) == aChanged);
+
+                // The same cancel; between the two points another program puts the conflict marker beside the record and leaves
+                // the record's bytes as they were. The guard alone would not see it; the look again before acting does.
+                clear();
+                run(plan(f.Variant), f.Bytes, faultAt("write:" + EntryId));
+                fresh();
+                CatalogUnfinished mCard = cardNow();
+                string mRecord = sha(recordFile);
+                bool mFired = false;
+                TickInstallOutcome mOut = CatalogTickInstall.Cancel(EntryId, mCard == null ? null : mCard.Token, library, new CatalogSeams
+                {
+                    Fault = delegate (string step)
+                    {
+                        if (mFired || step != "survey:classified:" + EntryId) return;
+                        mFired = true;
+                        File.WriteAllText(conflictMarker, "{ conflict }");
+                    },
+                });
+                check("catalog install: F-C36 R6 a conflict marker that appears after a removal's survey read the record stops it, though the record's bytes are the same (" +
+                      (mCard == null ? "no card" : mCard.State + " " + mCard.Reason) + "; " + (mFired ? "marked" : "not marked") + "; " + how(mOut) + "; left: " + said(mOut.Left) + ")",
+                      mCard != null && mCard.State == CatalogUnfinishedState.Pending && mFired && !mOut.Complete && mOut.Removed.Count == 0 &&
+                      mOut.Error == CatalogTickInstall.ConflictAppearedText(EntryId) &&
+                      File.Exists(helperFile) && sha(recordFile) == mRecord && File.Exists(conflictMarker));
+
+                // ---- B: "Uninstalled" only of a main file confirmed gone ------------------------------------------------------------
+                // A finished install with the user's notes beside it, uninstalled: the app's files go, the notes keep the folder
+                // and the record stays as a tombstone. Before the main file is looked at for the last time, another program moves
+                // the folder out of the library, puts an animations.xml in it and leaves a link in its place: the gallery's Use,
+                // which reads by path, could load it. The held look cannot check it, so the result says that, and why.
+                reset();
+                File.WriteAllText(Path.Combine(mainDir, "notes.txt"), "the user's notes");
+                string movedEntry = Path.Combine(outside, "entry-moved");
+                bool bSwapped = false, bLinked = false;
+                TickInstallOutcome bOut = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, new CatalogSeams
+                {
+                    Fault = delegate (string step)
+                    {
+                        if (bSwapped || step != "removal:main-check:" + EntryId) return;
+                        bSwapped = true;
+                        Directory.Move(mainDir, movedEntry);
+                        File.WriteAllBytes(Path.Combine(movedEntry, "animations.xml"), f.Main);
+                        junctions.Add(mainDir);
+                        bLinked = MakeJunction(mainDir, movedEntry);
+                    },
+                });
+                string bStatus = CatalogTickInstall.StatusText("Tick pet", bOut);
+                string bResult = CatalogTickInstall.ResultText("Tick pet", bOut, library);
+                string bSaid = CatalogTickInstall.UnverifiedText("Tick pet", bOut);
+                check("catalog install: F-C45 R6 an uninstall says Uninstalled only of a main file confirmed gone, and names why one could not be checked (" +
+                      (bSwapped ? bLinked ? "swapped" : "moved, no link" : "not swapped") + "; " + how(bOut) + "; " + (bOut.InstallUnverified ?? "verified") +
+                      "; status: " + bStatus + ")",
+                      bSwapped && bLinked && bOut.Complete && bOut.Tombstone && !bOut.StillInstalled && bOut.InstallUnverified == CatalogTickInstall.MainNotPlainText &&
+                      bStatus.IndexOf("Uninstalled", StringComparison.Ordinal) < 0 && bResult.IndexOf("Uninstalled", StringComparison.Ordinal) < 0 &&
+                      bStatus.IndexOf(bSaid + ".", StringComparison.Ordinal) == 0 && bResult.IndexOf(bSaid + ".", StringComparison.Ordinal) == 0 &&
+                      bSaid.IndexOf(CatalogTickInstall.MainNotPlainText, StringComparison.Ordinal) >= 0 &&
+                      File.Exists(Path.Combine(movedEntry, "animations.xml")) && File.Exists(Path.Combine(movedEntry, "notes.txt")));
+                if (isLink(mainDir)) Directory.Delete(mainDir, false);
+                junctions.Remove(mainDir);
+
+                // ---- C: a record that appeared is reported with what arrived beside it --------------------------------------------
+                // A folder of nothing but record writes' temporaries, cleared through its card. After the folder was listed and
+                // before it is removed, another program puts a record and a note there. The folder stays; the result names the
+                // record and the note, and the clear is not complete.
+                reset();
+                byte[] cRecord = File.ReadAllBytes(recordFile);
+                clear();
+                Directory.CreateDirectory(mainDir);
+                var cTemps = new List<string> { temporary(CatalogTickInstall.RecordFileName), temporary(CatalogTickInstall.IntentFileName) };
+                foreach (string name in cTemps) File.WriteAllText(Path.Combine(mainDir, name), "{ a record write stopped: " + name);
+                CatalogUnfinished cCard = cardNow();
+                string cNotes = Path.Combine(mainDir, "notes.txt");
+                TickInstallOutcome cOut = CatalogTickInstall.Cancel(EntryId, cCard == null ? null : cCard.Token, library, new CatalogSeams
+                {
+                    Fault = delegate (string step)
+                    {
+                        if (step != "removal:emptying:" + EntryId) return;
+                        File.WriteAllBytes(recordFile, cRecord);
+                        File.WriteAllText(cNotes, "the user's notes");
+                    },
+                });
+                string cText = CatalogTickInstall.CancelText(EntryId, cOut, library);
+                check("catalog install: F-C45 R6 a record that appeared during a removal is reported with what arrived beside it (" +
+                      (cCard == null ? "no card" : cCard.State.ToString()) + "; " + how(cOut) + "; left: " + said(cOut.Left) + ")",
+                      cCard != null && cCard.State == CatalogUnfinishedState.Leftovers && !cOut.Complete && cOut.Error == CatalogTickInstall.RecordAppearedText(EntryId) &&
+                      cOut.Left.Count == 2 && lists(cOut.Left, EntryId + "\\" + CatalogTickInstall.RecordFileName, CatalogLeftReason.Unrecognised) &&
+                      lists(cOut.Left, EntryId + "\\notes.txt", CatalogLeftReason.NotWritten) &&
+                      cText.IndexOf(EntryId + "\\notes.txt (" + CatalogTickInstall.LeftText(CatalogLeftReason.NotWritten, null) + ")", StringComparison.Ordinal) >= 0 &&
+                      File.Exists(recordFile) && File.ReadAllText(cNotes) == "the user's notes");
+
+                // The same clear; after the folder was removed and before the last look, another program makes it again, empty.
+                // The held look opened it, so it is a folder the app did not make, never one that could not be read.
+                clear();
+                Directory.CreateDirectory(mainDir);
+                var eTemps = new List<string> { temporary(CatalogTickInstall.RecordFileName), temporary(CatalogTickInstall.IntentFileName) };
+                foreach (string name in eTemps) File.WriteAllText(Path.Combine(mainDir, name), "{ a record write stopped: " + name);
+                CatalogUnfinished eCard = cardNow();
+                bool eGone = false;
+                TickInstallOutcome eOut = CatalogTickInstall.Cancel(EntryId, eCard == null ? null : eCard.Token, library, new CatalogSeams
+                {
+                    Fault = delegate (string step)
+                    {
+                        if (step != "removal:last-look:" + EntryId) return;
+                        eGone = !Directory.Exists(mainDir);
+                        Directory.CreateDirectory(mainDir);
+                    },
+                });
+                check("catalog install: F-C45 R6 an empty folder made again after a removal is reported as a folder the app did not make, not as unreadable (" +
+                      (eCard == null ? "no card" : eCard.State.ToString()) + "; " + how(eOut) + "; left: " + said(eOut.Left) + ")",
+                      eCard != null && eCard.State == CatalogUnfinishedState.Leftovers && eGone && !eOut.Complete &&
+                      eOut.Error == CatalogTickInstall.FolderStaysText(EntryId, "it was made again after the app removed it") &&
+                      eOut.Left.Count == 1 && lists(eOut.Left, EntryId, CatalogLeftReason.NotWritten) && Directory.Exists(mainDir));
+
+                // ---- D: the set-aside question promises only what the set-aside does --------------------------------------------
+                // A finished install with the conflict marker beside its record; another program holds the marker open (reading,
+                // sharing reads only) while the update's set-aside runs. The record is set aside; the marker cannot be renamed.
+                // The question promised that only when it can, and the answer names the marker and why it stayed.
+                reset();
+                File.WriteAllText(conflictMarker, "{ conflict }");
+                TickInstallPlan dPlan = plan(f.Variant);
+                string dAsked = null;
+                var dOut = new TickInstallOutcome();
+                CatalogConsent dConsent;
+                FileStream dHeld = null;
+                try
+                {
+                    dHeld = new FileStream(conflictMarker, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    dConsent = CatalogTickInstall.Ask(ref dPlan, delegate { return plan(f.Variant); }, library, "Tick pet",
+                        delegate (string q) { if (dAsked == null) dAsked = q; return true; }, dOut);
+                }
+                finally { if (dHeld != null) dHeld.Dispose(); }
+                string dText = CatalogTickInstall.RefusalText("Tick pet", dOut);
+                string dClause = CatalogTickInstall.MarkerClause(dOut);
+                check("catalog install: F-C36 R6 a set-aside's question promises the conflict marker goes aside only when it can, and its answer names a marker that stayed (" +
+                      (dOut.SetAsideAs ?? "not set aside") + "; " + (dOut.MarkerLeft ?? "no marker left") + "; said: " + dText + ")",
+                      dAsked != null && dAsked.IndexOf("any conflict marker beside it is set aside too", StringComparison.Ordinal) < 0 &&
+                      dAsked.IndexOf("sets the conflict marker beside it aside when it is a plain file the app can rename; if it cannot, the app says so", StringComparison.Ordinal) >= 0 &&
+                      dConsent == null && dOut.SetAsideAs == EntryId + "\\" + CatalogTickInstall.RecordFileName + ".damaged" &&
+                      dOut.MarkerLeft != null && dOut.MarkerLeft.StartsWith(EntryId + "\\" + CatalogTickInstall.ConflictFileName + " (", StringComparison.Ordinal) &&
+                      dClause.Length > 0 && dText.IndexOf(dClause + ";", StringComparison.Ordinal) > 0 &&
+                      File.Exists(conflictMarker) && !File.Exists(conflictMarker + ".damaged") && File.Exists(recordFile + ".damaged"));
+
+                // ---- E: Show what stays binds the card's token to the read its list comes from -----------------------------------
+                // The Damaged card of a record in conflict (its main file gone). Before the click another program rewrites the
+                // record (still whole, a space at the end), so the card is stale; while the list would be read, the record's old
+                // bytes come back. The list comes from the read the token is compared with: nothing under the card's label. The
+                // card that matches the record as it is now still gets its list.
+                reset();
+                File.WriteAllText(conflictMarker, "{ conflict }");
+                File.Delete(mainFile);
+                CatalogUnfinished sCard = cardNow();
+                string sToken = sCard == null ? null : sCard.Token;
+                byte[] sBefore = File.ReadAllBytes(recordFile);
+                File.WriteAllText(recordFile, new UTF8Encoding(false).GetString(sBefore) + " ");
+                bool sBack = false;
+                List<CatalogLeft> sFor;
+                CatalogTickInstall.ProofReadSeam = delegate (string id)
+                {
+                    if (sBack) return;
+                    sBack = true;
+                    File.WriteAllBytes(recordFile, sBefore);
+                };
+                try { sFor = CatalogTickInstall.StayingFor(EntryId, sToken, library); }
+                finally { CatalogTickInstall.ProofReadSeam = null; }
+                File.WriteAllBytes(recordFile, sBefore);
+                List<CatalogLeft> sNow = CatalogTickInstall.StayingFor(EntryId, sToken, library);
+                check("catalog install: F-C36 R6 Show what stays binds the card's token to the read its list comes from: a card stale when clicked gets nothing though its state came back (" +
+                      (sCard == null ? "no card" : sCard.State + " " + sCard.Reason) + "; " + (sBack ? "came back while read" : "not read") +
+                      "; stale: " + (sFor == null ? "nothing" : said(sFor)) + "; now: " + (sNow == null ? "nothing" : said(sNow)) + ")",
+                      sCard != null && sCard.State == CatalogUnfinishedState.Damaged && sFor == null && sNow != null &&
+                      lists(sNow, HelperId + "\\animations.xml", CatalogLeftReason.ProvenInConflict));
+
+                // ---- Q3: a folder at a stand-in's name blocks whatever it holds ------------------------------------------------------
+                // A pet folder with no record and no stamp, beside a folder named as bl/c's record or as the conflict marker: empty,
+                // then holding a note. Either way the folder is damaged by that name: KindOf, a plan that offers no set-aside of a
+                // folder, and an uninstall that removes nothing (a populated one was listed only by what it held, and the pet was
+                // then no catalog install at all).
+                foreach (string standIn in new[] { CatalogTickInstall.UnreleasedRecordFileName, CatalogTickInstall.ConflictFileName })
+                {
+                    var wrong = new List<string>();
+                    foreach (bool populated in new[] { false, true })
+                    {
+                        string shape = populated ? "holding a note" : "empty";
+                        clear();
+                        Directory.CreateDirectory(mainDir);
+                        File.WriteAllBytes(mainFile, f.Main);
+                        string folderAt = Path.Combine(mainDir, standIn);
+                        string inside = Path.Combine(folderAt, "notes.txt");
+                        Directory.CreateDirectory(folderAt);
+                        if (populated) File.WriteAllText(inside, "the user's notes");
+                        CatalogEntryKind kind = CatalogTickInstall.KindOf(EntryId, library);
+                        if (kind.Kind != CatalogKind.Damaged) wrong.Add(shape + ": KindOf " + kind.Kind);
+                        TickInstallPlan p = plan(f.Variant);
+                        if (p.RecordProblem == null || p.SetAsideFile != null || p.Blocked.Count == 0)
+                            wrong.Add(shape + ": plan " + (p.RecordProblem ?? "no problem") + ", setting aside " + (p.SetAsideFile ?? "nothing") + ", " + p.Blocked.Count + " blocked");
+                        TickInstallOutcome u = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+                        if (!u.Damaged || u.NotCatalog || u.Removed.Count > 0) wrong.Add(shape + ": uninstall " + (u.NotCatalog ? "not a catalog install" : how(u)));
+                        if (!File.Exists(mainFile) || !Directory.Exists(folderAt) || (populated && !File.Exists(inside))) wrong.Add(shape + ": a file was removed");
+                    }
+                    check("catalog install: F-C45 R6 a folder at the name " + standIn + " blocks as a stand-in, empty or holding files (" +
+                          (wrong.Count == 0 ? "as designed" : string.Join("; ", wrong.ToArray())) + ")", wrong.Count == 0);
+                }
+
+                // ---- Q1.4: a folder named like a member's kept copy is a folder -------------------------------------------------------
+                // A finished install with an empty folder named as KeepAs names a kept copy, beside the main file, and a kept copy
+                // that is a file beside the helper's. The uninstall lists the folder as a folder and the file as your copy.
+                reset();
+                string keptFolder = Path.Combine(mainDir, "animations.xml.kept-1");
+                string keptFile = Path.Combine(helperDir, "animations.xml.kept-1");
+                Directory.CreateDirectory(keptFolder);
+                File.WriteAllBytes(keptFile, f.Edited);
+                TickInstallOutcome kOut = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+                check("catalog install: F-C45 R6 a folder named like a member's kept copy is a folder, not your copy (" + how(kOut) + "; left: " + said(kOut.Left) + ")",
+                      kOut.Complete && lists(kOut.Left, EntryId + "\\animations.xml.kept-1", CatalogLeftReason.Link) &&
+                      !lists(kOut.Left, EntryId + "\\animations.xml.kept-1", CatalogLeftReason.YourCopy) &&
+                      lists(kOut.Left, HelperId + "\\animations.xml.kept-1", CatalogLeftReason.YourCopy) &&
+                      Directory.Exists(keptFolder) && File.Exists(keptFile));
                 clear();
             }
             finally
