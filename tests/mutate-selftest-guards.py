@@ -35979,6 +35979,9 @@ CASES += (
         "catalog install: F-C36 R8 a cancel over set-aside copies that are not all the record's says these files were set aside",
         "catalog install: F-C36 R8 a conflict marker's set-aside copy is listed as a conflict marker",
         "catalog install: F-C45 R9 the card of a stand-in a later look found gone says it was not read, never that it is damaged",
+        # Measured again (marathon-1201 w2-catalog round 11, r11-g3-r510, on eb493de9): a 23-label owner. R11-3's cancel
+        # over a completed install's record archived alone starts from that folder-only card too, and finds none.
+        "catalog install: R11 a cancel over a completed install's record set aside alone names the companion and the copy",
      )),
     ('bl/c r5: S1 LegacyRecord ignores the stamp',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
