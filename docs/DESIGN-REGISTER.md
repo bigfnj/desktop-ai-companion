@@ -9014,6 +9014,18 @@ Decisions a later reader could take for defects, or re-propose:
   with the marker, the receipt and the intent left as they were ("The record an interrupted install of this module left
   could not be read, so the list of uninstalls was left as it was. Try the uninstall again in a moment."): read as empty,
   the same request looked new and lost the receipt its removal needed.
+  Round 8 (2026-12-05, the re-review of round 7: one point inherited from round 6, two wording points and a coverage
+  request). A start decided that a placement never moved its module in when `Directory.Exists` answered false, which it
+  also answers for a folder it cannot look at (access denied, an I/O error, a network data root that drops for a
+  moment). After a finished replacement whose intent outlived its receipt, that start put the old uninstall back and
+  deleted the intent, and a later start that could look again removed the replacement with its data. The look is now
+  an open with three answers (`ModuleRemovalTarget.FolderThere`): a folder at the name is there; the open's "not found"
+  under a modules folder that itself opened is not there; anything else, including a modules folder that will not open
+  and something other than a folder at the name, decides nothing, so the intent stays and the folder's lines wait (round
+  7's rule). A marker folder that cannot be listed now gives every waiting uninstall the reason it has ("the records
+  interrupted installs leave could not be looked for at this start"), not a record it may never have left, and a
+  cancelled uninstall put back over an absent folder is said to be back on the list, not to run now, since the intent's
+  delete can still make it wait.
 - **The last accepted update survives a publication that fails (round 3, the review's sixth point).** `PublishStaged`
   deleted the payload it superseded before its own move, and wrote the marker in place, so a failed move, a process that
   ended in between, or a marker write that failed part-way lost an update the user had accepted. Now the earlier payload is
