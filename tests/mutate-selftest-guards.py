@@ -38461,7 +38461,23 @@ CASES += (
      b"                log?.Invoke(\"could not look for module placements left unsettled (\" + ex.Message + \"); every uninstall waits for the next start\");\n"
      b"                return left;\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     "placement-unlisted: a start that cannot list the marker's folder keeps every uninstall marked and says the records could not be looked for, and the next start finishes them"),
+     # Round 9 grades the two cases apart, so both owners are declared: with no record, and with one (the round 8 fragment,
+     # which the one-record label still begins with; the no-record label does not contain it).
+     ("placement-unlisted: with no placement record, a start that cannot list the marker's folder keeps both uninstalls marked and says the records could not be looked for, and the next start finishes them",
+      "placement-unlisted: a start that cannot list the marker's folder keeps every uninstall marked and says the records could not be looked for, and the next start finishes them")),
+    # ---- marathon-1201 lane w2-hostmods, round 9 (Codex C's sealed re-review of a39e2fcd) ----
+    # LOW: round 8 graded the two placement-unlisted cases under one condition, so one case's deny that could not be applied
+    # left the other unchecked. GradeUnlisted grades each on its own; the mutant puts the joint condition back (either one
+    # unavailable notes both DEGRADED). The real run cannot show it, since both denies apply on this account; the synthetic
+    # proof feeds one case "applied False" and the other a wrong state, in both orders, and fails alone.
+    ("w2-hostmods r9: a placement-unlisted case whose deny could not be applied leaves the other unchecked",
+     MODULE_HOST_SELFTEST,
+     b"            bool noneOut = noneGot.StartsWith(\"applied False\", StringComparison.Ordinal);\n"
+     b"            bool oneOut = oneGot.StartsWith(\"applied False\", StringComparison.Ordinal);\n",
+     b"            bool noneOut = noneGot.StartsWith(\"applied False\", StringComparison.Ordinal) || oneGot.StartsWith(\"applied False\", StringComparison.Ordinal);\n"
+     b"            bool oneOut = noneOut;\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "placement-unlisted-grading: a case whose deny could not be applied is noted DEGRADED by name and the other case is still graded, so a wrong state in it fails, in either order"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

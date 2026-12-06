@@ -4905,7 +4905,8 @@ namespace DesktopAICompanion.Plugins
         /// the self-test made under its own scratch, inherited by what is in it when <paramref name="inherited"/>, then puts the
         /// folder's DACL back from its own Access-section SDDL in a finally. Answers "applied False (...)" when the deny could
         /// not be set (the body is not run), else whether that folder's DACL, and each of <paramref name="alsoCompared"/>'s,
-        /// reads back byte for byte as before. Never used outside a scratch folder.
+        /// reads back byte for byte as before. Never used outside a scratch folder. When the body throws, the DACL is put back
+        /// and compared as well, and a DACL that does not read back as before is named in the exception that goes on.
         /// </summary>
         private static string UnderPrivateDeny(string folder, System.Security.AccessControl.FileSystemRights rights, bool inherited,
             Action body, params string[] alsoCompared)
@@ -4932,14 +4933,61 @@ namespace DesktopAICompanion.Plugins
                 FileSystemAclExtensions.SetAccessControl(info, denied);
             }
             catch (Exception ex) { return "applied False (" + ex.GetType().Name + ")"; }
-            try { body(); }
-            finally
+            Action putBack = delegate
             {
                 System.Security.AccessControl.DirectorySecurity restore = FileSystemAclExtensions.GetAccessControl(info, access);
                 restore.SetSecurityDescriptorSddlForm(sddl, access);
                 FileSystemAclExtensions.SetAccessControl(info, restore);
+            };
+            // Round 9 (Codex C's note on a39e2fcd): the comparison runs on the throwing path too. Until then a body that threw
+            // still had its DACL put back, but whether it read back as before was never asked, so a failed restore there went
+            // unreported behind the body's own exception. Now it is named in the exception the caller's EXC line prints.
+            try { body(); }
+            catch (Exception ex)
+            {
+                putBack();
+                if (bytes() != before)
+                    throw new InvalidOperationException("a scratch folder's DACL did not read back as before once the body threw (" +
+                        ex.GetType().Name + ": " + ex.Message + ")", ex);
+                throw;
             }
+            putBack();
             return "applied True, restored " + (bytes() == before);
+        }
+
+        // What each placement-unlisted case reads when its deny applied and everything went as designed (round 8's strings).
+        private const string UnlistedNoneExpected = "applied True, restored True; start N left alpha,beta, said True, alpha True marked True, beta True marked True, " +
+            "demo installed False, marked False, receipt False, data False, intent False, demo.dll missing; start N+1 left , alpha False marked False, " +
+            "beta False marked False, demo installed False, marked False, receipt False, data False, intent False, demo.dll missing";
+        private const string UnlistedOneExpected = "applied True, restored True; start N left alpha,beta, said True, alpha True marked True, beta True marked True, " +
+            "demo installed True, marked False, receipt True, data True, intent True, demo.dll new; start N+1 left , alpha False marked False, " +
+            "beta False marked False, demo installed True, marked False, receipt False, data True, intent False, demo.dll new";
+
+        /// <summary>
+        /// Marathon 1201 round 9, Codex C's LOW on a39e2fcd: grades the two placement-unlisted cases (a marker folder a start
+        /// cannot list, with no placement record and with one) each on its own. A case whose private deny could not be applied
+        /// ("applied False ...") gets its own DEGRADED note naming it; a case whose deny applied is checked against its expected
+        /// string, whatever the other did. Round 8 noted both as degraded when either deny failed, so the other's result went
+        /// unchecked even when it showed a DACL not read back or a wrong state.
+        /// </summary>
+        private static bool GradeUnlisted(StringBuilder sb, string noneGot, string unlistedStop, string oneGot)
+        {
+            bool noneOut = noneGot.StartsWith("applied False", StringComparison.Ordinal);
+            bool oneOut = oneGot.StartsWith("applied False", StringComparison.Ordinal);
+            bool ok = true;
+            if (noneOut)
+                sb.AppendLine("NOTE: DEGRADED: placement-unlisted, no record: this account could not be denied a scratch marker folder's listing (" +
+                    noneGot + "), so that case was NOT exercised; the case with one record is graded on its own");
+            else
+                ok &= Check(sb, "placement-unlisted: with no placement record, a start that cannot list the marker's folder keeps both uninstalls marked and says the records could not be looked for, and the next start finishes them (round 8, graded alone since round 9; " +
+                    noneGot + ")", noneGot == UnlistedNoneExpected);
+            if (oneOut)
+                sb.AppendLine("NOTE: DEGRADED: placement-unlisted, one record: this account could not be denied a scratch marker folder's listing (" +
+                    oneGot + "), so that case was NOT exercised; the case with no record is graded on its own");
+            else
+                ok &= Check(sb, "placement-unlisted: a start that cannot list the marker's folder keeps every uninstall marked and says the records could not be looked for, and the next start finishes them and settles the record a finished replacement left (round 8, graded alone since round 9; " +
+                    unlistedStop + ", " + oneGot + ")", unlistedStop == "the process stops at placed" && oneGot == UnlistedOneExpected);
+            return ok;
         }
 
         /// <summary>
@@ -5402,21 +5450,43 @@ namespace DesktopAICompanion.Plugins
                     IReadOnlyList<string> next = f.Start();
                     return atN + "; start N+1 left " + string.Join(",", next) + ", " + modules();
                 };
+                // Round 9 (Codex C's LOW on a39e2fcd): each case is graded on its own (GradeUnlisted). Round 8 noted both as
+                // degraded when either deny could not be applied, so the other case's result went unchecked.
                 string unlistedNoneGot = unlisted(unlistedNone);
                 string unlistedOneGot = unlisted(unlistedOne);
-                if (unlistedNoneGot.StartsWith("applied False", StringComparison.Ordinal) || unlistedOneGot.StartsWith("applied False", StringComparison.Ordinal))
-                    sb.AppendLine("NOTE: DEGRADED: this account could not be denied a scratch marker folder's listing (" + unlistedNoneGot + "; " +
-                        unlistedOneGot + "), so a marker folder a start cannot list was NOT exercised");
-                else
-                    ok &= Check(sb, "placement-unlisted: a start that cannot list the marker's folder keeps every uninstall marked and says the records could not be looked for, and the next start finishes them (round 8; none, " +
-                        unlistedNoneGot + "; one, " + unlistedStop + ", " + unlistedOneGot + ")",
-                        unlistedNoneGot == "applied True, restored True; start N left alpha,beta, said True, alpha True marked True, beta True marked True, " +
-                            "demo installed False, marked False, receipt False, data False, intent False, demo.dll missing; start N+1 left , alpha False marked False, " +
-                            "beta False marked False, demo installed False, marked False, receipt False, data False, intent False, demo.dll missing" &&
-                        unlistedStop == "the process stops at placed" &&
-                        unlistedOneGot == "applied True, restored True; start N left alpha,beta, said True, alpha True marked True, beta True marked True, " +
-                            "demo installed True, marked False, receipt True, data True, intent True, demo.dll new; start N+1 left , alpha False marked False, " +
-                            "beta False marked False, demo installed True, marked False, receipt False, data True, intent False, demo.dll new");
+                ok &= GradeUnlisted(sb, unlistedNoneGot, unlistedStop, unlistedOneGot);
+
+                // Round 9 proof, the seam: GradeUnlisted fed, into a scratch report, one case whose deny reports "applied False"
+                // and the other in a wrong state (its DACL not read back), in both orders, and then with the other case right.
+                // The unavailable case is noted DEGRADED by its own name every time; the other is still graded, so the wrong
+                // state fails and the right one passes. A real run cannot show this here: both denies apply on this account.
+                Func<string, string, string> gradedAlone = delegate (string noneIn, string oneIn)
+                {
+                    var scratch = new StringBuilder();
+                    bool scratchOk = GradeUnlisted(scratch, noneIn, "the process stops at placed", oneIn);
+                    string text = scratch.ToString();
+                    return "ok " + scratchOk +
+                        ", degraded none " + text.Contains("NOTE: DEGRADED: placement-unlisted, no record:") +
+                        " one " + text.Contains("NOTE: DEGRADED: placement-unlisted, one record:") +
+                        ", passed none " + text.Contains("PASS: placement-unlisted: with no placement record,") +
+                        " one " + text.Contains("PASS: placement-unlisted: a start that cannot list") +
+                        ", failed none " + text.Contains("FAIL: placement-unlisted: with no placement record,") +
+                        " one " + text.Contains("FAIL: placement-unlisted: a start that cannot list");
+                };
+                const string unavailable = "applied False (round 9 seam)";
+                string noneWrong = UnlistedNoneExpected.Replace("applied True, restored True", "applied True, restored False");
+                string oneWrong = UnlistedOneExpected.Replace("applied True, restored True", "applied True, restored False");
+                string seamNoneOut = gradedAlone(unavailable, oneWrong);
+                string seamOneOut = gradedAlone(noneWrong, unavailable);
+                string seamNoneOutRight = gradedAlone(unavailable, UnlistedOneExpected);
+                string seamOneOutRight = gradedAlone(UnlistedNoneExpected, unavailable);
+                ok &= Check(sb, "placement-unlisted-grading: a case whose deny could not be applied is noted DEGRADED by name and the other case is still graded, so a wrong state in it fails, in either order (round 9; none out, one wrong: " +
+                    seamNoneOut + "; one out, none wrong: " + seamOneOut + "; none out, one right: " + seamNoneOutRight + "; one out, none right: " + seamOneOutRight + ")",
+                    noneWrong != UnlistedNoneExpected && oneWrong != UnlistedOneExpected &&
+                    seamNoneOut == "ok False, degraded none True one False, passed none False one False, failed none False one True" &&
+                    seamOneOut == "ok False, degraded none False one True, passed none False one False, failed none True one False" &&
+                    seamNoneOutRight == "ok True, degraded none True one False, passed none False one True, failed none False one False" &&
+                    seamOneOutRight == "ok True, degraded none False one True, passed none True one False, failed none False one False");
             }
             catch (Exception ex)
             {
