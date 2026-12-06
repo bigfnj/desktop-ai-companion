@@ -35962,9 +35962,17 @@ CASES += (
         'catalog install: F-C45 R5 a folder a clear could not remove is reported with what is in it',
         'catalog install: F-C45 R5 each record-family file of a damaged folder has its own origin',
         'catalog install: F-C45 R5 a folder named like a set-aside copy is a folder',
-        # Round 9 (marathon-1201 w2-catalog): round 8's and round 9's unfinished cards of a lone stand-in (held, and
-        # gone at the look) start from a folder with no record too, and find none.
+        # Measured again (marathon-1201 w2-catalog round 9, r9-m-r510, on 95a20517): a 21-label owner. Every leg added
+        # in rounds 6 to 9 that starts from a folder with no record finds no card either: R6's appeared record and remade
+        # folder, R7's numbered set-aside copy, R8's held stand-in (card and Show what stays) and set-aside copies (cancel
+        # heading and list), and round 9's stand-in gone at the look.
+        "catalog install: F-C45 R6 a record that appeared during a removal is reported with what arrived beside it",
+        "catalog install: F-C45 R6 an empty folder made again after a removal is reported as a folder the app did not make",
+        "catalog install: F-C36 R7 a cancel over a record set aside under a numbered name names that copy",
         "catalog install: F-C45 R8 a plain file at a stand-in name that cannot be read is that read failure on its unfinished card",
+        "catalog install: F-C45 R8 a plain file at a stand-in name that cannot be read is that read failure in Show what stays",
+        "catalog install: F-C36 R8 a cancel over set-aside copies that are not all the record's says these files were set aside",
+        "catalog install: F-C36 R8 a conflict marker's set-aside copy is listed as a conflict marker",
         "catalog install: F-C45 R9 the card of a stand-in a later look found gone says it was not read, never that it is damaged",
      )),
     ('bl/c r5: S1 LegacyRecord ignores the stamp',
