@@ -201,7 +201,7 @@ DesktopAICompanion sends data only when a network feature is used:
   that it names, to a session on this broker or on a broker you paired. Files for a paired broker go only to that broker,
   over the same encrypted, certificate-pinned channel as broker messages, which reaches a paired broker only at a
   private-network or loopback IPv4 address. Copies wait in `attachments\outbox` in the module's data
-  folder. Files arrive here only from a paired broker you allowed on the Brokers card; each is checked against the
+  folder. Files arrive here only from a broker you paired, while the switch is on here and at that broker; each is checked against the
   size and SHA-256 its sender declared, kept in `attachments\inbox`, and marked as downloaded from the internet.
   AgentBroker never runs or scans these files; it reads them only to check them, serve them, or copy
   one that an agent forwards. While the broker runs, a check about once a minute deletes sent copies and received
@@ -212,12 +212,11 @@ DesktopAICompanion sends data only when a network feature is used:
   is a plain folder again. While the broker is stopped nothing is deleted until it starts again.
   Turning the switch on or off
   takes effect in the broker when it next starts; saving stops a broker the module started, but not one it found
-  already running. The switch does not change which brokers you allowed, so turning it back on restores them, unless
-  one was paired again meanwhile or the saved allow list is gone or unreadable. While the pane has the running broker's
-  status you can stop an allowed broker listed under Paired on the Brokers card, also while the switch is off; if a
-  stop cannot be saved, the broker retries the save about once a minute, and a restart before that succeeds may undo
-  the stop. Revoking a pairing removes its permission. Nothing goes to any other
-  computer or service.
+  already running. Pairing is the permission: there is no separate choice per broker, and revoking a pairing ends it.
+  After updating from an AgentBroker version between 1.10.5 and 1.10.17, every paired broker can send files here while
+  the switch is on, including a broker you never allowed, or stopped, on the Brokers card: that list is no longer read. The switch
+  still defaults to off; revoke a broker's pairing, or turn the switch off, if it should not send files.
+  Nothing goes to any other computer or service.
 
 Remote AI endpoints must use HTTPS. Plain HTTP is accepted only for the local loopback computer.
 Redirects are not followed. Sending screen context to a non-loopback provider requires the explicit

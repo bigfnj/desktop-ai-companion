@@ -15,9 +15,11 @@ internal static partial class AttachmentFederationChecks
     {
         Console.WriteLine("WITNESS: POSTPUSH_ATTACHMENTS_EXECUTED");
         Console.WriteLine("ATTACHMENTS_WORKER_SHA256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(PeerFederation).Assembly.Location))));
+        // Lane attach-pairing: first, so a mutant that takes the permission away from pairing fails this check before any other.
+        await PairingAdmitsAsync(scratch, identity, check);
         await PullAsync(scratch, identity, check);
         await MismatchAsync(scratch, identity, check);
-        await PolicyAsync(scratch, identity, check);
+        await OffRefusedAsync(scratch, identity, check);
         await EndpointAsync(scratch, identity, check);
         await OversizeAsync(scratch, identity, check);
         await DeferThenSucceedAsync(scratch, identity, check);
@@ -36,8 +38,6 @@ internal static partial class AttachmentFederationChecks
     }
 
     private static PeerTrust TrustOf(Node holder, Node peer) => holder.Store.Peers().Single(p => p.BrokerId == peer.Store.BrokerId);
-
-    private static void Allow(Node recipient, Node sender) => recipient.Attachments!.Policy.Set(TrustOf(recipient, sender), true);
 
     private static string Source(string scratch, string folder, string name, byte[] bytes)
     {
@@ -80,7 +80,6 @@ internal static partial class AttachmentFederationChecks
         await using var a = await Node.Create(Path.Combine(scratch, "att-pull-a"), clock, identity, attachments: true);
         await using var b = await Node.Create(Path.Combine(scratch, "att-pull-b"), clock, identity, attachments: true);
         await Pair(a, b);
-        Allow(b, a);
         var sender = a.Register("att-pull-sender");
         var recipient = b.Register("att-pull-recipient");
         byte[] large = RandomNumberGenerator.GetBytes(1024 * 1024 + 17);
@@ -108,9 +107,6 @@ internal static partial class AttachmentFederationChecks
         // T-10: no file request AND no pull started (a pull answered from verified files would make no request either).
         check(again.Message == message && a.Pairing.AttachmentRequests == served && Volatile.Read(ref b.Federation.AttachmentPullsStarted) == pulls,
             "ATTACHMENT_IDEMPOTENT_RETRY: a retry of an admitted message is answered by the store and never pulls again");
-        b.Federation.RevokePeer(a.Store.BrokerId);
-        check(!File.ReadAllText(Path.Combine(b.Directory, "attachment-peers.json")).Contains(a.Store.BrokerId.ToString("D"), StringComparison.OrdinalIgnoreCase),
-            "ATTACHMENT_REVOKE_CLEARS_ALLOW: revoking a broker removes its attachment permission");
     }
 
     // N-2: the sender's staged file changes after the envelope was composed; the recipient refuses and keeps nothing.
@@ -120,7 +116,6 @@ internal static partial class AttachmentFederationChecks
         await using var a = await Node.Create(Path.Combine(scratch, "att-mismatch-a"), clock, identity, attachments: true);
         await using var b = await Node.Create(Path.Combine(scratch, "att-mismatch-b"), clock, identity, attachments: true);
         await Pair(a, b);
-        Allow(b, a);
         var sender = a.Register("att-mismatch-sender");
         var recipient = b.Register("att-mismatch-recipient");
         var message = SendAttached(a, sender, recipient, Source(scratch, "mismatch", "data.bin", RandomNumberGenerator.GetBytes(4096)));
@@ -138,31 +133,71 @@ internal static partial class AttachmentFederationChecks
             "ATTACHMENT_MISMATCH_REFUSED: a file that does not hash to its declared value is refused and nothing is kept");
     }
 
-    // N-3: attachments off at the recipient, then on but this sender not allowed: refused with no request to the sender.
-    private static async Task PolicyAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
+    // Waits, without throwing, until the sender's record of the message is final for this check: Submitted, Refused or Expired.
+    // A check that waits this way fails under its own label whatever the mutant does instead.
+    private static async Task Settled(Node sender, Guid id, int seconds = 40)
     {
-        foreach (bool enabled in new[] { false, true })
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
+        try
         {
-            var clock = new TestClock();
-            string tag = enabled ? "on" : "off";
-            await using var a = await Node.Create(Path.Combine(scratch, "att-policy-a-" + tag), clock, identity, attachments: true);
-            await using var b = await Node.Create(Path.Combine(scratch, "att-policy-b-" + tag), clock, identity, attachments: enabled);
-            await Pair(a, b);
-            var sender = a.Register("att-policy-sender");
-            var recipient = b.Register("att-policy-recipient");
-            var message = SendAttached(a, sender, recipient, Source(scratch, "policy-" + tag, "data.txt", "Synthetic."u8.ToArray()));
-            await using (var runtime = new BrokerRuntime(a.Store, a.Federation, []))
-            {
-                runtime.Start(default);
-                await Until(() => a.Store.FindReceipt(message.Id)?.Status == MessageStatus.Refused,
-                    "ATTACHMENT_POLICY_REFUSED (attachments " + tag + " at the recipient, sender not allowed): the sender records the message as Refused by the recipient broker's attachment policy",
-                    () => "sender " + Seen(a, message.Id) + " (expected Refused/attachments_refused_by_policy); recipient " + Seen(b, message.Id) +
-                        "; file requests served by the sender " + a.Pairing.AttachmentRequests);
-            }
-            check(a.Store.FindReceipt(message.Id)?.Reason == AttachmentCodes.RefusedByPolicy && a.Pairing.AttachmentRequests == 0 &&
-                b.Store.FindReceipt(message.Id) is null,
-                "ATTACHMENT_POLICY_REFUSED: attachments " + tag + " without an allow for this sender refuse before any file request");
+            while (sender.Store.FindReceipt(id)?.Status is not (MessageStatus.Submitted or MessageStatus.Refused or MessageStatus.Expired))
+                await Task.Delay(25, deadline.Token);
         }
+        catch (OperationCanceledException) { }
+    }
+
+    // Lane attach-pairing (the owner's decision of 2026-12-04, check a): pairing itself grants file permission. A broker paired a
+    // moment ago, with no other choice made by anyone, sends a file to a session on a broker with attachments on; the recipient
+    // pulls it over the pinned channel, verifies it and admits the message. No attachment-peers.json is involved.
+    private static async Task PairingAdmitsAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
+    {
+        var clock = new TestClock();
+        await using var a = await Node.Create(Path.Combine(scratch, "att-pairing-a"), clock, identity, attachments: true);
+        await using var b = await Node.Create(Path.Combine(scratch, "att-pairing-b"), clock, identity, attachments: true);
+        await Pair(a, b);
+        var sender = a.Register("att-pairing-sender");
+        var recipient = b.Register("att-pairing-recipient");
+        byte[] content = "Synthetic content from a freshly paired broker.\r\n"u8.ToArray();
+        var message = SendAttached(a, sender, recipient, Source(scratch, "pairing", "data.txt", content));
+        await using (var runtime = new BrokerRuntime(a.Store, a.Federation, []))
+        {
+            runtime.Start(default);
+            await Settled(a, message.Id);
+        }
+        string file = Path.Combine(b.Attachments!.InboxFolder(a.Store.BrokerId, message.Id), "0-data.txt");
+        bool admitted = a.Store.FindReceipt(message.Id)?.Status == MessageStatus.Submitted && b.Store.FindReceipt(message.Id)?.Message == message &&
+            File.Exists(file) && File.ReadAllBytes(file).AsSpan().SequenceEqual(content) && File.ReadAllText(file + ":Zone.Identifier").Contains("ZoneId=3") &&
+            a.Pairing.AttachmentRequests == 1 && !File.Exists(Path.Combine(b.Directory, "attachment-peers.json"));
+        if (!admitted)
+            Console.WriteLine("OBSERVED: ATTACHMENT_PAIRING_ADMITS sender " + Seen(a, message.Id) + "; recipient " + Seen(b, message.Id) +
+                "; file requests served " + a.Pairing.AttachmentRequests);
+        check(admitted,
+            "ATTACHMENT_PAIRING_ADMITS: a freshly paired broker with no other choice made is admitted with its file, pulled and verified end to end, when attachments are on at both brokers");
+    }
+
+    // N-3 and lane attach-pairing (check c): attachments off at the recipient still refuse a paired broker's envelope, before any
+    // file request, and nothing is kept there.
+    private static async Task OffRefusedAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
+    {
+        var clock = new TestClock();
+        await using var a = await Node.Create(Path.Combine(scratch, "att-off-a"), clock, identity, attachments: true);
+        await using var b = await Node.Create(Path.Combine(scratch, "att-off-b"), clock, identity, attachments: false);
+        await Pair(a, b);
+        var sender = a.Register("att-off-sender");
+        var recipient = b.Register("att-off-recipient");
+        var message = SendAttached(a, sender, recipient, Source(scratch, "off", "data.txt", "Synthetic."u8.ToArray()));
+        await using (var runtime = new BrokerRuntime(a.Store, a.Federation, []))
+        {
+            runtime.Start(default);
+            await Settled(a, message.Id);
+        }
+        bool refused = a.Store.FindReceipt(message.Id) is { Status: MessageStatus.Refused, Reason: AttachmentCodes.RefusedByPolicy } &&
+            a.Pairing.AttachmentRequests == 0 && b.Store.FindReceipt(message.Id) is null && b.Attachments!.PublishedFiles == 0;
+        if (!refused)
+            Console.WriteLine("OBSERVED: ATTACHMENT_OFF_REFUSED sender " + Seen(a, message.Id) + "; recipient " + Seen(b, message.Id) +
+                "; file requests served " + a.Pairing.AttachmentRequests);
+        check(refused,
+            "ATTACHMENT_OFF_REFUSED: attachments off at the recipient refuse a paired broker's files as attachments_refused_by_policy before any file request, and nothing is kept");
     }
 
     // N-4 and N-5: only the message's own recipient broker can fetch a file; another paired broker gets 404 and an unpaired
@@ -201,7 +236,6 @@ internal static partial class AttachmentFederationChecks
         await using var a = await Node.Create(Path.Combine(scratch, "att-oversize-a"), clock, identity, attachments: true);
         await using var b = await Node.Create(Path.Combine(scratch, "att-oversize-b"), clock, identity, attachments: true);
         await Pair(a, b);
-        Allow(b, a);
         var sender = a.Register("att-oversize-sender");
         var recipient = b.Register("att-oversize-recipient");
         const int declared = 4096;
@@ -237,7 +271,6 @@ internal static partial class AttachmentFederationChecks
         await using var a = await Node.Create(Path.Combine(scratch, "att-defer-a"), clock, identity, attachments: true);
         await using var b = await Node.Create(Path.Combine(scratch, "att-defer-b"), clock, identity, attachments: true);
         await Pair(a, b);
-        Allow(b, a);
         var sender = a.Register("att-defer-sender");
         var recipient = b.Register("att-defer-recipient");
         var message = SendAttached(a, sender, recipient, Source(scratch, "defer", "data.txt", "Synthetic deferred content."u8.ToArray()));
@@ -271,7 +304,6 @@ internal static partial class AttachmentFederationChecks
         await using var a = await Node.Create(Path.Combine(scratch, "att-slow-a"), clock, identity, attachments: true);
         await using var b = await Node.Create(Path.Combine(scratch, "att-slow-b"), clock, identity, attachments: true);
         await Pair(a, b);
-        Allow(b, a);
         var sender = a.Register("att-slow-sender");
         var recipient = b.Register("att-slow-recipient");
         var message = SendAttached(a, sender, recipient, Source(scratch, "slow", "data.txt", "Synthetic slow content."u8.ToArray()));
@@ -301,7 +333,6 @@ internal static partial class AttachmentFederationChecks
         await using var a = await Node.Create(Path.Combine(scratch, "att-hol-a"), clock, identity, attachments: true);
         await using var b = await Node.Create(Path.Combine(scratch, "att-hol-b"), clock, identity, attachments: true);
         await Pair(a, b);
-        Allow(b, a);
         var sender = a.Register("att-hol-sender");
         var recipient = b.Register("att-hol-recipient");
         var attached = SendAttached(a, sender, recipient, Source(scratch, "hol", "data.txt", "Synthetic blocked content."u8.ToArray()));
@@ -334,7 +365,6 @@ internal static partial class AttachmentFederationChecks
         await using var a = await Node.Create(Path.Combine(scratch, "att-unavailable-a"), clock, identity, attachments: true);
         await using var b = await Node.Create(Path.Combine(scratch, "att-unavailable-b"), clock, identity, attachments: true);
         await Pair(a, b);
-        Allow(b, a);
         var sender = a.Register("att-unavailable-sender");
         var recipient = b.Register("att-unavailable-recipient");
         string forged = AttachmentEnvelope.Compose(Note, [new AttachmentEntry(0, "data.txt", 10, new string('a', 64))]);

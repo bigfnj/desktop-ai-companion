@@ -19,7 +19,16 @@ internal static partial class AttachmentFederationChecks
         await PrevalidationOnceAsync(scratch, identity, check);
         await CleanupBeforeLookupAsync(scratch, identity, check);
         await RevokedMidBodyAsync(scratch, identity, check);
-        await AllowStoppedAsync(scratch, identity, check);
+        await RevokedBeforeAdmissionAsync(scratch, identity, check);
+        await RepairedBeforeAdmissionAsync(scratch, identity, check);
+        await UnpairedAtGateAsync(scratch, identity, check);
+        await RepairedAfterAuthenticationAsync(scratch, identity, check);
+        await RepairedDuringUploadAsync(scratch, identity, check);
+        await PlainUnderAuthenticatedPairingAsync(scratch, identity, check);
+        await RefreshKeepsPairingAsync(scratch, identity, check);
+        await PullFollowsRefreshedEndpointAsync(scratch, identity, check);
+        await ServeStartRecheckedAsync(scratch, identity, check);
+        await ServeDecisionOneOperationAsync(scratch, identity, check);
         await ReserveDeferNoGetAsync(scratch, identity, check);
         await PrevalidatedGuardsAsync(scratch, identity, check);
         await SenderBoundNotEarlyAsync(scratch, identity, check);
@@ -96,7 +105,6 @@ internal static partial class AttachmentFederationChecks
         await using (var c = await Node.Create(Path.Combine(scratch, "att-r2b-shares-c"), clock, identity, attachments: true))
         {
             await Pair(c, b);
-            Allow(b, c);
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var fromA = new Requests(a) { Behaviour = async (_, _) => { await gate.Task; return false; } };
             var fromC = new Requests(c) { Behaviour = async (_, _) => { await gate.Task; return false; } };
@@ -141,7 +149,6 @@ internal static partial class AttachmentFederationChecks
         await using (var c = await Node.Create(Path.Combine(scratch, "att-r2b-deferrals-c"), clock, identity, attachments: true))
         {
             await Pair(c, b);
-            Allow(b, c);
             var fromA = new Requests(a) { Behaviour = (_, context) => { context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable; return Task.FromResult(true); } };
             var fromC = new Requests(c);
             var senderA = a.Register("att-r2b-deferrals-a");
@@ -288,39 +295,25 @@ internal static partial class AttachmentFederationChecks
         }
     }
 
-    // Round 2b: the owner withdraws the allow during the pull (nothing is published) or just before admission (refused).
-    private static async Task AllowStoppedAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
+    // Round 2b, retargeted by lane attach-pairing (check b): the pairing is the permission, so the admission's last check is the
+    // pairing. A pairing revoked after the files arrived but before admission refuses the message and keeps nothing. (A revoke
+    // during the pull is ATTACHMENT_REVOKED_MID_PULL and ATTACHMENT_REVOKED_MID_BODY.)
+    private static async Task RevokedBeforeAdmissionAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
     {
         var clock = new TestClock();
-        var (a, b) = await PairedAsync(scratch, "allowoff", clock, identity);
+        var (a, b) = await PairedAsync(scratch, "revokeadmit", clock, identity);
         await using (a)
         await using (b)
         {
-            var sender = a.Register("att-r2b-allowoff-sender");
-            var recipient = b.Register("att-r2b-allowoff-recipient");
-            var message = SendAttached(a, sender, recipient, Source(scratch, "r2b-allowoff", "data.txt", "Synthetic stopped content."u8.ToArray()));
-            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var requests = new Requests(a) { Behaviour = async (_, _) => { await gate.Task; return false; } };
-            long published = b.Attachments!.PublishedFiles;
-            var forward = Submit(a, b, message);
-            try
-            {
-                await Until(() => requests.For(message.Id) >= 1, "ATTACHMENT_ALLOW_STOPPED_MID_PULL: the pull is running", () => "requests " + requests.For(message.Id));
-                b.Attachments.Policy.Remove(a.Store.BrokerId);
-            }
-            finally { gate.TrySetResult(); }
-            string answer = await forward;
-            check(answer == AttachmentCodes.RefusedByPolicy && b.Attachments.PublishedFiles == published && !Directory.Exists(Folder(b, a, message.Id)),
-                "ATTACHMENT_ALLOW_STOPPED_MID_PULL: an allow the owner withdraws during the pull publishes nothing more and answers attachments_refused_by_policy");
-
-            Allow(b, a);
-            requests.Behaviour = null;
-            var later = SendAttached(a, sender, recipient, Source(scratch, "r2b-allowoff", "later.txt", "Synthetic later content."u8.ToArray()));
-            b.Federation.BeforeAdmission = () => b.Attachments.Policy.Remove(a.Store.BrokerId);
-            string beforeAdmission = await Submit(a, b, later);
+            var sender = a.Register("att-r2b-revokeadmit-sender");
+            var recipient = b.Register("att-r2b-revokeadmit-recipient");
+            var message = SendAttached(a, sender, recipient, Source(scratch, "r2b-revokeadmit", "data.txt", "Synthetic revoked content."u8.ToArray()));
+            b.Federation.BeforeAdmission = () => b.Federation.RevokePeer(a.Store.BrokerId);
+            string answer = await Submit(a, b, message);
             b.Federation.BeforeAdmission = null;
-            check(beforeAdmission == AttachmentCodes.RefusedByPolicy && b.Store.FindReceipt(later.Id) is null && !Directory.Exists(Folder(b, a, later.Id)),
-                "ATTACHMENT_ALLOW_STOPPED_BEFORE_ADMISSION: an allow withdrawn after the files arrived but before admission refuses the message and keeps nothing");
+            check(answer == AttachmentCodes.RefusedByPolicy && b.Store.FindReceipt(message.Id) is null && !Directory.Exists(Folder(b, a, message.Id)) &&
+                b.Store.Peers().All(peer => peer.BrokerId != a.Store.BrokerId),
+                "ATTACHMENT_REVOKED_BEFORE_ADMISSION: a pairing revoked after the files arrived but before admission refuses the message attachments_refused_by_policy and keeps nothing");
         }
     }
 

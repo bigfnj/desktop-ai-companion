@@ -50,7 +50,6 @@ public sealed partial class AgentBrokerModule
             BrokerAction(RequestPairingLabel, RequestPairingFromListAsync),
             BrokerAction(ApprovePairingLabel, ApprovePairingFromListAsync),
             BrokerAction(CancelPairingLabel, CancelPairingFromListAsync),
-            BrokerAction(AllowAttachmentsLabel, ToggleAttachmentsFromListAsync),
             BrokerAction(RevokeSharingLabel, RevokeFromListAsync),
             BrokerAction(CopyInvitationLabel, _ => CopyInvitationAsync()),
             BrokerAction(PairCopiedInvitationLabel, PairCopiedInvitationAsync)
@@ -123,7 +122,7 @@ public sealed partial class AgentBrokerModule
             catch (UriFormatException) { }
         }
         return (view.PeerClocks?.FirstOrDefault(clock => clock.BrokerId == peer.BrokerId)?.Warning == true
-            ? endpoint + ", check clocks" : endpoint) + AttachmentPairedSuffix(peer, view);
+            ? endpoint + ", check clocks" : endpoint);
     }
 
     // Each broker identity (broker ID and certificate) appears once, in the first group that applies: a pairing offer under

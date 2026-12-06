@@ -12,7 +12,6 @@ internal static partial class AttachmentChecks
         await ForwardFaultAsync(check);
         await UnadmittedShareAsync(check);
         await PlainTextFolderAsync(check);
-        await PolicySaveRetriedAsync(check);
         await ZoneFailClosedAsync(check);
         await ReceivedFilesOnlyAsync(check);
         await NulNoteAsync(check);
@@ -20,7 +19,6 @@ internal static partial class AttachmentChecks
         DefaultTableShares(check);
         await SweepRootJunctionAsync(check);
         await PlainTextRecountAsync(check);
-        await UnsavedWhileOffAsync(check);
         await ZoneUnreadableAsync(check);
         // F round 3 (DECISIONS 79).
         await ZoneWithBytesAsync(check);
@@ -91,24 +89,6 @@ internal static partial class AttachmentChecks
             "ATTACHMENT_FOLDER_NEEDS_ENVELOPE_ADMISSION: a received folder counts as admitted only for a valid envelope from its own broker; under a plain text it is an orphan the sweep removes");
     }
 
-    // A removal whose save failed is in force in memory, shown as not saved, and saved by the next sweep.
-    private static async Task PolicySaveRetriedAsync(Action<bool, string> check)
-    {
-        await using var fixture = new ToolFixture("attachments-policy-retry", attachments: true);
-        Guid peerId = Guid.NewGuid();
-        fixture.Store.AuthorizePeer(new(peerId, "Synthetic paired broker", "https://192.0.2.24/", new string('E', 64), fixture.Clock.GetUtcNow()));
-        var trust = fixture.Store.Peers().Single(peer => peer.BrokerId == peerId);
-        var store = fixture.Attachments!;
-        store.Policy.Set(trust, true);
-        store.Policy.WriteFault = () => new IOException("Synthetic sidecar write failure.");
-        try { store.Policy.Remove(peerId); } catch (IOException) { }
-        bool shownUnsaved = store.View().PolicyUnsaved == true && !store.Policy.Allows(trust);
-        store.Policy.WriteFault = null;
-        store.Sweep();
-        check(shownUnsaved && !store.Policy.Dirty && store.View().PolicyUnsaved is null && !new AttachmentPolicy(store.DataDirectory).Allows(trust),
-            "ATTACHMENT_POLICY_SAVE_RETRIED: an allow removal whose save failed is shown as not saved and is saved by the next sweep, so a restart keeps it removed");
-    }
-
     // A Zone.Identifier stream over 4 KiB (a long download URL) still marks the staged copy as internet.
     private static async Task ZoneFailClosedAsync(Action<bool, string> check)
     {
@@ -157,14 +137,16 @@ internal static partial class AttachmentChecks
             "ATTACHMENT_NOTE_NUL_INVALID: a note with a NUL is refused invalid_message, not attachment_text_too_long, with nothing staged");
     }
 
-    // M4: the default global tables hold every allowed broker at its full share, so a share is the only limit one broker meets.
+    // M4: the default global tables hold every broker that may send files at its full share, so a share is the only limit one
+    // broker meets. Lane attach-pairing: every paired broker may send, so the bound is the store's default peer limit.
     private static void DefaultTableShares(Action<bool, string> check)
     {
         var defaults = new AttachmentLimits();
+        int peers = new BrokerLimits().MaximumPeers;
         check(defaults.MaximumPullStatesPerPeer > 0 && defaults.MaximumDeferralsPerPeer > 0 &&
-            defaults.MaximumPullStates >= AttachmentPolicy.MaximumPeers * defaults.MaximumPullStatesPerPeer &&
-            defaults.MaximumDeferrals >= AttachmentPolicy.MaximumPeers * defaults.MaximumDeferralsPerPeer,
-            "ATTACHMENT_DEFAULT_TABLES_COVER_SHARES: the default pull-state and deferral tables hold every allowed broker at its full share, so one broker can only ever defer itself");
+            defaults.MaximumPullStates >= peers * defaults.MaximumPullStatesPerPeer &&
+            defaults.MaximumDeferrals >= peers * defaults.MaximumDeferralsPerPeer,
+            "ATTACHMENT_DEFAULT_TABLES_COVER_SHARES: the default pull-state and deferral tables hold every paired broker at its full share, so one broker can only ever defer itself");
     }
 
     // An outbox root that is a junction is never enumerated: the sweep cannot reach or delete anything behind it.
@@ -210,25 +192,6 @@ internal static partial class AttachmentChecks
         var counted = new AttachmentStore(fixture.Attachments.DataDirectory, fixture.Store, true, clock, new AttachmentLimits(PerPeerInFlightBytes: 4000));
         check(counted.Reserve(peerId, Guid.NewGuid(), 1500) == ReserveResult.Defer && counted.Reserve(Guid.NewGuid(), Guid.NewGuid(), 1500) == ReserveResult.Reserved,
             "ATTACHMENT_PLAIN_TEXT_FOLDER_UNADMITTED_SHARE: a received folder under a plain-text message ID is recounted as unadmitted bytes in its broker's in-flight share, not as admitted bytes");
-    }
-
-    // With attachments off and no allow left, a removal the broker could not save is still in the status the pane reads.
-    private static async Task UnsavedWhileOffAsync(Action<bool, string> check)
-    {
-        await using var fixture = new ToolFixture("attachments-unsaved-off", attachments: false);
-        Guid peerId = Guid.NewGuid();
-        fixture.Store.AuthorizePeer(new(peerId, "Synthetic paired broker", "https://192.0.2.26/", new string('D', 64), fixture.Clock.GetUtcNow()));
-        var trust = fixture.Store.Peers().Single(peer => peer.BrokerId == peerId);
-        var store = fixture.Attachments!;
-        store.Policy.Set(trust, true);
-        await using var worker = new AttachmentControlWorker(fixture);
-        await using var control = new LocalControlServer(worker);
-        store.Policy.WriteFault = () => new IOException("Synthetic sidecar write failure.");
-        try { store.Policy.Remove(peerId); } catch (IOException) { }
-        var view = control.Snapshot().Attachments;
-        store.Policy.WriteFault = null;
-        check(view is { Enabled: false, PolicyUnsaved: true } && view.AllowedBrokers.Length == 0,
-            "ATTACHMENT_UNSAVED_SHOWN_WHILE_OFF: with attachments off, an allow removal the broker could not save is still reported as not saved, though no broker is allowed");
     }
 
     // A Zone.Identifier stream that cannot be read (held exclusively) fails closed: the staged copy is marked internet.

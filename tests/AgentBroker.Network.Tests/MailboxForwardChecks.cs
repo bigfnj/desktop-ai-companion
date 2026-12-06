@@ -109,7 +109,6 @@ internal static class MailboxForwardChecks
             "MAILBOX_ORDINARY_FORWARD_CONTROL: verified mail still takes the ordinary route and is eligible at the receiver");
 
         var reader = b.Register("mailbox-attachment-recipient");
-        b.Attachments!.Policy.Set(b.Store.Peers().Single(), true);
         var file = Path.Combine(scratch, "mailbox-fixture.txt");
         File.WriteAllText(file, "Synthetic mailbox attachment");
         Guid id = Guid.NewGuid();
@@ -126,7 +125,7 @@ internal static class MailboxForwardChecks
         await worker.DeliverAsync(attachmentClaim, default);
         check(a.Store.FindReceipt(id)?.Status == MessageStatus.Submitted && b.Store.AcceptedIncoming(reader.Address, 16).Single().Message.Id == id &&
             b.Store.AcceptedForDelivery(reader.Address, 16).Count == 0 &&
-            File.ReadAllText(Path.Combine(b.Attachments.InboxFolder(a.Store.BrokerId, id), "0-mailbox-fixture.txt")) == "Synthetic mailbox attachment",
+            File.ReadAllText(Path.Combine(b.Attachments!.InboxFolder(a.Store.BrokerId, id), "0-mailbox-fixture.txt")) == "Synthetic mailbox attachment",
             "MAILBOX_ATTACHMENT_MANUAL: a staged synthetic file reaches the approved receiver and its envelope remains manual");
         await LegacyForwardAsync(scratch, identity, b, check);
     }

@@ -44,7 +44,17 @@ public sealed partial class AgentBrokerModule : IModule
     {
         Id = "agentbroker",
         Name = "AgentBroker",
-        Version = "1.10.17", // Corrections: the send tool takes a new optional amendsMessageId, so an earlier message can be corrected by a
+        Version = "2.0.0",   // File attachments now follow pairing when the 2.0.0 broker is running. With "Allow file attachments with paired
+                             //        brokers" on, any paired broker with attachments on may send files here, even one you stopped or never
+                             //        allowed in 1.10.5 to 1.10.17. The old list is ignored and "Allow or stop attachments" is gone. The
+                             //        switch defaults to off if no choice was saved. A saved On stays on. If you relied on a stop, act before
+                             //        updating. Under Brokers, tick that broker's Paired row and press Revoke sharing twice within 15 seconds
+                             //        to end sharing with it. To stop file sharing with everyone, turn the switch off and press Apply. In
+                             //        standby (see Status), saving here does not change the running broker. Have its owner restart it with
+                             //        the intended setting. A still-running 1.10.5 to 1.10.17 broker enforces its old list until replaced by
+                             //        the updated worker. File attachments can warn about the old list. An ordinary On does not identify the
+                             //        worker version (the backlog marathon of 2026-12-01).
+                             // 1.10.17: Corrections: the send tool takes a new optional amendsMessageId, so an earlier message can be corrected by a
                              //        new message with its own messageId, text, deadline and receipt, from the same exact sender to the same
                              //        exact recipient; without a conversationId it joins the earlier message's conversation, and the earlier
                              //        message's receipt is left as it was. The link shows as message.amendsMessageId in receipts and inbox
@@ -468,7 +478,7 @@ public sealed partial class AgentBrokerModule : IModule
     }
 
     // Every Info value the pane reloads live. Order is fixed; equality is ordinal per entry, as the tuple's was. Lane F
-    // round 2 (F-12): the File attachments row is live too (allowed brokers, quarantine counts, the worker's state).
+    // round 2 (F-12): the File attachments row is live too (quarantine counts, the worker's state).
     private string[] InfoValues() =>
     [
         DisplayedStatus(), NativeStatusText(), PairingDisplayText(), ClientsSummaryText(), McpDisplay().Detail, AgentInboxDisplay().Detail, LanAccessText(),

@@ -8,7 +8,8 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
 // Lane F (1.10.5): the attachment tools, the sender's source rules, staging, retention, the zone stream, the sender's
-// deferral mapping and the per-broker policy. Each label names the guard a mutation must break.
+// deferral mapping, and (lane attach-pairing, AttachmentChecks.Pairing.cs) pairing as the attachment permission. Each label
+// names the guard a mutation must break.
 internal static partial class AttachmentChecks
 {
     private const string LocalOnly = "Attachments are a local operation.";
@@ -21,7 +22,7 @@ internal static partial class AttachmentChecks
         await SourceAsync(check);
         await SweepAsync(check);
         await DeferralAsync(check);
-        Policy(check);
+        await PairingAsync(check);
         Options(check);
         Zone(check);
         await RoundTwoAsync(check);
@@ -254,26 +255,6 @@ internal static partial class AttachmentChecks
         check(store.FindReceipt(refused.Id) is { Status: MessageStatus.Refused, Reason: AttachmentCodes.Mismatch },
             "ATTACHMENT_DEFERRAL_MAPPED: every other attachment code is a definite refusal under its own reason");
         stop.Cancel();
-    }
-
-    // W-12 (D-9).
-    private static void Policy(Action<bool, string> check)
-    {
-        using var scratchOwner = OwnedScratch.Create("attachments-policy");
-        string root = scratchOwner.Root;
-        var peer = new PeerTrust(Guid.NewGuid(), "Synthetic", "https://192.0.2.13/", new string('C', 64), DateTimeOffset.UtcNow);
-        var policy = new AttachmentPolicy(root);
-        check(!policy.Allows(peer), "ATTACHMENT_POLICY_SIDECAR: pairing alone allows nothing");
-        policy.Set(peer, true);
-        check(policy.Allows(peer) && new AttachmentPolicy(root).Allows(peer) && !policy.Allows(peer with { CertificateSha256 = new string('D', 64) }),
-            "ATTACHMENT_POLICY_SIDECAR: an allow survives a restart and is pinned to the broker's current certificate");
-        policy.Remove(peer.BrokerId);
-        check(!policy.Allows(peer) && !new AttachmentPolicy(root).Allows(peer), "ATTACHMENT_POLICY_SIDECAR: removal is durable");
-        File.WriteAllText(Path.Combine(root, AttachmentPolicy.FileName), "{ not json");
-        var corrupt = new AttachmentPolicy(root);
-        check(corrupt.Unreadable && !corrupt.Allows(peer), "ATTACHMENT_POLICY_SIDECAR: an unreadable sidecar denies every broker");
-        corrupt.Set(peer, true);
-        check(!corrupt.Unreadable && corrupt.Allows(peer), "ATTACHMENT_POLICY_SIDECAR: the owner's next explicit choice rewrites an unreadable sidecar");
     }
 
     // W-13.
