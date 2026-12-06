@@ -71,7 +71,9 @@ if ($Status -eq 'skipped') { $lines += '    SKIP: fixture missing dependency' }
         $fixtureAssertions = if ($variant -eq 'empty') { 0 } else { 200 }
         $gradedCount = 0
         $anyFailure = $false
+        $ranMarkers = [Collections.Generic.List[string]]::new()
         $outcome = @(. $case 6>&1)
+        if ($ranMarkers.Count -ne 1 -or $ranMarkers[0] -cne $SelfTestFlags['--catalog-selftest']) { throw 'HOST_REGISTERED_MARKER_NAME' }
         $lines = @($outcome | Where-Object { $_ -is [string] })
         $okLines = @($outcome | Where-Object { $_ -is [Management.Automation.InformationRecord] -and $_.ToString() -cmatch '^\s*ok\s' })
         if ($variant -eq 'empty') {

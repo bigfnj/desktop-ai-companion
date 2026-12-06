@@ -8674,6 +8674,133 @@ Assert-True (@($leStepCounts | Where-Object { $_ -gt 10 }).Count -eq 2 -and
 Assert-True ($leWiring.Count -eq 0) (
     'lane bl/e: each workflow uploads the module self-test markers when, and only when, its module self-test step failed' +
     $(if ($leWiring.Count) { ' -- ' + ($leWiring -join '; ') } else { '' }))
+# Host and unrelated checks share a CI step. Publish only the fresh directory reported by a failed host runner.
+$hostMarkerFaults = @(& {
+    $hostRunner = Get-Content -LiteralPath (Join-Path $repoRoot 'tests\Invoke-SelfTests.ps1') -Raw
+    $flagLoop = [regex]::Match($hostRunner, '(?ms)^    foreach \(\$flag in \$SelfTestFlags\.Keys\) \{\r?\n        \$marker = \$SelfTestFlags\[\$flag\]\r?\n.*?^    \}').Value
+    $childCall = [regex]::Match($flagLoop, '(?m)^            \$child = Invoke-SelfTestChild .* -Flag \$flag ')
+    $ran = [regex]::Match($flagLoop, '(?m)^            continue\r?\n        \}\r?\n        if \(\$marker\) \{ \$ranMarkers\.Add\(\$marker\) \}\r?$')
+    $onFailure = [regex]::Match($hostRunner, '(?ms)^    if \(\$anyFailure -and \$env:DESKTOP_AI_COMPANION_HOST_SELFTEST_EVIDENCE\) \{\r?\n.*?^    \}').Value
+    $copyCall = '                Copy-HostSelfTestMarkers -LogDirectory $LogDirectory -Destination $env:DESKTOP_AI_COMPANION_HOST_SELFTEST_EVIDENCE -Names $ranMarkers.ToArray()'
+    if (-not $childCall.Success -or -not $ran.Success -or $ran.Index -le $childCall.Index -or
+        $onFailure -cnotmatch ('(?m)^        if \(\$unconfirmedChild\) \{\r?\n            Write-Warning [^\r\n]+\r?\n        \} else \{\r?\n            try \{\r?\n' + [regex]::Escape($copyCall) + '\r?$')) {
+        'Invoke-SelfTests.ps1 must pass only registered names from children that ran, after a failure with the child stopped'
+    }
+    $copy = [regex]::Match($hostRunner, '(?ms)^function Copy-HostSelfTestMarkers\([^\r\n]+\) \{.*?^\}').Value
+    $byName = [regex]::Match($copy, '(?ms)^        foreach \(\$name in \$Names\) \{\r?\n            \$source = Join-Path \$LogDirectory \$name\r?\n(?<body>.*?)^        \}').Groups['body'].Value
+    $copyLine = '            [IO.File]::Copy($source, (Join-Path $staging $name))'
+    if ($byName -cnotmatch ('(?m)^' + [regex]::Escape($copyLine) + '\r?$') -or
+        $copy -imatch '\b(?:Get-ChildItem|gci|GetFiles|EnumerateFiles|GetFileSystemEntries|EnumerateFileSystemEntries)\b[^\r\n]*\$LogDirectory|\bdp-\*') {
+        'Invoke-SelfTests.ps1 must copy the original host markers by registered filename without enumerating the run directory'
+    }
+    $issue = '[IO.File]::AppendAllText($env:GITHUB_OUTPUT, ''host_marker_directory='' + $target + [Environment]::NewLine)'
+    if ($copy -cnotmatch ('(?m)^        if \(\$copied\) \{\r?\n            \[IO\.Directory\]::Move\(\$staging, \$target\)\r?\n            if \(\$env:GITHUB_OUTPUT\) \{\r?\n                ' + [regex]::Escape($issue) + '\r?$') -or
+        [regex]::Matches($hostRunner, 'host_marker_directory=').Count -ne 1) {
+        'Invoke-SelfTests.ps1 must issue the completed nonempty marker directory only after promotion'
+    }
+    # Inspect only Actions expressions. For example, a shell string containing the text
+    # "github.token" is not itself a binding. Quoted YAML values may contain a literal '#'.
+    function Get-HostWorkflowCode([string]$text) {
+        $quotedOrComment = '''(?:''''|[^''])*''|"(?:\\.|[^"\\])*"|(?<comment>(?:^|[ \t])#.*$)'
+        $literalIndent = -1
+        $lines = foreach ($line in $text -split '\r?\n') {
+            if ([string]::IsNullOrWhiteSpace($line)) { ''; continue }
+            $indent = $line.Length - $line.TrimStart([char]' ').Length
+            # Everything in an indented | or > scalar is data, including a leading '#'.
+            if ($literalIndent -ge 0 -and $indent -gt $literalIndent) { $line; continue }
+            $literalIndent = -1
+            if ($line.Contains('#')) {
+                $line = [regex]::Replace($line, $quotedOrComment, {
+                    param($part)
+                    if ($part.Groups['comment'].Success) { return '' }
+                    return $part.Value
+                })
+            }
+            if ($line -cmatch '^[ ]*(?:[\w-]+|''[^'']+''|"[^"]+"):[ \t]*[|>](?:[+-][1-9]?|[1-9][+-]?)?[ \t]*$') { $literalIndent = $indent }
+            $line
+        }
+        return $lines -join "`n"
+    }
+    function Test-HostCredentialExpression([string]$code) {
+        # A step-level if also accepts an Actions expression without the usual delimiters.
+        $code = [regex]::Replace($code, '(?m)^        if:[ \t]*(?<test>(?!\s*\$\{\{)\S[^\r\n]*)', {
+            param($condition)
+            return '${{ ' + $condition.Groups['test'].Value + ' }}'
+        })
+        $expressions = [regex]::Matches($code, '(?s)\$\{\{(?<body>(?:''(?:''''|[^''])*''|"(?:\\.|[^"\\])*"|[^''"}]|}(?!}))*?)\}\}')
+        $references = '(?i)''(?:''''|[^''])*''|"(?:\\.|[^"\\])*"|(?<credential>(?<![.\w])(?:secrets\b|github\s*(?:\.\s*token\b|\[\s*(?:''{1,2}token''{1,2}|"token")\s*\])|toJSON\s*\(\s*github\s*\)))'
+        foreach ($expression in $expressions) {
+            foreach ($token in [regex]::Matches($expression.Groups['body'].Value, $references)) {
+                if ($token.Groups['credential'].Success) { return $true }
+            }
+        }
+        return $false
+    }
+    foreach ($route in @(@('build.yml', 'Run product self-tests', 'host_selftests', 'build'),
+                         @('release.yml', 'Test the build being released', 'release_tests', 'test'))) {
+        $workflow, $stepName, $id, $jobId = $route
+        $steps = @(& $leSteps $workflow)
+        $runAt = @(for ($i = 0; $i -lt $steps.Count; $i++) {
+            if ($steps[$i] -cmatch ('\A ' + [regex]::Escape($stepName) + '\r?\n')) { $i }
+        })
+        $uploadAt = @(for ($i = 0; $i -lt $steps.Count; $i++) {
+            if ($steps[$i] -cmatch '(?m)^          (?:name: host-selftest-markers\r?$|path: [^\r\n]*host_marker_directory)') { $i }
+        })
+        if ($runAt.Count -ne 1 -or $uploadAt.Count -ne 1 -or $uploadAt[0] -le $runAt[0]) {
+            "$workflow needs one host run followed by its marker upload"
+            continue
+        }
+        $beforeUpload = $steps[($runAt[0])..($uploadAt[0] - 1)] -join "`n"
+        if ($beforeUpload -cmatch '(?m)^    steps:[ \t]*\r?$') {
+            "$workflow must upload in the same job that issued the host marker directory"
+            continue
+        }
+        $run = $steps[$runAt[0]]
+        $upload = $steps[$uploadAt[0]]
+        $yaml = (Get-Content -LiteralPath (Join-Path $repoRoot ('.github\workflows\' + $workflow)) -Raw).TrimStart([char]0xfeff)
+        $yaml = Get-HostWorkflowCode $yaml
+        $credentialSteps = [regex]::Split($yaml, '(?m)^      - name:')
+        $jobs = [regex]::Match($yaml, '(?ms)^(?:jobs|''jobs''|"jobs"):[^\r\n]*\r?\n(?<body>.*?)(?=^\S|\z)').Groups['body'].Value
+        $job = [regex]::Match($jobs, ('(?ms)^  (?:JOB|''JOB''|"JOB"):[^\r\n]*\r?\n(?<body>.*?)(?=^  \S|\z)').Replace('JOB', $jobId))
+        if (-not $job.Success) {
+            "$workflow cannot locate the $jobId job containing $stepName"
+        } else {
+            # Workflow and job env are inherited by both steps; another job's env is unrelated.
+            foreach ($scope in @(@('workflow env', $yaml, ''), @("job $jobId env", $job.Groups['body'].Value, '    '))) {
+                $location, $section, $indent = $scope
+                $envPattern = '(?ms)^' + $indent + '(?:env|''env''|"env")[ \t]*:[^\r\n]*(?:\r?\n(?:(?!^' + $indent + '\S).)*|\z)'
+                foreach ($binding in [regex]::Matches($section, $envPattern)) {
+                    if (Test-HostCredentialExpression $binding.Value) {
+                        "$workflow $location supplies a credential to '$stepName' and its host marker upload"
+                    }
+                }
+            }
+        }
+        foreach ($scope in @(@($stepName, $credentialSteps[$runAt[0] + 1]), @('Keep the host self-test markers of a red run', $credentialSteps[$uploadAt[0] + 1]))) {
+            $stepBody = [regex]::Split($scope[1], '\r?\n(?= {0,7}\S)')[0]
+            if (Test-HostCredentialExpression $stepBody) { "$workflow step '$($scope[0])' binds a credential" }
+        }
+        $envBlock = [regex]::Match($run, '(?m)^        env:\r?\n(?:          [A-Z_0-9]+:[^\r\n]*\r?\n)+').Value
+        $snapshot = '(?m)^          \$beforeHostFailures = \$failures\.Count\r?\n          \$runnerAborted = \$false\r?\n          try \{ \$output = @\(& \.\\tests\\Invoke-SelfTests\.ps1 '
+        $signal = 'if ($failures.Count -gt $beforeHostFailures) { Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ''host_selftests_failed=true'' }'
+        $afterHost = '(?m)^          if \(-not \$runnerAborted -and \$selfTestCount -le 0\) \{\r?\n            \$failures \+= [^\r\n]+\r?\n          \}\r?\n          ' + [regex]::Escape($signal) + '\r?$'
+        if ($run -cnotmatch ('(?m)^        id: ' + $id + '\r?$') -or
+            $envBlock -cnotmatch '(?m)^          DESKTOP_AI_COMPANION_HOST_SELFTEST_EVIDENCE: \$\{\{ runner\.temp \}\}\\host-selftest-evidence\r?$' -or
+            $run -cnotmatch $snapshot -or $run -cnotmatch $afterHost -or [regex]::Matches($run, 'host_selftests_failed=true').Count -ne 1) {
+            "$workflow does not report the failures added by its host runner from the designated evidence directory"
+        }
+        $requiredIf = '        if: ${{ !cancelled() && steps.ID.outcome == ''failure'' && steps.ID.outputs.host_selftests_failed == ''true'' && steps.ID.outputs.host_marker_directory != '''' }}'.Replace('ID', $id)
+        $requiredPath = '          path: ${{ steps.ID.outputs.host_marker_directory }}'.Replace('ID', $id)
+        if ($upload -cnotmatch ('(?m)^' + [regex]::Escape($requiredIf) + '\r?$') -or
+            $upload -cnotmatch '(?m)^        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9(?:[ \t]+#.*)?\r?$' -or
+            $upload -cnotmatch ('(?m)^        with:\r?\n          name: host-selftest-markers\r?\n' + [regex]::Escape($requiredPath) + '\r?$')) {
+            "$workflow does not limit its pinned upload to the failed host's reported marker directory"
+        }
+    }
+})
+Assert-True ($hostMarkerFaults.Count -eq 0) (
+    "CI host markers: build.yml and release.yml upload only the host runner's failure evidence" +
+    $(if ($hostMarkerFaults.Count) { ' -- ' + ($hostMarkerFaults -join '; ') } else { '' }))
 # THE GATE'S LOG NAMES THE COMMIT IT JUDGED (N-bd-int-w3-10): run-gate.ps1 prints GATE-COMMIT, HEAD read by git rev-parse and
 # the tree's state read by git status, inside its try and BEFORE the first build header, so a saved log is tied to a commit
 # by its own text. Comment-stripped; the order is asserted, not the presence of the line alone.

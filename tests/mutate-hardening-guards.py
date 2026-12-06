@@ -8739,6 +8739,25 @@ CASES += (
      b"            balloonAvailability = GetBalloonAvailability;",
      b"            balloonAvailability = () => BalloonAvailability.Ready;",
      "the production tray reports balloons ready only for a visible assigned icon whose shell presence is not false"),
+    ("ci-hostmarkers: the build omits the host marker upload step", BUILD_YML,
+     b"      - name: Keep the host self-test markers of a red run\n"
+     b"        if: ${{ !cancelled() && steps.host_selftests.outcome == 'failure' && steps.host_selftests.outputs.host_selftests_failed == 'true' && steps.host_selftests.outputs.host_marker_directory != '' }}\n"
+     b"        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2\n"
+     b"        with:\n"
+     b"          name: host-selftest-markers\n"
+     b"          path: ${{ steps.host_selftests.outputs.host_marker_directory }}\n"
+     b"          if-no-files-found: warn\n"
+     b"          retention-days: 30\n",
+     b"", "CI host markers: build.yml and release.yml upload only the host runner's failure evidence"),
+    ("ci-hostmarkers: the release marker upload loses its failure condition", RELEASE_YML,
+     b"        if: ${{ !cancelled() && steps.release_tests.outcome == 'failure' && steps.release_tests.outputs.host_selftests_failed == 'true' && steps.release_tests.outputs.host_marker_directory != '' }}\n",
+     b"", "CI host markers: build.yml and release.yml upload only the host runner's failure evidence"),
+    ("ci-hostmarkers: the publisher copies dp files by pattern instead of registered name", SELFTESTS,
+     b"        foreach ($name in $Names) {\n"
+     b"            $source = Join-Path $LogDirectory $name\n",
+     b"        foreach ($name in @(Get-ChildItem -LiteralPath $LogDirectory -Filter 'dp-*.txt' -File | Select-Object -ExpandProperty Name)) {\n"
+     b"            $source = Join-Path $LogDirectory $name\n",
+     "CI host markers: build.yml and release.yml upload only the host runner's failure evidence"),
 )
 
 

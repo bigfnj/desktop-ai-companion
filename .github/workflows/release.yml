@@ -353,6 +353,7 @@ jobs:
         # (N-remembrance-pull-shutdown-flake-01, whose first failure was in this step and kept nothing).
         env:
           DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE: ${{ runner.temp }}\module-selftest-evidence
+          DESKTOP_AI_COMPANION_HOST_SELFTEST_EVIDENCE: ${{ runner.temp }}\host-selftest-evidence
         run: |
           $outputRoot = 'build\DesktopAICompanionPortable\bin\Release\x64'
           $exe = Join-Path $outputRoot 'DesktopAICompanion.exe'
@@ -374,6 +375,7 @@ jobs:
             }
           }
           $output = @()
+          $beforeHostFailures = $failures.Count
           $runnerAborted = $false
           try { $output = @(& .\tests\Invoke-SelfTests.ps1 -ExecutablePath $exe -OutputRoot $outputRoot -UseCiInheritedEnvironment) }
           catch {
@@ -388,6 +390,7 @@ jobs:
           if (-not $runnerAborted -and $selfTestCount -le 0) {
             $failures += "Invoke-SelfTests.ps1 reported $selfTestCount flags, so it did no work"
           }
+          if ($failures.Count -gt $beforeHostFailures) { Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'host_selftests_failed=true' }
           foreach ($checkScript in @('tests\Test-ModuleSelfTests.ps1', 'tests\Invoke-OfflineScriptChecks.ps1',
                                      'packaging\Test-AtomicPublish.ps1', 'packaging\Test-StagingPathSafety.ps1',
                                      'tests\runtime-hardening-selftest.ps1', 'tests\Test-AgentBroker.ps1',
@@ -409,6 +412,15 @@ jobs:
             foreach ($failure in $failures) { Write-Host "FAIL: $failure" }
             throw "$($failures.Count) failure(s) in the build being released; nothing was published."
           }
+
+      - name: Keep the host self-test markers of a red run
+        if: ${{ !cancelled() && steps.release_tests.outcome == 'failure' && steps.release_tests.outputs.host_selftests_failed == 'true' && steps.release_tests.outputs.host_marker_directory != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: host-selftest-markers
+          path: ${{ steps.release_tests.outputs.host_marker_directory }}
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Keep the module self-test markers of a red run
         # Only when the module self-tests themselves failed: the test step runs eight runners, and only the

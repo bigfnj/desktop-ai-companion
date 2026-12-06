@@ -224,12 +224,45 @@ function Get-HostSelfTestFloorFailure([string]$Flag, [string]$MarkerPath, [ref]$
     }
 }
 
+# A hosted runner discards its private TEMP after the job. On a failed run, keep the
+# original marker bytes for registered selectors that actually ran. Publish the path
+# only after the complete set has been moved to a fresh destination.
+function Copy-HostSelfTestMarkers([string]$LogDirectory, [string]$Destination, [ValidatePattern('\Adp-[^\\/:*?"<>|\x00-\x1f]+\.txt\z')][string[]]$Names) {
+    $target = [IO.Path]::GetFullPath($Destination)
+    $staging = Join-Path ([IO.DirectoryInfo]::new($target).Parent.FullName) ('.host-selftest-' + [guid]::NewGuid().ToString('N'))
+    $copied = 0
+    New-Item -ItemType Directory -Path $staging -ErrorAction Stop | Out-Null
+    try {
+        foreach ($name in $Names) {
+            $source = Join-Path $LogDirectory $name
+            if (-not [IO.File]::Exists($source)) { continue }
+            if ([IO.File]::GetAttributes($source) -band [IO.FileAttributes]::ReparsePoint) { continue }
+            [IO.File]::Copy($source, (Join-Path $staging $name))
+            $copied++
+        }
+        if ($copied) {
+            [IO.Directory]::Move($staging, $target)
+            if ($env:GITHUB_OUTPUT) {
+                [IO.File]::AppendAllText($env:GITHUB_OUTPUT, 'host_marker_directory=' + $target + [Environment]::NewLine)
+            }
+        } else {
+            Write-Warning 'The failed host run produced no registered marker files to upload.'
+        }
+    } finally {
+        if ([IO.Directory]::Exists($staging)) {
+            foreach ($name in $Names) { [IO.File]::Delete((Join-Path $staging $name)) }
+            [IO.Directory]::Delete($staging)
+        }
+    }
+}
+
 if (-not (Test-Path -LiteralPath $ExecutablePath)) {
     Write-Output ($FailurePrefix + "the executable is missing: $ExecutablePath")
     Write-Output ($CountPrefix + $gradedCount)
     return
 }
 
+$anyFailure = $false
 if ($OutputRoot) {
     foreach ($moduleId in $RequiredModules) {
         # The DLL, not the folder. Checking the directory is what let a stale build keep the gate
@@ -241,6 +274,7 @@ if ($OutputRoot) {
         $moduleDirectory = Join-Path $OutputRoot (Join-Path 'modules' $moduleId)
         if (-not (Test-Path -LiteralPath $moduleDirectory)) {
             Write-Output ($FailurePrefix + "module '$moduleId' is missing from the build output; its self-test would skip-pass")
+            $anyFailure = $true
             continue
         }
         # Anchored on the .deps.json, which names the module's OWN assembly. Counting *.dll is not
@@ -263,17 +297,20 @@ if ($OutputRoot) {
         if ($depsFiles.Count -eq 0) {
             if ($depsOptOut -notcontains $moduleId) {
                 Write-Output ($FailurePrefix + "module '$moduleId' has no *.deps.json in the build output, so nothing here can confirm its own assembly was built; add it to `$depsOptOut only if the project sets GenerateDependencyFile=false on purpose")
+                $anyFailure = $true
             }
         }
         elseif ($depsOptOut -contains $moduleId) {
             # The opt-out went stale: the project now emits a deps file, so the exemption is hiding a
             # check that could run.
             Write-Output ($FailurePrefix + "module '$moduleId' is listed in `$depsOptOut but DOES emit $($depsFiles[0].Name); remove it from the opt-out so its assembly is checked")
+            $anyFailure = $true
         }
         foreach ($deps in $depsFiles) {
             $assemblyName = $deps.Name -replace '\.deps\.json$', ''
             if (-not (Test-Path -LiteralPath (Join-Path $moduleDirectory ($assemblyName + '.dll')))) {
                 Write-Output ($FailurePrefix + "module '$moduleId' has $($deps.Name) but no $assemblyName.dll; it was not built into the output and its self-test would load nothing or a stale copy")
+                $anyFailure = $true
             }
         }
     }
@@ -288,7 +325,8 @@ $previousTemp = $env:TEMP
 $previousTmp = $env:TMP
 New-Item -ItemType Directory -Path $LogDirectory -Force | Out-Null
 $childEnvironment = $null
-$anyFailure = $false
+$ranMarkers = [Collections.Generic.List[string]]::new()
+$unconfirmedChild = $false
 try {
     $env:TEMP = $LogDirectory
     $env:TMP = $LogDirectory
@@ -338,8 +376,10 @@ try {
             $gradedCount++
             continue
         }
+        if ($marker) { $ranMarkers.Add($marker) }
         if (-not $child.Exited) {
             $anyFailure = $true
+            if ($child.StopProblem) { $unconfirmedChild = $true }
             $stopStatus = if ($child.StopProblem) { $child.StopProblem } else { 'killed' }
             Write-Output ($FailurePrefix + ('{0} (did not exit in {1} s; {2})' -f $flag, $TimeoutSeconds, $stopStatus))
             Write-Host ('  FAIL  {0} -- did not exit in {1} s' -f $flag, $TimeoutSeconds) -ForegroundColor Red
@@ -465,6 +505,18 @@ try {
 finally {
     $env:TEMP = $previousTemp
     $env:TMP = $previousTmp
+    if ($gradedCount -lt $SelfTestFlags.Count) { $anyFailure = $true }
+    if ($anyFailure -and $env:DESKTOP_AI_COMPANION_HOST_SELFTEST_EVIDENCE) {
+        if ($unconfirmedChild) {
+            Write-Warning 'Host markers were withheld because a timed-out child may still be running.'
+        } else {
+            try {
+                Copy-HostSelfTestMarkers -LogDirectory $LogDirectory -Destination $env:DESKTOP_AI_COMPANION_HOST_SELFTEST_EVIDENCE -Names $ranMarkers.ToArray()
+            } catch {
+                Write-Warning ('Could not retain the host self-test markers: ' + $_.Exception.Message)
+            }
+        }
+    }
     if (-not $UseCiInheritedEnvironment) {
         Exit-SelfTestChildEnvironment -State $childEnvironment -KeepData:$anyFailure
     }
