@@ -8193,6 +8193,13 @@ CASES = (
      b'            if (directoryEnd - file.Position > maximumDirectoryBytes) throw MetadataLimit(maximumDirectoryBytes);\n',
      b'',
      "w2-studio R5: the ZIP checks use independently decoded end records and the record reader bounds its physical span"),
+    # Hardening only: deleting Check's early declared-size limit survives the current compiled probes (see the comment
+    # beside the compiled R6 rows), but the R5 source sequence requires that limit before the seek to the directory.
+    ("w2-studio R6 rows: Check loses its early declared-size limit (hardening only)",
+     os.path.join(REPO, "modules", "PetStudio", "SkinZipDirectory.cs"),
+     b'            if (directoryBytes > maximumDirectoryBytes) throw MetadataLimit(maximumDirectoryBytes);\n',
+     b'',
+     "w2-studio R5: the ZIP checks use independently decoded end records and the record reader bounds its physical span"),
 )
 
 

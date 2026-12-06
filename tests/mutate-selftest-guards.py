@@ -37399,7 +37399,10 @@ CASES += (
      "Studio bounds the physical directory before reading its first record"),
     # ---- w2-studio R6 rows (marathon-1201, R5-N1) ---- each validator call in SkinZipDirectory.Check miswired or
     # deleted, and the record reader's own bound removed. "w2-studio R6 rows:" for one --only.
-    # Not a row: deleting Check's declared-size limit is an equivalent mutant (SURVIVED); CheckRecords' bound throws the same message.
+    # Not a row: deleting Check's early declared-size limit is equivalent for the current compiled probes (SURVIVED at
+    # f94ede67), not in general. CheckRecords' bound then throws the same message after the seek to the directory. The
+    # metadata probe (SkinZipBudgetSelfCheck.cs:52) checks the refusal, not that seek, and the record-reader probe (:65)
+    # calls CheckRecords directly, past the early limit. The hardening catalogue's "(hardening only)" row pins the order.
     ("w2-studio R6 rows: S1 the span check compares the declared size with itself",
      os.path.join(REPO, "modules", "PetStudio", "SkinZipDirectory.cs"),
      b'CheckDirectoryLayout(hasZip64, entryCount, directoryStart, directoryBytes, directoryEnd);',
