@@ -139,6 +139,9 @@ $oldFailure = [Environment]::GetEnvironmentVariable('OFFLINE_DISPATCH_FAILURE', 
 $oldSilent = [Environment]::GetEnvironmentVariable('OFFLINE_DISPATCH_SILENT', 'Process')
 $count = 0
 try {
+    & (Join-Path $PSScriptRoot 'Test-OfflineDispatchExitCodes.ps1')
+    $count++
+
     # The criteria suite deliberately runs a failing child last. A caller forwarding
     # LASTEXITCODE must receive the suite's own verdict after all assertions pass.
     $criteriaPath = Join-Path $PSScriptRoot 'Test-BacklogCriteriaSources.ps1'
@@ -307,3 +310,4 @@ finally {
     if ([IO.Directory]::Exists($resolved)) { Remove-Item -LiteralPath $resolved -Recurse -Force }
 }
 Write-Output "OfflineDispatchChecks=$count"
+exit 0

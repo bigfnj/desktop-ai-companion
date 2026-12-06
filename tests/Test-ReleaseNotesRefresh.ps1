@@ -223,3 +223,4 @@ finally {
     if (Test-Path -LiteralPath $resolved) { throw 'Scratch folder remains after cleanup.' }
 }
 Write-Output ('ReleaseNotesChecks=' + $checks)
+exit 0

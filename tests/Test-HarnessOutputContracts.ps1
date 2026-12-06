@@ -150,3 +150,4 @@ foreach ($case in @(
 Remove-Item -LiteralPath Function:\dotnet
 & (Join-Path $PSScriptRoot 'Test-ModuleAssertionContracts.ps1')
 Write-Output "HarnessOutputChecks=$checks"
+exit 0

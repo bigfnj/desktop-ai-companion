@@ -320,6 +320,13 @@ CASES = (
          b"", MODULE_CLEANUP, "MODULE_COMMIT_GIT_TOPLEVEL_CASE:"),
     )
     for edition in ("desktop", "pwsh")
+) + tuple(
+    ("dispatch exit: %s must clear the child failure (%s)" % (target, edition), os.path.join(TESTS, target),
+     b"\nexit 0\n", b"\n", os.path.join(TESTS, "Test-OfflineDispatchExitCodes.ps1"), edition,
+     "OFFLINE_WRAPPER_EXIT: %s forwarded exit 17." % target)
+    for target in ("Test-OfflineScriptCheckDispatch.ps1", "Test-BuildSdkPin.ps1",
+                   "Test-HarnessOutputContracts.ps1", "Test-ReleaseNotesRefresh.ps1")
+    for edition in ("desktop", "pwsh")
 )
 
 
