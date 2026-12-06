@@ -106,7 +106,7 @@ namespace DesktopAICompanion.PetStudioModule
                 int locator = classicFooter - 20;
                 int zip64Footer = checked((int)BinaryPrimitives.ReadUInt64LittleEndian(zip64Bytes.AsSpan(locator + 8)));
                 uint zip64Size = checked((uint)BinaryPrimitives.ReadUInt64LittleEndian(zip64Bytes.AsSpan(zip64Footer + 40)));
-                uint zip64Start = checked((uint)BinaryPrimitives.ReadUInt64LittleEndian(zip64Bytes.AsSpan(zip64Footer + 48)));
+                uint zip64DirectoryStart = checked((uint)BinaryPrimitives.ReadUInt64LittleEndian(zip64Bytes.AsSpan(zip64Footer + 48)));
                 probe.Check("Studio rejects a classic entry count larger than the ZIP64 count in the same file", () =>
                     RefusesChangedHeader(zip64Bytes, directoryBytes, bytes =>
                         BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(classicFooter + 10), 4),
@@ -117,7 +117,7 @@ namespace DesktopAICompanion.PetStudioModule
                         "The skin ZIP has inconsistent central-directory metadata."));
                 probe.Check("Studio rejects a classic directory start beyond the ZIP64 start in the same file", () =>
                     RefusesChangedHeader(zip64Bytes, directoryBytes, bytes =>
-                        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(classicFooter + 16), checked(zip64Start + 1u)),
+                        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(classicFooter + 16), checked(zip64DirectoryStart + 1u)),
                         "The skin ZIP has inconsistent central-directory metadata."));
                 string zip64Dir = Path.Combine(root, "zip64-out");
                 probe.Check("Studio accepts a single-disk ZIP64 skin with a comment", () =>
