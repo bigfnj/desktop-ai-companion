@@ -3107,11 +3107,10 @@ namespace DesktopAICompanion
         /// own folder held, as every catalog operation reads it (N-audit-1201-F-C45, round 5). Three outcomes (round 6, Codex
         /// D's finding B): still there (<see cref="TickInstallOutcome.StillInstalled"/>) when the main file is a plain file
         /// in that folder; gone when the folder or the file is confirmed absent; otherwise not verified
-        /// (<see cref="TickInstallOutcome.InstallUnverified"/>, with the reason: a link, in use, unreadable). The held read
-        /// does not see through a link, a folder it may not list or a file another program holds, but the app's other
-        /// readers are not all held: the gallery's Use reads a pet by its path and follows links
-        /// (CompanionCatalog.TryReadPetXml), where only drag and drop refuses them (CompanionXmlValidator.TryOpenLocalXmlFile).
-        /// So a held read that fails is never taken for a companion that is gone.
+        /// (<see cref="TickInstallOutcome.InstallUnverified"/>, with the reason: a link, in use, unreadable).
+        /// The gallery's Use action also reads through held handles (CompanionCatalog.TryReadPetXml calls
+        /// CatalogFiles.ReadGalleryPetXml) and refuses links within the library. When the held check cannot
+        /// determine whether the main file is present, the install remains unverified.
         /// </summary>
         private static void MainStillThere(string libraryRoot, string entry, TickInstallOutcome outcome)
         {

@@ -575,9 +575,9 @@ namespace DesktopAICompanion
 
         /// <summary>
         /// Resolve a pet id to its raw animations.xml text. The built-in default (null/empty/"eSheep")
-        /// returns the embedded default; a folder id is read (BOM-stripped by File.ReadAllText, size-
-        /// bounded) from the library root first, then the bundled root. The text is validated by the
-        /// caller (StartUp.TryStageRuntime) before use.
+        /// returns the embedded default. A folder id is read from the library first, then the bundled
+        /// root only when the library source is absent. Decode the bounded bytes from the held file.
+        /// The caller (StartUp.TryStageRuntime) validates the text before use.
         /// </summary>
         internal static bool TryReadPetXml(string id, out string xml, out string error)
         {
@@ -597,19 +597,16 @@ namespace DesktopAICompanion
             foreach (string root in new[] { AppPaths.LibraryPetsDirectory, AppPaths.BundledPetsDirectory })
             {
                 if (string.IsNullOrEmpty(root)) continue;
-                string path = Path.Combine(root, id, "animations.xml");
-                if (!File.Exists(path)) continue;
+                byte[] bytes;
+                CatalogActResult result = CatalogFiles.ReadGalleryPetXml(root, id, MaximumPetXmlBytes, out bytes, out error);
+                if (result == CatalogActResult.AlreadyAbsent) continue;
+                if (result != CatalogActResult.Done) return false;
                 try
                 {
-                    if (new FileInfo(path).Length > MaximumPetXmlBytes)
-                    {
-                        error = "Pet file too large.";
-                        return false;
-                    }
-                    xml = File.ReadAllText(path);   // File.ReadAllText strips a leading UTF-8 BOM
+                    xml = PetXmlText.Decode(bytes, bytes.Length);
                     return true;
                 }
-                catch (Exception ex)
+                catch (DecoderFallbackException ex)
                 {
                     error = ex.Message;
                     return false;

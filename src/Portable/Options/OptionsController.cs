@@ -32,6 +32,7 @@ namespace DesktopAICompanion.Options
     // The two panes still bind Program.Mainthread directly for those, and UsePet still reads Program.MyData
     // for the active-id write: finishing the seam means injecting the store too, which is a refactor of
     // the pane's construction. The active-choice file test records calls on this interface.
+    // The gallery Use self-test supplies a recording runtime and a private store.
     internal interface ICompanionRuntime
     {
         /// <summary>The id of the active pet, already normalised (an absent or unsafe value becomes the

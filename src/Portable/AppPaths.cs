@@ -67,7 +67,10 @@ namespace DesktopAICompanion
         /// the lean MSI install, so every consumer must tolerate its non-existence. Bundled pets are still
         /// run through <see cref="CompanionXmlValidator"/> before use.
         /// </summary>
-        public static string BundledPetsDirectory { get { return Path.Combine(ExecutableDirectory, "companions"); } }
+        public static string BundledPetsDirectory { get { return BundledOverrideForSelfTest ?? Path.Combine(ExecutableDirectory, "companions"); } }
+
+        // Lets gallery tests exercise bundled fallback without reading or writing the installed companions.
+        internal static string BundledOverrideForSelfTest { get; set; }
 
         /// <summary>Writable pet library under the data root: where pets downloaded from the
         /// runtime catalog are installed, alongside the read-only bundled pets beside the exe.</summary>

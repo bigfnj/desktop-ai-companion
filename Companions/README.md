@@ -33,6 +33,8 @@ To test one, drag a local `animations.xml` onto a running companion, or start:
 Only bounded, reparse-free local XML files are accepted. Remote `webxml=` and legacy `install=`
 arguments are recognised and refused. A rejected dropped file leaves the current companion unchanged.
 
+In the gallery, **Use** looks for the selected pet in the configured library first. The library can be redirected to another local folder. The pet's own directory and its `animations.xml` must be ordinary filesystem entries beneath that root. A missing library copy lets the gallery use the bundled copy. If the library copy exists but cannot be loaded, the gallery shows the reason and keeps the current companion.
+
 There is no separate validator executable. The previous instructions here built a `Tools\PetTester.sln`
 against a `.\Pets\` directory; neither has existed since the rename, and validation now lives in the app
 itself. To convert a Shimeji skin instead of authoring by hand, use `tools/ShimejiConvert`.

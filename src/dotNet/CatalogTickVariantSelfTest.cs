@@ -22,7 +22,7 @@ namespace DesktopAICompanion
         private const string MainKey = "Alpha One";
         private const string HelperKey = "Helper_B";
 
-        internal static void Run(Action<string, bool> check)
+        internal static void Run(Action<string, bool> check, Action<string> note)
         {
             try { Parsing(check); }
             catch (Exception ex) { check("tick variant: the parse checks threw " + ex.GetType().Name + ": " + ex.Message, false); }
@@ -34,6 +34,8 @@ namespace DesktopAICompanion
             catch (Exception ex) { check("tick variant: the library checks threw " + ex.GetType().Name + ": " + ex.Message, false); }
             try { Files(check); }
             catch (Exception ex) { check("catalog install: the file primitive checks threw " + ex.GetType().Name + ": " + ex.Message, false); }
+            try { GalleryFileAccess(check, false, note); }
+            catch (Exception ex) { check("gallery file access: " + ex.GetType().Name + ": " + ex.Message, false); }
         }
 
         // ---- the catalog parser -------------------------------------------------------------------------------------

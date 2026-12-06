@@ -23,6 +23,7 @@ namespace DesktopAICompanion
         public string Reason = "";
         /// <summary>Unreadable because another program holds the file open (a sharing violation).</summary>
         public bool InUse;
+        public bool TooLarge;
 
         public bool SameAs(CatalogFileObservation other)
         {
@@ -509,6 +510,8 @@ namespace DesktopAICompanion
         private const uint GenericWrite = 0x40000000;
         private const uint Delete = 0x00010000;
         private const uint FileReadAttributes = 0x00000080;
+        // FILE_TRAVERSE participates in share checking without granting directory enumeration.
+        private const uint FileTraverse = 0x00000020;
         /// <summary>FILE_LIST_DIRECTORY. A held folder is opened with it because a handle that may only read attributes
         /// takes no part in share checks: such a handle did NOT keep the folder from being renamed once no file in it
         /// was open (found by round two's move of the race point to the replace itself).</summary>
@@ -670,7 +673,8 @@ namespace DesktopAICompanion
             return ObserveAt(path, null, maximumBytes, out bytes);
         }
 
-        internal static CatalogFileObservation ObserveAt(string path, string folderFinal, int maximumBytes, out byte[] bytes)
+        internal static CatalogFileObservation ObserveAt(string path, string folderFinal, int maximumBytes, out byte[] bytes,
+            Action<SafeFileHandle> afterAdmission = null)
         {
             bytes = null;
             SafeFileHandle handle;
@@ -709,11 +713,21 @@ namespace DesktopAICompanion
                     string outside = ContainmentProblem(handle, folderFinal);
                     if (outside != null) return new CatalogFileObservation { State = CatalogFileState.Unreadable, Reason = outside };
                 }
+                // Refuse a known oversized file before reading. The streaming check below still
+                // bounds the bytes if the size changes after this observation.
+                ulong length = ((ulong)information.FileSizeHigh << 32) | information.FileSizeLow;
+                if (maximumBytes >= 0 && length > (ulong)maximumBytes) return OversizedFile(maximumBytes);
+                if (afterAdmission != null) afterAdmission(handle);
                 MemoryStream collected = maximumBytes >= 0 ? new MemoryStream() : null;
                 CatalogFileObservation seen = HashHandle(handle, maximumBytes, collected);
                 if (seen.State == CatalogFileState.Hashed && collected != null) bytes = collected.ToArray();
                 return seen;
             }
+        }
+
+        private static CatalogFileObservation OversizedFile(int maximumBytes)
+        {
+            return new CatalogFileObservation { State = CatalogFileState.Unreadable, TooLarge = true, Reason = "larger than " + maximumBytes + " bytes" };
         }
 
         private static bool IsFolderOrLink(string path)
@@ -739,7 +753,8 @@ namespace DesktopAICompanion
                 while (true)
                 {
                     int read;
-                    if (!ReadFile(handle, buffer, buffer.Length, out read, IntPtr.Zero))
+                    int wanted = collect == null ? buffer.Length : (int)Math.Min(buffer.Length, maximumBytes - total + 1);
+                    if (!ReadFile(handle, buffer, wanted, out read, IntPtr.Zero))
                     {
                         int error = Marshal.GetLastWin32Error();
                         bool locked = error == ErrorLockViolation;
@@ -750,7 +765,7 @@ namespace DesktopAICompanion
                     if (collect != null)
                     {
                         if (total > maximumBytes)
-                            return new CatalogFileObservation { State = CatalogFileState.Unreadable, Reason = "larger than " + maximumBytes + " bytes" };
+                            return OversizedFile(maximumBytes);
                         collect.Write(buffer, 0, read);
                     }
                     sha.AppendData(buffer, 0, read);
@@ -759,6 +774,154 @@ namespace DesktopAICompanion
                 foreach (byte b in sha.GetHashAndReset()) hex.Append(b.ToString("x2", System.Globalization.CultureInfo.InvariantCulture));
                 return new CatalogFileObservation { State = CatalogFileState.Hashed, Hash = hex.ToString() };
             }
+        }
+
+        /// <summary>Read the named installed pet from one configured root. Only a genuine absence
+        /// permits the caller to try its next root. The installed root may itself be redirected locally.</summary>
+        internal static CatalogActResult ReadGalleryPetXml(string libraryRoot, string id, int maximumBytes,
+            out byte[] bytes, out string error, Action<SafeFileHandle> afterAdmission = null)
+        {
+            bytes = null;
+            error = null;
+            try
+            {
+                if (!SecureDownload.IsSafeId(id) || !GalleryRootSpelling(libraryRoot) || maximumBytes < 0)
+                {
+                    error = "The installed pet needs a valid ID and an absolute local library path.";
+                    return CatalogActResult.Unsafe;
+                }
+                string path = Path.GetFullPath(libraryRoot);
+                SafeFileHandle root;
+                string rootFinal;
+                CatalogFolderOpen refused = OpenRoot(path, id, out root, out rootFinal, FileTraverse | FileReadAttributes);
+                if (refused != null)
+                {
+                    if (refused.Result == CatalogActResult.AlreadyAbsent && !GalleryRootWasMissing(path))
+                    {
+                        error = "The configured pet library or one of its parents could not be resolved.";
+                        return CatalogActResult.Unsafe;
+                    }
+                    error = refused.Reason;
+                    return refused.Result;
+                }
+                using (root)
+                {
+                    // FinalPathOf trims a trailing separator, including the one on a drive root.
+                    if (!LocalGalleryDrive(rootFinal + "\\"))
+                    {
+                        error = "The configured pet library does not resolve to a local drive.";
+                        return CatalogActResult.Unsafe;
+                    }
+                    string rootId = IdentityOf(root);
+                    string rootPath = rootFinal.EndsWith(":", StringComparison.Ordinal) ? rootFinal + "\\" : rootFinal;
+                    string entryPath = rootFinal + "\\" + id;
+                    SafeFileHandle entry = CreateFile(entryPath, FileTraverse | FileReadAttributes, ShareRead | ShareWrite, IntPtr.Zero,
+                        OpenExisting, FileFlagOpenReparsePoint | FileFlagBackupSemantics, IntPtr.Zero);
+                    CatalogFolderOpen opened = CheckHeld(entryPath, rootFinal, null, entry);
+                    using (opened.Folder)
+                    {
+                        if (rootId == null || rootId != IdentityAt(rootPath, true))
+                        {
+                            error = "The configured pet library changed while opening the entry.";
+                            return CatalogActResult.Unsafe;
+                        }
+                        if (opened.Folder == null)
+                        {
+                            error = opened.Reason;
+                            return opened.Result;
+                        }
+                        if (!GalleryParentIs(entry, rootId))
+                        {
+                            error = "The opened pet entry does not belong to the held library.";
+                            return CatalogActResult.Unsafe;
+                        }
+                        string entryId = IdentityOf(entry);
+                        string folder = opened.Folder.FinalPath;
+                        CatalogFileObservation seen = ObserveAt(Path.Combine(folder, "animations.xml"), folder,
+                            maximumBytes, out bytes, file =>
+                            {
+                                if (!GalleryParentIs(file, entryId))
+                                    throw new IOException("The opened pet XML does not belong to the held entry.");
+                                if (afterAdmission != null) afterAdmission(file);
+                            });
+                        if (seen.State == CatalogFileState.Hashed) return CatalogActResult.Done;
+                        if (seen.State == CatalogFileState.Absent && entryId != null && entryId == IdentityAt(folder, true))
+                        {
+                            error = "The installed pet XML is missing.";
+                            return CatalogActResult.AlreadyAbsent;
+                        }
+                        error = seen.TooLarge ? "Pet file too large." : seen.State == CatalogFileState.Absent
+                            ? "The pet entry changed while opening its XML." : seen.Reason;
+                        return seen.State == CatalogFileState.NotAFile ? CatalogActResult.NotAFile : CatalogActResult.Unreadable;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException ||
+                ex is ArgumentException || ex is NotSupportedException || ex is System.Security.SecurityException)
+            {
+                bytes = null;
+                error = ex.Message;
+                return CatalogActResult.Unreadable;
+            }
+        }
+
+        // A local volume can be named by its GUID even when it has a drive letter. The
+        // opened root must still yield the same local DOS final path the catalog requires.
+        private static bool GalleryRootSpelling(string path)
+        {
+            const string prefix = @"\\?\Volume";
+            const int bracedGuidLength = 38;
+            int separator = prefix.Length + bracedGuidLength;
+            return LocalGalleryDrive(path) || (path != null && path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                path.Length > separator && path[separator] == '\\' &&
+                Guid.TryParseExact(path.AsSpan(prefix.Length, bracedGuidLength), "B", out _));
+        }
+
+        private static bool LocalGalleryDrive(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            if (path.StartsWith(@"\\?\", StringComparison.Ordinal)) path = path.Substring(4);
+            if (path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' ||
+                (path[2] != '\\' && path[2] != '/')) return false;
+            DriveType type = new DriveInfo(path.Substring(0, 3)).DriveType;
+            return type == DriveType.Fixed || type == DriveType.Removable || type == DriveType.CDRom || type == DriveType.Ram;
+        }
+
+        private static bool GalleryParentIs(SafeFileHandle child, string heldParentId)
+        {
+            string final = FinalPathOf(child);
+            string parent = final == null ? null : Path.GetDirectoryName(final);
+            return heldParentId != null && parent != null && heldParentId == IdentityAt(parent, true);
+        }
+
+        // A failed following open can also mean a dangling configured link. Locate the nearest
+        // existing component without following its last segment. A missing child of a live local
+        // directory is absent; an existing but unreachable component is a refusal.
+        private static bool GalleryRootWasMissing(string root)
+        {
+            for (string path = root; path != null; path = Path.GetDirectoryName(path))
+            {
+                using (SafeFileHandle entry = CreateFile(path, FileReadAttributes, ShareRead | ShareWrite | ShareDelete,
+                    IntPtr.Zero, OpenExisting, FileFlagOpenReparsePoint | FileFlagBackupSemantics, IntPtr.Zero))
+                {
+                    if (entry.IsInvalid)
+                    {
+                        int code = Marshal.GetLastWin32Error();
+                        if (code == ErrorFileNotFound || code == ErrorPathNotFound) continue;
+                        return false;
+                    }
+                    if (path == root) return false;
+                    using (SafeFileHandle parent = CreateFile(path, FileReadAttributes, ShareRead | ShareWrite, IntPtr.Zero,
+                        OpenExisting, FileFlagBackupSemantics, IntPtr.Zero))
+                    {
+                        ByHandleFileInformation info;
+                        return !parent.IsInvalid && GetFileInformationByHandle(parent, out info) &&
+                            ((FileAttributes)info.FileAttributes & FileAttributes.Directory) != 0 &&
+                            LocalGalleryDrive(FinalPathOf(parent) + "\\");
+                    }
+                }
+            }
+            return false;
         }
 
         // ---- folders ----------------------------------------------------------------------------------------------
@@ -782,13 +945,14 @@ namespace DesktopAICompanion
 
         /// <summary>The library root, opened by handle (following a link to it: the root is wherever the user's library
         /// is) and held, sharing read and write but not delete, with its final path. Null on success, else why not.</summary>
-        private static CatalogFolderOpen OpenRoot(string libraryRoot, string id, out SafeFileHandle root, out string rootFinal)
+        private static CatalogFolderOpen OpenRoot(string libraryRoot, string id, out SafeFileHandle root, out string rootFinal,
+            uint access = FileListDirectory | FileReadAttributes)
         {
             root = null;
             rootFinal = null;
             if (string.IsNullOrEmpty(libraryRoot) || !SecureDownload.IsSafeId(id))
                 return new CatalogFolderOpen { Result = CatalogActResult.Unsafe, Reason = "\"" + (id ?? "") + "\" is not a library folder name" };
-            SafeFileHandle handle = CreateFile(libraryRoot, FileListDirectory | FileReadAttributes, ShareRead | ShareWrite, IntPtr.Zero, OpenExisting,
+            SafeFileHandle handle = CreateFile(libraryRoot, access, ShareRead | ShareWrite, IntPtr.Zero, OpenExisting,
                 FileFlagBackupSemantics, IntPtr.Zero);
             if (handle.IsInvalid)
             {
@@ -819,6 +983,11 @@ namespace DesktopAICompanion
         {
             SafeFileHandle handle = CreateFile(path, FileListDirectory | FileReadAttributes, ShareRead | ShareWrite, IntPtr.Zero, OpenExisting,
                 FileFlagOpenReparsePoint | FileFlagBackupSemantics, IntPtr.Zero);
+            return CheckHeld(path, parentFinal, ownedParent, handle);
+        }
+
+        private static CatalogFolderOpen CheckHeld(string path, string parentFinal, SafeFileHandle ownedParent, SafeFileHandle handle)
+        {
             if (handle.IsInvalid)
             {
                 int error = Marshal.GetLastWin32Error();

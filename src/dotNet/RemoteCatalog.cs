@@ -2127,7 +2127,7 @@ namespace DesktopAICompanion
             }
 
             // ---- lane bl/c: a companion's tick variant (N-shipped-shimeji-tick-01) ----
-            CatalogTickVariantSelfTest.Run(Check);
+            CatalogTickVariantSelfTest.Run(Check, note => report.AppendLine(note));
 
             report.AppendLine("catalog_parse=" + (ok ? "PASS" : "FAIL"));
             report.AppendLine(ok ? "RESULT=PASS" : "RESULT=FAIL");

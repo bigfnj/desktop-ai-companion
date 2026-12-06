@@ -180,6 +180,10 @@ namespace DesktopAICompanion
             {
                 Environment.Exit(DesktopAICompanion.ProcessIcon.SelfTest() ? 0 : 1);
             }
+            if (args != null && Array.IndexOf(args, "--catalog-gallery-selftest") >= 0)
+            {
+                Environment.Exit(DesktopAICompanion.CatalogTickVariantSelfTest.RunGallery() ? 0 : 1);
+            }
             if (args != null && Array.IndexOf(args, "--catalog-selftest") >= 0)
             {
                 Environment.Exit(DesktopAICompanion.RemoteCatalogClient.SelfTest() ? 0 : 1);
@@ -508,7 +512,7 @@ namespace DesktopAICompanion
                 "--module-host-selftest", "--fortunes-selftest", "--fortunes-engine-selftest",
                 "--fortunes-smart-progress-selftest", "--aibrain-selftest", "--petstudio-selftest", Plugins.PetStudioModuleSelfTest.FilesFlag,
                 "--wpf-options-selftest", "--trayquestions-selftest", "--fullscreen-selftest",
-                "--desktopwindows-selftest", "--traywatcher-selftest", "--catalog-selftest", "--catalog-peer",
+                "--desktopwindows-selftest", "--traywatcher-selftest", "--catalog-selftest", "--catalog-gallery-selftest", "--catalog-peer",
                 "--online-selftest", "--security-selftest", "--resource-churn-selftest",
                 Shimeji.ParityRunCommand.Flag, Shimeji.ShimejiWindowSelfTest.Flag, LastChance.SelfTestFlag
             };

@@ -121,6 +121,7 @@
     <Compile Include="dotNet\DiagnosticLog.cs" />
     <Compile Include="dotNet\FactoryReset.cs" />
     <Compile Include="dotNet\CompanionCatalog.cs" />
+    <Compile Include="dotNet\PetXmlText.cs" />
     <Compile Include="dotNet\CompanionCatalog.Packs.cs" />
     <Compile Include="dotNet\CompanionPackIndex.cs" />
     <Compile Include="dotNet\PackValidator.cs" />
@@ -132,6 +133,8 @@
     <Compile Include="dotNet\CatalogTickInstall.cs" />
     <Compile Include="dotNet\CatalogTickVariantSelfTest.cs" />
     <Compile Include="dotNet\CatalogTickVariantSelfTest.Rule.cs" />
+    <Compile Include="dotNet\CatalogTickVariantSelfTest.Gallery.cs" />
+    <Compile Include="dotNet\CatalogTickVariantSelfTest.GalleryUse.cs" />
     <Compile Include="dotNet\CompanionTypeRegistry.cs" />
     <Compile Include="dotNet\StartupRegistration.cs" />
     <Compile Include="Portable\Options\OptionsController.cs" />

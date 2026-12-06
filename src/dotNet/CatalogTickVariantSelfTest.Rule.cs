@@ -2819,8 +2819,8 @@ namespace DesktopAICompanion
                 // ---- B: "Uninstalled" only of a main file confirmed gone ------------------------------------------------------------
                 // A finished install with the user's notes beside it, uninstalled: the app's files go, the notes keep the folder
                 // and the record stays as a tombstone. Before the main file is looked at for the last time, another program moves
-                // the folder out of the library, puts an animations.xml in it and leaves a link in its place: the gallery's Use,
-                // which reads by path, could load it. The held look cannot check it, so the result says that, and why.
+                // the folder out of the library, adds an animations.xml there and leaves a link at its old name. The gallery's
+                // held XML reader refuses the linked entry. The final catalog check reports that the install could not be verified.
                 reset();
                 File.WriteAllText(Path.Combine(mainDir, "notes.txt"), "the user's notes");
                 string movedEntry = Path.Combine(outside, "entry-moved");
