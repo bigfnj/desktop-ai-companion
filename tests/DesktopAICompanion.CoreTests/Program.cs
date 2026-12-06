@@ -84,6 +84,7 @@ namespace DesktopAICompanion
                 Run("Settings capped pet mix merge refuses a dropped change", TestSettingsCappedPetMixMerge);
                 Run("Settings capped muted pets merge refuses a dropped change", TestSettingsCappedMutedPetsMerge);
                 Run("Settings capped pet mix merge refuses dropping the other instance's entry", TestSettingsCappedPetMixOtherEntry);
+                Run("C33 tray menu clips whole code points", TestTrayMenuQuestionText);
                 Run("Tray questions: a press at or after the absolute deadline answers TimedOut", TestTrayQuestionDeadlinePress);
                 Run("Tray questions: a card that could not be shown is not reported as shown", TestTrayQuestionFailedShow);
                 Run("Tray questions: the Answer row's override admits only the question it chose", TestTrayQuestionPresentingOverrideScope);

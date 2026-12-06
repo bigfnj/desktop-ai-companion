@@ -8719,6 +8719,14 @@ CASES = (
      b'ok &= PreferencesSelectionChecks(sb);',
      b'PreferencesSelectionChecks(sb);',
      "the headless preferences selector exits before UI startup and the stock WPF suite grades the same checks"),
+    ("w2-hostrt-b C33: the Answer tray item bypasses the bounded question",
+     os.path.join(REPO, "src", "dotNet", "ContextMenus.cs"),
+     b"TrayQuestionRules.ShortQuestionText(current.Text)", b"current.Text",
+     "w2-hostrt-b C33: Answer and No answer render the bounded tray question"),
+    ("w2-hostrt-b C33: the No answer tray item bypasses the bounded question",
+     os.path.join(REPO, "src", "dotNet", "ContextMenus.cs"),
+     b"TrayQuestionRules.ShortQuestionText(u.Text)", b"u.Text",
+     "w2-hostrt-b C33: Answer and No answer render the bounded tray question"),
 )
 
 

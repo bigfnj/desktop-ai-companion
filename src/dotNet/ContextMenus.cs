@@ -135,13 +135,6 @@ namespace DesktopAICompanion
         // open from the queue, like the module rows above. Present only when there is something to say.
         private readonly List<ToolStripItem> questionTrayItems = new List<ToolStripItem>();
 
-        /// <summary>The question's text shortened for a menu row: a menu is one line, and the card has the rest.</summary>
-        internal static string ShortQuestionText(string text, int max = 48)
-        {
-            string t = (text ?? "").Trim();
-            return t.Length <= max ? t : t.Substring(0, max - 1).TrimEnd() + "…";
-        }
-
         private void QuestionTray_Opening(object sender, System.ComponentModel.CancelEventArgs e)
         {
             ContextMenuStrip menu = ownedMenu;
@@ -163,7 +156,7 @@ namespace DesktopAICompanion
                 {
                     var answer = new ToolStripMenuItem
                     {
-                        Text = "Answer: " + ShortQuestionText(current.Text).Replace("&", "&&") + " (" + current.ModuleName.Replace("&", "&&") + ")",
+                        Text = "Answer: " + TrayQuestionRules.ShortQuestionText(current.Text).Replace("&", "&&") + " (" + current.ModuleName.Replace("&", "&&") + ")",
                         Font = boldItemFont,
                     };
                     answer.Click += delegate
@@ -181,7 +174,7 @@ namespace DesktopAICompanion
                     foreach (UnansweredQuestion u in missed)
                     {
                         string line = u.EndedLocal.ToString("t", System.Globalization.CultureInfo.CurrentCulture) + "  "
-                            + ShortQuestionText(u.Text) + " → " + (u.AppliedLabel ?? "");
+                            + TrayQuestionRules.ShortQuestionText(u.Text) + " → " + (u.AppliedLabel ?? "");
                         list.DropDownItems.Add(new ToolStripMenuItem { Text = line.Replace("&", "&&"), Enabled = false });
                     }
                     list.DropDownItems.Add(new ToolStripSeparator());

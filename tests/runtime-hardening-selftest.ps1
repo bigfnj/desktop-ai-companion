@@ -9938,6 +9938,11 @@ Assert-True ($c25Program -cmatch 'using \(ProcessIcon pi = new ProcessIcon\(\)\)
     $c25Program -cmatch 'instanceLease\.Dispose\(\);\s*LaunchRequestedReplacement\(launchReplacement\);' -and
     $c25Program -cmatch 'void StartReplacement\(string reopenPane\)\s*\{\s*ProcessStartInfo info;\s*using \(Process self = Process\.GetCurrentProcess\(\)\)\s*info = ReplacementStartInfo\(Application\.ExecutablePath, reopenPane, self\.Id, StartTicksOf\(self\)\);\s*using \(Process replacement = Process\.Start\(info\)\)\s*\{\s*\}\s*\}') 'w2-hostrt-b C25: the live tray and predecessor-aware launcher supply the fatal step'
 
+$questionMenuC33 = Get-MethodBody $contextMenusCodeCore 'private void QuestionTray_Opening(object sender, System.ComponentModel.CancelEventArgs e)' $coreMemberStops
+Assert-True ($questionMenuC33 -match 'Text\s*=\s*"Answer: "\s*\+\s*TrayQuestionRules\.ShortQuestionText\(current\.Text\)\.Replace\("&", "&&"\)' -and
+    $questionMenuC33 -match 'string line\s*=\s*u\.EndedLocal\.ToString\([^;]+?\+\s*TrayQuestionRules\.ShortQuestionText\(u\.Text\)\s*\+' -and
+    $questionMenuC33.Contains('Text = line.Replace("&", "&&")')) 'w2-hostrt-b C33: Answer and No answer render the bounded tray question'
+
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
 # adds one carries this failure until then. The self-test aborts at its first failure, so whatever

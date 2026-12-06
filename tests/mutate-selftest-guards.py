@@ -40578,6 +40578,15 @@ CASES += (
      "C25_RESTART_HANDOFF"),
 )
 
+CASES += (
+    ("w2-hostrt-b C33: clip the tray label midway through a surrogate pair",
+     os.path.join(REPO, "src", "dotNet", "TrayQuestions.cs"),
+     b"DesktopAICompanion.ModuleKit.UnicodeTextProgress.TruncateAtCodePointBoundary(t, max - 1)",
+     b"t.Substring(0, max - 1)",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "C33_TRAY_CODE_POINT"),
+)
+
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this
