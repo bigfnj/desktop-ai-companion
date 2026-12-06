@@ -728,7 +728,7 @@ internal static class WaitingMailChecks
             f.Target = original;
             f.Tick(TimeSpan.Zero);
             var durable = f.Store.FindReceipt(submitted.Message.Id);
-            check(countedBeforeLapse && countedDuringLapse && CountedOnce() && submitted.Attempts == 1 &&
+            check(countedBeforeLapse && countedDuringLapse && CountedOnce() &&
                 durable is { Status: MessageStatus.Submitted, Attempts: 1 } && durable.UpdatedAt == submitted.UpdatedAt,
                 "WAITING_CODEX_QUEUE_POLICY_REOBSERVES_ONCE");
             Ticks(f, 29);

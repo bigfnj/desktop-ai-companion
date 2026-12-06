@@ -2324,7 +2324,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 128, ("worker", ("--waiti
                    # L2 measured45: E/lanes/D2/checks/l2-a10-r2/workerdirectoryshape.stdout.log.
                    ("worker", ("--directory-shape-only",)): 45,
                    ("worker", ("--benchmark-validation-only",)): 12,
-                   ("worker", ("--compact-receipts-only",)): 24, ("core", ("--reply-receipt-only",)): 43, ("core", ("--hygiene-only",)): 23, ("core", ("--peer-receipt-only",)): 22,
+                   ("worker", ("--compact-receipts-only",)): 24, ("core", ("--reply-receipt-only",)): 43, ("core", ("--hygiene-only",)): 24, ("core", ("--ack-cutoff-states-only",)): 1, ("core", ("--peer-receipt-only",)): 22,
                    ("core", ("--commit-timing-only",)): 9, ("worker", ("--receipt-wait-only",)): 24,
                    # A10 re-pinned 11/23/37: E/lanes/D2/r2/checks focused scope/instructions/pagination receipts; 10/23/36 is historical.
                    ("worker", ("--list-sessions-scope-only",)): 12, ("worker", ("--pagination-only",)): 39,
@@ -3776,7 +3776,7 @@ WITNESSES += (
             "ACK_FINAL_RETENTION: a paired message's duplicate final acknowledgement is retained one tick before its deadline and absent at the deadline"),
 )
 
-CORE_SUMMARIES = {("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
+CORE_SUMMARIES = {("--ack-cutoff-states-only",): "AgentBroker cutoff state smoke", ("--waiting-mail-only",): "AgentBroker waiting-mail smoke", ("--reply-receipt-only",): "AgentBroker reply receipt smoke", ("--hygiene-only",): "AgentBroker hygiene smoke", ("--peer-receipt-only",): "AgentBroker peer receipt smoke",
                   ("--commit-timing-only",): "AgentBroker commit timing smoke",
                   ("--uncertain-notices-only",): "AgentBroker uncertainty notice smoke",
                   ("--attachments-only",): "AgentBroker attachment envelope smoke"}
@@ -3955,6 +3955,14 @@ EXPECTED_COUNTS[("worker", FIXTURE_RULES)] = 4
 
 
 WITNESSES += (
+    Witness("ack-cutoff-guard-removed", STORE, "core", ("--ack-cutoff-states-only",),
+            (("""            if (previous.Message.ExpiresAt <= decidedAt - RecordGrace)
+            {
+                changed = false;
+                Fail("recipient_mismatch");
+            }
+""", "", 1),),
+            "ACK_CUTOFF_STATES: Accepted, Expired and Held keep their pre-cutoff answers and refuse at retention cutoff without a commit"),
     Witness("ack-first-retention", STORE, "core", ("--hygiene-only",),
             (("previous.Message.ExpiresAt <= decidedAt - RecordGrace",
               "previous.Status == outcome && previous.Message.ExpiresAt <= decidedAt - RecordGrace", 1),),

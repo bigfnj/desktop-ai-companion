@@ -33,14 +33,15 @@ complete `Uncertain`. Callers must serialize claim/submission/release per messag
 claims; this API does not provide a native reservation or an automatic retry loop.
 
 Expired queued/held messages cannot start. An authenticated duplicate retains the original receipt after
-session disconnection or expiry. Durable receipts are retained until 24 hours after message expiry, then
-removed during journal maintenance. Deduplication is bounded by that retention, not a lifetime guarantee.
+session disconnection or expiry. Local and paired receipt queries apply the 24-hour retention deadline after
+message expiry. Deduplication is bounded by that retention, not a lifetime guarantee.
 
 An ordinary public message this broker sent leaves `broker-state.json` once it is `Delivered` or `Refused` and is kept as a
 tombstone in `broker-tombstones.jsonl`: every field except the text, plus the text's SHA-256. A retry
 carrying the original text recovers the original receipt; any other text collides. `FindReceipt` and
-`Messages` answer a tombstone with an empty `Text`, which real text never is, and `FindReceiptWithText`
-answers it as unknown, which is what a paired broker is sent. `Held`, `Expired`, and every message from a
+`Messages` answer a tombstone with an empty `Text`. `FindReceiptWithText` looks up a full record without applying
+expiry. `PeerReceiptWithText` applies expiry first and returns only a full record visible to the requesting
+peer on that route. A tombstoned or unknown ID returns 404 to the peer. `Held`, `Expired`, and every message from a
 paired broker keep their text. Tombstones follow the same retention. `BrokerLimits.MaximumMessages` counts
 only messages with text, and `MaximumTombstones` bounds tombstones and those messages together, so an
 acknowledgement always has room. The journal is appended (tombstone first, then the snapshot without the

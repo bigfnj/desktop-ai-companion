@@ -6313,11 +6313,11 @@ not an oversight. The sending broker settles a message only by fetching `/federa
 whole message with its own copy, text included (`BrokerRuntime.ReconcilePeersAsync`, unchanged since 1.0.4). An empty
 `Text` passes a 1.0.4 peer's strict reader, because only null is refused, and that comparison then ignores the receipt
 on every pass. A 404 is ignored the same way. Either one leaves a delivered message at Submitted, and later Uncertain,
-on the sender for good. So only messages this broker sent become tombstones, and the route answers a tombstoned ID with
-404, as it answers an unknown one (`FindReceiptWithText`). Nothing legitimate asks for one: 1.0.4 and this version
-query only the receipts of messages they sent. Refused alternative: tombstoning an inbound message once its sender
-has fetched a final receipt. That turns a GET into a write and strands the sender at Uncertain whenever that one
-response is lost.
+on the sender for good. So only messages this broker sent become tombstones. The route applies expiry and looks up a
+full record visible to the requester through `PeerReceiptWithText`. A tombstoned or unknown ID returns 404.
+Brokers at 1.0.4 and this version query only the receipts of messages they sent. Tombstoning an inbound message on
+its sender's first final receipt GET would discard the text needed for a retry if that response were lost, leaving
+the sender at Uncertain.
 
 **Held keeps its text and still counts toward `message_limit`.** Held is not final: it can still become Delivered,
 Refused or Expired, the recipient that held it may read it again, and a paired sender keeps polling a Held receipt and

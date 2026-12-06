@@ -1028,9 +1028,8 @@ public sealed partial class BrokerStore : IDisposable
     }
 
     /// <summary>
-    /// Only a receipt that still carries its message text, so a tombstoned ID answers null exactly as an unknown one.
-    /// This is what a paired broker is sent. A 1.0.4 peer compares a receipt's whole message, Text included, before it
-    /// records the outcome, and would silently ignore an empty Text forever; it already handles "not found".
+    /// Looks up a full record in the current snapshot without applying expiry. A tombstoned or unknown ID returns null.
+    /// PeerReceiptWithText applies expiry and checks which full records the requesting peer may see.
     /// </summary>
     public MessageReceipt? FindReceiptWithText(Guid messageId)
     {

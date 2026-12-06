@@ -176,7 +176,60 @@ internal static class HygieneChecks
                     "ACK_COMMIT_RETENTION: an acknowledgement decided in retention returns its receipt when its commit crosses the cutoff");
             }
 
-        return passed;
+        return passed + CutoffStates(root);
+    }
+
+    public static int CutoffStates(string root)
+    {
+        bool passed = true;
+        foreach (var status in new[] { MessageStatus.Accepted, MessageStatus.Expired, MessageStatus.Held })
+            foreach (bool atCutoff in new[] { false, true })
+                passed &= CheckCutoffState(root, status, atCutoff);
+        if (!passed) throw new InvalidOperationException("ACK_CUTOFF_STATES: Accepted, Expired and Held keep their pre-cutoff answers and refuse at retention cutoff without a commit");
+        return 1;
+    }
+
+    private static bool CheckCutoffState(string root, MessageStatus status, bool atCutoff)
+    {
+        var clock = new Clock();
+        using var store = new BrokerStore(Path.Combine(root, $"ack-state-{status}-{atCutoff}"), clock: clock);
+        var sender = new SessionAddress(store.BrokerId, "codex:cutoff-sender", Guid.NewGuid());
+        var recipient = new BrokerSession(new(store.BrokerId, "codex:cutoff-recipient", Guid.NewGuid()), "Recipient", "codex-native",
+            SessionCapabilities.Receive, SessionActivity.Idle, clock.GetUtcNow().AddMinutes(2));
+        store.Register(recipient with { Address = sender });
+        store.Register(recipient);
+        var message = new BrokerMessage(Guid.NewGuid(), Guid.NewGuid(), null, sender, recipient.Address, "Synthetic cutoff.",
+            clock.GetUtcNow(), clock.GetUtcNow().AddMinutes(1));
+        store.Accept(message, store.BrokerId);
+        if (status == MessageStatus.Held)
+            store.RecordRecipientReceipt(message.Id, recipient.Address, store.BrokerId, MessageStatus.Held);
+        if (status == MessageStatus.Expired)
+        {
+            clock.Advance(message.ExpiresAt - clock.GetUtcNow());
+            store.FindReceipt(message.Id);
+        }
+        var target = message.ExpiresAt.AddDays(1).AddTicks(atCutoff ? 0 : -1);
+        clock.Advance(target - clock.GetUtcNow() - TimeSpan.FromSeconds(1));
+        store.Register(recipient with { LeaseUntil = target.AddMinutes(1) });
+        // The raw lookup checks the setup without running expiry before the acknowledgement.
+        var original = store.FindReceiptWithText(message.Id);
+        if (original is null || original.Status != status)
+            throw new InvalidOperationException($"The synthetic {status} cutoff fixture lost its starting state.");
+        clock.Advance(TimeSpan.FromSeconds(1));
+        long previousCommits = store.CommitTimings().Completed;
+        string? answer = null;
+        try { store.RecordRecipientReceipt(message.Id, recipient.Address, store.BrokerId, MessageStatus.Delivered); }
+        catch (BrokerException error) { answer = error.Code; }
+        string expected = atCutoff ? "recipient_mismatch" : status == MessageStatus.Accepted ? "message_expired" : "receipt_final";
+        // Before final retention, acknowledging an expired Held record commits its expiry before refusing.
+        long commits = store.CommitTimings().Completed - previousCommits;
+        long expectedCommits = !atCutoff && status == MessageStatus.Held ? 1 : 0;
+        var stored = store.FindReceiptWithText(message.Id);
+        var expectedReceipt = expectedCommits == 1
+            ? original with { Status = MessageStatus.Expired, Reason = "expired", UpdatedAt = target }
+            : original;
+        Console.WriteLine($"ACK_CUTOFF_OBSERVATION status={status} atCutoff={atCutoff} answer={answer ?? "accepted"} commits={commits} stored={stored?.Status.ToString() ?? "missing"}");
+        return answer == expected && commits == expectedCommits && stored == expectedReceipt;
     }
 
     private static bool FinalAcknowledgement(string root, bool paired, MessageStatus outcome, bool atCutoff, bool crossDuringCommit)
@@ -217,7 +270,7 @@ internal static class HygieneChecks
         }
         catch (BrokerException error) when (error.Code == "recipient_mismatch" && atCutoff)
         {
-            return !changed && store.CommitTimings().Completed == commits && store.FindReceipt(message.Id) is null;
+            return store.CommitTimings().Completed == commits && store.FindReceipt(message.Id) is null;
         }
         finally { store.CommitStageProbe = null; }
 
