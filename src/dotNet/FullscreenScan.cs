@@ -30,6 +30,7 @@ namespace DesktopAICompanion
         public static bool[] BlockedMonitors(ICollection<IntPtr> petHandles)
         {
             Screen[] screens = Screen.AllScreens;
+            // AllScreens supplies a primary-screen fallback when WinForms enumerates no monitors.
             if (screens.Length == 0) return new bool[0];
 
             var monitors = new Rectangle[screens.Length];

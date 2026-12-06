@@ -36918,6 +36918,18 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "instance slots: a read-only slot lock file is reported as an unwritable data folder"),
+    ("w2-hostrt-b: C34 the first data-root lookup escapes the startup diagnostic",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b'            try { root = resolveRoot(); }\n'
+     b'            catch (Exception ex)\n'
+     b'            {\n'
+     b'                Exception cause = ex.GetBaseException();\n'
+     b'                ReportDataRootFault("(unresolvable)", cause.GetType().Name + ": " + cause.Message, report);\n'
+     b'                return null;\n'
+     b'            }\n',
+     b"            root = resolveRoot();\n",
+     HOST_CSPROJ, HOST_DLL, "--hardening-selftest", "dp-hardening-selftest.txt",
+     "C34 first root lookup reports startup diagnostic"),
     ("fbcore: F-B21 the footer refresh returns on a withdrawn offer before repainting again",
      os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs"),
      b"            await check().ConfigureAwait(true);\n"

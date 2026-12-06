@@ -3021,16 +3021,16 @@ CASES = (
     (
         "an unwritable data root reads as a running instance again",
         PROGRAM,
-        b"                if (!TryProbeDataRootWritable(out dataRootFault))\n",
-        b"                if (false && !TryProbeDataRootWritable(out dataRootFault))\n",
+        b"            if (!probeWritable(root, out dataRootFault))\n",
+        b"            if (false && !probeWritable(root, out dataRootFault))\n",
         "probes the data root for writability before it is reported",
     ),
     # RA-250: slot 1 is waited on for the whole lease timeout before slot 2 is tried, the shape as it shipped.
     (
         "the second instance waits out slot 1's lease timeout again",
         PROGRAM,
-        b"            IDisposable lease = TryAcquireInstanceSlot(1, 0) ?? TryAcquireInstanceSlot(2, 0);\n",
-        b"            IDisposable lease = TryAcquireInstanceSlot(1, InstanceSlotTimeoutMilliseconds) ?? TryAcquireInstanceSlot(2, 0);\n",
+        b"            IDisposable lease = TryAcquireInstanceSlot(root, 1, 0) ?? TryAcquireInstanceSlot(root, 2, 0);\n",
+        b"            IDisposable lease = TryAcquireInstanceSlot(root, 1, InstanceSlotTimeoutMilliseconds) ?? TryAcquireInstanceSlot(root, 2, 0);\n",
         "probed with no wait before either is retried",
     ),
     # RA-245: the refusal is disabled in place, so the wipe runs under a live instance again.

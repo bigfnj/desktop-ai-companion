@@ -46,6 +46,8 @@ namespace DesktopAICompanion
             try { Console.Error.WriteLine("Fatal shutdown: " + failure.Message); } catch { }
         }
 
+        // Main installs the domain handler before initializing WinForms. If a handle already exists,
+        // WinForms can refuse the mode change; the domain subscription above that call still applies.
         internal static void Install()
         {
             AppDomain.CurrentDomain.UnhandledException += OnUnhandled;
@@ -59,7 +61,7 @@ namespace DesktopAICompanion
         }
 
         /// <summary>Say what ended the process and end it. A second exception while the first is being handled waits for
-        /// that exit rather than racing it. Internal, with its outputs as parameters, for the self-test.</summary>
+        /// that exit rather than racing it. OnUnhandled supplies the production outputs and process exit; tests can substitute them.</summary>
         internal static void Handle(Exception ex, TextWriter error, Action<string> log, Action<int> exit)
         {
             if (Interlocked.Exchange(ref _handling, 1) != 0)

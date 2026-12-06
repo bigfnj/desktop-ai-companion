@@ -443,6 +443,7 @@ namespace DesktopAICompanion
             Func<bool[]> scan = TickScanForSelfTest;
             if (scan == null && Program.Mainthread == null) return false;
             Screen[] screens = Screen.AllScreens;
+            // WinForms supplies a primary-screen fallback when monitor enumeration returns none.
             if (screens.Length == 0)
             {
                 NoteFullscreenStandDown("no screens reported");
@@ -930,6 +931,7 @@ namespace DesktopAICompanion
             get
             {
                 int count = Screen.AllScreens.Length;
+                // AllScreens has at least its primary-screen fallback; a stale DisplayIndex is still possible.
                 if (count <= 0) return 0;
                 if (DisplayIndex < 0 || DisplayIndex >= count) DisplayIndex = 0;
                 return DisplayIndex;
@@ -2283,6 +2285,7 @@ namespace DesktopAICompanion
             try
             {
                 Screen[] screens = Screen.AllScreens;
+                // WinForms supplies a fallback screen; the separate scan below can still fail or change size.
                 if (screens.Length == 0) return false;
                 bool[] blocked = FullscreenScan.BlockedMonitors(
                     Program.Mainthread != null ? Program.Mainthread.SheepHandles() : null);
@@ -2357,6 +2360,7 @@ namespace DesktopAICompanion
         private void CheckFullScreen()
         {
             Screen[] screens = Screen.AllScreens;
+            // WinForms supplies a primary-screen fallback when monitor enumeration returns none.
             if (screens.Length == 0)
             {
                 // Each early exit below leaves this companion VISIBLE over whatever is fullscreen and

@@ -4641,20 +4641,25 @@ Assert-True ($logStartAt -ge 0 -and $migrateAt -gt $logStartAt -and $settingsLoa
 # (RA-247): CrossSessionLock answers one null for a held slot, a lock file it could not open and a directory it
 # could not create, so a portable copy in a read-only folder was told a second copy was running. The CONDITION
 # is asserted literally, not only the call's presence: a guard disabled in place leaves the call text standing.
-$leaseAt = $mainBodyCore.IndexOf('IDisposable instanceLease = TryAcquireInstanceSlot();')
-$probeAt = $mainBodyCore.IndexOf('if (!TryProbeDataRootWritable(out dataRootFault))')
-$runningAt = $mainBodyCore.IndexOf('Application is already running!')
-Assert-True ($leaseAt -ge 0 -and $probeAt -gt $leaseAt -and $runningAt -gt $probeAt) (
+$slotDecision = Get-MethodBody $programCodeCore 'internal static IDisposable OpenStartupSlot(' $coreMemberStops
+$mainUsesDecision = $mainBodyCore -cmatch 'IDisposable instanceLease = OpenStartupSlot\(\(\) => AppPaths\.DataRoot, TryAcquireInstanceSlot,\s*TryProbeDataRootWritable,.*?\);\s*if \(instanceLease == null\) return;'
+$lookupAt = $slotDecision.IndexOf('try { root = resolveRoot(); }')
+$leaseAt = $slotDecision.IndexOf('IDisposable lease = acquireSlot(root);')
+$acceptedAt = $slotDecision.IndexOf('if (lease != null) return lease;')
+$probeAt = $slotDecision.IndexOf('if (!probeWritable(root, out dataRootFault))')
+$runningAt = $slotDecision.IndexOf('Application is already running!')
+Assert-True ($mainUsesDecision -and $lookupAt -ge 0 -and $leaseAt -gt $lookupAt -and $acceptedAt -gt $leaseAt -and
+    $probeAt -gt $acceptedAt -and $runningAt -gt $probeAt) (
     'a refused instance slot probes the data root for writability before it is reported as a running instance')
 
 # Both slots are probed with NO wait before either is retried for the lease timeout (RA-250): a held mutex is a
 # definite answer, and the second allowed instance used to wait the whole 1000 ms on slot 1 before slot 2 was
 # tried. The patient attempts stay, for a transient failure to open a free slot's lock file.
-$slotBodyCore = Get-MethodBody $programCodeCore 'private static IDisposable TryAcquireInstanceSlot()' $coreMemberStops
+$slotBodyCore = Get-MethodBody $programCodeCore 'private static IDisposable TryAcquireInstanceSlot(string root)' $coreMemberStops
 Assert-True (
     $slotBodyCore.Length -gt 0 -and
-    $slotBodyCore.IndexOf('TryAcquireInstanceSlot(1, 0) ?? TryAcquireInstanceSlot(2, 0)') -ge 0 -and
-    $slotBodyCore.IndexOf('TryAcquireInstanceSlot(1, 0)') -lt $slotBodyCore.IndexOf('TryAcquireInstanceSlot(1, InstanceSlotTimeoutMilliseconds)')
+    $slotBodyCore.IndexOf('TryAcquireInstanceSlot(root, 1, 0) ?? TryAcquireInstanceSlot(root, 2, 0)') -ge 0 -and
+    $slotBodyCore.IndexOf('TryAcquireInstanceSlot(root, 1, 0)') -lt $slotBodyCore.IndexOf('TryAcquireInstanceSlot(root, 1, InstanceSlotTimeoutMilliseconds)')
 ) 'both instance slots are probed with no wait before either is retried for the lease timeout, so a second instance does not wait on the first'
 
 # The factory reset takes both slots before its first wipe and refuses a running instance (RA-245), and removes

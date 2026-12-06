@@ -51,7 +51,8 @@ namespace DesktopAICompanion
         [STAThread]
         static void Main(string[] args)
         {
-            // FIRST, before any window or dispatch: an exception no catch takes is logged and ends the process with a named
+            // Keep this first, before startup initializes WinForms or creates a handle:
+            // an exception no catch takes is logged and ends the process with a named
             // exit, never the runtime's own message and 0xE0434352 (N-bd-host-policy-1-07). See LastChance.
             LastChance.Install();
             if (args != null && Array.IndexOf(args, FatalExitSelfTest.Flag) >= 0)
@@ -344,36 +345,9 @@ namespace DesktopAICompanion
                 ResourceChurnSelfTestActive = true;
             }
 
-            IDisposable instanceLease = TryAcquireInstanceSlot();
-            if (instanceLease == null)
-            {
-                // Two facts hid behind one null (RA-247): both slots are held, or the data root cannot be
-                // written -- CrossSessionLock.TryAcquire answers null for a held mutex, a lock file it could
-                // not open in time AND an UnauthorizedAccessException from creating the directory. A portable
-                // copy unzipped into Program Files (the README says "unzip anywhere") was therefore told a
-                // second instance was running, with no instance running and no log to say otherwise, because
-                // the log lives in the very root that could not be written. The probe below asks the second
-                // question directly, so the message names the folder and what to do about it.
-                string dataRootFault;
-                if (!TryProbeDataRootWritable(out dataRootFault))
-                {
-                    MessageBox.Show(
-                        "DesktopAICompanion cannot write to its data folder, so it cannot start:\r\n" +
-                        SafeDataRoot() + "\r\n\r\n" + dataRootFault + "\r\n\r\n" +
-                        "A portable copy keeps its data beside the executable: move it to a folder you can " +
-                        "write to, or set " + AppPaths.DataRootOverrideEnvironmentVariable + " to one.",
-                        "Data folder not writable",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error);
-                    return;
-                }
-                MessageBox.Show(
-                    "Application is already running! Only 2 instances are allowed.",
-                    "Information",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Information);
-                return;
-            }
+            IDisposable instanceLease = OpenStartupSlot(() => AppPaths.DataRoot, TryAcquireInstanceSlot,
+                TryProbeDataRootWritable, (message, caption, icon) => MessageBox.Show(message, caption, MessageBoxButtons.OK, icon));
+            if (instanceLease == null) return;
             try
             {
                 // Rotate the diagnostic log before anything worth recording happens, and only once this
@@ -825,7 +799,12 @@ namespace DesktopAICompanion
         /// its file lease; null when it is held elsewhere or the data root cannot be written.</summary>
         internal static IDisposable TryAcquireInstanceSlot(int slot, int timeoutMilliseconds)
         {
-            string path = InstanceSlotPath(slot);
+            return TryAcquireInstanceSlot(AppPaths.DataRoot, slot, timeoutMilliseconds);
+        }
+
+        private static IDisposable TryAcquireInstanceSlot(string root, int slot, int timeoutMilliseconds)
+        {
+            string path = InstanceSlotPath(root, slot);
             IDisposable lease = CrossSessionLock.TryAcquire(
                 CrossSessionLock.BuildGlobalMutexName("Instance" + slot, path),
                 path,
@@ -862,7 +841,45 @@ namespace DesktopAICompanion
             }
         }
 
-        private static IDisposable TryAcquireInstanceSlot()
+        internal delegate bool DataRootProbe(string root, out string fault);
+
+        // A failed first lookup has no slot or log yet. Report it before attempting either.
+        internal static IDisposable OpenStartupSlot(Func<string> resolveRoot, Func<string, IDisposable> acquireSlot,
+            DataRootProbe probeWritable, Action<string, string, MessageBoxIcon> report)
+        {
+            string root;
+            try { root = resolveRoot(); }
+            catch (Exception ex)
+            {
+                Exception cause = ex.GetBaseException();
+                ReportDataRootFault("(unresolvable)", cause.GetType().Name + ": " + cause.Message, report);
+                return null;
+            }
+
+            IDisposable lease = acquireSlot(root);
+            if (lease != null) return lease;
+
+            // A refused slot can also mean its lock file or directory could not be written (RA-247).
+            string dataRootFault;
+            if (!probeWritable(root, out dataRootFault))
+            {
+                ReportDataRootFault(root, dataRootFault, report);
+                return null;
+            }
+            report("Application is already running! Only 2 instances are allowed.", "Information", MessageBoxIcon.Information);
+            return null;
+        }
+
+        private static void ReportDataRootFault(string root, string fault, Action<string, string, MessageBoxIcon> report)
+        {
+            report("DesktopAICompanion cannot write to its data folder, so it cannot start:\r\n" +
+                (root ?? "(unknown)") + "\r\n\r\n" + fault + "\r\n\r\n" +
+                "A portable copy keeps its data beside the executable: move it to a folder you can " +
+                "write to, or set " + AppPaths.DataRootOverrideEnvironmentVariable + " to one.",
+                "Data folder not writable", MessageBoxIcon.Error);
+        }
+
+        private static IDisposable TryAcquireInstanceSlot(string root)
         {
             // A held slot is a definite answer, so it is asked with no wait first (RA-250): the second
             // allowed instance used to sit for the whole 1000 ms lease timeout on slot 1, which a live
@@ -871,10 +888,10 @@ namespace DesktopAICompanion
             // a transient failure to open a free slot's lock file, so a slot that answered "held" at once
             // is retried at length only when neither slot could be taken immediately, which is the refusal
             // path or a transient, never the second instance's normal start.
-            IDisposable lease = TryAcquireInstanceSlot(1, 0) ?? TryAcquireInstanceSlot(2, 0);
+            IDisposable lease = TryAcquireInstanceSlot(root, 1, 0) ?? TryAcquireInstanceSlot(root, 2, 0);
             if (lease != null) return lease;
-            lease = TryAcquireInstanceSlot(1, InstanceSlotTimeoutMilliseconds);
-            return lease ?? TryAcquireInstanceSlot(2, InstanceSlotTimeoutMilliseconds);
+            lease = TryAcquireInstanceSlot(root, 1, InstanceSlotTimeoutMilliseconds);
+            return lease ?? TryAcquireInstanceSlot(root, 2, InstanceSlotTimeoutMilliseconds);
         }
 
         /// <summary>
@@ -948,12 +965,6 @@ namespace DesktopAICompanion
                 fault = ex.GetType().Name + ": " + ex.Message;
                 return false;
             }
-        }
-
-        private static string SafeDataRoot()
-        {
-            try { return AppPaths.DataRoot ?? "(unknown)"; }
-            catch (Exception ex) { return "(unresolvable: " + ex.Message + ")"; }
         }
 
         // ONE Main. The #else branch that sat here was the upstream Store build's entry point: it named a
