@@ -1691,6 +1691,7 @@ namespace DesktopAICompanion
             AuditSlice5Round5(check, f, plan, run, yes, clear, reset);
             AuditSlice5Round6(check, f, plan, run, faultAt, yes, fresh, clear, reset);
             AuditSlice5Round7(check, f, plan, run, faultAt, fresh, clear, reset);
+            AuditSlice5Round8(check, f, plan, run, faultAt, fresh, clear, reset);
             clear();
         }
 
@@ -3092,6 +3093,26 @@ namespace DesktopAICompanion
                       wText.IndexOf("whether a conflict marker is still beside the record", StringComparison.Ordinal) > 0 &&
                       wText.IndexOf("not set aside", StringComparison.Ordinal) < 0 &&
                       b64(wCopy) == damaged && File.Exists(wFresh) && b64(wFresh) != damaged);
+                // Round 8 (Codex D's review of 0d823e9e, F1): the answer says the boundary that holds, that the app stopped
+                // before any companion file, never that nothing else was changed (the replace's intent removal is not checked).
+                check("catalog install: F-C36 R8 a stopped set-aside says it stopped before installing or updating any companion file, not that nothing else changed (" +
+                      wText + ")",
+                      wText.EndsWith(". The app stopped there, before installing or updating any of the companion's files.", StringComparison.Ordinal) &&
+                      wText.IndexOf("Nothing else was changed", StringComparison.Ordinal) < 0);
+                // Round 8 (F1's fixture): the fresh record is read on its own, not only found to differ from the damaged bytes:
+                // schema 3, this entry, a pending update (an installed companion was being updated), and nothing written.
+                string wParsed;
+                try
+                {
+                    var wRecord = (JsonObject)JsonNode.Parse(File.ReadAllText(wFresh));
+                    var wPending = wRecord["pending"] as JsonObject;
+                    var wWritten = wRecord["written"] as JsonArray;
+                    wParsed = "schema " + (int?)wRecord["schema"] + ", entry " + (string)wRecord["entry"] + ", pending " +
+                        (wPending == null ? "none" : (string)wPending["operation"]) + ", written " + (wWritten == null ? "none" : wWritten.Count.ToString());
+                }
+                catch (Exception ex) { wParsed = "not read: " + ex.GetType().Name + " " + ex.Message; }
+                check("catalog install: F-C36 R8 the fresh record a stopped set-aside wrote reads as this entry's, with a pending update and nothing written (" + wParsed + ")",
+                      wParsed == "schema 3, entry " + EntryId + ", pending update, written 0");
 
                 // ---- F3: a main file that stays is not said to have changed because it stayed --------------------------------
                 // An installed companion, uninstalled while another program holds its main file open (no sharing) through the
@@ -3122,12 +3143,19 @@ namespace DesktopAICompanion
                 check("catalog install: F-C45 R7 an uninstall whose main file stays for another reason than a change says neither in its question nor in its result that it changed (" +
                       how(sOut) + "; asked: " + (asked ?? "nothing").Replace("\n", " ") + "; result: " + sResult.Replace("\n", " ") + ")",
                       asked != null && released && sOut.Complete && sOut.MainLeft && sOut.StillInstalled &&
-                      asked.IndexOf("Uninstall “Tick pet”? The app cannot show it wrote its file as it is now, so “Tick pet” stays in your companions", StringComparison.Ordinal) == 0 &&
+                      asked.IndexOf("Uninstall “Tick pet”? The app cannot show it wrote its file as it is now, so ", StringComparison.Ordinal) == 0 &&
                       asked.IndexOf(EntryId + "\\animations.xml (in use by another program", StringComparison.Ordinal) > 0 &&
                       asked.IndexOf("changed since", StringComparison.Ordinal) < 0 &&
                       sResult.IndexOf("“Tick pet” is still installed: " + EntryId + "\\animations.xml is still there", StringComparison.Ordinal) == 0 &&
                       sResult.IndexOf("changed since", StringComparison.Ordinal) < 0 &&
                       sha(mainFile) == CompanionProvenance.HashBytes(f.Main));
+                // Round 8 (Codex D's review of 0d823e9e): the same question says the main path is left alone, and makes no
+                // promise that the companion stays in the Gallery, which lists no entry whose main path is not a file.
+                check("catalog install: F-C45 R8 an uninstall whose main file stays says the app leaves that path where it is, never that the companion stays in your companions (" +
+                      (asked ?? "nothing").Split('\n')[0] + ")",
+                      asked != null &&
+                      asked.IndexOf("so it leaves " + EntryId + "\\animations.xml where it is and removes only what it can show it wrote.", StringComparison.Ordinal) > 0 &&
+                      asked.IndexOf("stays in your companions", StringComparison.Ordinal) < 0);
 
                 // ---- F4: a cancel names a set-aside copy by the name it has ----------------------------------------------------
                 // A first install stopped before its main file, its record damaged and then set aside by hand under the second
@@ -3186,6 +3214,164 @@ namespace DesktopAICompanion
                       iCard != null && iCard.State == CatalogUnfinishedState.Pending && iFired && !iOut.Complete && iOut.Removed.Count == 0 &&
                       iOut.Error != null && iOut.Error.IndexOf("a conflict marker or an unfinished replace appeared beside the record of " + EntryId, StringComparison.Ordinal) == 0 &&
                       File.Exists(helperFile) && sha(recordFile) == iRecord && File.Exists(intent));
+                clear();
+            }
+            finally
+            {
+                CatalogTickInstall.SetAsideWrittenSeam = null;
+                try { if (Directory.Exists(outside)) Directory.Delete(outside, true); } catch (Exception) { }
+            }
+        }
+
+        /// <summary>Round 8 (Codex D's review of 0d823e9e): a stopped set-aside of a record that read whole in conflict is
+        /// said as that (F1); a plain file at a stand-in's name that cannot be read is said as that read failure in KindOf,
+        /// on its card, in the refusal and in Show what stays ((a)); and a conflict marker's set-aside copy is neither headed
+        /// nor listed as a record (F4).</summary>
+        private static void AuditSlice5Round8(Action<string, bool> check, RuleFixture f, Func<CatalogTickVariant, TickInstallPlan> plan,
+            Func<TickInstallPlan, Dictionary<string, byte[]>, CatalogSeams, TickInstallOutcome> run, Func<string, CatalogSeams> faultAt,
+            Action fresh, Action clear, Action reset)
+        {
+            string library = f.Library;
+            string mainDir = Path.Combine(library, EntryId);
+            string recordFile = Path.Combine(mainDir, CatalogTickInstall.RecordFileName);
+            string conflictMarker = Path.Combine(mainDir, CatalogTickInstall.ConflictFileName);
+            string outside = Path.Combine(Path.GetDirectoryName(library), "r8-outside-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Func<string, string> b64 = delegate (string path) { return File.Exists(path) ? Convert.ToBase64String(File.ReadAllBytes(path)) : "missing"; };
+            Func<CatalogUnfinished> cardNow = delegate
+            { return CatalogTickInstall.UnfinishedInstalls(library).Find(u => string.Equals(u.Id, EntryId, StringComparison.OrdinalIgnoreCase)); };
+            Func<TickInstallOutcome, string> how = delegate (TickInstallOutcome o)
+            { return o.Error ?? o.Refusal ?? (o.Damaged ? "damaged" : o.Complete ? "complete" : "not complete"); };
+            try
+            {
+                Directory.CreateDirectory(outside);
+
+                // ---- F1: a stopped set-aside of a record that read whole, in conflict -------------------------------------------
+                // An installed companion with the conflict marker beside its whole record; the update's set-aside is agreed to,
+                // and right after the fresh record is written another program moves the entry's folder out of the library. The
+                // answer calls the record what the question called it, whole and in conflict, never damaged.
+                reset();
+                File.WriteAllText(conflictMarker, "{ conflict }");
+                string whole = b64(recordFile);
+                string moved = Path.Combine(outside, "entry-moved");
+                string moving = "not moved";
+                CatalogTickInstall.SetAsideWrittenSeam = delegate (string entry)
+                {
+                    if (moving != "not moved") return;
+                    try { Directory.Move(mainDir, moved); moving = "moved"; }
+                    catch (Exception ex) { moving = "could not move: " + ex.Message; }
+                };
+                TickInstallPlan cPlan = plan(f.Variant);
+                var cOut = new TickInstallOutcome();
+                CatalogConsent cConsent;
+                bool cAsked = false;
+                try { cConsent = CatalogTickInstall.Ask(ref cPlan, delegate { return plan(f.Variant); }, library, "Tick pet", delegate (string q) { cAsked = true; return true; }, cOut); }
+                finally { CatalogTickInstall.SetAsideWrittenSeam = null; }
+                string cText = CatalogTickInstall.RefusalText("Tick pet", cOut);
+                check("catalog install: F-C36 R8 a stopped set-aside of a record that read whole in conflict says so, never that the record was damaged (" +
+                      moving + "; " + how(cOut) + "; said: " + cText + ")",
+                      moving == "moved" && cAsked && cConsent == null &&
+                      cText.IndexOf("The record of what the app installed for “Tick pet”, which read whole but was in conflict, was copied as " + EntryId + "\\" +
+                          CatalogTickInstall.RecordFileName + ".damaged and a fresh record was written; ", StringComparison.Ordinal) == 0 &&
+                      cText.IndexOf("damaged record", StringComparison.Ordinal) < 0 &&
+                      b64(Path.Combine(moved, CatalogTickInstall.RecordFileName + ".damaged")) == whole);
+
+                // ---- (a): a plain file at a stand-in's name that cannot be read now ---------------------------------------------
+                // Each name the app reads a record stand-in by, alone in the entry's folder as a plain file that another program
+                // holds open with no sharing. KindOf, the unfinished card, the refusal of an install and Show what stays each say
+                // the read failure the app observed, never the history the name would mean if the file could be read; the file
+                // stays as it was.
+                var aKind = new List<string>();
+                var aCard = new List<string>();
+                var aRefusal = new List<string>();
+                var aStays = new List<string>();
+                foreach (string name in new[] { CatalogTickInstall.UnreleasedRecordFileName, CatalogTickInstall.ConflictFileName })
+                {
+                    clear();
+                    Directory.CreateDirectory(mainDir);
+                    string path = Path.Combine(mainDir, name);
+                    File.WriteAllText(path, "{ held open by another program }");
+                    string before = b64(path);
+                    string expected = "the app could not read the file at the name " + name + ": " + CatalogFiles.InUseReason;
+                    Func<string, bool> right = delegate (string said)
+                    {
+                        return said != null && said.IndexOf(expected, StringComparison.Ordinal) >= 0 &&
+                            said.IndexOf(CatalogTickInstall.UnreleasedProblem, StringComparison.Ordinal) < 0 &&
+                            said.IndexOf(CatalogTickInstall.ConflictProblem, StringComparison.Ordinal) < 0;
+                    };
+                    CatalogEntryKind kind;
+                    CatalogUnfinished card;
+                    List<CatalogLeft> stays;
+                    var aOut = new TickInstallOutcome();
+                    CatalogConsent aConsent;
+                    bool asked = false;
+                    using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+                    {
+                        kind = CatalogTickInstall.KindOf(EntryId, library);
+                        card = cardNow();
+                        stays = card == null ? null : CatalogTickInstall.StayingFor(EntryId, card.Token, library);
+                        TickInstallPlan aPlan = plan(f.Variant);
+                        aConsent = CatalogTickInstall.Ask(ref aPlan, delegate { return plan(f.Variant); }, library, "Tick pet", delegate (string q) { asked = true; return true; }, aOut);
+                    }
+                    if (kind.Kind != CatalogKind.Damaged || !right(kind.Reason)) aKind.Add(name + ": " + kind.Kind + " (" + kind.Reason + ")");
+                    if (card == null || !right(card.Reason)) aCard.Add(name + ": " + (card == null ? "no card" : card.State + " (" + card.Reason + ")"));
+                    string refusal = CatalogTickInstall.RefusalText("Tick pet", aOut);
+                    bool kept = b64(path) == before;
+                    if (aConsent != null || asked || !right(refusal) || !kept)
+                        aRefusal.Add(name + ": " + (asked ? "asked; " : "") + refusal + (kept ? "" : "; the file changed"));
+                    string listed = stays == null ? "no list" : CatalogTickInstall.LeftList(stays).Replace("\n", " ");
+                    if (stays == null || stays.Count != 1 || !string.Equals(stays[0].Path, EntryId + "\\" + name, StringComparison.OrdinalIgnoreCase) ||
+                        stays[0].Reason != CatalogLeftReason.Unreadable || stays[0].Detail != CatalogFiles.InUseReason ||
+                        listed.IndexOf(CatalogTickInstall.UnreleasedProblem, StringComparison.Ordinal) >= 0 || listed.IndexOf(CatalogTickInstall.ConflictProblem, StringComparison.Ordinal) >= 0)
+                        aStays.Add(name + ": " + listed);
+                }
+                check("catalog install: F-C45 R8 a plain file at a stand-in name that cannot be read is that read failure in KindOf (" +
+                      (aKind.Count == 0 ? "both names" : string.Join(" | ", aKind.ToArray())) + ")", aKind.Count == 0);
+                check("catalog install: F-C45 R8 a plain file at a stand-in name that cannot be read is that read failure on its unfinished card (" +
+                      (aCard.Count == 0 ? "both names" : string.Join(" | ", aCard.ToArray())) + ")", aCard.Count == 0);
+                check("catalog install: F-C45 R8 a plain file at a stand-in name that cannot be read is that read failure in the refusal, which keeps it (" +
+                      (aRefusal.Count == 0 ? "both names" : string.Join(" | ", aRefusal.ToArray())) + ")", aRefusal.Count == 0);
+                check("catalog install: F-C45 R8 a plain file at a stand-in name that cannot be read is that read failure in Show what stays (" +
+                      (aStays.Count == 0 ? "both names" : string.Join(" | ", aStays.ToArray())) + ")", aStays.Count == 0);
+
+                // ---- F4: set-aside copies that are not all the record's ---------------------------------------------------------
+                // A first install stopped before its main file, its record damaged and set aside by hand, with an archived
+                // conflict marker beside the copy; then an archived conflict marker alone. A cancel removes nothing in either; its
+                // heading says these files were set aside, never that the record was, and each copy is listed as what it is.
+                clear();
+                run(plan(f.Variant), f.Bytes, faultAt("write:" + EntryId));
+                File.WriteAllText(recordFile, "{ damaged");
+                fresh();
+                File.Move(recordFile, recordFile + ".damaged");
+                File.WriteAllText(conflictMarker + ".damaged", "{ an archived conflict marker }");
+                CatalogUnfinished mCard = cardNow();
+                TickInstallOutcome mOut = CatalogTickInstall.Cancel(EntryId, mCard == null ? null : mCard.Token, library, null);
+                string mText = CatalogTickInstall.CancelText(EntryId, mOut, library);
+                clear();
+                Directory.CreateDirectory(mainDir);
+                File.WriteAllText(conflictMarker + ".damaged", "{ an archived conflict marker }");
+                CatalogUnfinished oCard = cardNow();
+                List<CatalogLeft> oStays = oCard == null ? null : CatalogTickInstall.StayingFor(EntryId, oCard.Token, library);
+                TickInstallOutcome oOut = CatalogTickInstall.Cancel(EntryId, oCard == null ? null : oCard.Token, library, null);
+                string oText = CatalogTickInstall.CancelText(EntryId, oOut, library);
+                bool oKept = File.Exists(conflictMarker + ".damaged");
+                string recordCopy = EntryId + "\\" + CatalogTickInstall.RecordFileName + ".damaged";
+                string markerCopy = EntryId + "\\" + CatalogTickInstall.ConflictFileName + ".damaged";
+                string mHead = mText.Split('\n')[0], oHead = oText.Split('\n')[0];
+                check("catalog install: F-C36 R8 a cancel over set-aside copies that are not all the record's says these files were set aside, not that the record was (" +
+                      how(mOut) + ": " + mHead + " | " + how(oOut) + ": " + oHead + ")",
+                      mOut.Damaged && mOut.Removed.Count == 0 && oOut.Damaged && oOut.Removed.Count == 0 && oKept &&
+                      mHead.StartsWith("Nothing was removed. These files were set aside: ", StringComparison.Ordinal) &&
+                      mHead.IndexOf(recordCopy + ",", StringComparison.Ordinal) > 0 && mHead.IndexOf(markerCopy + ",", StringComparison.Ordinal) > 0 &&
+                      oHead == "Nothing was removed. These files were set aside: " + markerCopy + ", and the app cannot tell which files the unfinished download of “" + EntryId + "” wrote." &&
+                      mText.IndexOf("The record of what the unfinished download", StringComparison.Ordinal) < 0 &&
+                      oText.IndexOf("The record of what the unfinished download", StringComparison.Ordinal) < 0);
+                string oListed = oStays == null ? "no list" : CatalogTickInstall.LeftList(oStays).Replace("\n", " ");
+                check("catalog install: F-C36 R8 a conflict marker's set-aside copy is listed as a conflict marker, never as a record (cancel: " +
+                      mText.Replace("\n", " ") + " | shown: " + oListed + ")",
+                      mText.IndexOf("- " + markerCopy + " (a conflict marker the app set aside)\n", StringComparison.Ordinal) > 0 &&
+                      mText.IndexOf("- " + recordCopy + " (a damaged record the app set aside)\n", StringComparison.Ordinal) > 0 &&
+                      oText.IndexOf("- " + markerCopy + " (a conflict marker the app set aside)\n", StringComparison.Ordinal) > 0 &&
+                      oStays != null && oStays.Count == 1 && oStays[0].ToString() == markerCopy + " (a conflict marker the app set aside)");
                 clear();
             }
             finally
