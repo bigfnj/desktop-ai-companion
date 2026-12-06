@@ -7,7 +7,7 @@ namespace DesktopAICompanion
         /// <summary>
         /// System Tray Icon. Shows an icon on the Taskbar to allow a ContextMenu.
         /// </summary>
-    public sealed class ProcessIcon : IDisposable
+    public sealed partial class ProcessIcon : IDisposable
     {
             /// <summary>
             /// The NotifyIcon object.
@@ -445,8 +445,9 @@ namespace DesktopAICompanion
         /// Shut down the way the tray menu does, so the notification icon is removed on the way out.
         /// Used when something outside the app asks it to close: the installer, or a session end.
         /// </summary>
-        private static void RequestOrderlyExit()
+        private void RequestOrderlyExit()
         {
+            ExitRequested = true;
             StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.info,
                 "orderly exit requested by WM_CLOSE (installer or session end)");
             StartUp main = Program.Mainthread;
@@ -472,8 +473,9 @@ namespace DesktopAICompanion
         /// So the icon is disposed FIRST (that is the NIM_DELETE), then the message loop is ended. No
         /// animation, no timers, nothing that can take longer than the deadline.
         /// </summary>
-        private static void RequestSessionEndExit()
+        internal void RequestSessionEndExit()
         {
+            ExitRequested = true;
             StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.info,
                 "session end: removing the tray icon and exiting immediately");
             StartUp main = Program.Mainthread;
@@ -487,8 +489,12 @@ namespace DesktopAICompanion
                 StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.error,
                     "session end: tray icon removal failed: " + ex.GetType().Name);
             }
-            try { Application.Exit(); } catch { }
+            try { Wpf.OptionsShell.CloseOpenWindow(); }
+            finally { try { Application.Exit(); } catch { } }
         }
+
+        // The watcher runs on the UI thread. A module can pump its messages before the main loop exists.
+        internal bool ExitRequested { get; private set; }
 
         /// <summary>
         /// A hidden TOP-LEVEL window that receives the shell's "TaskbarCreated" broadcast, a session-end

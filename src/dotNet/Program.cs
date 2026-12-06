@@ -192,6 +192,10 @@ namespace DesktopAICompanion
                 Environment.Exit(DesktopAICompanion.DesktopWindows.SelfTest() ? 0 : 1);
             }
             // BUG-001 recovery wiring: the TaskbarCreated listener and the WM_CLOSE orderly exit.
+            if (args != null && Array.IndexOf(args, ProcessIcon.StartupExitTestFlag) >= 0)
+            {
+                Environment.Exit(ProcessIcon.StartupExitSelfTest() ? 0 : 1);
+            }
             if (args != null && Array.IndexOf(args, "--traywatcher-selftest") >= 0)
             {
                 Environment.Exit(DesktopAICompanion.ProcessIcon.SelfTest() ? 0 : 1);
@@ -464,42 +468,35 @@ namespace DesktopAICompanion
                     pi.Display();
 
                     RuntimeResourceChurn resourceChurnRunner = null;
+                    System.Windows.Forms.Timer openTimer = null;
                     try
                     {
-                        Mainthread = new StartUp(pi);
-                        if (resourceChurn != null)
-                            resourceChurnRunner =
-                                new RuntimeResourceChurn(
-                                    Mainthread,
-                                    resourceChurn);
-
-                        // A restart-to-activate-a-module relaunch: reopen Settings once the message loop is
-                        // actually pumping (opening a modal dialog here, before Application.Run(), is not a
-                        // supported ordering) rather than synchronously, matching the Timer-deferred pattern
-                        // used elsewhere in this codebase for "run once the loop is up" work.
-                        if (!string.IsNullOrEmpty(ReopenOptionsPane))
-                        {
-                            string paneToOpen = ReopenOptionsPane;
-                            ReopenOptionsPane = null;
-                            var openTimer = new System.Windows.Forms.Timer { Interval = 1 };
-                            openTimer.Tick += delegate
+                        RunHostStartup(pi,
+                            delegate { Mainthread = new StartUp(pi); },
+                            delegate
                             {
-                                openTimer.Stop();
-                                openTimer.Dispose();
-                                DesktopAICompanion.Wpf.OptionsShell.Open(paneToOpen);
-                            };
-                            openTimer.Start();
-                        }
-
-                        // Make sure the application runs!
-                        // WITH a hidden main form: see AppLifetime. Without one, Restart Manager cannot
-                        // close the app for an installer, and the windows it does close leave the process
-                        // alive with no tray icon.
-                        using (var lifetime = new AppLifetime())
-                            Application.Run(lifetime);
+                                if (resourceChurn != null)
+                                    resourceChurnRunner = new RuntimeResourceChurn(Mainthread, resourceChurn);
+                                if (!string.IsNullOrEmpty(ReopenOptionsPane))
+                                {
+                                    string paneToOpen = ReopenOptionsPane;
+                                    ReopenOptionsPane = null;
+                                    openTimer = new System.Windows.Forms.Timer { Interval = 1 };
+                                    openTimer.Tick += delegate
+                                    {
+                                        openTimer.Stop();
+                                        openTimer.Dispose();
+                                        openTimer = null;
+                                        if (!pi.ExitRequested) DesktopAICompanion.Wpf.OptionsShell.Open(paneToOpen);
+                                    };
+                                    openTimer.Start();
+                                }
+                            },
+                            delegate(AppLifetime lifetime) { Application.Run(lifetime); });
                     }
                     finally
                     {
+                        if (openTimer != null) openTimer.Dispose();
                         if (resourceChurnRunner != null)
                             resourceChurnRunner.Dispose();
                         if (Mainthread != null) Mainthread.Dispose();
@@ -517,6 +514,21 @@ namespace DesktopAICompanion
             }
         }
 
+        // Initialization and form creation may pump installer messages. A delivered exit must survive
+        // the return from the nested pump, even when Application.Exit had no outer loop to end.
+        internal static void RunHostStartup(ProcessIcon pi, Action initialize, Action prepare, Action<AppLifetime> run)
+        {
+            if (pi.ExitRequested) return;
+            initialize();
+            if (pi.ExitRequested) return;
+            using (var lifetime = new AppLifetime(pi.RequestSessionEndExit))
+            {
+                if (pi.ExitRequested) return;
+                prepare();
+                if (!pi.ExitRequested) run(lifetime);
+            }
+        }
+
         /// <summary>Only -- switches are reserved; existing localxml=/webxml=/install= inputs stay intact. An argument
         /// that is not a switch as written but CARRIES one is refused too: one that starts with "--" once its leading
         /// quotes and whitespace are skipped, or that holds a switch after a space or a comma inside it.</summary>
@@ -529,7 +541,7 @@ namespace DesktopAICompanion
                 "--fortunes-smart-progress-selftest", "--aibrain-selftest", "--petstudio-selftest", Plugins.PetStudioModuleSelfTest.FilesFlag,
                 WpfOptionsSelfTest.PreferencesSelectionFlag,
                 WpfOptionsSelfTest.ResultDialogFlag, "--wpf-options-selftest", "--trayquestions-selftest", "--fullscreen-selftest",
-                "--desktopwindows-selftest", "--traywatcher-selftest", "--catalog-selftest", "--catalog-gallery-selftest", "--catalog-peer",
+                "--desktopwindows-selftest", "--traywatcher-selftest", ProcessIcon.StartupExitTestFlag, "--catalog-selftest", "--catalog-gallery-selftest", "--catalog-peer",
                 "--online-selftest", "--security-selftest", "--resource-churn-selftest",
                 Shimeji.ParityRunCommand.Flag, Shimeji.ShimejiWindowSelfTest.Flag, LastChance.SelfTestFlag
             };

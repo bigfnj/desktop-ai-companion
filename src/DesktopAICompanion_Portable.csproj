@@ -148,6 +148,7 @@
     <Compile Include="Portable\Wpf\ModulesPaneControl.cs" />
     <Compile Include="Portable\Wpf\CompanionBlurbs.cs" />
     <Compile Include="dotNet\ProcessIcon.cs" />
+    <Compile Include="dotNet\ProcessIcon.StartupExitSelfTest.cs" />
     <Compile Include="LocalData\AnimationXML.cs" />
     <Compile Include="Portable\WebLinks.cs" />
     <Compile Include="Portable\AppPaths.cs" />

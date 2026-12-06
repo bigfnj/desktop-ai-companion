@@ -8782,10 +8782,40 @@ CASES += (
 )
 
 CASES += (
+    ("w2-hostrt-b integration: the clicked pet dispatches its owner instead of itself",
+     os.path.join(REPO, "src", "dotNet", "FormCompanion.cs"),
+     b"                ReportPoke(this);", b"                ReportPoke(Owner as FormCompanion);",
+     "a poke is attributed to the pet that was actually clicked"),
+    ("w2-hostrt-b integration: the default tick recovery leaves the pet stopped",
+     os.path.join(REPO, "src", "dotNet", "FormCompanion.cs"),
+     b"internal virtual void RespawnAfterTickFault() { Play(); }",
+     b"internal virtual void RespawnAfterTickFault() { }",
+     "a tick that throws is logged, never shown in a modal box, before the pet respawns or is removed"),
     ("w2-hostrt-b C28 production dispatch forgets which pet was clicked",
      os.path.join(REPO, "src", "dotNet", "FormCompanion.cs"),
      b'Program.Mainthread.OnPetPoked(pet);', b'Program.Mainthread.OnPetPoked(null);',
      "w2-hostrt-b C28: the normal right branch rejects child effects before forwarding the clicked pet"),
+)
+
+CASES += (
+    ("w2-hostrt-b C24: begin WinForms exit before closing the WPF windows",
+     PROCESS_ICON_CS,
+     b"try { Wpf.OptionsShell.CloseOpenWindow(); }\n            finally { try { Application.Exit(); } catch { } }",
+     b"try { Application.Exit(); }\n            finally { try { Wpf.OptionsShell.CloseOpenWindow(); } catch { } }",
+     "w2-hostrt-b C24: tray session end closes open WPF windows before exit"),
+    ("w2-hostrt-b C24: post only Application.Exit on the SystemEvents worker route",
+     os.path.join(REPO, "src", "dotNet", "AppLifetime.cs"),
+     b"if (Environment.CurrentManagedThreadId != ownerThreadId) BeginInvoke(sessionEnd);",
+     b"if (Environment.CurrentManagedThreadId != ownerThreadId) BeginInvoke((MethodInvoker)Application.Exit);",
+     "w2-hostrt-b C24: SystemEvents dispatches complete session end to the form owner"),
+    ("w2-hostrt-b C24: infer the session-ending caller from a disappearing handle",
+     os.path.join(REPO, "src", "dotNet", "AppLifetime.cs"),
+     b"if (Environment.CurrentManagedThreadId != ownerThreadId)", b"if (InvokeRequired)",
+     "w2-hostrt-b C24: session end compares the caller with the constructor's UI thread"),
+    ("w2-hostrt-b C31: leave the guarded production loop callback inert",
+     PROGRAM, b"delegate(AppLifetime lifetime) { Application.Run(lifetime); }",
+     b"delegate(AppLifetime lifetime) { if (false) Application.Run(lifetime); }",
+     "w2-hostrt-b C31: normal startup uses the guarded main loop and cleans up on return"),
 )
 
 # The ONE baseline failure a branch is allowed to carry, and the reason it is safe to score

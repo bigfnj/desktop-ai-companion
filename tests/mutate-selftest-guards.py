@@ -40516,6 +40516,25 @@ CASES += (
 )
 
 
+CASES += (
+    ("w2-hostrt-b C31: discard an orderly exit delivered during initialization",
+     os.path.join(REPO, "src", "dotNet", "ProcessIcon.cs"),
+     b"private void RequestOrderlyExit()\n        {\n            ExitRequested = true;",
+     b"private void RequestOrderlyExit()\n        {",
+     HOST_CSPROJ, HOST_DLL, "--startup-exit-selftest", "dp-startup-exit-selftest.txt",
+     "C31 delivered orderly exit skips startup actions and loop"),
+    ("w2-hostrt-b C31: discard a session end delivered during initialization",
+     os.path.join(REPO, "src", "dotNet", "ProcessIcon.cs"),
+     b"internal void RequestSessionEndExit()\n        {\n            ExitRequested = true;",
+     b"internal void RequestSessionEndExit()\n        {",
+     HOST_CSPROJ, HOST_DLL, "--startup-exit-selftest", "dp-startup-exit-selftest.txt",
+     "C31 delivered session end skips startup actions and loop"),
+    ("w2-hostrt-b C31: enter the main loop after the final setup received an exit",
+     W2_PROGRAM, b"if (!pi.ExitRequested) run(lifetime);", b"run(lifetime);",
+     HOST_CSPROJ, HOST_DLL, "--startup-exit-selftest", "dp-startup-exit-selftest.txt",
+     "C31 exit during final setup skips Run"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this

@@ -195,15 +195,6 @@ Assert-True (
     $formPetSource.Contains('DesktopGeometry.TryScaleWindowRelativeX(')
 ) 'window following rejects collapsed rectangles and uses safe relative scaling'
 
-# A poke must be attributed to the pet the user actually clicked. Only FormCompanion knows which one that is, and
-# the host cannot recover it afterwards -- it falls back to the first pet on screen, so dropping `this` here
-# silently reports a poke on pet #5 as a poke on pet #1. Invisible while every speaker broadcasts through
-# SayAll, and wrong the instant anything reacts per pet, which is exactly where this is heading.
-Assert-True (
-    $formPetSource.Contains('OnPetPoked(this)') -and
-    -not ($formPetSource -match 'OnPetPoked\(\s*\)')
-) 'a poke is attributed to the pet that was actually clicked'
-
 Assert-True (
     # S4b: the AI-brain tray items (Ask / Enable-Disable) moved out of the base with the AI-brain module,
     # so the base context menu no longer carries any AI tray label. The Test Speech item stays.
@@ -4685,7 +4676,7 @@ Assert-True (
 
 # A tick that throws is LOGGED, never shown in a modal box, and the pet respawns or is removed (RA-234). The
 # catch used to show "Fatal Error" over the desktop, leave that pet's timer off for the session and write
-# nothing anywhere. ORDER inside the catch: the log line, then Play(). WITNESS for the absence: the file still
+# nothing anywhere. The catch logs before recovery, whose default calls Play(). WITNESS for the absence: the file still
 # opens message boxes elsewhere (the local-XML drop path), so the pattern is one this check can see.
 $formPetCodeCore = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\FormCompanion.cs') -Raw)
 $tickBodyCore = Get-MethodBody $formPetCodeCore 'private void Timer1_Tick(object sender, EventArgs e)' $coreMemberStops
@@ -4695,7 +4686,9 @@ Assert-True ($tickBodyCore.Length -gt 0 -and $tickCatchCore.Length -gt 0 -and $f
     'Timer1_Tick and its catch were located, and the file still has a message box elsewhere (WITNESS for the absence below)')
 Assert-True (
     $tickCatchCore -cmatch 'StartUp\.AddDebugInfo\(StartUp\.DEBUG_TYPE\.error,\s*"tick failed: "' -and
-    $tickCatchCore.IndexOf('"tick failed: "') -lt $tickCatchCore.IndexOf('Play();') -and
+    $tickCatchCore.IndexOf('"tick failed: "') -lt $tickCatchCore.IndexOf('if (isChild || _tickFaults >= MaximumTickFaults)') -and
+    $tickCatchCore -cmatch 'try \{ Close\(\); \} catch \{ \}\s*return;\s*\}\s*try \{ RespawnAfterTickFault\(\); \}\s*catch \(Exception again\)' -and
+    $formPetCodeCore -cmatch 'internal virtual void RespawnAfterTickFault\(\)\s*\{\s*Play\(\);\s*\}' -and
     $tickCatchCore -cnotmatch 'MessageBox\.Show'
 ) 'a tick that throws is logged, never shown in a modal box, before the pet respawns or is removed'
 
@@ -9544,7 +9537,7 @@ $rtMenus = $rtOpenSources['dotNet/ContextMenus.cs']
 $rtMethodEnd = @("`n        }")
 $rtTraySettings = Get-MethodBody $rtMenus 'void Options_Click(' $rtMethodEnd
 $rtTrayAbout = Get-MethodBody $rtMenus 'void About_Click(' $rtMethodEnd
-$rtRestart = 'openTimer\.Tick\s*\+=\s*delegate\s*\{\s*openTimer\.Stop\(\);\s*openTimer\.Dispose\(\);\s*DesktopAICompanion\.Wpf\.OptionsShell\.Open\(paneToOpen\);\s*\};'
+$rtRestart = 'openTimer\.Tick\s*\+=\s*delegate\s*\{\s*openTimer\.Stop\(\);\s*openTimer\.Dispose\(\);\s*openTimer = null;\s*if \(!pi\.ExitRequested\) DesktopAICompanion\.Wpf\.OptionsShell\.Open\(paneToOpen\);\s*\};'
 $rtBalloonOpen = 'delegate\s*\{\s*DesktopAICompanion\.Wpf\.OptionsShell\.Open\("{0}"\);\s*\}'
 $rtShowBalloon = Get-MethodBody $trayAvailabilityCode 'public void ShowBalloon(' $trayAvailabilityStops
 $rtRequestBalloon = Get-MethodBody $trayAvailabilityCode 'private void RequestBalloon(' $trayAvailabilityStops
@@ -9909,8 +9902,14 @@ Assert-True ($c20Tick -cmatch 'if \(pet == null\) return;\s*DetachPet\(pet\);\s*
     $c20Farewell -cmatch 'retiringPets\.Add\(pet\);\s*pet\.Kill\(\);') (
     'w2-hostrt-b C20: tick retirement and shutdown detach before a synchronous close or farewell')
 
-$rtNormalRight = [regex]::Match($formPetCodeCore, '(?s)else if \(e\.Button == MouseButtons\.Right && !RightPressOpensDebugMenu\(\)\)\s*\{([^}]+)\}').Groups[1].Value
-Assert-True ($rtNormalRight -cmatch '^\s*if \(Name\.IndexOf\("child"\) >= 0\) return;\s*ReportPoke\(this\);\s*$' -and
+# Only the mouse handler knows which pet received the click. Scope both checks to its normal right-button branch.
+$rtMouseDown = Get-MethodBody $formPetCodeCore 'private void PictureBox1_MouseDown(object sender, MouseEventArgs e)' $coreMemberStops
+$rtNormalRight = [regex]::Match($rtMouseDown, '(?s)else if \(e\.Button == MouseButtons\.Right && !RightPressOpensDebugMenu\(\)\)\s*\{([^}]+)\}').Groups[1].Value
+$rtPokeDispatch = [regex]::Match($rtNormalRight, '^\s*if \(Name\.IndexOf\("child"\) >= 0\) return;\s*ReportPoke\(([^();]+)\);\s*$')
+Assert-True ($rtPokeDispatch.Groups[1].Value -ceq 'this' -and
+    $formPetCodeCore -cnotmatch 'OnPetPoked\(\s*\)') (
+    'a poke is attributed to the pet that was actually clicked')
+Assert-True ($rtPokeDispatch.Success -and
     $formPetCodeCore -cmatch 'ReportPoke = ReportPokeToHost;' -and
     $formPetCodeCore -cmatch 'ReportPokeToHost\(FormCompanion pet\)\s*\{\s*if \(Program\.Mainthread != null\) Program\.Mainthread\.OnPetPoked\(pet\);') (
     'w2-hostrt-b C28: the normal right branch rejects child effects before forwarding the clicked pet')
@@ -9927,6 +9926,31 @@ Assert-True ([int] $documentedInvariants.Groups[1].Value -eq $assertSiteCount) (
     "SMOKETEST.md's source-invariant count matches this file" +
     $(if ([int] $documentedInvariants.Groups[1].Value -ne $assertSiteCount) {
         " -- it says $($documentedInvariants.Groups[1].Value), there are $assertSiteCount" } else { '' }))
+
+# Both session-ending sources must close WPF windows on their UI thread before stopping the WinForms loop.
+$exitStops = @("`n        private ", "`n        internal ", "`n        public ", "`n        protected ")
+$iconExitCode = Remove-LineComments $processIconSource
+$displayForExit = Get-MethodBody $iconExitCode 'public void Display()' $exitStops
+$sessionEndExit = Get-MethodBody $iconExitCode 'internal void RequestSessionEndExit()' $exitStops
+Assert-True ($displayForExit -cmatch 'new TaskbarWatcher\(\s*ReassertIcon,\s*RequestOrderlyExit,\s*RequestSessionEndExit\);' -and
+    $sessionEndExit -cmatch 'if \(main != null\) main\.RemoveTrayIconForSessionEnd\(\);' -and
+    $sessionEndExit -cmatch 'try\s*\{\s*Wpf\.OptionsShell\.CloseOpenWindow\(\);\s*\}\s*finally\s*\{\s*try\s*\{\s*Application\.Exit\(\);') 'w2-hostrt-b C24: tray session end closes open WPF windows before exit'
+$lifetimeCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\AppLifetime.cs') -Raw)
+$lifetimeCtor = Get-MethodBody $lifetimeCode 'internal AppLifetime(MethodInvoker sessionEnd)' $exitStops
+$lifetimeEvent = Get-MethodBody $lifetimeCode 'internal void OnSessionEnding(' $exitStops
+$startupExitCode = Remove-LineComments $programSource
+$startupPhases = Get-MethodBody $startupExitCode 'internal static void RunHostStartup(' $exitStops
+Assert-True ($startupPhases -cmatch 'new AppLifetime\(pi\.RequestSessionEndExit\)' -and
+    $lifetimeCtor -cmatch 'this\.sessionEnd = sessionEnd;' -and
+    $lifetimeCtor -cmatch 'CreateHandle\(\);\s*Microsoft\.Win32\.SystemEvents\.SessionEnding \+= OnSessionEnding;' -and
+    $lifetimeEvent -cmatch 'if \(!IsHandleCreated\) return;\s*if \([^()\r\n]+\) BeginInvoke\(sessionEnd\);\s*else sessionEnd\(\);') 'w2-hostrt-b C24: SystemEvents dispatches complete session end to the form owner'
+Assert-True ($lifetimeCode -cmatch 'private readonly int ownerThreadId;' -and
+    $lifetimeCtor -cmatch 'ownerThreadId = Environment\.CurrentManagedThreadId;[\s\S]*?CreateHandle\(\);\s*Microsoft\.Win32\.SystemEvents\.SessionEnding \+= OnSessionEnding;' -and
+    $lifetimeEvent -cmatch 'if \(!IsHandleCreated\) return;\s*if \(Environment\.CurrentManagedThreadId != ownerThreadId\) BeginInvoke\(') "w2-hostrt-b C24: session end compares the caller with the constructor's UI thread"
+$startupMainExit = Get-MethodBody $startupExitCode 'static void Main(string[] args)' $exitStops
+Assert-True ($startupMainExit -cmatch 'RunHostStartup\(pi,\s*delegate\s*\{\s*Mainthread = new StartUp\(pi\);\s*\},' -and
+    $startupMainExit -cmatch 'delegate\(AppLifetime lifetime\)\s*\{\s*Application\.Run\(lifetime\);\s*\}\);' -and
+    $startupMainExit -cmatch 'finally\s*\{\s*if \(openTimer != null\) openTimer\.Dispose\(\);[\s\S]+?if \(Mainthread != null\) Mainthread\.Dispose\(\);') 'w2-hostrt-b C31: normal startup uses the guarded main loop and cleans up on return'
 
 Write-Host 'PASS: runtime hardening source invariants.'
 # The passing run's half of the PSModulePath restore; the trap at the top is the failing run's (RA-358).
