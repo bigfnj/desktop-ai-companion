@@ -375,7 +375,7 @@ jobs:
           }
           $output = @()
           $runnerAborted = $false
-          try { $output = @(& .\tests\Invoke-SelfTests.ps1 -ExecutablePath $exe -OutputRoot $outputRoot) }
+          try { $output = @(& .\tests\Invoke-SelfTests.ps1 -ExecutablePath $exe -OutputRoot $outputRoot -UseCiInheritedEnvironment) }
           catch {
             $runnerAborted = $true
             $failures += "Invoke-SelfTests.ps1 aborted midway: $($_.Exception.Message)"
@@ -392,7 +392,13 @@ jobs:
                                      'packaging\Test-AtomicPublish.ps1', 'packaging\Test-StagingPathSafety.ps1',
                                      'tests\runtime-hardening-selftest.ps1', 'tests\Test-AgentBroker.ps1',
                                      'tests\Invoke-ShimejiConvertChecks.ps1', 'tests\companion-border-invariants.ps1')) {
-            try { & (Join-Path $PWD.Path $checkScript) }
+            try {
+              if ($checkScript -ceq 'tests\Test-ModuleSelfTests.ps1') {
+                & (Join-Path $PWD.Path $checkScript) -UseCiInheritedEnvironment
+              } else {
+                & (Join-Path $PWD.Path $checkScript)
+              }
+            }
             catch {
               $failures += "${checkScript}: $($_.Exception.Message)"
               # The upload step below reads this output, so only a red MODULE self-test run uploads its markers.

@@ -1,7 +1,7 @@
 ﻿# Live smoke test
 
 **What this is.** The checks that require a human to open the app and look at it. Everything else in this
-repo (the gate, 845 source invariants, 17 self-tests, two soaks, the mutation suites) proves the code does
+repo (the gate, 851 source invariants, 17 self-tests, two soaks, the mutation suites) proves the code does
 what it says. Nothing in it proves the code says the right thing.
 
 *(Those two numbers were wrong three times, so they are now GATE-ENFORCED rather than maintained:
@@ -399,8 +399,8 @@ Run the MSI **over a running app** — that is the path that used to fail.
       drag animations into a chain and press **Run**. This button has no automated coverage at all.
 - [ ] **H10. Blinking LED.** Toggle it, confirm the Scroll Lock light blinks and the companion comments.
       On the maintainer's machine, agents must set `DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1` before
-      running `tests/Test-ModuleSelfTests.ps1`, `tests/run-gate.ps1`, the isolated gate, or a direct
-      `--module-selftest=blinkingled`. When unset, the module self-test presses Scroll Lock. With the setting
+      running `tests/Test-ModuleSelfTests.ps1`, `tests/run-gate.ps1`, or a direct `--module-selftest=blinkingled`.
+      `Invoke-IsolatedGate.ps1` sets this variable itself. When unset, the module self-test presses Scroll Lock. With the setting
       enabled it prints a `SKIPPED:` line for each omitted check. Its CI job
       leaves the setting unset and exercises the SendInput call. The guards mutation harness suppresses input by
       default. Only the workstation owner, present at the keyboard, should leave the setting unset and pass

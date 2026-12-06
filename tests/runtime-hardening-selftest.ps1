@@ -3651,13 +3651,46 @@ Assert-True (($buildStepSlices[0] -cmatch '(?m)^        id: build\s*$') -and
              ($moduleSelfTestSlices[0] -cmatch ('(?m)^' + [regex]::Escape($moduleSelfTestCondition) + '\s*$'))) (
     "build.yml's module self-test step runs whenever the build step succeeded, red product self-tests or not (RA-001)")
 
-# The product step exercises the inherited data-root and input settings on GitHub Actions.
-# Only that explicit switch may skip local isolation. Inspect executable statements in the runner's AST.
-$ciProductStep = @($buildWorkflowSteps | Where-Object { $_ -cmatch '\A Run product self-tests\r?\n' })
+# Each workflow selects the inherited settings only for a runner that accepts the switch.
+function Test-CiStepLine($Steps, [string]$StepName, [string]$Line) {
+    $step = @($Steps | Where-Object { $_ -cmatch ('\A ' + [regex]::Escape($StepName) + '\r?\n') })
+    return $step.Count -eq 1 -and [regex]::Matches($step[0], '(?m)^' + [regex]::Escape($Line) + '\r?$').Count -eq 1
+}
+$ciReleaseSteps = @([regex]::Split((Get-Content -Raw -LiteralPath (Join-Path $repoRoot '.github\workflows\release.yml')),
+    '(?m)^      - name:') | Select-Object -Skip 1 | ForEach-Object { $_ -replace '(?m)^[ \t]*#.*$', '' })
 $ciRunLine = '          try { $output = @(& .\tests\Invoke-SelfTests.ps1 -ExecutablePath $exe -OutputRoot $outputRoot -UseCiInheritedEnvironment) }'
-Assert-True ($ciProductStep.Count -eq 1 -and
-    [regex]::Matches($ciProductStep[0], '(?m)^' + [regex]::Escape($ciRunLine) + '\r?$').Count -eq 1) (
+Assert-True (Test-CiStepLine $buildWorkflowSteps 'Run product self-tests' $ciRunLine) (
     'build.yml requests the inherited environment in the product self-test step')
+Assert-True (Test-CiStepLine $buildWorkflowSteps "Run each module's own self-test" '        run: .\tests\Test-ModuleSelfTests.ps1 -UseCiInheritedEnvironment') (
+    'build.yml requests the inherited environment in the module self-test step')
+Assert-True (Test-CiStepLine $buildWorkflowSteps 'Check the module template still scaffolds a module that builds' '        run: .\packaging\Test-ModuleTemplate.ps1 -UseCiInheritedEnvironment') (
+    'build.yml requests the inherited environment in the template self-test step')
+
+# Match the executable block directly inside the release foreach. All its other scripts take no switch.
+$ciReleaseTest = @($ciReleaseSteps | Where-Object { $_ -cmatch '\A Test the build being released\r?\n' })
+$ciForeach = '(?m)^          foreach \(\$checkScript in @\(''tests\\Test-ModuleSelfTests\.ps1'', [^)]*\)\) \{\r?\n'
+$ciDispatch = @(
+    '            try {'
+    '              if ($checkScript -ceq ''tests\Test-ModuleSelfTests.ps1'') {'
+    '                & (Join-Path $PWD.Path $checkScript) -UseCiInheritedEnvironment'
+    '              } else {'
+    '                & (Join-Path $PWD.Path $checkScript)'
+    '              }'
+    '            }'
+) | ForEach-Object { [regex]::Escape($_) }
+Assert-True ($ciReleaseTest.Count -eq 1 -and
+    [regex]::Matches($ciReleaseTest[0], $ciForeach + ($ciDispatch -join '\r?\n') + '\r?$').Count -eq 1) (
+    'release.yml passes the inherited environment switch only to the module self-tests in its script loop')
+
+# A runner can change an inherited setting after Enter. Audit the direct writes as well as the outer scopes.
+function Get-CiPolicyWrites($Syntax) {
+    $Syntax.FindAll({ param($n)
+        ($n -is [Management.Automation.Language.AssignmentStatementAst] -and
+            $n.Left.Extent.Text -match '^\$env:DESKTOP_AI_COMPANION_(DATA_ROOT|SELFTEST_NO_REAL_INPUT)$') -or
+        ($n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in @('Set-Item','Remove-Item','Clear-Item','New-Item') -and
+            $n.Extent.Text -match 'Env:\\?DESKTOP_AI_COMPANION_(DATA_ROOT|SELFTEST_NO_REAL_INPUT)\b')
+    }, $true)
+}
 
 $ciSwitch = @($runnerSyntax.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -ceq 'UseCiInheritedEnvironment' })
 $ciTop = $runnerSyntax.EndBlock.Statements
@@ -3681,7 +3714,68 @@ Assert-True ($ciSwitch.Count -eq 1 -and $ciSwitch[0].StaticType -eq [switch] -an
     ($ciTop[1].Extent.Text -replace '\s+', ' ') -ceq $ciRefusal -and
     $ciTop[3].Extent.Text -ceq '. (Join-Path $PSScriptRoot ''SelfTestChildEnvironment.ps1'')' -and
     ($ciTop[4].Extent.Text -replace '\s+', ' ') -ceq $ciPreflight -and
-    $ciScoped) 'Invoke-SelfTests.ps1 refuses the inherited environment outside CI before launch and scopes local setup and restoration'
+    @(Get-CiPolicyWrites $runnerSyntax).Count -eq 0 -and $ciScoped) 'Invoke-SelfTests.ps1 refuses the inherited environment outside CI before launch and scopes local setup and restoration'
+
+# Standalone runners launch inside a try whose finally restores local state. Inspect executable
+# statements so calls in comments, a reversed condition, or an Enter after the first child cannot pass.
+function Test-CiStandaloneScope($Syntax, [string]$Enter, [string]$Exit, [string]$ChildCommand, [int]$ChildCount) {
+    $switch = @($Syntax.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -ceq 'UseCiInheritedEnvironment' })
+    $top = $Syntax.EndBlock.Statements
+    if ($switch.Count -ne 1 -or $switch[0].StaticType -ne [switch] -or $null -ne $switch[0].DefaultValue -or
+        $top.Count -lt 2 -or $top[0].Extent.Text -cne '$ErrorActionPreference = ''Stop''' -or
+        ($top[1].Extent.Text -replace '\s+', ' ') -cne $ciRefusal) { return $false }
+
+    $calls = @($Syntax.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $true))
+    $setupCalls = @($calls | Where-Object { $_.GetCommandName() -ieq 'Enter-SelfTestChildEnvironment' })
+    $restoreCalls = @($calls | Where-Object { $_.GetCommandName() -ieq 'Exit-SelfTestChildEnvironment' })
+    $children = @($calls | Where-Object { $_.Extent.Text.StartsWith($ChildCommand, [StringComparison]::Ordinal) })
+    if ($setupCalls.Count -ne 1 -or $restoreCalls.Count -ne 1 -or $children.Count -ne $ChildCount) { return $false }
+
+    $ifs = @($Syntax.FindAll({ param($n) $n -is [Management.Automation.Language.IfStatementAst] }, $true))
+    $setup = @($ifs | Where-Object { ($_.Extent.Text -replace '\s+', ' ') -ceq ('if (-not $UseCiInheritedEnvironment) { ' + $Enter + ' }') })
+    $restore = @($ifs | Where-Object { ($_.Extent.Text -replace '\s+', ' ') -ceq ('if (-not $UseCiInheritedEnvironment) { ' + $Exit + ' }') })
+    if ($setup.Count -ne 1 -or $restore.Count -ne 1) { return $false }
+    $run = $setup[0].Parent.Parent
+    if ($run -isnot [Management.Automation.Language.TryStatementAst] -or $null -eq $run.Finally -or
+        $restore[0].Extent.StartOffset -le $run.Finally.Extent.StartOffset -or $restore[0].Extent.EndOffset -ge $run.Finally.Extent.EndOffset) { return $false }
+    foreach ($child in $children) {
+        if ($child.Extent.StartOffset -le $setup[0].Extent.EndOffset -or $child.Extent.EndOffset -ge $run.Body.Extent.EndOffset) { return $false }
+    }
+    return $true
+}
+
+$ciModuleAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $testsRoot 'Test-ModuleSelfTests.ps1'), [ref]$null, [ref]$null)
+$ciTemplateAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'packaging\Test-ModuleTemplate.ps1'), [ref]$null, [ref]$null)
+$ciModuleNotice = 'if ($UseCiInheritedEnvironment) { Assert-SelfTestInheritedDataRoot -ExecutablePath $exe Write-Host ''CI module self-tests inherit DESKTOP_AI_COMPANION_DATA_ROOT and DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT from the workflow.'' }'
+$ciTemplateNotice = 'if ($UseCiInheritedEnvironment) { Write-Host ''CI template self-test inherits DESKTOP_AI_COMPANION_DATA_ROOT and DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT from the workflow.'' }'
+$ciModuleTop = @($ciModuleAst.EndBlock.Statements | ForEach-Object { $_.Extent.Text -replace '\s+', ' ' })
+$ciTemplateTop = @($ciTemplateAst.EndBlock.Statements | ForEach-Object { $_.Extent.Text -replace '\s+', ' ' })
+$ciModuleExeAt = [array]::IndexOf($ciModuleTop, '$exe = Join-Path $RepoRoot ''build\DesktopAICompanionPortable\bin\Release\x64\DesktopAICompanion.exe''')
+$ciTemplatePreflightAt = [array]::IndexOf($ciTemplateTop, 'Assert-SelfTestInheritedDataRoot -ExecutablePath @($hostExe, $loaderExe)')
+
+$ciChildFunction = @($ciModuleAst.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ieq 'Invoke-ModuleSelfTest' })
+$ciChildPolicy = $false
+if ($ciChildFunction.Count -eq 1) {
+    $ciChildTry = @($ciChildFunction[0].Body.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] -and
+        $_.Body.Extent.Text.Contains('$child = Invoke-SelfTestChild ') })
+    if ($ciChildTry.Count -eq 1 -and $null -ne $ciChildTry[0].Finally) {
+        $ciBeforeChild = @($ciChildTry[0].Body.Statements | ForEach-Object { $_.Extent.Text -replace '\s+', ' ' })
+        $ciAfterChild = @($ciChildTry[0].Finally.Statements | ForEach-Object { $_.Extent.Text -replace '\s+', ' ' })
+        $ciChildPolicy = $ciBeforeChild.Count -eq 3 -and
+            $ciBeforeChild[0] -ceq 'if (-not $UseCiInheritedEnvironment -and $Id -ine ''blinkingled'') { $env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT = ''1'' }' -and
+            $ciBeforeChild[1] -ceq '$effectiveInput = $env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT' -and
+            $ciBeforeChild[2].StartsWith('$child = Invoke-SelfTestChild ', [StringComparison]::Ordinal) -and $ciAfterChild.Count -eq 1 -and
+            $ciAfterChild[0] -ceq 'if (-not $UseCiInheritedEnvironment) { if ($null -eq $previousInput) { Remove-Item -LiteralPath Env:\DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT -ErrorAction SilentlyContinue } else { $env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT = $previousInput } }'
+    }
+}
+Assert-True ($ciModuleExeAt -ge 0 -and $ciModuleTop[$ciModuleExeAt + 1] -ceq $ciModuleNotice -and
+    $ciChildPolicy -and @(Get-CiPolicyWrites $ciModuleAst).Count -eq 3 -and
+    (Test-CiStandaloneScope $ciModuleAst '$childEnvironment = Enter-SelfTestChildEnvironment -MarkerDirectory $runTemp -ExecutablePath $exe -PreserveRealInput' 'Exit-SelfTestChildEnvironment -State $childEnvironment -KeepData:(-not $runFinished -or $problems.Count -gt 0)' 'Invoke-ModuleSelfTest $id' 2)) (
+    'Test-ModuleSelfTests.ps1 preserves both inherited settings in CI through every module child and its finally')
+Assert-True ($ciTemplatePreflightAt -ge 0 -and $ciTemplateTop[$ciTemplatePreflightAt + 1] -ceq $ciTemplateNotice -and
+    @(Get-CiPolicyWrites $ciTemplateAst).Count -eq 0 -and
+    (Test-CiStandaloneScope $ciTemplateAst '$childEnvironment = Enter-SelfTestChildEnvironment -MarkerDirectory $runTemp -ExecutablePath $loaderExe' 'Exit-SelfTestChildEnvironment -State $childEnvironment -KeepData:$runTempKept' 'Start-Process -FilePath $loaderExe ' 1)) (
+    'Test-ModuleTemplate.ps1 preserves both inherited settings in CI through the preflight and loader')
 
 # Closed source policy for these canonical workflows, not YAML parsing or trigger validation. LF/CRLF
 # are supported; lone CR, NEL, LS and PS are refused. Outside recognized opaque block bodies, quoted
@@ -6109,12 +6203,15 @@ for ($w2pIndex = 0; $w2pIndex -lt $w2pReleaseSteps.Count; $w2pIndex++) {
 Assert-True ($w2pStepAt.Count -eq 4 -and $w2pStepHits -eq 4) (
     "w2-packaging-ci-1: release.yml's MSI, scrub, test and assemble steps were located once each (found $($w2pStepAt.Count) in $w2pStepHits)")
 $w2pTestStep = $w2pReleaseSteps[$w2pStepAt['Test the build being released']]
-Assert-True (($w2pTestStep -cmatch '(?m)^          try \{ \$output = @\(& \.\\tests\\Invoke-SelfTests\.ps1 -ExecutablePath \$exe -OutputRoot \$outputRoot\) \}') -and
+Assert-True (($w2pTestStep -cmatch '(?m)^          try \{ \$output = @\(& \.\\tests\\Invoke-SelfTests\.ps1 -ExecutablePath \$exe -OutputRoot \$outputRoot(?: -UseCiInheritedEnvironment)?\) \}') -and
     ($w2pTestStep -cmatch "(?m)^            \`$coreOutput = @\(& '\.\\tests\\DesktopAICompanion\.CoreTests\\bin\\Release\\DesktopAICompanion\.CoreTests\.exe'\)") -and
     ($w2pTestStep -cmatch '(?m)^              try \{ \$null = Assert-CoreRegressionSummary \$coreOutput \}') -and
     ($w2pTestStep -cmatch "'tests\\Test-ModuleSelfTests\.ps1'") -and ($w2pTestStep -cmatch "'tests\\runtime-hardening-selftest\.ps1'") -and
     ($w2pTestStep -cmatch '(?m)^            throw "\$\(\$failures\.Count\) failure\(s\) in the build being released')) (
     'w2-packaging-ci-1: release test step runs core tests, self-tests, module self-tests and invariants, and throws on a failure')
+# Assert runner presence first so losing the entire call keeps its original missing-suite diagnostic.
+Assert-True (Test-CiStepLine $ciReleaseSteps 'Test the build being released' $ciRunLine) (
+    'release.yml requests the inherited environment in the product self-test step')
 Assert-True ($w2pReleaseSteps[$w2pStepAt['Remove the signing certificate from the runner']] -cmatch '(?m)^        if: ') (
     'w2-packaging-ci-1: WITNESS the step-key pattern matches the scrub step''s if:')
 Assert-True ($w2pTestStep -cnotmatch '(?m)^        (if|continue-on-error): ') (
@@ -6947,7 +7044,7 @@ Assert-True ($w8sNow.Holds) (
 # Asserted as the CONDITION: each name must be in the list literal of the foreach that INVOKES `& (Join-Path $PWD.Path
 # $checkScript)`, sliced from the comment-stripped test step above ($w2pTestStep), so a name in a comment or an echo
 # elsewhere in the step does not count. WITNESS: the slice holds a runner the step has always run.
-$w8pTestList = [regex]::Match($w2pTestStep, '(?s)foreach \(\$checkScript in @\(([^)]*)\)\) \{\s*try \{ & \(Join-Path \$PWD\.Path \$checkScript\) \}')
+$w8pTestList = [regex]::Match($w2pTestStep, '(?s)foreach \(\$checkScript in @\(([^)]*)\)\) \{\s*try \{\s*if \([^\r\n]+\) \{\s*& \(Join-Path \$PWD\.Path \$checkScript\)[^\r\n]*\s*\} else \{\s*& \(Join-Path \$PWD\.Path \$checkScript\)\s*\}')
 $w8pListed = @(if ($w8pTestList.Success) { [regex]::Matches($w8pTestList.Groups[1].Value, "'([^']+)'") | ForEach-Object { $_.Groups[1].Value } })
 Assert-True ($w8pTestList.Success -and $w8pListed -ccontains 'tests\Test-ModuleSelfTests.ps1') (
     "w8-packaging-ci-1: WITNESS the release test step's runner list was sliced from the loop that invokes it ($($w8pListed.Count) scripts)")
@@ -8291,7 +8388,7 @@ $leStepCounts = @()
 # Codex's review of lane E (14ca9b52): release.yml's step runs eight runners, so its upload now fires on an explicit
 # module_selftests_failed output that only the Test-ModuleSelfTests.ps1 catch writes, not on the step's failure.
 $leReleaseOutput = '(?m)^\s+if \(\$checkScript -ceq ''tests\\Test-ModuleSelfTests\.ps1''\) \{ Add-Content -LiteralPath \$env:GITHUB_OUTPUT -Value ''module_selftests_failed=true'' \}\r?$'
-foreach ($leCase in @(@('build.yml', 'module_selftests', '(?m)^        run: \.\\tests\\Test-ModuleSelfTests\.ps1\r?$',
+foreach ($leCase in @(@('build.yml', 'module_selftests', '(?m)^        run: \.\\tests\\Test-ModuleSelfTests\.ps1(?: -UseCiInheritedEnvironment)?\r?$',
                         '\.outcome == ''failure'''),
                       @('release.yml', 'release_tests', '(?m)^\s+foreach \(\$checkScript in @\(''tests\\Test-ModuleSelfTests\.ps1'', ',
                         '\.outputs\.module_selftests_failed == ''true'''))) {

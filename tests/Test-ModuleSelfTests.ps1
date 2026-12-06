@@ -59,10 +59,14 @@ param(
     # The limit for every module that has none of its own in $ModuleTimeoutSeconds below.
     [int]$TimeoutSeconds = 180,
     # All built ids must remain catalogued; a scoped run requires only its selected ids built.
-    [string[]]$Only = @()
+    [string[]]$Only = @(),
+    [switch]$UseCiInheritedEnvironment
 )
 
 $ErrorActionPreference = 'Stop'
+if ($UseCiInheritedEnvironment -and -not [string]::Equals($env:GITHUB_ACTIONS, 'true', [StringComparison]::Ordinal)) {
+    throw '-UseCiInheritedEnvironment requires GITHUB_ACTIONS=true.'
+}
 . (Join-Path $PSScriptRoot 'HarnessOutput.ps1')
 . (Join-Path $PSScriptRoot 'SelfTestDesktopResource.ps1')
 . (Join-Path $PSScriptRoot 'SelfTestChildEnvironment.ps1')
@@ -125,6 +129,7 @@ $Uncovered = [ordered]@{
 # real input on its own, which is a problem; and any other line starting SKIPPED: is graded as the SKIP it is, so the
 # new word is not a way round the SKIP: rule. Unset (CI, a normal run), the real press is made and tested.
 $noRealInputVariable = 'DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT'
+# CI children inherit this exact setting; local Blinking LED also honors it.
 $noRealInputRequested = ("$([Environment]::GetEnvironmentVariable($noRealInputVariable))".Trim() -ceq '1')
 $realInputSkipPattern = '^\s*(\[[^\]]*\]\s*)?SKIPPED: real input disabled by DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1;'
 $notRunCount = 0
@@ -157,6 +162,10 @@ function Select-ModuleTestIds([string[]]$Requested, [string[]]$Known) {
 }
 
 $exe = Join-Path $RepoRoot 'build\DesktopAICompanionPortable\bin\Release\x64\DesktopAICompanion.exe'
+if ($UseCiInheritedEnvironment) {
+    Assert-SelfTestInheritedDataRoot -ExecutablePath $exe
+    Write-Host 'CI module self-tests inherit DESKTOP_AI_COMPANION_DATA_ROOT and DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT from the workflow.'
+}
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
     throw "The Release host is not built, so no module self-test can run: $exe"
 }
@@ -283,7 +292,7 @@ function Invoke-ModuleSelfTest([string]$Id) {
     $previousInput = $env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT
     try {
         # Only Blinking LED tests a real keypress. Honour the caller's opt-out for that module.
-        if ($Id -ine 'blinkingled') { $env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT = '1' }
+        if (-not $UseCiInheritedEnvironment -and $Id -ine 'blinkingled') { $env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT = '1' }
         $effectiveInput = $env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT
         $child = Invoke-SelfTestChild -ExecutablePath $exe -Flag "--module-selftest=$Id" -TimeoutSeconds $limit -StartOptions @{ WindowStyle = 'Hidden' } -WarningLogDirectory $desktopResourceWarningDirectory
     }
@@ -292,9 +301,11 @@ function Invoke-ModuleSelfTest([string]$Id) {
                                   Reasons = @($_.Exception.Message) }
     }
     finally {
-        if ($null -eq $previousInput) {
-            Remove-Item -LiteralPath Env:\DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT -ErrorAction SilentlyContinue
-        } else { $env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT = $previousInput }
+        if (-not $UseCiInheritedEnvironment) {
+            if ($null -eq $previousInput) {
+                Remove-Item -LiteralPath Env:\DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT -ErrorAction SilentlyContinue
+            } else { $env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT = $previousInput }
+        }
     }
     # Only a child that actually ran owns fresh evidence in the private TEMP.
     $script:ModuleIdsRun.Add($Id)
@@ -754,7 +765,9 @@ function Test-DocumentsWatch([string]$Scratch) {
 try {
     $env:TEMP = $runTemp
     $env:TMP = $runTemp
-    $childEnvironment = Enter-SelfTestChildEnvironment -MarkerDirectory $runTemp -ExecutablePath $exe -PreserveRealInput
+    if (-not $UseCiInheritedEnvironment) {
+        $childEnvironment = Enter-SelfTestChildEnvironment -MarkerDirectory $runTemp -ExecutablePath $exe -PreserveRealInput
+    }
     if (-not ('DpDocumentsWatch' -as [type])) { Add-Type -TypeDefinition $documentsWatchSource -Language CSharp }
     if ($watchParent) {
         $realStart = Get-FolderFootprint (Join-Path $watchParent $watchName)
@@ -950,7 +963,9 @@ finally {
 finally {
     $env:TEMP = $previousTemp
     $env:TMP = $previousTmp
-    Exit-SelfTestChildEnvironment -State $childEnvironment -KeepData:(-not $runFinished -or $problems.Count -gt 0)
+    if (-not $UseCiInheritedEnvironment) {
+        Exit-SelfTestChildEnvironment -State $childEnvironment -KeepData:(-not $runFinished -or $problems.Count -gt 0)
+    }
 }
 
 if ($problems.Count -gt 0) {

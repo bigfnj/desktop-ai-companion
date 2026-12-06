@@ -115,6 +115,7 @@ if ($module) {
     $Id = $FlagName.Substring('module-selftest='.Length)
     $ModuleTimeoutSeconds = @{}
     $moduleTimings = @{}
+    $UseCiInheritedEnvironment = $false
     $script:ModuleIdsRun = New-Object 'System.Collections.Generic.List[string]'
     $realInputSkipPattern = '^SKIPPED: real input'
 }

@@ -5160,7 +5160,7 @@ CASES = (
     (
         "bd-w2-packaging-ci-1: release.yml no longer runs the self-tests (N-audit-1106-034)",
         RELEASE_YML,
-        b"          try { $output = @(& .\\tests\\Invoke-SelfTests.ps1 -ExecutablePath $exe -OutputRoot $outputRoot) }\n",
+        b"          try { $output = @(& .\\tests\\Invoke-SelfTests.ps1 -ExecutablePath $exe -OutputRoot $outputRoot -UseCiInheritedEnvironment) }\n",
         b"          try { $output = @() }\n",
         "w2-packaging-ci-1: release test step runs core tests",
     ),
@@ -5995,7 +5995,13 @@ CASES = (
         RELEASE_YML,
         # Re-pointed by lane bl/e: the loop's catch now also sets module_selftests_failed (Codex's review). Same intent.
         b"                                     'tests\\Invoke-ShimejiConvertChecks.ps1', 'tests\\companion-border-invariants.ps1')) {\n"
-        b"            try { & (Join-Path $PWD.Path $checkScript) }\n"
+        b"            try {\n"
+        b"              if ($checkScript -ceq 'tests\\Test-ModuleSelfTests.ps1') {\n"
+        b"                & (Join-Path $PWD.Path $checkScript) -UseCiInheritedEnvironment\n"
+        b"              } else {\n"
+        b"                & (Join-Path $PWD.Path $checkScript)\n"
+        b"              }\n"
+        b"            }\n"
         b"            catch {\n"
         b"              $failures += \"${checkScript}: $($_.Exception.Message)\"\n"
         b"              # The upload step below reads this output, so only a red MODULE self-test run uploads its markers.\n"
@@ -6003,7 +6009,13 @@ CASES = (
         b"            }\n"
         b"          }\n",
         b"                                     'tests\\companion-border-invariants.ps1')) {\n"
-        b"            try { & (Join-Path $PWD.Path $checkScript) }\n"
+        b"            try {\n"
+        b"              if ($checkScript -ceq 'tests\\Test-ModuleSelfTests.ps1') {\n"
+        b"                & (Join-Path $PWD.Path $checkScript) -UseCiInheritedEnvironment\n"
+        b"              } else {\n"
+        b"                & (Join-Path $PWD.Path $checkScript)\n"
+        b"              }\n"
+        b"            }\n"
         b"            catch {\n"
         b"              $failures += \"${checkScript}: $($_.Exception.Message)\"\n"
         b"              # The upload step below reads this output, so only a red MODULE self-test run uploads its markers.\n"
@@ -7131,8 +7143,8 @@ CASES = (
      "each workflow uploads the module self-test markers when, and only when, its module self-test step failed -- build.yml: 0 upload step(s)"),
     ("lane-e-evidence: build.yml's module self-test step stops setting the evidence folder",
      BUILD_YML,
-     b"        env:\n          DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE: ${{ runner.temp }}\\module-selftest-evidence\n        run: .\\tests\\Test-ModuleSelfTests.ps1\n",
-     b"        run: .\\tests\\Test-ModuleSelfTests.ps1\n",
+     b"        env:\n          DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE: ${{ runner.temp }}\\module-selftest-evidence\n        run: .\\tests\\Test-ModuleSelfTests.ps1 -UseCiInheritedEnvironment\n",
+     b"        run: .\\tests\\Test-ModuleSelfTests.ps1 -UseCiInheritedEnvironment\n",
      "-- build.yml: that step does not set DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE"),
     ("lane-e-evidence: release.yml's test step loses the id its upload reads",
      RELEASE_YML,

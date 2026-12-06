@@ -215,7 +215,7 @@ jobs:
         # step below uploads them. N-remembrance-pull-shutdown-flake-01 failed twice on hosted runners and kept nothing.
         env:
           DESKTOP_AI_COMPANION_SELFTEST_EVIDENCE: ${{ runner.temp }}\module-selftest-evidence
-        run: .\tests\Test-ModuleSelfTests.ps1
+        run: .\tests\Test-ModuleSelfTests.ps1 -UseCiInheritedEnvironment
 
       - name: Keep the module self-test markers of a red run
         if: ${{ !cancelled() && steps.module_selftests.outcome == 'failure' }}
@@ -301,7 +301,7 @@ jobs:
         # module, asserts every placeholder was substituted and that ModuleKit ships beside it while
         # Contracts does not, builds it, then removes it. tests\run-gate.ps1 runs this too.
         shell: pwsh
-        run: .\packaging\Test-ModuleTemplate.ps1
+        run: .\packaging\Test-ModuleTemplate.ps1 -UseCiInheritedEnvironment
 
       - name: Install WiX and build the MSI
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

@@ -376,6 +376,7 @@ try {
     }
     $desktopResourceWarningDirectory = Join-Path $fixture 'desktop-resource-warnings'
     $moduleTimings = [ordered]@{}
+    $UseCiInheritedEnvironment = $false
     $exe = 'synthetic-host.exe'
     $staleTemp = Join-Path $fixture 'stale-temp'
     [void][IO.Directory]::CreateDirectory($staleTemp)

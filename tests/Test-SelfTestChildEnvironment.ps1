@@ -17,6 +17,7 @@ $previousLocal = $env:LOCALAPPDATA
 $previousData = $env:DESKTOP_AI_COMPANION_DATA_ROOT
 $previousInput = $env:DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT
 $streams = @()
+$aliasLinks = [Collections.Generic.List[string]]::new()
 $readonly = $null
 $junction = $null
 $outsideFile = $null
@@ -32,6 +33,16 @@ try {
     # Compare strings only. No test looks up a user's real files or exports the real product root.
     $defaults = @(Get-SelfTestDefaultDataRoots $hostPath)
     Check-ChildEnvironment 'Installed known folder' ($defaults -contains [IO.Path]::Combine($knownLocal, 'DesktopAICompanion'))
+
+    # Discover the real known folder as a string only. All filesystem comparisons use the fake
+    # installed default; leave the production computation of executable-relative defaults intact.
+    $installedDefault = [IO.Path]::Combine($knownLocal, 'DesktopAICompanion')
+    $discoverRoots = (Get-Command Get-SelfTestDefaultDataRoots).ScriptBlock
+    function Get-SelfTestDefaultDataRoots([string[]]$ExecutablePath) {
+        foreach ($default in @(& $discoverRoots $ExecutablePath)) {
+            if ($default -ieq $installedDefault) { $installed } else { $default }
+        }
+    }
 
     foreach ($row in @(
         @{ Name='Installed default'; Path=$installed; Private=$false }
@@ -65,7 +76,7 @@ try {
             -not (Compare-Object $before @([IO.Directory]::GetDirectories($fixture))))
     }
 
-    # Execute only the template's top-level preflight call, with two fictitious executables.
+    # Project the template's executable paths and preflight onto a fictitious source tree and staged loader.
     $template = Join-Path (Split-Path -Parent $PSScriptRoot) 'packaging\Test-ModuleTemplate.ps1'
     $parseErrors = $null
     $ast = [Management.Automation.Language.Parser]::ParseFile($template, [ref]$null, [ref]$parseErrors)
@@ -77,9 +88,27 @@ try {
         $n.GetCommandName() -in 'Start-Process','git','dotnet','Add-Type','Invoke-TemplateCleanupSelfTest' }, $true))
     $early = -not $parseErrors -and $preflight.Count -eq 1 -and $launches.Count -gt 0 -and
         $preflight[0].Extent.EndOffset -lt $launches[0].Extent.StartOffset
-    $hostExe = Join-Path $fixture 'built-host\fake.exe'
-    $loaderExe = Join-Path $fixture 'staged-host\fake.exe'
-    foreach ($candidateHost in @($hostExe, $loaderExe)) {
+    $pathAssignments = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and
+        $n.Left.Extent.Text -in '$hostExe', '$loaderExe' }, $true))
+    $repoRoot = Join-Path $fixture 'source'
+    $loaderRoot = Join-Path $fixture 'staged-loader'
+    $Configuration = 'Release'
+    $expectedHost = Join-Path $repoRoot 'build\DesktopAICompanionPortable\bin\Release\x64\DesktopAICompanion.exe'
+    $expectedLoader = Join-Path $loaderRoot 'DesktopAICompanion.exe'
+    $hostExe = $null
+    $loaderExe = $null
+    $early = $early -and $pathAssignments.Count -eq 2
+    foreach ($assignment in $pathAssignments) {
+        $early = $early -and $assignment.Parent -eq $ast.EndBlock -and
+            $assignment.Extent.EndOffset -lt $preflight[0].Extent.StartOffset -and
+            $assignment.Right -is [Management.Automation.Language.PipelineAst] -and
+            $assignment.Right.PipelineElements.Count -eq 1 -and
+            $assignment.Right.PipelineElements[0] -is [Management.Automation.Language.CommandAst] -and
+            $assignment.Right.PipelineElements[0].GetCommandName() -ceq 'Join-Path'
+        if ($early) { . ([scriptblock]::Create($assignment.Extent.Text)) }
+    }
+    $early = $early -and $hostExe -ceq $expectedHost -and $loaderExe -ceq $expectedLoader
+    foreach ($candidateHost in @($expectedHost, $expectedLoader)) {
         $expectedDefault = Join-Path (Split-Path -Parent $candidateHost) 'data'
         $env:DESKTOP_AI_COMPANION_DATA_ROOT = Join-Path $expectedDefault 'nested'
         $refused = $false
@@ -90,6 +119,123 @@ try {
         Check-ChildEnvironment 'Template validates built and staged host before children' $refused
     }
 
+    # All defaults and link targets belong to this fixture. The permitted sibling reached through
+    # the same junction checks that path resolution accepts legitimate private caller roots.
+    function Check-PhysicalRoot([string]$Label, [string]$Candidate, [string]$Default, [bool]$MayUse) {
+        # Enter's real selection and restoration run; only protected-root discovery is substituted.
+        function Get-SelfTestDefaultDataRoots([string[]]$ExecutablePath) { $Default }
+        $previous = $env:DESKTOP_AI_COMPANION_DATA_ROOT
+        $env:DESKTOP_AI_COMPANION_DATA_ROOT = $Candidate
+        $state = $null
+        $reason = ''
+        try { $state = Enter-SelfTestChildEnvironment -MarkerDirectory $marker -ExecutablePath $hostPath }
+        catch { $reason = $_.Exception.Message }
+        try {
+            $correct = if ($MayUse) {
+                $null -ne $state -and $null -eq $state.OwnedData -and $env:DESKTOP_AI_COMPANION_DATA_ROOT -ceq $Candidate
+            } else {
+                $null -eq $state -and $reason.Contains("DESKTOP_AI_COMPANION_DATA_ROOT '$Candidate'") -and
+                    $reason.Contains("is equal to or inside the product data directory '$Default'")
+            }
+            Check-ChildEnvironment $Label $correct
+        } finally {
+            Exit-SelfTestChildEnvironment -State $state
+            if ($null -eq $previous) { Remove-Item -LiteralPath Env:\DESKTOP_AI_COMPANION_DATA_ROOT -ErrorAction SilentlyContinue }
+            else { $env:DESKTOP_AI_COMPANION_DATA_ROOT = $previous }
+        }
+    }
+
+    $identities = Join-Path $fixture 'local-identities'
+    $physical = Join-Path $identities 'Long protected-data directory'
+    [void][IO.Directory]::CreateDirectory($physical)
+    $alias = Join-Path $identities 'alias'
+    [void](New-Item -ItemType Junction -Path $alias -Target $physical)
+    $aliasLinks.Add($alias)
+    Check-PhysicalRoot 'Local junction into product data' $alias $physical $false
+    Check-PhysicalRoot 'Local junction into product data' ('\\?\' + $alias + '\future') $physical $false
+    Check-PhysicalRoot 'Local junction into product data' (Join-Path $alias 'not-yet\deeper') $physical $false
+    $futureDefault = Join-Path $alias 'not-yet\data'
+    Check-PhysicalRoot 'Missing protected tail through a junction' (Join-Path $physical 'not-yet\data\new') $futureDefault $false
+    Check-PhysicalRoot 'Unrelated tail through the same junction' (Join-Path $physical 'not-yet\data-backup') $futureDefault $true
+
+    $trailingLabel = 'Trailing separators preserve missing local directories'
+    Check-PhysicalRoot $trailingLabel ((Join-Path $identities 'new-private\child') + '\') $physical $true
+    Check-PhysicalRoot $trailingLabel ((Join-Path $alias 'missing\leaf') + '\') $physical $false
+    Check-PhysicalRoot $trailingLabel ((Join-Path $physical 'not-yet\data\leaf') + '\') ($futureDefault + '\') $false
+    Check-PhysicalRoot $trailingLabel ('\\?\' + (Join-Path $alias 'unrelated\child') + '\') $futureDefault $true
+
+    # A marker under the linked default needs an actionable marker refusal even with no caller override.
+    & {
+        function Get-SelfTestDefaultDataRoots([string[]]$ExecutablePath) { $physical }
+        $previous = $env:DESKTOP_AI_COMPANION_DATA_ROOT
+        Remove-Item -LiteralPath Env:\DESKTOP_AI_COMPANION_DATA_ROOT -ErrorAction SilentlyContinue
+        $markerAlias = Join-Path $alias 'markers'
+        $state = $null
+        $reason = ''
+        try { $state = Enter-SelfTestChildEnvironment -MarkerDirectory $markerAlias -ExecutablePath $hostPath }
+        catch { $reason = $_.Exception.Message }
+        finally {
+            Exit-SelfTestChildEnvironment -State $state
+            if ($null -ne $previous) { $env:DESKTOP_AI_COMPANION_DATA_ROOT = $previous }
+        }
+        Check-ChildEnvironment 'Protected marker alias names the marker' ($null -eq $state -and
+            $reason.Contains("Marker directory '$markerAlias' would place private child data inside the product data directory '$physical'") -and
+            $reason.Contains('Choose another marker directory.') -and
+            -not $reason.Contains('DESKTOP_AI_COMPANION_DATA_ROOT') -and [IO.Directory]::GetFileSystemEntries($physical).Count -eq 0)
+    }
+
+    $danglingTarget = Join-Path $identities 'disappearing'
+    $dangling = Join-Path $identities 'dangling'
+    [void][IO.Directory]::CreateDirectory($danglingTarget)
+    [void](New-Item -ItemType Junction -Path $dangling -Target $danglingTarget)
+    $aliasLinks.Add($dangling)
+    [IO.Directory]::Delete($danglingTarget)
+    $reason = ''
+    try { [void](Test-SelfTestDataRoot (Join-Path $dangling 'future') @($physical)) } catch { $reason = $_.Exception.Message }
+    Check-ChildEnvironment 'Unresolved local directory refuses' ($reason.Contains('could not be checked') -and $reason.Contains($dangling))
+
+    $fso = $null
+    try {
+        $fso = New-Object -ComObject Scripting.FileSystemObject
+        $short = $fso.GetFolder($physical).ShortPath
+        if ($short -and $short -ine $physical -and [IO.Directory]::Exists($short)) {
+            Check-PhysicalRoot 'Observed 8.3 directory alias' (Join-Path $short 'future') $physical $false
+        } else { Write-Output 'SKIP: 8.3 directory alias: the fixture volume supplied no distinct short name.' }
+    } catch [System.Runtime.InteropServices.COMException] {
+        Write-Output ('SKIP: 8.3 directory alias: short-name lookup is unavailable. ' + $_.Exception.GetBaseException().Message)
+    } finally { if ($null -ne $fso) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($fso) } }
+
+    $symbolic = Join-Path $identities 'symbolic'
+    try {
+        [void](New-Item -ItemType SymbolicLink -Path $symbolic -Target $physical -ErrorAction Stop)
+        $aliasLinks.Add($symbolic)
+    } catch {
+        $reason = $_.Exception.GetBaseException().Message
+        if ($_.FullyQualifiedErrorId -notmatch 'Privilege|Elevation|Unauthorized|Permission' -and
+            ($_.Exception.GetBaseException().HResult -band 0xffff) -notin 5, 50, 1314) { throw }
+        Write-Output ('SKIP: directory symbolic link: ' + $reason)
+    }
+    if ($aliasLinks.Contains($symbolic)) {
+        Check-PhysicalRoot 'Observed directory symbolic link' (Join-Path $symbolic 'future') $physical $false
+    }
+
+    # Drive substitutions are shared with the logon session. Reuse an existing mapping if it covers the fixture.
+    $substitutionTested = $false
+    foreach ($mapping in @(& (Join-Path $env:SystemRoot 'System32\subst.exe'))) {
+        if ($mapping -notmatch '^([A-Za-z]:)\\: => (.+)$') { continue }
+        $drive = $Matches[1]
+        $backing = $Matches[2].TrimEnd('\')
+        if ($physical.StartsWith($drive + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            $other = $backing + $physical.Substring(2)
+        } elseif ($physical.StartsWith($backing + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            $other = $drive + $physical.Substring($backing.Length)
+        } else { continue }
+        Check-PhysicalRoot 'Observed substituted drive' (Join-Path $other 'future') $physical $false
+        $substitutionTested = $true
+    }
+    if ($LASTEXITCODE -ne 0) { throw 'Could not query existing local drive substitutions.' }
+    if (-not $substitutionTested) { Write-Output 'SKIP: substituted drive: no existing mapping covers this private fixture.' }
+
     # A caller can place its markers beneath a default root. Do not create the fallback there.
     $unsafeMarker = Join-Path $portable 'markers'
     [void][IO.Directory]::CreateDirectory($unsafeMarker)
@@ -97,7 +243,9 @@ try {
     $unsafeState = $null
     $refused = $false
     try { $unsafeState = Enter-SelfTestChildEnvironment -MarkerDirectory $unsafeMarker -ExecutablePath $hostPath }
-    catch { $refused = $_.Exception.Message.Contains('DESKTOP_AI_COMPANION_DATA_ROOT') -and $_.Exception.Message.Contains($portable) }
+    catch { $refused = $_.Exception.Message.Contains("Marker directory '$unsafeMarker' would place private child data inside the product data directory '$portable'") -and
+        $_.Exception.Message.Contains('Choose another marker directory.') -and
+        -not $_.Exception.Message.Contains('DESKTOP_AI_COMPANION_DATA_ROOT') }
     finally { Exit-SelfTestChildEnvironment -State $unsafeState }
     Check-ChildEnvironment 'Fallback outside product defaults' ($refused -and [IO.Directory]::GetDirectories($portable).Count -eq 1)
 
@@ -158,6 +306,7 @@ try {
 }
 finally {
     foreach ($stream in $streams) { $stream.Dispose() }
+    foreach ($link in $aliasLinks) { [IO.Directory]::Delete($link) }
     if ($junction -and [IO.Directory]::Exists($junction)) { [IO.Directory]::Delete($junction) }
     if ($outsideFile -and [IO.File]::Exists($outsideFile)) { [IO.File]::SetAttributes($outsideFile, [IO.FileAttributes]::Normal) }
     if ($null -eq $previousLocal) { Remove-Item -LiteralPath Env:\LOCALAPPDATA -ErrorAction SilentlyContinue }

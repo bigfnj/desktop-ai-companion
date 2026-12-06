@@ -31,10 +31,14 @@
 [CmdletBinding()]
 param(
     [string]$Configuration = 'Release',
-    [switch]$CleanupSelfTest
+    [switch]$CleanupSelfTest,
+    [switch]$UseCiInheritedEnvironment
 )
 
 $ErrorActionPreference = 'Stop'
+if ($UseCiInheritedEnvironment -and -not [string]::Equals($env:GITHUB_ACTIONS, 'true', [StringComparison]::Ordinal)) {
+    throw '-UseCiInheritedEnvironment requires GITHUB_ACTIONS=true.'
+}
 Set-StrictMode -Version Latest
 
 $repoRoot = [IO.Path]::GetFullPath((Split-Path $PSScriptRoot -Parent))
@@ -53,6 +57,9 @@ $outputDir = Join-Path $loaderRoot ("modules\" + $sampleId)
 $hostExe = Join-Path $repoRoot ("build\DesktopAICompanionPortable\bin\$Configuration\x64\DesktopAICompanion.exe")
 $loaderExe = Join-Path $loaderRoot 'DesktopAICompanion.exe'
 Assert-SelfTestInheritedDataRoot -ExecutablePath @($hostExe, $loaderExe)
+if ($UseCiInheritedEnvironment) {
+    Write-Host 'CI template self-test inherits DESKTOP_AI_COMPANION_DATA_ROOT and DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT from the workflow.'
+}
 
 # THE HOLDER, NAMED WHILE IT STILL HOLDS (N-template-cleanup-01). Release validation twice reached a working scaffold,
 # build and load and then failed to delete an EMPTY scratch folder with a sharing violation; by the time anyone looked,
@@ -727,7 +734,9 @@ try {
     $runTempKept = $false
     $childEnvironment = $null
     try {
-        $childEnvironment = Enter-SelfTestChildEnvironment -MarkerDirectory $runTemp -ExecutablePath $loaderExe
+        if (-not $UseCiInheritedEnvironment) {
+            $childEnvironment = Enter-SelfTestChildEnvironment -MarkerDirectory $runTemp -ExecutablePath $loaderExe
+        }
         $loaderLog = Join-Path $runTemp 'dp-template-module-selftest.log'
         # THE MARKER, not just the exit code. ModuleConventionSelfTest.Run returns TRUE on
         # "SKIP: no bundled module" and Finish swallows a failed marker write, so exit 0 does not mean
@@ -787,7 +796,11 @@ try {
     finally {
         $env:TEMP = $previousTemp
         $env:TMP = $previousTmp
-        try { Exit-SelfTestChildEnvironment -State $childEnvironment -KeepData:$runTempKept }
+        try {
+            if (-not $UseCiInheritedEnvironment) {
+                Exit-SelfTestChildEnvironment -State $childEnvironment -KeepData:$runTempKept
+            }
+        }
         finally {
             if ($runTempKept) {
                 Write-Host "  (this run's private TEMP is kept for inspection: $runTemp)" -ForegroundColor Yellow

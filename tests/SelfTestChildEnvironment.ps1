@@ -70,20 +70,115 @@ function Get-SelfTestDefaultDataRoots([string[]]$ExecutablePath) {
     }
 }
 
-function Test-SelfTestDataRoot([string]$Path, [string[]]$DefaultRoots) {
+# Bind only these read-only Win32 calls. Reflection.Emit works in-process in both editions;
+# Windows PowerShell's Add-Type would start csc.exe before the preflight could refuse a child.
+function Get-SelfTestPathNativeType {
+    $name = 'DesktopAICompanion.SelfTestDirectoryHandles'
+    $existing = $name -as [type]
+    if ($null -ne $existing) { return $existing }
+    $assemblyName = [Reflection.AssemblyName]::new($name)
+    $assembly = if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        [AppDomain]::CurrentDomain.DefineDynamicAssembly($assemblyName, 'Run')
+    } else { [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly($assemblyName, 'Run') }
+    $type = $assembly.DefineDynamicModule($name).DefineType($name, 'Public, Abstract, Sealed')
+    foreach ($declaration in @(
+        @{ Name = 'CreateFileW'; Result = [Microsoft.Win32.SafeHandles.SafeFileHandle]
+           Args = [type[]]@([string], [uint32], [uint32], [IntPtr], [uint32], [uint32], [IntPtr]) }
+        @{ Name = 'GetFinalPathNameByHandleW'; Result = [uint32]
+           Args = [type[]]@([Microsoft.Win32.SafeHandles.SafeFileHandle], [Text.StringBuilder], [uint32], [uint32]) }
+    )) {
+        $method = $type.DefinePInvokeMethod($declaration.Name, 'kernel32.dll', 'Public, Static, PinvokeImpl',
+            'Standard', $declaration.Result, $declaration.Args, 'Winapi', 'Unicode')
+        $method.SetImplementationFlags([Reflection.MethodImplAttributes]::PreserveSig)
+    }
+    return $type.CreateType()
+}
+
+# Compare the nearest existing local ancestor by its normalized NT device name. Missing descendants need no
+# filesystem entries; append their components in original order. Never treat access denial or a dangling link
+# as a missing directory. UNC (including loopback) and network-mapped drives stay lexical: a share has no reliable local name.
+function Get-SelfTestPhysicalPath([string]$Path) {
+    $spelling = Get-SelfTestComparisonPath $Path
+    if ([IO.Path]::DirectorySeparatorChar -ne '\' -or $spelling.StartsWith('\\')) { return $spelling }
+    $drive = [IO.Path]::GetPathRoot($spelling + '\')
+    if (([IO.DriveInfo]::new($drive)).DriveType -eq [IO.DriveType]::Network) { return $spelling }
+    # Open the original local spelling. An extended-path component can have literal trailing dots or
+    # spaces whose ordinary DOS spelling names a different entry.
+    $current = [IO.Path]::GetFullPath($Path.Replace('/', '\'))
+    # GetDirectoryName/GetFileName split a missing path ending in a separator into an empty leaf.
+    $rootLength = [IO.Path]::GetPathRoot($current).Length
+    while ($current.Length -gt $rootLength -and $current.EndsWith('\')) { $current = $current.Substring(0, $current.Length - 1) }
+    $literal = $current.StartsWith('\\?\') -or $current.StartsWith('\\.\')
+    $tail = [Collections.Generic.Stack[string]]::new()
+    while ($true) {
+        try { $attributes = [IO.File]::GetAttributes($current); break }
+        catch {
+            $errorCode = $_.Exception.GetBaseException().HResult -band 0xffff
+            if ($errorCode -notin 2, 3) { throw }
+            $parent = [IO.Path]::GetDirectoryName($current)
+            if ([string]::IsNullOrEmpty($parent)) { throw }
+            $name = [IO.Path]::GetFileName($current)
+            if (-not $literal) { $name = $name.TrimEnd(' ', '.') }
+            if (-not $name -or $name -in '.', '..') { throw "Cannot resolve ambiguous directory '$current'." }
+            $tail.Push($name)
+            $current = $parent
+        }
+    }
+    if (-not ($attributes -band [IO.FileAttributes]::Directory)) { throw "Not a directory: '$current'." }
+    $native = Get-SelfTestPathNativeType
+    # OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS; follow directory links and allow all sharing modes.
+    $handle = $native::CreateFileW($current, 0, 7, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
+    try {
+        if ($handle.IsInvalid) { throw "Cannot open directory '$current' to establish its identity." }
+        $buffer = [Text.StringBuilder]::new(512)
+        # FILE_NAME_NORMALIZED | VOLUME_NAME_NT also collapses local drive-letter aliases.
+        $size = $native::GetFinalPathNameByHandleW($handle, $buffer, $buffer.Capacity, 2)
+        if ($size -ge $buffer.Capacity) {
+            $buffer = [Text.StringBuilder]::new([int]$size + 1)
+            $size = $native::GetFinalPathNameByHandleW($handle, $buffer, $buffer.Capacity, 2)
+        }
+        if ($size -eq 0 -or $size -ge $buffer.Capacity) { throw "Cannot resolve directory '$current' to its final name." }
+        $resolved = $buffer.ToString().TrimEnd('\')
+    } finally { $handle.Dispose() }
+    foreach ($component in $tail) { $resolved += '\' + $component }
+    return $resolved
+}
+
+function Test-SelfTestPathWithin([string]$Path, [string]$Root) {
+    return $Path.Equals($Root, [StringComparison]::OrdinalIgnoreCase) -or
+        $Path.StartsWith($Root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-SelfTestDataRoot([string]$Path, [string[]]$DefaultRoots, [string]$MarkerDirectory) {
     if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    $subject = if ($MarkerDirectory) { "Marker directory '$MarkerDirectory'" } else { "DESKTOP_AI_COMPANION_DATA_ROOT '$Path'" }
+    if ([IO.Path]::DirectorySeparatorChar -eq '\' -and $Path.Replace('/', '\') -match '^\\\\[?.]\\(?!UNC\\|[a-z]:\\)') {
+        throw "$subject has an unsupported device path. Choose a private local directory."
+    }
     try {
         $root = [IO.Path]::GetPathRoot($Path)
         if ([string]::IsNullOrEmpty($root) -or
             ($root.Length -eq 2 -and $root[1] -eq [IO.Path]::VolumeSeparatorChar) -or
             ($root.Length -eq 1 -and $root[0] -in [IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)) { return $false }
-        $candidate = Get-SelfTestComparisonPath $Path
-    } catch { return $false }
+    } catch {
+        if ($Path -match '^(?:[a-z]:[\\/]|[\\/]{2})') { throw "$subject could not be normalized: $($_.Exception.GetBaseException().Message)" }
+        return $false
+    }
+    try { $candidate = Get-SelfTestComparisonPath $Path }
+    catch { throw "$subject could not be normalized: $($_.Exception.GetBaseException().Message)" }
+    $physical = $null
     foreach ($default in $DefaultRoots) {
         $protected = Get-SelfTestComparisonPath $default
-        if ($candidate.Equals($protected, [StringComparison]::OrdinalIgnoreCase) -or
-            $candidate.StartsWith($protected + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "DESKTOP_AI_COMPANION_DATA_ROOT '$Path' is equal to or inside the product data directory '$default'. Choose a private data root."
+        $overlap = Test-SelfTestPathWithin $candidate $protected
+        if (-not $overlap) {
+            try {
+                if ($null -eq $physical) { $physical = Get-SelfTestPhysicalPath $Path }
+                $overlap = Test-SelfTestPathWithin $physical (Get-SelfTestPhysicalPath $default)
+            } catch { throw "$subject could not be checked against product data directory '$default'. $($_.Exception.GetBaseException().Message)" }
+        }
+        if ($overlap) {
+            if ($MarkerDirectory) { throw "$subject would place private child data inside the product data directory '$default'. Choose another marker directory." }
+            throw "$subject is equal to or inside the product data directory '$default'. Choose a private data root."
         }
     }
     return $true
@@ -111,7 +206,7 @@ function Enter-SelfTestChildEnvironment([string]$MarkerDirectory, [Parameter(Man
             # The product and host runner sweep aged dp-* directories. An active run can be quiet for an hour.
             # Kept failures and crash orphans keep this exact path for later inspection and manual removal.
             $path = Join-Path $parent.FullName ('sd-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
-            if (-not (Test-SelfTestDataRoot $path $defaults)) { throw "Private child data would be inside a product default: $path" }
+            if (-not (Test-SelfTestDataRoot $path $defaults -MarkerDirectory $MarkerDirectory)) { throw "Cannot derive private child data from marker directory: $MarkerDirectory" }
             $state.OwnedData = (New-Item -ItemType Directory -Path $path -ErrorAction Stop).FullName
             $env:DESKTOP_AI_COMPANION_DATA_ROOT = $state.OwnedData
         }
