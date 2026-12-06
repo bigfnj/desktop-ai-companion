@@ -2822,7 +2822,7 @@ namespace DesktopAICompanion
                 // screen, so poking pet #5 was reported as pet #1).
                 ReportPoke(this);
             }
-            else if (e.Button == MouseButtons.Right)
+            else if (e.Button == MouseButtons.Right && Name.IndexOf("child") < 0)
             {
                 ContextMenuStrip cm = new ContextMenuStrip();
                 cm.Items.Add("ID." + CurrentAnimation.ID + " - " + CurrentAnimation.Name).Enabled = false;

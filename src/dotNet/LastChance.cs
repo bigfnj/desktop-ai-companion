@@ -43,7 +43,10 @@ namespace DesktopAICompanion
 
         internal static void ReportExitFailure(Exception failure)
         {
-            try { Console.Error.WriteLine("Fatal shutdown: " + failure.Message); } catch { }
+            string line = "Fatal shutdown: exit step failed";
+            try { line = "Fatal shutdown: " + failure.Message; } catch { }
+            try { Console.Error.WriteLine(line); } catch { }
+            try { DiagnosticLog.Write(LogCategory.App, "error", null, line); } catch { }
         }
 
         // Main installs the domain handler before initializing WinForms. If a handle already exists,

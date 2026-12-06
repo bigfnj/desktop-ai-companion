@@ -1960,6 +1960,18 @@ $hardeningOwnSource = Get-Content -LiteralPath $MyInvocation.MyCommand.Path -Raw
 # Line-start calls only, which excludes this file's own `function Assert-True` definition and the one
 # comment that names it. The pattern is written mid-line on purpose so it cannot match itself.
 $assertSiteCount = ([regex]::Matches($hardeningOwnSource, '(?m)^[ \t]*Assert-True')).Count
+# Doc-count drift is tolerated only because it is the final assertion. Read command nodes so
+# quoted examples and comments cannot stand in for the check, or hide a later call.
+$hardeningAssertions = @($MyInvocation.MyCommand.ScriptBlock.Ast.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Assert-True'
+}, $true))
+$docCountAssertions = @($hardeningAssertions | Where-Object {
+    $_.CommandElements.Count -gt 1 -and
+        $_.CommandElements[1].Extent.Text -ceq '([int] $documentedInvariants.Groups[1].Value -eq $assertSiteCount)'
+})
+Assert-True ($docCountAssertions.Count -eq 1 -and $docCountAssertions[0] -eq $hardeningAssertions[-1]) (
+    'runtime-hardening-selftest.ps1 checks the documented source-invariant count after every other assertion')
 $selfTestsSource = Get-Content -LiteralPath (Join-Path $testsRoot 'Invoke-SelfTests.ps1') -Raw
 # The separate per-flag grading floors can contain the same keys. Count only the executable manifest.
 $flagTokens = $null
@@ -9943,19 +9955,6 @@ Assert-True ($questionMenuC33 -match 'Text\s*=\s*"Answer: "\s*\+\s*TrayQuestionR
     $questionMenuC33 -match 'string line\s*=\s*u\.EndedLocal\.ToString\([^;]+?\+\s*TrayQuestionRules\.ShortQuestionText\(u\.Text\)\s*\+' -and
     $questionMenuC33.Contains('Text = line.Replace("&", "&&")')) 'w2-hostrt-b C33: Answer and No answer render the bounded tray question'
 
-# LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
-# invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
-# adds one carries this failure until then. The self-test aborts at its first failure, so whatever
-# stands here masks every assertion after it: mutate-hardening-guards.py scored a real case as
-# SURVIVED when the self-test-count block sat below this one and was never reached. Nothing that
-# needs to be reachable on a branch may be placed after this point.
-$documentedInvariants = [regex]::Match($smokeSource, '(\d+) source invariants')
-Assert-True ($documentedInvariants.Success) 'SMOKETEST.md states a source-invariant count'
-Assert-True ([int] $documentedInvariants.Groups[1].Value -eq $assertSiteCount) (
-    "SMOKETEST.md's source-invariant count matches this file" +
-    $(if ([int] $documentedInvariants.Groups[1].Value -ne $assertSiteCount) {
-        " -- it says $($documentedInvariants.Groups[1].Value), there are $assertSiteCount" } else { '' }))
-
 # Both session-ending sources must close WPF windows on their UI thread before stopping the WinForms loop.
 $exitStops = @("`n        private ", "`n        internal ", "`n        public ", "`n        protected ")
 $iconExitCode = Remove-LineComments $processIconSource
@@ -9980,6 +9979,19 @@ $startupMainExit = Get-MethodBody $startupExitCode 'static void Main(string[] ar
 Assert-True ($startupMainExit -cmatch 'RunHostStartup\(pi,\s*delegate\s*\{\s*Mainthread = new StartUp\(pi\);\s*\},' -and
     $startupMainExit -cmatch 'delegate\(AppLifetime lifetime\)\s*\{\s*Application\.Run\(lifetime\);\s*\}\);' -and
     $startupMainExit -cmatch 'finally\s*\{\s*if \(openTimer != null\) openTimer\.Dispose\(\);[\s\S]+?if \(Mainthread != null\) Mainthread\.Dispose\(\);') 'w2-hostrt-b C31: normal startup uses the guarded main loop and cleans up on return'
+
+# LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
+# invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
+# adds one carries this failure until then. The self-test aborts at its first failure, so whatever
+# stands here masks every assertion after it: mutate-hardening-guards.py scored a real case as
+# SURVIVED when the self-test-count block sat below this one and was never reached. Nothing that
+# needs to be reachable on a branch may be placed after this point.
+$documentedInvariants = [regex]::Match($smokeSource, '(\d+) source invariants')
+Assert-True ($documentedInvariants.Success) 'SMOKETEST.md states a source-invariant count'
+Assert-True ([int] $documentedInvariants.Groups[1].Value -eq $assertSiteCount) (
+    "SMOKETEST.md's source-invariant count matches this file" +
+    $(if ([int] $documentedInvariants.Groups[1].Value -ne $assertSiteCount) {
+        " -- it says $($documentedInvariants.Groups[1].Value), there are $assertSiteCount" } else { '' }))
 
 Write-Host 'PASS: runtime hardening source invariants.'
 # The passing run's half of the PSModulePath restore; the trap at the top is the failing run's (RA-358).

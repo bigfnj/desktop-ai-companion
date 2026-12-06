@@ -28,14 +28,17 @@ namespace DesktopAICompanion.Plugins
 
         private static bool CheckClassicInput(StringBuilder report)
         {
-            using (var root = new FormCompanion { Name = "root" })
-            using (var effect = new FormCompanion { Name = "child1" })
+            using (var xml = new Xml())
+            using (var animations = new Animations(xml))
+            using (var root = new FormCompanion(animations, xml) { Name = "root" })
+            using (var effect = new FormCompanion(animations, xml) { Name = "child1" })
             {
+                bool debugActive = false;
                 int menus = 0;
                 var pokes = new List<FormCompanion>();
                 foreach (var pet in new[] { root, effect })
                 {
-                    pet.DebugActiveForSelfTest = () => false;
+                    pet.DebugActiveForSelfTest = () => debugActive;
                     pet.DebugMenuShownForSelfTest = menu => menus++;
                     pet.ReportPoke = pokes.Add;
                 }
@@ -44,8 +47,16 @@ namespace DesktopAICompanion.Plugins
                     pokes.Count == 0 && menus == 0);
                 pokes.Clear();
                 root.RightPressForSelfTest();
-                return Check(report, "C28 normal root press reports the clicked pet exactly once",
+                ok = Check(report, "C28 normal root press reports the clicked pet exactly once",
                     pokes.Count == 1 && ReferenceEquals(pokes[0], root) && menus == 0) && ok;
+
+                pokes.Clear();
+                debugActive = true;
+                root.RightPressForSelfTest();
+                bool rootOpenedMenu = menus == 1 && pokes.Count == 0;
+                effect.RightPressForSelfTest();
+                return Check(report, "C28 a debug-active classic child press opens no menu and raises no poke",
+                    rootOpenedMenu && menus == 1 && pokes.Count == 0) && ok;
             }
         }
 

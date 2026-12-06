@@ -40503,6 +40503,12 @@ CASES += (
      b'                ReportPoke(this);', b'                ReportPoke(null);',
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest=classic-input", "dp-module-host-selftest.txt",
      "C28 normal root press reports the clicked pet exactly once"),
+    ("w2-hostrt-b F9: a debug-active classic child opens the debug menu",
+     os.path.join(REPO, "src", "dotNet", "FormCompanion.cs"),
+     b'else if (e.Button == MouseButtons.Right && Name.IndexOf("child") < 0)',
+     b'else if (e.Button == MouseButtons.Right)',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest=classic-input", "dp-module-host-selftest.txt",
+     "C28 a debug-active classic child press opens no menu and raises no poke"),
 )
 
 CASES += (
@@ -40540,6 +40546,12 @@ CASES += (
 )
 
 CASES += (
+    ("w2-hostrt-b C25 F4: omit the fatal shutdown step from the diagnostic log",
+     os.path.join(REPO, "src", "dotNet", "LastChance.cs"),
+     b'            try { DiagnosticLog.Write(LogCategory.App, "error", null, line); } catch { }',
+     b'            // Omit this best-effort diagnostic write.',
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
+     "C25_FATAL_STEP_DIAGNOSTIC"),
     ("w2-hostrt-b C25: the fatal step is omitted before exit",
      os.path.join(REPO, "src", "dotNet", "LastChance.cs"),
      b"            RunExitStep();\n            exit(ExitCode);",

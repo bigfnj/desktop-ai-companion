@@ -12,6 +12,7 @@ namespace DesktopAICompanion
         internal const string Flag = "--fatal-exit-selftest";
         private const string Probe = "private fatal exit probe \u96EA";
         private const string DataRoot = "DESKTOP_AI_COMPANION_DATA_ROOT";
+        private const string StepFailureProbe = "private exit step diagnostic";
 
         internal static int Run(string[] args)
         {
@@ -39,7 +40,8 @@ namespace DesktopAICompanion
             try
             {
                 report.Add(HostIdentity(dll));
-                check("C25_FATAL_AFTER_LOG", CheckWorker(dll, report));
+                bool loggedStepFailure;
+                check("C25_FATAL_AFTER_LOG", CheckWorker(dll, report, out loggedStepFailure));
 
                 int tray = 0;
                 Program.RegisterFatalExit(delegate { tray++; }, delegate { });
@@ -49,6 +51,7 @@ namespace DesktopAICompanion
 
                 check("C25_RESTART_ONCE", CheckRestart());
                 check("C25_RESTART_HANDOFF", CheckRestartHandoff());
+                check("C25_FATAL_STEP_DIAGNOSTIC", loggedStepFailure);
             }
             catch (Exception ex)
             {
@@ -124,8 +127,9 @@ namespace DesktopAICompanion
             return launches.Count == 3 && launches[0] == "normal first" && launches[1] == "fatal later" && launches[2] == "plain";
         }
 
-        private static bool CheckWorker(string dll, List<string> report)
+        private static bool CheckWorker(string dll, List<string> report, out bool loggedStepFailure)
         {
+            loggedStepFailure = false;
             Guid id = Guid.NewGuid();
             string dir = Folder(id);
             Directory.CreateDirectory(dir);
@@ -152,6 +156,9 @@ namespace DesktopAICompanion
                     if (!error.Wait(5000)) return false;
                     string events = Path.Combine(dir, "events.txt");
                     string seen = File.Exists(events) ? File.ReadAllText(events) : "";
+                    string diagnostic = Path.Combine(dir, "diagnostics.log");
+                    if (File.Exists(diagnostic))
+                        loggedStepFailure = Array.Exists(File.ReadAllLines(diagnostic), IsStepFailureRecord);
                     string stderr = error.Result;
                     report.Add("worker exit=" + child.ExitCode + " events=" + seen.TrimEnd() + " stderr=" + stderr.TrimEnd());
                     return child.ExitCode == 70 && seen == "after-log\n" &&
@@ -166,6 +173,13 @@ namespace DesktopAICompanion
             }
         }
 
+        private static bool IsStepFailureRecord(string line)
+        {
+            string[] parts = line.Split(new[] { ' ' }, 4, StringSplitOptions.RemoveEmptyEntries);
+            return parts.Length == 4 && parts[1] == "error" && parts[2] == "App" &&
+                parts[3] == "Fatal shutdown: " + StepFailureProbe;
+        }
+
         private static int RunWorker(Guid id)
         {
             string dir = Folder(id);
@@ -178,6 +192,15 @@ namespace DesktopAICompanion
                 try
                 {
                     DiagnosticLog.Start(1);
+                    // A WinExe may have no usable stderr. A failure there must leave the file sink usable.
+                    TextWriter previous = Console.Error;
+                    using (var closed = new StringWriter())
+                    {
+                        closed.Close();
+                        Console.SetError(closed);
+                        try { LastChance.ReportExitFailure(new IOException(StepFailureProbe)); }
+                        finally { Console.SetError(previous); }
+                    }
                     LastChance.RegisterExitStep(delegate
                     {
                         string text = File.ReadAllText(DiagnosticLog.CurrentPath);
