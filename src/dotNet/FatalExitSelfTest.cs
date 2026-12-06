@@ -133,6 +133,7 @@ namespace DesktopAICompanion
             Guid id = Guid.NewGuid();
             string dir = Folder(id);
             Directory.CreateDirectory(dir);
+            Process child = null;
             try
             {
                 var info = new ProcessStartInfo(Path.ChangeExtension(dll, ".exe"), Flag + " worker " + id.ToString("N"))
@@ -143,30 +144,46 @@ namespace DesktopAICompanion
                 };
                 info.EnvironmentVariables[DataRoot] = dir;
                 info.EnvironmentVariables["DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT"] = "1";
-                using (Process child = Process.Start(info))
+                child = Process.Start(info);
+                var error = child.StandardError.ReadToEndAsync();
+                if (!child.WaitForExit(15000))
                 {
-                    var error = child.StandardError.ReadToEndAsync();
-                    if (!child.WaitForExit(15000))
-                    {
-                        child.Kill();
-                        child.WaitForExit(5000);
-                        report.Add("worker timed out");
-                        return false;
-                    }
-                    if (!error.Wait(5000)) return false;
-                    string events = Path.Combine(dir, "events.txt");
-                    string seen = File.Exists(events) ? File.ReadAllText(events) : "";
-                    string diagnostic = Path.Combine(dir, "diagnostics.log");
-                    if (File.Exists(diagnostic))
-                        loggedStepFailure = Array.Exists(File.ReadAllLines(diagnostic), IsStepFailureRecord);
-                    string stderr = error.Result;
-                    report.Add("worker exit=" + child.ExitCode + " events=" + seen.TrimEnd() + " stderr=" + stderr.TrimEnd());
-                    return child.ExitCode == 70 && seen == "after-log\n" &&
-                        stderr.Contains("ended on an unhandled InvalidOperationException: " + Probe + " (exit 70)");
+                    report.Add("worker timed out");
+                    return false;
                 }
+                if (!error.Wait(5000)) return false;
+                string events = Path.Combine(dir, "events.txt");
+                string seen = File.Exists(events) ? File.ReadAllText(events) : "";
+                string diagnostic = Path.Combine(dir, "diagnostics.log");
+                if (File.Exists(diagnostic))
+                    loggedStepFailure = Array.Exists(File.ReadAllLines(diagnostic), IsStepFailureRecord);
+                string stderr = error.Result;
+                report.Add("worker exit=" + child.ExitCode + " events=" + seen.TrimEnd() + " stderr=" + stderr.TrimEnd());
+                return child.ExitCode == 70 && seen == "after-log\n" &&
+                    stderr.Contains("ended on an unhandled InvalidOperationException: " + Probe + " (exit 70)");
             }
             finally
             {
+                if (child != null)
+                {
+                    using (child)
+                    {
+                        try
+                        {
+                            if (!child.HasExited)
+                            {
+                                try { child.Kill(); }
+                                catch (Exception) when (child.HasExited) { } // The worker ended during Kill.
+                            }
+                            if (!child.WaitForExit(5000))
+                                throw new TimeoutException("The fatal-exit worker did not stop within five seconds.");
+                        }
+                        catch (Exception ex)
+                        {
+                            throw new IOException("Could not confirm the fatal-exit worker stopped. Kept " + dir, ex);
+                        }
+                    }
+                }
                 File.Delete(Path.Combine(dir, "events.txt"));
                 File.Delete(Path.Combine(dir, "diagnostics.log"));
                 Directory.Delete(dir, false);

@@ -1984,6 +1984,172 @@ if ($flagErrors.Count -or $declaredFlags.Count -ne 1) { throw 'Expected one top-
 $flagTables = @($declaredFlags[0].Right.FindAll({ param($node) $node -is [Management.Automation.Language.HashtableAst] }, $false))
 if ($flagTables.Count -ne 1) { throw 'Expected one literal self-test flag table.' }
 $selfTestFlagCount = $flagTables[0].KeyValuePairs.Count
+
+# Every host selector needs an aggregate entry, a registered parent, or a named reason to run separately.
+# Inline switches live in Program.cs. Other src files can declare their selector with a string constant.
+# Read actual tokens so comments, examples and argument fixtures (such as --module-selftest=fixture) do not enroll a mode.
+$hostSelectors = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+$selectorTokens = [regex]@'
+(?xs)
+    // [^\r\n]* | /\* .*? (?: \*/ | \z )
+  | (?<quotes>"{3,})(?!").*?\k<quotes>
+  | (?:(?<declaration>\bconst\s+string\s+\w+\s*=\s*)|(?<argument>\b(?:Array\.IndexOf\(\s*args\s*,\s*|arg\.StartsWith\(\s*)))?@?"(?<selector>--[a-zA-Z0-9_-]+(?:=[a-zA-Z0-9_-]*)?)"
+  | @\$?"(?:""|[^"])*" | "(?:\\.|[^"\\\r\n])*" | '(?:\\.|[^'\\\r\n])*'
+'@
+foreach ($file in @(Get-TrackedFiles -GitArguments 'ls-files','-co','--exclude-standard','--','src/*.cs')) {
+    $isProgram = $file -ceq 'src/dotNet/Program.cs'
+    $text = [IO.File]::ReadAllText((Join-Path $repoRoot $file))
+    if (!$text.Contains('"--') -or (!$isProgram -and $text -notmatch '\bconst\s+string\b')) { continue }
+    if ($isProgram) {
+        $known = [regex]::Matches($text, '(?ms)^[ \t]*string\[\]\s+known\s*=\s*\{.*?^[ \t]*\};')
+        if ($known.Count -ne 1) { throw 'Expected one fixed known-switch list in Program.cs.' }
+    }
+    foreach ($token in $selectorTokens.Matches($text)) {
+        if (!$token.Groups['selector'].Success) { continue }
+        $fromKnown = $isProgram -and $token.Index -ge $known[0].Index -and $token.Index -lt ($known[0].Index + $known[0].Length)
+        if ($token.Groups['declaration'].Success -or $fromKnown -or ($isProgram -and $token.Groups['argument'].Success)) {
+            [void]$hostSelectors.Add($token.Groups['selector'].Value)
+        }
+    }
+}
+$registeredSelectors = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+foreach ($pair in $flagTables[0].KeyValuePairs) {
+    $registeredSelectors.Add($pair.Item1.Value, $pair.Item2.Extent.Text)
+}
+$nestedHostSelectors = @{
+    '--preferences-selection-selftest' = '--wpf-options-selftest'       # PreferencesSelectionChecks
+    '--companion-result-dialog-selftest' = '--wpf-options-selftest'    # ResultDialogHasSettingsOwner
+    '--module-host-selftest=classic-input' = '--module-host-selftest'  # CheckClassicInput
+}
+$separateHostSelectors = @{
+    '--petstudio-files-selftest' = 'Studio mutation rows run its isolated module file and permission checks.'
+    '--last-chance-selftest'     = 'The hardening self-test grades its fatal child and exit 70.'
+    '--catalog-peer'             = 'The catalog self-test supplies the peer operation, library, argument and output.'
+    '--module-selftest='         = 'Test-ModuleSelfTests.ps1 supplies a module ID and grades the loaded module.'
+    '--online-selftest'          = 'An explicit live catalog fetch and download.'
+    '--resource-churn-selftest'  = 'runtime-resource-soak.ps1 configures and grades the normal host during the soak.'
+    '--factory-reset'            = 'Installer operation that clears product data.'
+    '--shimeji-parity-run'       = 'Scenario tool requiring input paths, trace output and converter.'
+    '--catalog-parse-file='      = 'AppCatalogParser.ps1 supplies an explicit input file.'
+    '--keep-scratch'             = 'Modifier accepted only alongside the Shimeji window test.'
+    '--reopen-options='          = 'Normal restart argument carrying an options pane.'
+    '--replaces-process='        = 'Normal restart argument carrying the preceding process identity.'
+}
+foreach ($selector in $hostSelectors | Sort-Object) {
+    if ($nestedHostSelectors.Keys -ccontains $selector -or $separateHostSelectors.Keys -ccontains $selector) { continue }
+    Assert-True ($registeredSelectors.ContainsKey($selector)) "Invoke-SelfTests.ps1 registers host selector $selector"
+}
+# The preferences guard below already proves its narrow mode and its stock WPF suite call the same checks.
+# For the other two nested checks, look for a verdict-accumulating call inside the registered parent's Run method.
+$nestedCheckCalls = @{
+    '--companion-result-dialog-selftest' = @('src/dotNet/WpfOptionsSelfTest.cs', 'ResultDialogHasSettingsOwner')
+    '--module-host-selftest=classic-input' = @('src/dotNet/Plugins/ModuleHostSelfTest.cs', 'CheckClassicInput')
+}
+foreach ($selector in $nestedHostSelectors.Keys) {
+    $parentSelector = $nestedHostSelectors[$selector]
+    $owned = $registeredSelectors.ContainsKey($parentSelector)
+    if ($nestedCheckCalls.ContainsKey($selector)) {
+        $file, $method = $nestedCheckCalls[$selector]
+        $parentCode = $selectorTokens.Replace([IO.File]::ReadAllText((Join-Path $repoRoot $file)), ' ')
+        $parentBody = Get-MethodBody $parentCode 'public static bool Run()'
+        $calls = [regex]::Matches($parentBody, '(?m)^[ \t]*ok\s*&=\s*' + $method + '\(sb\);')
+        $owned = $owned -and $calls.Count -eq 1
+        if ($owned) {
+            # Run's try block is one level inside the method. An extra conditional block is not its normal route.
+            $beforeCall = $parentBody.Substring(0, $calls[0].Index)
+            $depth = [regex]::Matches($beforeCall, '\{').Count - [regex]::Matches($beforeCall, '\}').Count
+            $owned = $depth -eq 2 -and $beforeCall -cmatch '(?:;|\btry\s*\{)\s*$'
+        }
+    }
+    Assert-True ($owned) "$selector is covered by registered parent $parentSelector"
+}
+
+# Check the actual table used by Get-HostSelfTestFloorFailure, independently of selector occurrences elsewhere.
+$floorFunction = $runnerSyntax.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+    $n.Name -ceq 'Get-HostSelfTestFloorFailure'}, $false)
+$floorAssignment = @($floorFunction.Body.EndBlock.Statements | Where-Object {
+    $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -ceq '$floors'
+})
+if ($floorAssignment.Count -ne 1) { throw 'Expected one host assertion-floor assignment.' }
+$floorTable = @($floorAssignment[0].Right.FindAll({param($n) $n -is [Management.Automation.Language.HashtableAst]}, $false))
+if ($floorTable.Count -ne 1) { throw 'Expected one host assertion-floor table.' }
+$hostFloorValues = @{}
+foreach ($pair in $floorTable[0].KeyValuePairs) { $hostFloorValues[$pair.Item1.Value] = $pair.Item2.Extent.Text }
+$requiredHostFloors = @{ '--pet-roster-selftest' = 5; '--startup-exit-selftest' = 6; '--fatal-exit-selftest' = 5 }
+foreach ($selector in $requiredHostFloors.Keys) {
+    $marker = 'dp-' + $selector.Substring(2) + '.txt'
+    $floor = $requiredHostFloors[$selector]
+    Assert-True ($registeredSelectors[$selector] -ceq "'$marker'" -and $hostFloorValues[$selector] -ceq "$floor") (
+        "Invoke-SelfTests.ps1 grades $selector using $marker and a floor of $floor")
+}
+
+# These directly registered fixtures must leave the user's desktop alone even when a check fails.
+# ProcessIcon.Display makes the tray icon visible. The startup fixture exercises its exit behavior without it.
+$hostFixtureSources = [ordered]@{
+    '--pet-roster-selftest' = 'src/dotNet/StartUp.PetRosterSelfTest.cs'
+    '--startup-exit-selftest' = 'src/dotNet/ProcessIcon.StartupExitSelfTest.cs'
+    '--fatal-exit-selftest' = 'src/dotNet/FatalExitSelfTest.cs'
+}
+$showOrActivate = '\b(?:Show|ShowDialog|Display|Activate|Focus|BringToFront|SetForegroundWindow)\s*\('
+$makeVisible = '\b(?:Visible|ShowInTaskbar|ShowActivated)\s*=(?!=)\s*(?!false\b)\S'
+foreach ($selector in $hostFixtureSources.Keys) {
+    $source = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot $hostFixtureSources[$selector])))
+    $code = $source -replace '(?s)/\*.*?\*/', ' '
+    Assert-True ($code -cnotmatch $showOrActivate -and $code -cnotmatch $makeVisible) (
+        "host self-test $selector avoids window display, tray visibility and focus changes")
+}
+
+$startupFixture = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot $hostFixtureSources['--startup-exit-selftest'])))
+$aboutHook = 'Wpf\.OptionsShell\.ShowAboutForSelfTest'
+$aboutSetup = 'var\s+(?<previous>\w+)\s*=\s*' + $aboutHook + '\s*;\s*try\s*\{\s*' + $aboutHook + '\s*=\s*delegate\b'
+$aboutCall = '\}\s*;\s*Wpf\.OptionsShell\.OpenAbout\s*\([^;]*\)\s*;\s*\}\s*finally\s*\{\s*'
+$aboutRestore = $aboutHook + '\s*=\s*\k<previous>\s*;'
+Assert-True ([regex]::Matches($startupFixture, $aboutHook + '\s*=(?!=)').Count -eq 2 -and
+    [regex]::Matches($startupFixture, 'Wpf\.OptionsShell\.OpenAbout\s*\(').Count -eq 1 -and
+    $startupFixture -cmatch ('(?s)' + $aboutSetup + '.*?' + $aboutCall + $aboutRestore)) (
+    'host self-test --startup-exit-selftest intercepts OpenAbout before the call and restores the saved hook in finally')
+
+# The production watcher is a discoverable top-level HWND. The fixture only needs direct messages to its WndProc.
+$watcherCode = Remove-LineComments $processIconSource
+$watcherStops = @("`n            private ", "`n            internal ", "`n            public ")
+$messageWatcher = Get-MethodBody $watcherCode 'internal static TaskbarWatcher CreateMessageOnlyForSelfTest(' $watcherStops
+$watcherConstructor = Get-MethodBody $watcherCode 'int messageId, CreateParams fixtureWindow)' $watcherStops
+Assert-True ($startupFixture -cnotmatch '\bnew\s+TaskbarWatcher\s*\(' -and
+    $startupFixture -cmatch 'using\s*\(var watcher = TaskbarWatcher\.CreateMessageOnlyForSelfTest\(icon\.RequestOrderlyExit,\s*icon\.RequestSessionEndExit\)\)' -and
+    $messageWatcher -cmatch 'return new TaskbarWatcher\(null,\s*orderlyExit,\s*sessionEnd,\s*0,\s*new CreateParams\s*\{\s*Parent = new IntPtr\(-3\)\s*\}\s*\);' -and
+    $watcherConstructor -cmatch '(?s)var p = fixtureWindow \?\? new CreateParams\b.*?\bCreateHandle\(p\);') (
+    'host self-test --startup-exit-selftest delivers direct messages to a message-only watcher')
+
+# The hard deadline belongs to this fixture process. Keep the recorded failure before its one ordinary exit.
+$markerLiterals = @('"RESULT="', '"PASS"', '"FAIL"', '"dp-startup-exit-selftest.txt"')
+$watchdogCode = $selectorTokens.Replace([IO.File]::ReadAllText((Join-Path $repoRoot $hostFixtureSources['--startup-exit-selftest'])), {
+    param($token)
+    if ($markerLiterals -ccontains $token.Value) { return $token.Value }
+    return ' '
+})
+$exitCase = Get-MethodBody $watchdogCode 'private static bool ExitCase('
+$writeMarker = Get-MethodBody $watchdogCode 'private static void WriteStartupExitMarker('
+$markerWrite = '\{\s*report\.AppendLine\s*\(\s*"RESULT="\s*\+\s*\(\s*ok\s*\?\s*"PASS"\s*:\s*"FAIL"\s*\)\s*\)\s*;\s*' +
+    'File\.WriteAllText\s*\(\s*Path\.Combine\s*\(\s*Path\.GetTempPath\(\)\s*,\s*"dp-startup-exit-selftest\.txt"\s*\)\s*,\s*report\.ToString\(\)\s*\)\s*;\s*\}\s*$'
+$lateBranch = [regex]::Matches($exitCase, '\bbool\s+late\s*=\s*!\s*thread\.Join\(5000\)\s*;\s*if\s*\(late\)\s*\{')
+$stallPattern = '\bif\s*\(\s*!\s*thread\.Join\(1500\)\s*\)\s*\{\s*try\s*\{\s*report\.AppendLine\(\s*\)\s*;\s*' +
+    'TrayAssert\(report,\s*label,\s*false\)\s*;\s*WriteStartupExitMarker\(report,\s*false\)\s*;\s*\}\s*' +
+    'finally\s*\{\s*Environment\.Exit\(1\)\s*;\s*\}\s*return\s+false\s*;\s*\}\s*\}'
+$stallBranch = [regex]::Matches($exitCase, $stallPattern)
+$inLateBranch = $false
+if ($lateBranch.Count -eq 1 -and $stallBranch.Count -eq 1) {
+    $sinceLate = $lateBranch[0].Index + $lateBranch[0].Length
+    if ($stallBranch[0].Index -ge $sinceLate) {
+        $between = $exitCase.Substring($sinceLate, $stallBranch[0].Index - $sinceLate)
+        $inLateBranch = [regex]::Matches($between, '\{').Count -eq [regex]::Matches($between, '\}').Count -and
+            $between -cmatch ';\s*$' -and $between -cnotmatch '\b(?:return|goto)\b'
+    }
+}
+Assert-True ($inLateBranch -and $writeMarker -cmatch $markerWrite -and
+    [regex]::Matches($watchdogCode, '\bEnvironment\s*\.\s*Exit\s*\(').Count -eq 1 -and
+    $watchdogCode -cnotmatch '\bEnvironment\s*\.\s*FailFast\b') (
+    'host self-test --startup-exit-selftest records the wedged case and failed marker before its only ordinary exit')
+
 $smokeSource = Get-Content -LiteralPath (Join-Path $repoRoot 'SMOKETEST.md') -Raw
 $readmeSource = Get-Content -LiteralPath (Join-Path $repoRoot 'Readme.md') -Raw
 
@@ -2045,6 +2211,13 @@ foreach ($docPair in @(@{ Name = 'SMOKETEST.md'; Text = $smokeSource },
         "$($docPair.Name)'s self-test count matches Invoke-SelfTests.ps1" +
         $(if ([int] $documentedSelfTests.Groups[1].Value -ne $selfTestFlagCount) {
             " -- it says $($documentedSelfTests.Groups[1].Value), the table has $selfTestFlagCount" } else { '' }))
+}
+
+# Check the reverse direction after the documented count, which diagnoses a newly added, undocumented flag.
+foreach ($selector in @($registeredSelectors.Keys) + @($nestedHostSelectors.Keys) + @($separateHostSelectors.Keys)) {
+    $owners = [int]($registeredSelectors.ContainsKey($selector)) + [int]($nestedHostSelectors.Keys -ccontains $selector) +
+        [int]($separateHostSelectors.Keys -ccontains $selector)
+    Assert-True ($hostSelectors.Contains($selector) -and $owners -eq 1) "the host declares $selector and gives it one test disposition"
 }
 
 # "Reset to default settings" must both WRITE the defaults and APPLY the ones that have a live

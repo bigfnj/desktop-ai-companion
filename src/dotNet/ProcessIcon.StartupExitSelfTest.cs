@@ -13,7 +13,7 @@ namespace DesktopAICompanion
     {
         internal const string StartupExitTestFlag = "--startup-exit-selftest";
 
-        // This child never calls Display. Messages go only to its own private watcher window.
+        // The watcher accepts direct messages on HWND_MESSAGE. The fixture never displays a tray icon.
         internal static bool StartupExitSelfTest()
         {
             var report = new StringBuilder();
@@ -21,32 +21,61 @@ namespace DesktopAICompanion
             using (var stream = File.OpenRead(typeof(ProcessIcon).Assembly.Location))
                 report.AppendLine("STARTUP_HOST_SHA256=" + BitConverter.ToString(hasher.ComputeHash(stream)).Replace("-", "").ToLowerInvariant());
             bool ok = true;
-            ok &= ExitCase(report, "C31 delivered orderly exit skips startup actions and loop", () => EarlyWatcherExit(false));
-            ok &= ExitCase(report, "C31 delivered session end skips startup actions and loop", () => EarlyWatcherExit(true));
-            ok &= ExitCase(report, "C31 exit during final setup skips Run", ExitDuringFinalSetup);
-            ok &= ExitCase(report, "C31 normal startup enters its hidden main loop", NormalStartup);
-            ok &= ExitCase(report, "C24 tray session end closes Settings before exit", () => SessionEndClosesWindow(false, report));
-            ok &= ExitCase(report, "C24 SystemEvents closes About on its UI thread before exit", () => SessionEndClosesWindow(true, report));
-            report.AppendLine("RESULT=" + (ok ? "PASS" : "FAIL"));
+            ok &= ExitCase(report, "C31 delivered orderly exit skips startup actions and loop", details => EarlyWatcherExit(false));
+            ok &= ExitCase(report, "C31 delivered session end skips startup actions and loop", details => EarlyWatcherExit(true));
+            ok &= ExitCase(report, "C31 exit during final setup skips Run", details => ExitDuringFinalSetup());
+            ok &= ExitCase(report, "C31 normal startup enters its hidden main loop", details => NormalStartup());
+            ok &= ExitCase(report, "C24 tray session end closes Settings before exit", details => SessionEndClosesWindow(false, details));
+            ok &= ExitCase(report, "C24 SystemEvents closes About on its UI thread before exit", details => SessionEndClosesWindow(true, details));
+            WriteStartupExitMarker(report, ok);
             Console.Write(report.ToString());
-            File.WriteAllText(Path.Combine(Path.GetTempPath(), "dp-startup-exit-selftest.txt"), report.ToString());
             return ok;
+        }
+
+        private static void WriteStartupExitMarker(StringBuilder report, bool ok)
+        {
+            report.AppendLine("RESULT=" + (ok ? "PASS" : "FAIL"));
+            File.WriteAllText(Path.Combine(Path.GetTempPath(), "dp-startup-exit-selftest.txt"), report.ToString());
+        }
+
+        private static void CancelExitCase()
+        {
+            try { Wpf.OptionsShell.CloseOpenWindow(); }
+            finally { Application.ExitThread(); }
         }
 
         // Application.Exit posts to the current thread's queue. Each scenario owns a fresh STA
         // so a previous scenario's quit message cannot stop the next one's first message pump.
-        private static bool ExitCase(StringBuilder report, string label, Func<bool> run)
+        private static bool ExitCase(StringBuilder report, string label, Func<StringBuilder, bool> run)
         {
             bool passed = false;
             Exception error = null;
+            SynchronizationContext owner = null;
+            int cancellationRequested = 0;
+            var details = new StringBuilder();
             var thread = new Thread(delegate()
             {
                 try
                 {
                     using (var ui = new WindowsFormsSynchronizationContext())
+                    using (var deadline = new System.Windows.Forms.Timer { Interval = 3500 })
                     {
                         SynchronizationContext.SetSynchronizationContext(ui);
-                        passed = run();
+                        bool expired = false;
+                        deadline.Tick += delegate
+                        {
+                            expired = true;
+                            deadline.Stop();
+                            CancelExitCase();
+                        };
+                        deadline.Start();
+                        Volatile.Write(ref owner, ui);
+                        try
+                        {
+                            if (Volatile.Read(ref cancellationRequested) == 0) passed = run(details);
+                        }
+                        finally { Volatile.Write(ref owner, null); }
+                        if (expired) throw new TimeoutException(label);
                     }
                 }
                 catch (Exception ex) { error = ex; }
@@ -54,10 +83,35 @@ namespace DesktopAICompanion
             thread.IsBackground = true;
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
-            bool joined = thread.Join(5000);
+            bool late = !thread.Join(5000);
+            if (late)
+            {
+                Interlocked.Exchange(ref cancellationRequested, 1);
+                var context = Volatile.Read(ref owner);
+                if (context != null)
+                    ThreadPool.QueueUserWorkItem(delegate(object unused)
+                    {
+                        // Keep the controller bounded even if posting to a blocked UI is itself delayed.
+                        try { context.Post(state => CancelExitCase(), null); }
+                        catch (InvalidOperationException) { } // The STA finished unwinding.
+                    });
+                report.AppendLine("INFO: " + label + ": owner STA exceeded its deadline");
+                if (!thread.Join(1500))
+                {
+                    // This selector owns its process. A wedged thread cannot run its finally blocks.
+                    try
+                    {
+                        report.AppendLine("INFO: owner STA did not finish cancellation; terminating the fixture process");
+                        TrayAssert(report, label, false);
+                        WriteStartupExitMarker(report, false);
+                    }
+                    finally { Environment.Exit(1); }
+                    return false;
+                }
+            }
+            report.Append(details.ToString());
             if (error != null) report.AppendLine("INFO: " + label + ": " + error);
-            if (!joined) throw new TimeoutException(label);
-            return TrayAssert(report, label, passed && error == null);
+            return TrayAssert(report, label, !late && passed && error == null);
         }
 
         private static bool EarlyWatcherExit(bool sessionEnd)
@@ -65,8 +119,9 @@ namespace DesktopAICompanion
             int initializes = 0, preparations = 0, loops = 0;
             bool acknowledged = false, delivered = false;
             using (var icon = new ProcessIcon())
-            using (var watcher = new TaskbarWatcher(null, icon.RequestOrderlyExit, icon.RequestSessionEndExit))
+            using (var watcher = TaskbarWatcher.CreateMessageOnlyForSelfTest(icon.RequestOrderlyExit, icon.RequestSessionEndExit))
             {
+                if ((NativeGetWindowLong(watcher.Handle, -16) & 0x10000000) != 0) return false;
                 Program.RunHostStartup(icon, delegate
                 {
                     initializes++;
@@ -104,7 +159,7 @@ namespace DesktopAICompanion
                 Program.RunHostStartup(icon, delegate { initialized++; }, delegate { prepared++; },
                     delegate(AppLifetime lifetime)
                     {
-                        hidden = lifetime.IsHandleCreated && !lifetime.Visible;
+                        hidden = lifetime.IsHandleCreated && !lifetime.Visible && !lifetime.ShowInTaskbar;
                         lifetime.BeginInvoke((MethodInvoker)delegate { loops++; Application.ExitThread(); });
                         Application.Run(lifetime);
                     });
@@ -135,13 +190,11 @@ namespace DesktopAICompanion
                     }
                     else
                     {
-                        var window = new Wpf.OptionsWindow(new Wpf.ShellPane[0]);
                         FieldInfo field = typeof(Wpf.OptionsShell).GetField("_openWindow",
                             BindingFlags.NonPublic | BindingFlags.Static);
                         if (field == null || field.GetValue(null) != null) throw new InvalidOperationException("Settings already open");
-                        field.SetValue(null, window);
-                        try { passed = MeasureSessionEnd(icon, lifetime, window, false, report); }
-                        finally { field.SetValue(null, null); }
+                        passed = MeasureSessionEnd(icon, lifetime, new Wpf.OptionsWindow(new Wpf.ShellPane[0]),
+                            false, report, field);
                     }
                 });
                 return passed;
@@ -149,46 +202,63 @@ namespace DesktopAICompanion
         }
 
         private static bool MeasureSessionEnd(ProcessIcon icon, AppLifetime lifetime,
-            System.Windows.Window window, bool systemEvent, StringBuilder report)
+            System.Windows.Window window, bool systemEvent, StringBuilder report, FieldInfo settingsSlot = null)
         {
-            var watch = new Stopwatch();
-            int uiThread = Thread.CurrentThread.ManagedThreadId, closedOn = 0;
-            bool timedOut = false, windowWasHidden = !window.IsVisible;
-            Exception workerError = null;
-            Thread worker = null;
-            window.Closed += delegate { closedOn = Thread.CurrentThread.ManagedThreadId; };
-            new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
-            using (var guard = new System.Windows.Forms.Timer { Interval = 1900 })
+            int closedOn = 0;
+            try
             {
-                guard.Tick += delegate { timedOut = true; Application.ExitThread(); };
-                lifetime.BeginInvoke((MethodInvoker)delegate
+                window.Closed += delegate { closedOn = Thread.CurrentThread.ManagedThreadId; };
+                window.ShowInTaskbar = false;
+                window.ShowActivated = false;
+                if (settingsSlot != null) settingsSlot.SetValue(null, window);
+                new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
+                bool windowWasHidden = !window.IsVisible;
+                int uiThread = Thread.CurrentThread.ManagedThreadId;
+                var watch = new Stopwatch();
+                Exception dispatchError = null;
+                Thread worker = null;
+                bool timedOut = false;
+                using (var guard = new System.Windows.Forms.Timer { Interval = 1900 })
                 {
-                    watch.Start();
+                    guard.Tick += delegate { timedOut = true; Application.ExitThread(); };
                     guard.Start();
-                    if (!systemEvent)
+                    lifetime.BeginInvoke((MethodInvoker)delegate
                     {
-                        icon.RequestSessionEndExit();
-                        return;
-                    }
-                    worker = new Thread(delegate()
-                    {
-                        try { lifetime.OnSessionEnding(null, new Microsoft.Win32.SessionEndingEventArgs(Microsoft.Win32.SessionEndReasons.Logoff)); }
-                        catch (Exception ex) { workerError = ex; }
+                        watch.Start();
+                        try
+                        {
+                            if (!systemEvent) { icon.RequestSessionEndExit(); return; }
+                            worker = new Thread(delegate()
+                            {
+                                try { lifetime.OnSessionEnding(null, new Microsoft.Win32.SessionEndingEventArgs(Microsoft.Win32.SessionEndReasons.Logoff)); }
+                                catch (Exception ex) { dispatchError = ex; }
+                            });
+                            worker.IsBackground = true;
+                            worker.Start();
+                        }
+                        catch (Exception ex) { dispatchError = ex; Application.ExitThread(); }
                     });
-                    worker.IsBackground = true;
-                    worker.Start();
-                });
-                Application.Run(lifetime);
+                    Application.Run(lifetime);
+                }
+                watch.Stop();
+                bool joined = worker == null || worker.Join(500);
+                bool result = windowWasHidden && !window.IsVisible && !timedOut && joined && dispatchError == null
+                    && closedOn == uiThread && watch.ElapsedMilliseconds < 2000;
+                report.AppendLine("INFO: " + (systemEvent ? "SystemEvents/About" : "tray/Settings")
+                    + " hidden window, session-end to loop return " + watch.ElapsedMilliseconds + " ms, closed on UI thread: "
+                    + (closedOn == uiThread) + ", deadline expired: " + timedOut);
+                return result;
             }
-            watch.Stop();
-            bool joined = worker == null || worker.Join(500);
-            bool result = windowWasHidden && !window.IsVisible && !timedOut && joined && workerError == null
-                && closedOn == uiThread && watch.ElapsedMilliseconds < 2000;
-            report.AppendLine("INFO: " + (systemEvent ? "SystemEvents/About" : "tray/Settings")
-                + " hidden window, session-end to loop return " + watch.ElapsedMilliseconds + " ms, closed on UI thread: "
-                + (closedOn == uiThread) + ", deadline expired: " + timedOut);
-            if (closedOn == 0) window.Close();
-            return result;
+            finally
+            {
+                // Do not count this fallback close as session-end delivery; it only releases the fixture.
+                try { if (closedOn == 0) window.Close(); }
+                finally
+                {
+                    if (settingsSlot != null && ReferenceEquals(settingsSlot.GetValue(null), window))
+                        settingsSlot.SetValue(null, null);
+                }
+            }
         }
     }
 }

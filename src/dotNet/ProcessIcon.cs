@@ -543,12 +543,25 @@ namespace DesktopAICompanion
             /// </summary>
             internal TaskbarWatcher(Action onTaskbarCreated, Action onCloseRequested, Action onSessionEnd,
                 int messageId)
+                : this(onTaskbarCreated, onCloseRequested, onSessionEnd, messageId, null)
+            {
+            }
+
+            internal static TaskbarWatcher CreateMessageOnlyForSelfTest(Action orderlyExit, Action sessionEnd)
+            {
+                // HWND_MESSAGE receives the fixture's direct messages without a desktop or taskbar window.
+                return new TaskbarWatcher(null, orderlyExit, sessionEnd, 0,
+                    new CreateParams { Parent = new IntPtr(-3) });
+            }
+
+            private TaskbarWatcher(Action onTaskbarCreated, Action onCloseRequested, Action onSessionEnd,
+                int messageId, CreateParams fixtureWindow)
             {
                 _onTaskbarCreated = onTaskbarCreated;
                 _onCloseRequested = onCloseRequested;
                 _onSessionEnd = onSessionEnd;
                 _taskbarCreated = messageId;
-                var p = new CreateParams
+                var p = fixtureWindow ?? new CreateParams
                 {
                     Caption = "DesktopAICompanionTrayWatcher",
                     // Parked far off the virtual desktop. Windows refuses a 0x0 window and silently
