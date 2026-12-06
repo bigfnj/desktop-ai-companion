@@ -60,7 +60,7 @@
             "id": "agentbroker",
             "name": "AgentBroker",
             "desc": "Local MCP messaging with discovery, mutual LAN pairing, and controls for waking eligible chats.",
-            "version": "2.0.0",
+            "version": "2.0.1",
             "permissions": "Network, Storage, LaunchProcess, AgentTranscripts",
             "minHostVersion": "1.6.1"
         }
