@@ -2812,10 +2812,11 @@ namespace DesktopAICompanion
             }
             else if (e.Button == MouseButtons.Right && !RightPressOpensDebugMenu())
             {
+                if (Name.IndexOf("child") >= 0) return;
                 // Poking the sheep (right-click) -> a fortune. Pass THIS pet: it is the one the user clicked,
                 // and the host cannot recover that afterwards (it used to fall back to the first pet on
                 // screen, so poking pet #5 was reported as pet #1).
-                if (Program.Mainthread != null) Program.Mainthread.OnPetPoked(this);
+                ReportPoke(this);
             }
             else if (e.Button == MouseButtons.Right)
             {
@@ -2908,6 +2909,14 @@ namespace DesktopAICompanion
             TAnimation animation;
             return Animations != null && Animations.SheepAnimations != null && Animations.SheepAnimations.TryGetValue(id, out animation)
                 ? animation.Name : "(missing)";
+        }
+
+        // The headless mouse fixture records the same dispatch that normally reaches the running host.
+        internal Action<FormCompanion> ReportPoke = ReportPokeToHost;
+
+        private static void ReportPokeToHost(FormCompanion pet)
+        {
+            if (Program.Mainthread != null) Program.Mainthread.OnPetPoked(pet);
         }
 
         /// <summary>The window self-test's stand-in for the debug window being open (which needs the running app). Null in

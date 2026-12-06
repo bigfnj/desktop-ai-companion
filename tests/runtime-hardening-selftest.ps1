@@ -9909,6 +9909,12 @@ Assert-True ($c20Tick -cmatch 'if \(pet == null\) return;\s*DetachPet\(pet\);\s*
     $c20Farewell -cmatch 'retiringPets\.Add\(pet\);\s*pet\.Kill\(\);') (
     'w2-hostrt-b C20: tick retirement and shutdown detach before a synchronous close or farewell')
 
+$rtNormalRight = [regex]::Match($formPetCodeCore, '(?s)else if \(e\.Button == MouseButtons\.Right && !RightPressOpensDebugMenu\(\)\)\s*\{([^}]+)\}').Groups[1].Value
+Assert-True ($rtNormalRight -cmatch '^\s*if \(Name\.IndexOf\("child"\) >= 0\) return;\s*ReportPoke\(this\);\s*$' -and
+    $formPetCodeCore -cmatch 'ReportPoke = ReportPokeToHost;' -and
+    $formPetCodeCore -cmatch 'ReportPokeToHost\(FormCompanion pet\)\s*\{\s*if \(Program\.Mainthread != null\) Program\.Mainthread\.OnPetPoked\(pet\);') (
+    'w2-hostrt-b C28: the normal right branch rejects child effects before forwarding the clicked pet')
+
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that
 # adds one carries this failure until then. The self-test aborts at its first failure, so whatever

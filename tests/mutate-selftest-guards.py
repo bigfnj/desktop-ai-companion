@@ -40488,6 +40488,19 @@ CASES += (
      HOST_CSPROJ, HOST_DLL, "--pet-roster-selftest", "dp-pet-roster-selftest.txt", "C20_SHUTDOWN_ROSTER"),
 )
 
+CASES += (
+    ("w2-hostrt-b C28 child right press reaches the poke",
+     os.path.join(REPO, "src", "dotNet", "FormCompanion.cs"),
+     b'                if (Name.IndexOf("child") >= 0) return;\n', b'',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest=classic-input", "dp-module-host-selftest.txt",
+     "C28 normal child press raises neither a poke nor a debug menu"),
+    ("w2-hostrt-b C28 right press drops the identity of the clicked root",
+     os.path.join(REPO, "src", "dotNet", "FormCompanion.cs"),
+     b'                ReportPoke(this);', b'                ReportPoke(null);',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest=classic-input", "dp-module-host-selftest.txt",
+     "C28 normal root press reports the clicked pet exactly once"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this

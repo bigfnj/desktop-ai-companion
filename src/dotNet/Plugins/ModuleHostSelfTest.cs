@@ -18,6 +18,37 @@ namespace DesktopAICompanion.Plugins
     /// </summary>
     internal static class ModuleHostSelfTest
     {
+        internal const string ClassicInputFlag = "--module-host-selftest=classic-input";
+
+        internal static bool RunClassicInput()
+        {
+            var report = new StringBuilder();
+            return Finish(report, CheckClassicInput(report));
+        }
+
+        private static bool CheckClassicInput(StringBuilder report)
+        {
+            using (var root = new FormCompanion { Name = "root" })
+            using (var effect = new FormCompanion { Name = "child1" })
+            {
+                int menus = 0;
+                var pokes = new List<FormCompanion>();
+                foreach (var pet in new[] { root, effect })
+                {
+                    pet.DebugActiveForSelfTest = () => false;
+                    pet.DebugMenuShownForSelfTest = menu => menus++;
+                    pet.ReportPoke = pokes.Add;
+                }
+                effect.RightPressForSelfTest();
+                bool ok = Check(report, "C28 normal child press raises neither a poke nor a debug menu",
+                    pokes.Count == 0 && menus == 0);
+                pokes.Clear();
+                root.RightPressForSelfTest();
+                return Check(report, "C28 normal root press reports the clicked pet exactly once",
+                    pokes.Count == 1 && ReferenceEquals(pokes[0], root) && menus == 0) && ok;
+            }
+        }
+
         public static bool Run()
         {
             var sb = new StringBuilder();
@@ -56,6 +87,7 @@ namespace DesktopAICompanion.Plugins
                 // with dp-, so the SelfTestScratch sweep never collected them. Released in the finally; the
                 // release is expected to fail while the collectible ALCs still map the module DLLs, and the
                 // next run's sweep collects it, exactly as the sibling self-tests already do.
+                ok &= CheckClassicInput(sb);
                 scratch = SelfTestScratch.Create("module-host");
                 var host = new RecordingHost { StorageRoot = scratch };
                 using (var loader = new ModuleHost())

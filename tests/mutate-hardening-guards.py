@@ -8781,6 +8781,13 @@ CASES += (
      "w2-hostrt-b C20: tick retirement and shutdown detach before a synchronous close or farewell"),
 )
 
+CASES += (
+    ("w2-hostrt-b C28 production dispatch forgets which pet was clicked",
+     os.path.join(REPO, "src", "dotNet", "FormCompanion.cs"),
+     b'Program.Mainthread.OnPetPoked(pet);', b'Program.Mainthread.OnPetPoked(null);',
+     "w2-hostrt-b C28: the normal right branch rejects child effects before forwarding the clicked pet"),
+)
+
 # The ONE baseline failure a branch is allowed to carry, and the reason it is safe to score
 # against. The self-test compares SMOKETEST.md's "N source invariants" figure to its own
 # assertion count, so a branch that ADDS an assertion cannot be green until the doc is updated --
