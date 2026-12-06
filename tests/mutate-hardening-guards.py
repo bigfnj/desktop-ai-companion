@@ -8728,6 +8728,17 @@ CASES += (
      b"                pi.EnsureDefaultIcon();\n                return;",
      b"                return;",
      "startup routes a fallback notice through the tray and flushes it after icon assignment"),
+    ("w2-petload r4: the production tray treats visibility alone as balloon readiness",
+     PROCESS_ICON_CS,
+     b"            return ni.Icon != null && TrayIconPresence.TryIsPresent(ni) != false\n"
+     b"                ? BalloonAvailability.Ready : BalloonAvailability.WaitingForIcon;",
+     b"            return BalloonAvailability.Ready;",
+     "the production tray reports balloons ready only for a visible assigned icon whose shell presence is not false"),
+    ("w2-petload r4: the default tray constructor always reports balloon readiness",
+     PROCESS_ICON_CS,
+     b"            balloonAvailability = GetBalloonAvailability;",
+     b"            balloonAvailability = () => BalloonAvailability.Ready;",
+     "the production tray reports balloons ready only for a visible assigned icon whose shell presence is not false"),
 )
 
 

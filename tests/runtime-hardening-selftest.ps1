@@ -2747,12 +2747,28 @@ $startupSelectionWired = $startUpCtorBody -cmatch 'LoadActivePet\(\s*pi\.ShowSta
     $requestBalloon -cmatch 'if \(availability == BalloonAvailability\.WaitingForIcon\)\s*\{\s*pendingBalloon = Submit;\s*pendingStartup = startup;\s*return;' -and
     $assignTrayIcon -cmatch 'assign\(\);\s*FlushPendingBalloon\(\);'
 Assert-True ($startupSelectionWired -and $startupSelection.Length -gt 0) 'startup routes a fallback notice through the tray and flushes it after icon assignment'
+# The headless tray fixture supplies its own availability delegate. Check the classifier the real constructor selects.
+# Mask comments and literals in these two C# member lookups. A previous implementation in a block comment
+# can have the same signature as the live member, and a delimiter inside a quoted string is ordinary text.
+# Keep the literal forms used by CSHARP_LITERALS_AND_COMMENTS in run_codex_tolerant_note_mutations.py.
 $trayNonCode = '(?s:(?<quotes>"{3,})(?!").*?\k<quotes>)|@\$?"(?:""|[^"])*"|"(?:\\[^\r\n]|[^"\\\r\n])*"|''(?:\\[^\r\n]|[^''\\\r\n])*''|//[^\r\n]*|(?s:/\*.*?(?:\*/|\z))'
 $trayAvailabilityCode = [regex]::Replace($processIconSource, $trayNonCode, {
     param($match)
     [regex]::Replace($match.Value, '[^\r\n]+', ' ')
 })
 $trayAvailabilityStops = @("`n        private ", "`n        internal ", "`n        public ")
+$trayAvailabilityCtor = Get-MethodBody $trayAvailabilityCode 'public ProcessIcon()' $trayAvailabilityStops
+$trayAvailability = Get-MethodBody $trayAvailabilityCode 'private BalloonAvailability GetBalloonAvailability()' $trayAvailabilityStops
+# Get-MethodBody selects the first signature. Refuse ambiguous declarations, including conditional alternatives.
+$trayMembersUnique = [regex]::Matches($trayAvailabilityCode, '\bpublic\s+ProcessIcon\s*\(\s*\)').Count -eq 1 -and
+    [regex]::Matches($trayAvailabilityCode, '\bprivate\s+BalloonAvailability\s+GetBalloonAvailability\s*\(\s*\)').Count -eq 1
+$trayUsesAvailability = $trayAvailabilityCtor -cmatch '\Apublic ProcessIcon\(\)\s*\{\s*ni = new NotifyIcon\(\);\s*balloonAvailability = GetBalloonAvailability;' -and
+    [regex]::Matches($trayAvailabilityCtor, '\bballoonAvailability\s*=').Count -eq 1
+$trayAvailabilityBody = '\Aprivate BalloonAvailability GetBalloonAvailability\(\)\s*\{\s*' +
+    'if \(ni == null \|\| !ni\.Visible\) return BalloonAvailability\.Hidden;\s*' +
+    'return ni\.Icon != null && TrayIconPresence\.TryIsPresent\(ni\) != false\s*' +
+    '\? BalloonAvailability\.Ready : BalloonAvailability\.WaitingForIcon;\s*\}\s*\z'
+Assert-True ($trayMembersUnique -and $trayUsesAvailability -and $trayAvailability -cmatch $trayAvailabilityBody) 'the production tray reports balloons ready only for a visible assigned icon whose shell presence is not false'
 $rekey = $startupSelection.IndexOf('activeId = CompanionCatalog.BuiltInPetId;')
 $keyed = $startupSelection.IndexOf('animations.PetTypeId = activeId;')
 Assert-True (
