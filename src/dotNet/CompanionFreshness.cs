@@ -213,7 +213,7 @@ namespace DesktopAICompanion
                 ? CatalogTickInstall.PlanVariant(pet, variant, libraryRoot, null)
                 : CatalogTickInstall.PlanClassic(pet, libraryRoot, null);
             CompanionFreshness freshness = CatalogTickInstall.Freshness(plan, libraryRoot);
-            return new InstalledFreshness { Freshness = freshness, Text = CatalogTickInstall.FreshnessText(plan, freshness) };
+            return new InstalledFreshness { Freshness = freshness, Text = CatalogTickInstall.FreshnessText(plan, freshness, libraryRoot) };
         }
 
         /// <summary>As above, for this app against its own library.</summary>

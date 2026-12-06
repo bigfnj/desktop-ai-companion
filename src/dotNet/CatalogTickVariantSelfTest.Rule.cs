@@ -4122,7 +4122,7 @@ namespace DesktopAICompanion
                     return CompanionProvenance.StaleInstalledDescribed(uCatalog, "1.13.0", library).TryGetValue(EntryId, out seen)
                         ? seen.Freshness + ": " + seen.Text : "not on the Updates list";
                 };
-                // A whole record in conflict.
+                // A whole record in conflict by its marker, which only a set-aside clears.
                 reset();
                 File.WriteAllText(conflictMarker, "{ conflict }");
                 string uConflict = updatesNow();
@@ -4130,16 +4130,69 @@ namespace DesktopAICompanion
                       File.Exists(mainFile) &&
                       uConflict == "RecordDamaged: The record of what the catalog installed for this companion reads whole, but an interrupted replace " +
                           "left it in conflict, so nothing is changed until it is set aside. Updating asks first.");
-                // No record; a plain file at bl/c's record name, which the plan reads and offers for the set-aside.
+                // Row 521 (1): a replace of the record that finished and stopped before its intent went (the record at the
+                // intent's new bytes, its backup gone, no kept copy). The Update click's recovery settles it and asks nothing
+                // (F-C35), so the card promises the check, and a question only if the conflict is still there.
+                string uConditional = "RecordDamaged: The record of what the catalog installed for this companion reads whole, and {0}. Updating checks it " +
+                    "again first, and asks before setting it aside only if it is still in conflict.";
+                reset();
+                File.WriteAllBytes(Path.Combine(mainDir, CatalogTickInstall.IntentFileName), CatalogTickInstall.IntentBytes(new CatalogReplaceIntent
+                {
+                    Backup = "." + CatalogTickInstall.RecordFileName + "." + Guid.NewGuid().ToString("N") + ".replaced",
+                    Expected = new CatalogFileObservation { State = CatalogFileState.Hashed, Hash = new string('e', 64) },
+                    NewSha = CompanionProvenance.HashFile(recordFile),
+                }));
+                string uSettled = updatesNow();
+                check("catalog install: R11 row 521 the Updates card of a finished replace whose intent stayed says the intent was left and that updating checks it again before any question (" +
+                      uSettled + ")",
+                      File.Exists(mainFile) && uSettled == string.Format(uConditional, "a replace of it left its intent file behind"));
+                // The record's own replace rows, which the recovery also settles before Ask: the same promise, by what was read.
+                reset();
+                JsonObject uRows = (JsonObject)JsonNode.Parse(File.ReadAllText(recordFile));
+                uRows["pending"] = new JsonObject
+                {
+                    ["operation"] = "update",
+                    ["planned"] = new JsonArray(),
+                    ["replacing"] = new JsonArray(new JsonObject
+                    {
+                        ["file"] = EntryId + "/animations.xml", ["backup"] = ".animations.xml." + Guid.NewGuid().ToString("N") + ".replaced",
+                        ["oldSha256"] = new string('a', 64), ["newSha256"] = new string('b', 64), ["oldProof"] = "row",
+                    }),
+                };
+                File.WriteAllText(recordFile, uRows.ToJsonString());
+                string uListed = updatesNow();
+                check("catalog install: R11 row 521 the Updates card of a record listing an unfinished replace of the companion's files says so and that updating checks it again before any question (" +
+                      uListed + ")",
+                      File.Exists(mainFile) && uListed == string.Format(uConditional, "it lists a replace of the companion's files that did not finish"));
+                // A conflict that stays: what a displacing replace leaves once recovered, a kept copy of a record and the marker.
+                reset();
+                File.WriteAllText(recordFile + ".kept-1", "{ another writer's record }");
+                File.WriteAllText(conflictMarker, "{ conflict }");
+                string uPersistent = updatesNow();
+                check("catalog install: R11 row 521 the Updates card of a conflict that stays (a kept copy and the marker) says it is in conflict and that updating asks first (" +
+                      uPersistent + ")",
+                      File.Exists(mainFile) &&
+                      uPersistent == "RecordDamaged: The record of what the catalog installed for this companion reads whole, but an interrupted replace " +
+                          "left it in conflict, so nothing is changed until it is set aside. Updating asks first.");
+                // No record; a plain file at bl/c's record name, which the plan reads and offers for the set-aside. Row 521 (2): said
+                // as a file at that name where the record should be, never who wrote it; the same for a note of the user's own.
+                string uStandInText = "RecordDamaged: The app found no record of what the catalog installed for this companion; its folder holds a file " +
+                    "at the name catalog.pack.json (the name an unreleased build used for its record), where the record should be, so nothing is " +
+                    "changed until that file is set aside. Updating asks first.";
                 reset();
                 File.Delete(recordFile);
                 File.WriteAllText(Path.Combine(mainDir, CatalogTickInstall.UnreleasedRecordFileName), "{ \"schema\": 2 }");
                 string uStandIn = updatesNow();
                 check("catalog install: R11 the Updates card of no record with a readable stand-in says what stands at the record's name, and that updating asks first (" +
                       uStandIn + ")",
-                      File.Exists(mainFile) &&
-                      uStandIn == "RecordDamaged: The app found no record of what the catalog installed for this companion; its folder holds catalog.pack.json " +
-                          "in its place (it was written by an unreleased build), so nothing is changed until that file is set aside. Updating asks first.");
+                      File.Exists(mainFile) && uStandIn == uStandInText);
+                reset();
+                File.Delete(recordFile);
+                File.WriteAllText(Path.Combine(mainDir, CatalogTickInstall.UnreleasedRecordFileName), "My notes on the tick pet: it naps after lunch.\r\n");
+                string uNote = updatesNow();
+                check("catalog install: R11 row 521 the Updates card of no record with a note of the user's own at that name says only what stands there, never who wrote it (" +
+                      uNote + ")",
+                      File.Exists(mainFile) && uNote == uStandInText);
                 // The record held open by another program: not read, no set-aside offered.
                 reset();
                 string uLocked;
@@ -4232,7 +4285,10 @@ namespace DesktopAICompanion
                         denied = false;
                     }
                 }
-                string pUnlisted = "another folder of its pack, " + EntryId + ", could not be listed (" + EntryId + " could not be opened: Access is denied.)";
+                // Row 521 (3): the native part is the host's own message for the access-denied code, in the display language
+                // Windows gives it; the app's wording around it stays exact.
+                string pUnlisted = "another folder of its pack, " + EntryId + ", could not be listed (" + EntryId + " could not be opened: " +
+                    new System.ComponentModel.Win32Exception(5).Message + ")";
                 check("catalog install: R11 a folder whose pack's other folder could not be listed says that listing failed, never that it holds the app's record files (" +
                       pUnlistedReason + " | " + pUnlistedStatus + ")",
                       pUnlistedReason == pUnlisted &&

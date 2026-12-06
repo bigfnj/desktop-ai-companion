@@ -36153,7 +36153,9 @@ CASES += (
      b'',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: A2 a crash right after a member's replace leaves a fresh engine in conflict"),
+     # Row 521 (w2 r11): the Updates card of a record listing replace rows is then no conflict at all, so its case fails too.
+     ("catalog install: A2 a crash right after a member's replace leaves a fresh engine in conflict",
+      "catalog install: R11 row 521 the Updates card of a record listing an unfinished replace of the companion's files says so and that updating checks it again before any question")),
     ("bl/c r5: A2 the record's intent file is not a conflict",
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'            read.Conflict = CatalogFiles.Observe(Path.Combine(folder, ConflictFileName)).State != CatalogFileState.Absent ||\n'
@@ -36171,6 +36173,8 @@ CASES += (
         "catalog install: A7 a record replace that displaced another writer's record stays in conflict for every fresh engine until a set-aside, after which the old rows prove nothing",
         'catalog install: F-C36 a destructive card whose entry now shows another card',
         "catalog install: F-C36 Show what stays calls a proven file the app's while its record is in conflict",
+        # Row 521 (w2 r11): an intent left beside the record is then no conflict, so the Updates card's case finds none.
+        "catalog install: R11 row 521 the Updates card of a finished replace whose intent stayed says the intent was left and that updating checks it again before any question",
      )),
     ('bl/c r5: A7g reconciliation removes an approved backup that equals the old bytes',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
@@ -39878,15 +39882,44 @@ W2_R11_UPD_STANDIN = "catalog install: R11 the Updates card of no record with a 
 W2_R11_UPD_FOLDER = "catalog install: R11 the Updates card of no record with a folder at the record's name says what occupies the name and promises no question"
 W2_R11_PEER_UNLISTED = "catalog install: R11 a folder whose pack's other folder could not be listed says that listing failed, never that it holds the app's record files"
 W2_R11_MIXED_LAST = "catalog install: R11 a cancel over set-aside copies that are not all the record's ends by the folders the app may have written, never a download's"
+# Lead DECISIONS row 521: a conflict Update's recovery may settle (an intent left, replace rows listed), a conflict that
+# stays (a kept copy and the marker), and a note of the user's own at bl/c's record name.
+W2_R11_UPD_SETTLED = "catalog install: R11 row 521 the Updates card of a finished replace whose intent stayed says the intent was left and that updating checks it again before any question"
+W2_R11_UPD_LISTED = "catalog install: R11 row 521 the Updates card of a record listing an unfinished replace of the companion's files says so and that updating checks it again before any question"
+W2_R11_UPD_PERSISTENT = "catalog install: R11 row 521 the Updates card of a conflict that stays (a kept copy and the marker) says it is in conflict and that updating asks first"
+W2_R11_UPD_NOTE = "catalog install: R11 row 521 the Updates card of no record with a note of the user's own at that name says only what stands there, never who wrote it"
 CASES += (
     # Round 11 closing fix (row 507). F1: the card's line by the freshness alone, as before the fix; the Invalid case's line
-    # is the same either way, so its check is the control that stays green.
+    # is the same either way, so its check is the control that stays green. Row 521 adds its four card cases.
     ("w2-catalog: F-C45 the Updates card says a record problem by its freshness alone again (w2 r11 row 507)",
      W2_CATALOG_INSTALL,
      b'            if (plan == null || plan.RecordProblem == null) return CompanionProvenance.Describe(freshness);\n',
      b'            if (plan == null || plan.RecordProblem == null || plan.Entry.Length > 0) return CompanionProvenance.Describe(freshness);\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     (W2_R11_UPD_CONFLICT, W2_R11_UPD_STANDIN, W2_R11_UPDATES, W2_R11_UPD_FOLDER)),
+     (W2_R11_UPD_CONFLICT, W2_R11_UPD_STANDIN, W2_R11_UPDATES, W2_R11_UPD_FOLDER,
+      W2_R11_UPD_SETTLED, W2_R11_UPD_LISTED, W2_R11_UPD_PERSISTENT, W2_R11_UPD_NOTE)),
+    # Row 521 (1): every conflict read as marked again, so a replace's intent or listed rows promise a question Update's
+    # recovery may never ask.
+    ("w2-catalog: F-C45 the Updates card promises a question for a conflict Update's recovery may settle again (w2 r11 row 521)",
+     W2_CATALOG_INSTALL,
+     b'                bool marked = CatalogFiles.Observe(MemberPath(libraryRoot, plan.Entry, ConflictFileName)).State != CatalogFileState.Absent;\n',
+     b'                bool marked = plan.Entry.Length > 0 || CatalogFiles.Observe(MemberPath(libraryRoot, plan.Entry, ConflictFileName)).State != CatalogFileState.Absent;\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     (W2_R11_UPD_SETTLED, W2_R11_UPD_LISTED)),
+    # Row 521 (1): the marker passed over, so a conflict that stays is said as one the recovery may settle.
+    ("w2-catalog: F-C45 the Updates card of a marked conflict promises only a check again (w2 r11 row 521)",
+     W2_CATALOG_INSTALL,
+     b'                if (marked)\n',
+     b'                if (marked && plan.Entry.Length == 0)\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     (W2_R11_UPD_CONFLICT, W2_R11_UPD_PERSISTENT)),
+    # Row 521 (2): the file at bl/c's record name said by who wrote it again ("it was written by an unreleased build").
+    ("w2-catalog: F-C45 the Updates card says who wrote the file at bl/c's record name again (w2 r11 row 521)",
+     W2_CATALOG_INSTALL,
+     b'                string held = string.Equals(plan.SetAsideFile, UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase)\n',
+     b'                string held = string.Equals(plan.SetAsideFile, UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase) && plan.Entry.Length == 0\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     (W2_R11_UPD_STANDIN, W2_R11_UPD_NOTE)),
     # F2: a peer whose listing failed is said to hold record files again.
     ("w2-catalog: F-C45 a pack's other folder that could not be listed is said to hold record files again (w2 r11 row 507)",
      W2_CATALOG_INSTALL,

@@ -3891,22 +3891,41 @@ namespace DesktopAICompanion
         /// read whole but in conflict, not read and why, or no record with what stands at the record's name; "Updating asks
         /// first" only where Ask asks (a set-aside is offered). Round 11 closing fix (lead row 507, F1): the card said a
         /// record in conflict was damaged, and a folder at the record's name that one of the companion's files could not be read.
+        /// Lead row 521: a conflict without its marker is promised a question only if the Update click's own recovery leaves it
+        /// in conflict, and a file at bl/c's record name is said by its name, never by who wrote it.
         /// </summary>
-        internal static string FreshnessText(TickInstallPlan plan, CompanionFreshness freshness)
+        internal static string FreshnessText(TickInstallPlan plan, CompanionFreshness freshness, string libraryRoot)
         {
             if (plan == null || plan.RecordProblem == null) return CompanionProvenance.Describe(freshness);
             const string record = "The record of what the catalog installed for this companion";
             CatalogRecordRead read = plan.Record;
             if (read != null && read.Status == CatalogRecordStatus.Valid && read.Conflict)
-                return record + " reads whole, but " + plan.RecordProblem + ", so nothing is changed until it is set aside. Updating asks first.";
+            {
+                // Row 521 (1): only the conflict marker stands until the record is set aside. Without it the conflict is a
+                // replace's intent left beside the record, or replace rows the record lists, and the Update click plans with its
+                // recovery first (PlanInstall reconciling), which settles a replace that finished and then asks nothing.
+                bool marked = CatalogFiles.Observe(MemberPath(libraryRoot, plan.Entry, ConflictFileName)).State != CatalogFileState.Absent;
+                if (marked)
+                    return record + " reads whole, but " + plan.RecordProblem + ", so nothing is changed until it is set aside. Updating asks first.";
+                bool intent = CatalogFiles.Observe(MemberPath(libraryRoot, plan.Entry, IntentFileName)).State != CatalogFileState.Absent;
+                return record + " reads whole, and " + (intent ? "a replace of it left its intent file behind" : "it lists a replace of the companion's files that did not finish") +
+                    ". Updating checks it again first, and asks before setting it aside only if it is still in conflict.";
+            }
             if (read != null && read.Status == CatalogRecordStatus.Invalid)
                 return record + " is damaged, so nothing is changed until it is set aside. Updating asks first.";
             if (read != null && read.Status == CatalogRecordStatus.Unreadable)
                 return record + " could not be read (" + plan.RecordProblem + "), so whether it is current is unknown. Updating reads it " +
                     "again, and installs or updates nothing while it cannot.";
             if (plan.SetAsideFile != null)
-                return "The app found no record of what the catalog installed for this companion; its folder holds " + plan.SetAsideFile +
-                    " in its place (" + plan.RecordProblem + "), so nothing is changed until that file is set aside. Updating asks first.";
+            {
+                // Row 521 (2): a file at bl/c's record name is said as a file at that name, standing where the record should
+                // be; the planner's reason ("written by an unreleased build") is the name's, not an observation.
+                string held = string.Equals(plan.SetAsideFile, UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase)
+                    ? "a file at the name " + plan.SetAsideFile + " (the name an unreleased build used for its record), where the record should be"
+                    : plan.SetAsideFile + " in its place (" + plan.RecordProblem + ")";
+                return "The app found no record of what the catalog installed for this companion; its folder holds " + held +
+                    ", so nothing is changed until that file is set aside. Updating asks first.";
+            }
             return "The app found no record of what the catalog installed for this companion, and " + plan.RecordProblem +
                 ". Updating looks again, and installs or updates nothing while that is so.";
         }
