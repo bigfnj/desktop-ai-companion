@@ -8977,11 +8977,29 @@ Decisions a later reader could take for defects, or re-propose:
   user had just installed never loaded, under a status line that spoke only of a missing module. Now a cancel that cannot be
   written places nothing, and the status line says the uninstall still runs at the next start; a move that fails after the
   cancel writes the lines back, so the uninstall and its receipt still agree, and a write-back that fails too says both
-  causes and that the uninstall no longer waits. The publication and the placement share their first check
+  causes (round 6 below changes what it says of the uninstall). The publication and the placement share their first check
   (`ReviewedLines`). Every refusal over a line that is not the reviewed one says only what the comparison establishes, that
   the pending uninstall "does not match what the app checked when you pressed the button" (or Update all), never when it
   was confirmed: the press may have found the list unreadable, a start may have given an older line its operation since,
   and Update all checks every module before its first download.
+  Round 6 (the review's three points). The placement's catches run only while the process does: one that ended after
+  the cancel and before the move left the confirmed uninstall gone from the marker with nothing placed, and the next
+  start, which reads only the marker, could not find it again. The placement now records a durable intent before the
+  cancel, the lines it cancels, in `<marker>.<sha256(FOLDER)>.placing` (`ModuleRemovalTarget.PlacementPath`, written whole
+  through `AtomicFile.TryWriteAllText`), and deletes it once the module is in place and the receipt is gone, or once a
+  failed move's lines are back. A start that has the removal lease settles the intents left before it reads the marker
+  (`PendingModuleRemovals.ReconcilePlacements`; a start without the lease leaves them for the next, as it leaves every
+  removal): with the module folder there, the module stays and the cancelled
+  uninstall's receipt, which names the folder it removed, goes; with no folder, the cancelled lines go back behind the
+  lines there now, unless a later uninstall of the folder is marked, and run at that start. The same uninstall confirmed
+  again before that start keeps its receipt (`MarkForRemovalLocked` counts the intent's lines as the same request). An
+  intent that cannot be written places nothing, as a cancel that cannot be written does. A move that fails, and whose
+  write-back fails too, now leaves the intent, so its words say the next start puts the uninstall back. Moving first was
+  not brought back (round 5 above says why it is wrong), and a flag in the marker line was not taken: every reader of the
+  marker would see the uninstall as still pending. The Reinstall refusal's words about the folder come from a look when
+  it refuses, not from the check made before the unpack, since another copy of the app may fill the folder meanwhile:
+  "something was put in its install folder after the download finished" when it is there, "its install folder was not
+  there when the app looked" when it is not.
 - **The last accepted update survives a publication that fails (round 3, the review's sixth point).** `PublishStaged`
   deleted the payload it superseded before its own move, and wrote the marker in place, so a failed move, a process that
   ended in between, or a marker write that failed part-way lost an update the user had accepted. Now the earlier payload is
