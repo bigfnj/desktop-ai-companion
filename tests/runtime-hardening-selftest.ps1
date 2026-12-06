@@ -8677,13 +8677,59 @@ Assert-True ($leWiring.Count -eq 0) (
 # Host and unrelated checks share a CI step. Publish only the fresh directory reported by a failed host runner.
 $hostMarkerFaults = @(& {
     $hostRunner = Get-Content -LiteralPath (Join-Path $repoRoot 'tests\Invoke-SelfTests.ps1') -Raw
-    $flagLoop = [regex]::Match($hostRunner, '(?ms)^    foreach \(\$flag in \$SelfTestFlags\.Keys\) \{\r?\n        \$marker = \$SelfTestFlags\[\$flag\]\r?\n.*?^    \}').Value
-    $childCall = [regex]::Match($flagLoop, '(?m)^            \$child = Invoke-SelfTestChild .* -Flag \$flag ')
-    $ran = [regex]::Match($flagLoop, '(?m)^            continue\r?\n        \}\r?\n        if \(\$marker\) \{ \$ranMarkers\.Add\(\$marker\) \}\r?$')
     $onFailure = [regex]::Match($hostRunner, '(?ms)^    if \(\$anyFailure -and \$env:DESKTOP_AI_COMPANION_HOST_SELFTEST_EVIDENCE\) \{\r?\n.*?^    \}').Value
     $copyCall = '                Copy-HostSelfTestMarkers -LogDirectory $LogDirectory -Destination $env:DESKTOP_AI_COMPANION_HOST_SELFTEST_EVIDENCE -Names $ranMarkers.ToArray()'
-    if (-not $childCall.Success -or -not $ran.Success -or $ran.Index -le $childCall.Index -or
-        $onFailure -cnotmatch ('(?m)^        if \(\$unconfirmedChild\) \{\r?\n            Write-Warning [^\r\n]+\r?\n        \} else \{\r?\n            try \{\r?\n' + [regex]::Escape($copyCall) + '\r?$')) {
+    # Pin initialization and the single write during the flag loop independently of the final publication.
+    # The stop flag is a value. For the list, exclude known read-only operations and count every other use,
+    # including a handoff to another variable that could then add names on a different path.
+    $runnerAst = [scriptblock]::Create($hostRunner).Ast
+    $refs = @($runnerAst.FindAll({ param($node)
+        $node -is [Management.Automation.Language.VariableExpressionAst] -and
+            $node.VariablePath.UserPath -imatch '(^|:)(ranMarkers|unconfirmedChild)$'
+    }, $true))
+    $stopAssignments = @($refs | Where-Object {
+        $_.VariablePath.UserPath -imatch '(^|:)unconfirmedChild$' -and
+        $_.Parent -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Parent.Left -eq $_
+    })
+    $markerWrites = @($refs | Where-Object {
+        if ($_.VariablePath.UserPath -inotmatch '(^|:)ranMarkers$') { return $false }
+        $member = $_.Parent
+        return $member -isnot [Management.Automation.Language.MemberExpressionAst] -or
+            $member.Expression -ne $_ -or $member.Member -isnot [Management.Automation.Language.StringConstantExpressionAst] -or
+            $member.Member.Value -notin @('Count', 'Contains', 'IndexOf', 'LastIndexOf', 'ToArray')
+    })
+    $initialized = [regex]::Match($hostRunner, '(?m)^\$ranMarkers = \[Collections\.Generic\.List\[string\]\]::new\(\)\r?\n\$unconfirmedChild = \$false\r?\ntry \{')
+    $flagLoop = $runnerAst.Find({ param($node)
+        $node -is [Management.Automation.Language.ForEachStatementAst] -and $node.Variable.VariablePath.UserPath -ieq 'flag' -and
+            $node.Condition.Extent.Text -imatch '^\$SelfTestFlags\s*\.\s*Keys$'
+    }, $true)
+    # Follow the executable statements in the loop. A confirmed timeout can have a useful marker;
+    # collecting only after its continue would silently discard that marker.
+    $order = @(if ($null -ne $flagLoop) {
+        foreach ($statement in $flagLoop.Body.Statements) {
+            if ($statement -is [Management.Automation.Language.TryStatementAst] -and $statement.CatchClauses.Count -eq 1 -and
+                $statement.CatchClauses[0].Body.Statements[-1] -is [Management.Automation.Language.ContinueStatementAst] -and
+                $statement.Body.Statements[-1].Extent.Text -imatch '(?s)^\$child\s*=\s*Invoke-SelfTestChild\s+.*?-Flag\s+\$flag\b') { 'launch'; continue }
+            if ($statement -isnot [Management.Automation.Language.IfStatementAst]) { continue }
+            $condition = $statement.Clauses[0].Item1.Extent.Text
+            $body = $statement.Clauses[0].Item2.Statements
+            if ($condition -ieq '$marker' -and $body.Count -eq 1 -and
+                $body[0].Extent.Text -imatch '^\$ranMarkers\s*\.\s*Add\s*\(\s*\$marker\s*\)$') { 'collect' }
+            if ($condition -imatch '^-not\s+\$child\s*\.\s*Exited$') {
+                foreach ($check in $body) {
+                    if ($check -is [Management.Automation.Language.IfStatementAst] -and
+                        $check.Clauses[0].Item1.Extent.Text -imatch '^\$child\s*\.\s*StopProblem$' -and
+                        $check.Clauses[0].Item2.Statements[0].Extent.Text -imatch '^\$unconfirmedChild\s*=\s*\$true$') { 'timeout' }
+                }
+            }
+        }
+    })
+    if ($null -eq $flagLoop -or -not $initialized.Success -or $initialized.Index -ge $flagLoop.Extent.StartOffset -or
+        $flagLoop.Body.Statements[0].Extent.Text -inotmatch '^\$marker\s*=\s*\$SelfTestFlags\s*\[\s*\$flag\s*\]$' -or
+        ($order -join ',') -cne 'launch,collect,timeout' -or $stopAssignments.Count -ne 2 -or $markerWrites.Count -ne 2) {
+        'Invoke-SelfTests.ps1 must start with empty marker state, collect only the launched marker and remember every unconfirmed child stop'
+    }
+    if ($onFailure -cnotmatch ('(?m)^        if \(\$unconfirmedChild\) \{\r?\n            Write-Warning [^\r\n]+\r?\n        \} else \{\r?\n            try \{\r?\n' + [regex]::Escape($copyCall) + '\r?$')) {
         'Invoke-SelfTests.ps1 must pass only registered names from children that ran, after a failure with the child stopped'
     }
     $copy = [regex]::Match($hostRunner, '(?ms)^function Copy-HostSelfTestMarkers\([^\r\n]+\) \{.*?^\}').Value
@@ -8739,12 +8785,13 @@ $hostMarkerFaults = @(& {
     foreach ($route in @(@('build.yml', 'Run product self-tests', 'host_selftests', 'build'),
                          @('release.yml', 'Test the build being released', 'release_tests', 'test'))) {
         $workflow, $stepName, $id, $jobId = $route
+        $uploadName = 'Keep the host self-test markers of a red run'
         $steps = @(& $leSteps $workflow)
         $runAt = @(for ($i = 0; $i -lt $steps.Count; $i++) {
             if ($steps[$i] -cmatch ('\A ' + [regex]::Escape($stepName) + '\r?\n')) { $i }
         })
         $uploadAt = @(for ($i = 0; $i -lt $steps.Count; $i++) {
-            if ($steps[$i] -cmatch '(?m)^          (?:name: host-selftest-markers\r?$|path: [^\r\n]*host_marker_directory)') { $i }
+            if ($steps[$i] -cmatch ('\A ' + [regex]::Escape($uploadName) + '\r?\n')) { $i }
         })
         if ($runAt.Count -ne 1 -or $uploadAt.Count -ne 1 -or $uploadAt[0] -le $runAt[0]) {
             "$workflow needs one host run followed by its marker upload"
@@ -8775,8 +8822,36 @@ $hostMarkerFaults = @(& {
                     }
                 }
             }
+            # An earlier step can also supply a credential through the environment file or the checkout.
+            # Scan whole steps in this job, including unnamed actions. A token confined to a different
+            # step is allowed unless that step also accesses GITHUB_ENV on the route to the upload.
+            $stepList = [regex]::Match($job.Groups['body'].Value, '(?ms)^    steps:[ \t]*\n(?<steps>.*?)(?=^    \S|\z)').Groups['steps'].Value
+            $priorSteps = [regex]::Split($stepList, '(?m)^      -[ \t]+')
+            $sawCheckout = $false
+            $sawHost = $false
+            foreach ($prior in $priorSteps | Select-Object -Skip 1) {
+                $nameMatch = [regex]::Match($prior, '(?m)^(?:        )?name:[ \t]*(?<name>[^\n]+)')
+                $name = if ($nameMatch.Success) { $nameMatch.Groups['name'].Value.Trim() } else { 'unnamed step' }
+                if ($name -ceq $uploadName) { break }
+                if ($name -ceq $stepName) {
+                    $sawHost = $true
+                    if (-not $sawCheckout) { "$workflow job $jobId needs a checkout with credential persistence disabled before '$stepName'" }
+                    continue
+                }
+                if ($prior -imatch '(?m)^(?:        )?uses:[ \t]*[''"]?actions/checkout@[^\s''"]+[''"]?[ \t]*$') {
+                    $sawCheckout = $true
+                    $checkoutInputs = [regex]::Match($prior, '(?ms)^(?:        )?with:[ \t]*\n(?<body>.*?)(?=^ {0,8}\S|\z)').Groups['body'].Value
+                    if ($checkoutInputs -inotmatch '(?m)^          [''"]?persist-credentials[''"]?[ \t]*:[ \t]*(?:false|''false''|"false")[ \t]*$') {
+                        "$workflow checkout '$name' must set persist-credentials to false before the host marker upload"
+                    }
+                }
+                if ($prior -imatch '\bGITHUB_ENV\b' -and (Test-HostCredentialExpression $prior)) {
+                    "$workflow step '$name' has access to a credential and GITHUB_ENV before the host marker upload"
+                }
+            }
+            if (-not $sawHost) { "$workflow must run '$stepName' in job $jobId before its marker upload" }
         }
-        foreach ($scope in @(@($stepName, $credentialSteps[$runAt[0] + 1]), @('Keep the host self-test markers of a red run', $credentialSteps[$uploadAt[0] + 1]))) {
+        foreach ($scope in @(@($stepName, $credentialSteps[$runAt[0] + 1]), @($uploadName, $credentialSteps[$uploadAt[0] + 1]))) {
             $stepBody = [regex]::Split($scope[1], '\r?\n(?= {0,7}\S)')[0]
             if (Test-HostCredentialExpression $stepBody) { "$workflow step '$($scope[0])' binds a credential" }
         }

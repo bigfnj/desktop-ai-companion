@@ -8758,6 +8758,24 @@ CASES += (
      b"        foreach ($name in @(Get-ChildItem -LiteralPath $LogDirectory -Filter 'dp-*.txt' -File | Select-Object -ExpandProperty Name)) {\n"
      b"            $source = Join-Path $LogDirectory $name\n",
      "CI host markers: build.yml and release.yml upload only the host runner's failure evidence"),
+    ("ci-hostmarkers: an unconfirmed child no longer withholds marker publication", SELFTESTS,
+     b"            if ($child.StopProblem) { $unconfirmedChild = $true }\n",
+     b"",
+     "CI host markers: build.yml and release.yml upload only the host runner's failure evidence"),
+    ("ci-hostmarkers: the finalizer adds markers from selectors that did not run", SELFTESTS,
+     b"    if ($anyFailure -and $env:DESKTOP_AI_COMPANION_HOST_SELFTEST_EVIDENCE) {\n",
+     b"    foreach ($registered in @($SelfTestFlags.Values)) { if ($registered -and -not $ranMarkers.Contains($registered)) { $ranMarkers.Add($registered) } }\n"
+     b"    if ($anyFailure -and $env:DESKTOP_AI_COMPANION_HOST_SELFTEST_EVIDENCE) {\n",
+     "CI host markers: build.yml and release.yml upload only the host runner's failure evidence"),
+    ("ci-hostmarkers: an earlier step exports a credential through the job environment file", BUILD_YML,
+     b"        run: Add-Content -LiteralPath $env:GITHUB_ENV -Value ('CI_JOB_STARTED_UTC=' + [DateTime]::UtcNow.ToString('o'))\n",
+     b"        run: Add-Content -LiteralPath $env:GITHUB_ENV -Value ('CI_JOB_STARTED_UTC=' + [DateTime]::UtcNow.ToString('o') + \"`nGH_TOKEN=${{ github.token }}\")\n",
+     "CI host markers: build.yml and release.yml upload only the host runner's failure evidence"),
+    ("ci-hostmarkers: the checkout in the release test job retains its credential", RELEASE_YML,
+     b"          ref: ${{ needs.release.outputs.commit }}\n"
+     b"          persist-credentials: false\n",
+     b"          ref: ${{ needs.release.outputs.commit }}\n",
+     "CI host markers: build.yml and release.yml upload only the host runner's failure evidence"),
 )
 
 

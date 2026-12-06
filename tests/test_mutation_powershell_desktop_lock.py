@@ -125,6 +125,8 @@ else {
     if ($floor.Count -ne 1) { throw "Expected one host marker grader in $Launcher" }
     $parts += $floor[0]
     $gradedCount = 0
+    $ranMarkers = [Collections.Generic.List[string]]::new()
+    $unconfirmedChild = $false
     $loop = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.ForEachStatementAst] -and
         $n.Condition.Extent.Text -eq '$SelfTestFlags.Keys' }, $true))
     if ($loop.Count -ne 1) { throw "Expected one self-test flag loop in $Launcher" }

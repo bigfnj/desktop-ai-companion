@@ -45,6 +45,57 @@ foreach ($nGraded in @(0, 1, $SelfTestFlags.Count)) {
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('host-marker-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($scratch)
 try {
+    # Run the production copier with a private Actions output file. A failed marker
+    # may contain a BOM, non-ASCII or incomplete text; preserve its exact bytes.
+    $copy = One { param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Copy-HostSelfTestMarkers' }
+    . ([scriptblock]::Create($copy.Extent.Text))
+    $raw = [IO.Directory]::CreateDirectory((Join-Path $scratch 'raw')).FullName
+    $published = Join-Path $scratch 'published'
+    $issued = Join-Path $scratch 'github-output'
+    $first = $SelfTestFlags['--catalog-selftest']
+    $second = $SelfTestFlags['--hardening-selftest']
+    $missingName = $SelfTestFlags['--audio-selftest']
+    $firstBytes = [byte[]](239,187,191,65,13,10,195,169)
+    [IO.File]::WriteAllBytes((Join-Path $raw $first), $firstBytes)
+    [IO.File]::WriteAllBytes((Join-Path $raw $second), [byte[]](70,65,73,76,58,32,255))
+    [IO.File]::WriteAllText((Join-Path $raw 'dp-unregistered.txt'), 'outside the supplied names')
+    # A registered name that never ran must also stay private.
+    [IO.File]::WriteAllText((Join-Path $raw $SelfTestFlags['--fullscreen-selftest']), 'unrun')
+    $previousOutput = $env:GITHUB_OUTPUT
+    try {
+        $env:GITHUB_OUTPUT = $issued
+        try { Copy-HostSelfTestMarkers $raw $published @($first, $missingName, $second) }
+        catch { throw "HOST_COPY_FRESH_FILES: could not publish available files alongside a missing marker: $_" }
+        $names = @([IO.Directory]::GetFileSystemEntries($published) | ForEach-Object { [IO.Path]::GetFileName($_) } | Sort-Object)
+        if (($names -join '|') -cne ((@($first, $second) | Sort-Object) -join '|')) { throw 'HOST_COPY_EXACT_NAMES' }
+        foreach ($name in @($first, $second)) {
+            $sourceBytes = [IO.File]::ReadAllBytes((Join-Path $raw $name))
+            $copiedBytes = [IO.File]::ReadAllBytes((Join-Path $published $name))
+            if ([Convert]::ToBase64String($sourceBytes) -cne [Convert]::ToBase64String($copiedBytes)) { throw "HOST_COPY_RAW_BYTES: $name" }
+        }
+        if (-not [IO.File]::Exists($issued) -or [IO.File]::ReadAllText($issued) -cne ('host_marker_directory=' + $published + [Environment]::NewLine)) {
+            throw 'HOST_COPY_ONE_OUTPUT_ON_SUCCESS'
+        }
+        $checks += 4
+
+        [IO.File]::WriteAllText($issued, '')
+        [IO.File]::WriteAllText((Join-Path $raw $first), 'different on retry')
+        $collision = $false
+        try { Copy-HostSelfTestMarkers $raw $published @($first) } catch [IO.IOException] { $collision = $true }
+        if (-not $collision -or [IO.File]::ReadAllText($issued).Length -ne 0 -or
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $published $first))) -cne [Convert]::ToBase64String($firstBytes)) {
+            throw 'HOST_COPY_OCCUPIED_TARGET_REFUSED'
+        }
+        $checks++
+        $unused = Join-Path $scratch 'unused'
+        Copy-HostSelfTestMarkers $raw $unused @() 3>$null
+        if ([IO.Directory]::Exists($unused) -or [IO.File]::ReadAllText($issued).Length -ne 0) { throw 'HOST_COPY_EMPTY_NO_OUTPUT' }
+        if ([IO.Directory]::GetDirectories($scratch, '.host-selftest-*').Length -ne 0) { throw 'HOST_COPY_STAGING_CLEANED' }
+        $checks += 2
+    } finally {
+        if ($null -eq $previousOutput) { Remove-Item Env:\GITHUB_OUTPUT -ErrorAction SilentlyContinue }
+        else { $env:GITHUB_OUTPUT = $previousOutput }
+    }
     $LogDirectory = $scratch
     $desktopResourceWarningDirectory = $scratch
     $ExecutablePath = (Get-Process -Id $PID).Path
