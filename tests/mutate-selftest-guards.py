@@ -949,7 +949,15 @@ CASES = (
       "REMOVAL_INSTALL_JUNCTION",
       "REMOVAL_ANCESTOR_JUNCTION",
       "REMOVAL_PRESENT_INSTALL_RECHECKED_ON_RETRY",
-      "REMOVAL_VERIFIED_CLEANUP_RETRY")),
+      "REMOVAL_VERIFIED_CLEANUP_RETRY",
+      # Measured by marathon-1201 lane w2-hostmods round 5 (r5-touch-host.log, one run narrowed to the rows it named):
+      # COLLATERAL with these six plus the checks below and an EXC from the placement group. Each needs an unfinished line
+      # to survive the start that could not finish it: an uninstall whose revocation could not be recorded stays marked
+      # (its WITNESS then fails in its group), the start whose final rewrite fails part-way keeps all three (likewise),
+      # and the placement's fixtures are uninstalls whose data cleanup waits.
+      "uninstall-grant: an uninstall whose revocation cannot be recorded removes nothing and stays marked",
+      "removal-write: a start whose older-line migration and final rewrite fail part-way",
+      "placement-receipt: SETUP a real uninstall whose data cleanup waits leaves its line and its receipt")),
 
     # F352: the loader stops honouring the pending-removal list (the folder never matches).
     ("the loader loads a folder whose removal is still pending",
@@ -3070,7 +3078,11 @@ CASES = (
       "update-removal: a publication whose uninstall cannot be cancelled is handed over and reported as partial progress",
       "removal-write: an Unmark whose write fails part-way",
       "removal-write: a publication whose cancel fails part-way",
-      "removal-write: a start whose older-line migration and final rewrite fail part-way")),
+      "removal-write: a start whose older-line migration and final rewrite fail part-way",
+      # Round 5 measured two more (r5-touch-host.log, COLLATERAL with exactly these two besides): a placement whose cancel
+      # cannot be written, and one whose write-back fails part-way, each need that failure to surface.
+      "placement-receipt: a placement whose cancel fails places nothing",
+      "placement-receipt: a move that fails after the cancel puts the uninstall back")),
 
     # RA-296: the update marker's write swallows again.
     ("burn/host-shell: a failed update-marker write is swallowed again",
@@ -32689,7 +32701,11 @@ CASES = (
       "uninstall-grant: the revocation is of the identity the removal proved, never the folder's name",
       "uninstall-grant: a finish that ends between the grants write and the ledger's keeps a later Allow at the next start",
       "uninstall-grant: a replay of an uninstall already finished records no new revocation, and an Allow given since stands",
-      "update-removal: an uninstall confirmed again after the update's review refuses the publication, and stays")),
+      "update-removal: an uninstall confirmed again after the update's review refuses the publication, and stays",
+      # Round 5 (r5-touch-host.log: these twenty and an EXC from the placement group, whose fixture then read a marker the
+      # start had not left): the placement's receipted fixtures are real uninstalls whose cleanup waits, which a line with
+      # no identity never is. The group now checks that state once and stops there.
+      "placement-receipt: SETUP a real uninstall whose data cleanup waits leaves its line and its receipt")),
     ("lane bl/d rw2 point 3: an unknown identity is taken to be the folder's (N-audit-1106-241)",
      os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
      b'            return id.Length == 0 ? null : id;\n',
@@ -37709,7 +37725,10 @@ CASES += (
      b"            if (!ConfirmReinstallPermissions(module))\n",
      b"            if (module == null && !ConfirmReinstallPermissions(module))\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "reinstall-consent: Reinstall of a failed module asks about the flags its catalog build declares before any download"),
+     # Round 5 measured a second owner (r5-touch-wpf-a.log, COLLATERAL with exactly this label): round 4's check confirms
+     # an uninstall while the reinstall's question is open, and with no question there is no such moment.
+     ("reinstall-consent: Reinstall of a failed module asks about the flags its catalog build declares before any download",
+      "reinstall-review-at-press: an uninstall confirmed while the reinstall's question is open refuses the publication")),
     # F-C04: no redraw after a declined uninstall; and an update landing after an uninstall confirmed mid-download marks again.
     ("w2-hostmods: F-C04 a declined uninstall leaves the row as it was",
      W2_PANE,
@@ -37851,12 +37870,15 @@ CASES += (
     # attempt's own staging folder, put back one at a time.
     # Re-pointed by round 3: the version of the choice is the marker line's revision, compared by the publication; the mutant
     # lets any line through once one was pending at the press, so a confirmation made again loses to the update.
+    # Round 5: the comparison moved into ReviewedLines, which the placement shares, so its unreadable-at-press check (a line the
+    # press could not read, compared with the unreadable revision) is a second owner of the same comparison.
     ("w2-hostmods: F-C04 (r2) an uninstall confirmed again during the update loses to it",
      PENDING_REMOVALS,
-     b"                if (mine.Exists(line => !string.Equals(line, reviewed, StringComparison.Ordinal)))\n",
-     b"                if (reviewed == null && mine.Count > 0)\n",
+     b"            if (mine.Exists(line => !string.Equals(line, reviewed, StringComparison.Ordinal)))\n",
+     b"            if (reviewed == null && mine.Count > 0)\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "uninstall-reconfirmed: an uninstall confirmed again during the update that would cancel the first one wins"),
+     ("uninstall-reconfirmed: an uninstall confirmed again during the update that would cancel the first one wins",
+      "unreadable-at-press: a refusal over an uninstall the press could not read says only that it does not match, never when it was confirmed")),
     ("w2-hostmods: F-C04 (r2) a redraw mid-download offers the row's Update again",
      W2_PANE,
      b"                bool updateDownloading = _publishing.Contains(id);\n",
@@ -38042,14 +38064,18 @@ CASES += (
      b"            if (needsMigration && grantsDirectory != null)\n",
      b"            if (needsMigration && grantsDirectory == null)\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     "uninstall-grant: an older line is given an operation before its revocation is recorded"),
+     # Round 5 measured a second owner (r5-touch-host.log, COLLATERAL with exactly this label): round 4's check fails the
+     # start's older-line migration part-way and needs the revocation recorded before it, which the mutant skips.
+     ("uninstall-grant: an older line is given an operation before its revocation is recorded",
+      "removal-write: a start whose older-line migration and final rewrite fail part-way")),
     # MEDIUM-5: a publication cancels only the uninstall it reviewed, and reports partial progress as such.
     # The throw becomes an empty block, not nothing: deleting the line handed the if the publish() after it, so later
     # publications with no other line published nothing and four checks failed for that (measured, round 3).
+    # Re-pointed by round 5: the refusal is in ReviewedLines, which the publication and the placement share.
     ("w2-hostmods r3: a publication cancels an uninstall confirmed after its review",
      PENDING_REMOVALS,
-     b"                    throw new RemovalConfirmedSinceException(wanted);\n",
-     b"                    { }\n",
+     b"                throw new RemovalConfirmedSinceException(wanted);\n",
+     b"                { }\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      "update-removal: an uninstall confirmed again after the update's review refuses the publication, and stays"),
     ("w2-hostmods r3: a publication whose uninstall could not be cancelled says it was all done",
@@ -38057,13 +38083,19 @@ CASES += (
      b"                catch (Exception ex) { throw new UninstallStillWaitsException(ex); }\n",
      b"                catch (Exception) { }\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     "update-removal: a publication whose uninstall cannot be cancelled is handed over and reported as partial progress"),
+     # Round 5 measured a second owner (r5-touch-host.log, COLLATERAL with exactly this label): round 4's check fails the
+     # publication's cancel part-way and reads the partial-progress message the mutant no longer throws.
+     ("update-removal: a publication whose uninstall cannot be cancelled is handed over and reported as partial progress",
+      "removal-write: a publication whose cancel fails part-way")),
+    # Round 5: update-all-before-transfer is a second owner: the same run's publication, over a confirmation made before the
+    # module's transfer began.
     ("w2-hostmods r3: Update all cancels an uninstall confirmed while it downloaded",
      W2_PANE,
      b"                                string partial = Publish(folder, stagedHere, null);\n",
      b"                                string partial = Publish(folder, stagedHere, RemovalRevisionNow(folder));\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "update-all-uninstall-since: Update all leaves a module whose uninstall was confirmed while it downloaded"),
+     ("update-all-uninstall-since: Update all leaves a module whose uninstall was confirmed while it downloaded",
+      "update-all-before-transfer: Update all's refusal over an uninstall confirmed before that module's transfer says only that it does not match")),
     # Re-pointed by round 4: the install flow's placement catches the same exception, so the anchor takes Publish's try with it.
     ("w2-hostmods r3: the pane reports a publication whose uninstall could not be cancelled as a failed update",
      W2_PANE,
@@ -38149,12 +38181,17 @@ CASES += (
     # ---- marathon-1201 lane w2-hostmods, round 4 (Codex C's sealed re-review of c15eb7ef..f666f47a) ----
     # HIGH-1: a removal-marker write that fails part-way leaves the marker as it was. The mutant writes straight over the live
     # marker through the same flushed writer, so the self-test's part-way fault lands in the marker itself.
+    # Round 5 measured a second owner (r5-grade-02-guards.log, COLLATERAL with exactly this label beside round 4's group):
+    # a placement whose move fails after its cancel, and whose write-back then fails part-way, says the uninstall no
+    # longer runs at the next start. That is true only while the write replaces the marker whole; under the mutant the
+    # part-way write-back leaves the line in the marker, so the uninstall would still run.
     ("w2-hostmods r4: the removal marker is written straight over itself again",
      PENDING_REMOVALS,
      b"            ReplaceWhole(markerPath, kept);\n",
      b"            WriteLinesFlushed(markerPath, kept);\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     "removal-write: an Unmark whose write fails part-way leaves the marker's three uninstalls byte for byte, and nothing beside it"),
+     ("removal-write: an Unmark whose write fails part-way leaves the marker's three uninstalls byte for byte, and nothing beside it",
+      "placement-receipt: a move that fails after the cancel puts the uninstall back")),
     # MEDIUM-2: the removal revision is read at the press, before any question. One mutant per path, each putting the read
     # back after its question, where round 3 had it.
     ("w2-hostmods r4: the update reads the uninstall revision after its question",
@@ -38164,20 +38201,24 @@ CASES += (
      b"            update.IsEnabled = false;\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "update-review-at-press: an uninstall confirmed while the update's question is open refuses the publication, and stays"),
+    # Re-pointed by round 5: the reinstall also hands the install flow that it is one (replacing, true).
     ("w2-hostmods r4: the reinstall reads the uninstall revision after its question",
      W2_PANE,
-     b"            await InstallModuleAsync(module, repair, reviewedRemoval);\n",
-     b"            await InstallModuleAsync(module, repair, RemovalRevisionNow(module.Id));\n",
+     b"            await InstallModuleAsync(module, repair, reviewedRemoval, true);\n",
+     b"            await InstallModuleAsync(module, repair, RemovalRevisionNow(module.Id), true);\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "reinstall-review-at-press: an uninstall confirmed while the reinstall's question is open refuses the publication, and stays"),
     # MEDIUM-3: the direct-install branch cancels only the uninstall the press reviewed. The mutant hands the placement
     # whatever revision is there when it runs, so an uninstall confirmed during the download is the one it cancels.
+    # Re-pointed by round 5 (the placement takes `replacing`). Round 5's unreadable-at-press is a second owner: its Install
+    # press could not read the marker, and the revision read at placement is the line it must not cancel.
     ("w2-hostmods r4: a new module's placement cancels whatever uninstall it finds",
      W2_PANE,
-     b"_seams.InstallUnlessRemovedSince(module.Id, reviewedRemoval, delegate",
-     b"_seams.InstallUnlessRemovedSince(module.Id, RemovalRevisionNow(module.Id), delegate",
+     b"_seams.InstallUnlessRemovedSince(module.Id, reviewedRemoval, replacing, delegate",
+     b"_seams.InstallUnlessRemovedSince(module.Id, RemovalRevisionNow(module.Id), replacing, delegate",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "reinstall-folder-gone: a reinstall whose install folder went during the download places nothing over an uninstall confirmed since, and it stays"),
+     ("reinstall-folder-gone: a reinstall whose install folder went during the download places nothing over an uninstall confirmed since, and it stays",
+      "unreadable-at-press: a refusal over an uninstall the press could not read says only that it does not match, never when it was confirmed")),
     # MEDIUM-4: a credentials folder whose presence cannot be told is unavailable, never an empty record. The mutant asks
     # Directory.Exists again, which answers false for a folder it cannot inspect.
     ("w2-hostmods r4: a credentials folder that cannot be inspected reads as an empty record",
@@ -38193,6 +38234,61 @@ CASES += (
      b"                       \"It stays staged, and the next start tries again.\";\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      "update-report: a swap whose set-aside update could not be put back says it is set aside, not that it stays staged"),
+    # ---- marathon-1201 lane w2-hostmods, round 5 (Codex C's sealed re-review of 3426ca6f + d2ebef6e) ----
+    # MEDIUM-1: a failed row's Reinstall whose folder a later uninstall removed and finished puts nothing back. The host mutant
+    # drops the refusal; the pane mutant hands the placement a fresh install's precondition.
+    ("w2-hostmods r5: a reinstall with nothing to replace puts the module back",
+     PENDING_REMOVALS,
+     b"                if (replacing && mine.Count == 0) throw new NothingToReinstallException(wanted);\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "placement-finished: a reinstall whose folder a later uninstall removed and finished puts nothing back"),
+    ("w2-hostmods r5: the failed row's Reinstall is placed as a fresh install",
+     W2_PANE,
+     b"            await InstallModuleAsync(module, repair, reviewedRemoval, true);\n",
+     b"            await InstallModuleAsync(module, repair, reviewedRemoval, false);\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "reinstall-uninstall-finished: a reinstall whose install folder a later uninstall removed and finished puts nothing back, and says so"),
+    # MEDIUM-2: the cancel is durable before the move. The first mutant moves the module in when the cancel failed (round 4's
+    # outcome: the old line and its receipt over a new folder); the second drops the write-back after a failed move; the third
+    # reports a failed cancel as a failed install with no word of the uninstall that still runs.
+    ("w2-hostmods r5: a placement whose cancel fails still moves the module in",
+     PENDING_REMOVALS,
+     b"                catch (Exception ex) { throw new UninstallNotCancelledException(ex); }\n",
+     b"                catch (Exception ex) { place(); throw new UninstallNotCancelledException(ex); }\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "placement-receipt: a placement whose cancel fails places nothing, and the next start finishes the uninstall it found"),
+    ("w2-hostmods r5: a move that fails after the cancel leaves the uninstall cancelled",
+     PENDING_REMOVALS,
+     b"                    try { WriteIds(markerPath, marked); }\n"
+     b"                    catch (Exception restoring) { throw new UninstallNotRestoredException(placing, restoring); }\n",
+     b"                    GC.KeepAlive(placing);\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "placement-receipt: a move that fails after the cancel puts the uninstall back, and the next start finishes it; one that cannot be put back says so"),
+    ("w2-hostmods r5: the pane reports a placement whose cancel failed as a failed install",
+     W2_PANE,
+     b"            catch (DesktopAICompanion.Plugins.PendingModuleRemovals.UninstallNotCancelledException ex)\n",
+     b"            catch (DesktopAICompanion.Plugins.PendingModuleRemovals.UninstallNotCancelledException ex) when (ex == null)\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "install-cancel-fails: an Install whose uninstall cannot be cancelled places nothing and says the uninstall still runs"),
+    # LOW: a refusal says only that the pending uninstall does not match what the press checked. Each mutant puts round 4's
+    # timing claim back.
+    ("w2-hostmods r5: the refusal says the uninstall was confirmed after the press again",
+     W2_PANE,
+     b"                   \": an uninstall of it is waiting for the next start that does not match what the app checked when you pressed \" +\n"
+     b"                   \"the button, so the app left it in place, and the uninstall still runs at the next start.\";\n",
+     b"                   \": an uninstall of it was confirmed after you pressed the button, and the uninstall still runs at the next start.\";\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "unreadable-at-press: a refusal over an uninstall the press could not read says only that it does not match, never when it was confirmed"),
+    ("w2-hostmods r5: Update all says the uninstall was confirmed while it downloaded again",
+     W2_PANE,
+     b"\" as it is. An uninstall of it is waiting for \" +\n"
+     b"                                                    \"the next start that does not match what the app checked when you pressed Update all, \" +\n"
+     b"                                                    \"so the app left it in place, and the uninstall still runs at the next start.\";\n",
+     b"\" as it is. An uninstall of it was confirmed \" +\n"
+     b"                                                    \"while it downloaded, and the uninstall still runs at the next start.\";\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "update-all-before-transfer: Update all's refusal over an uninstall confirmed before that module's transfer says only that it does not match"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

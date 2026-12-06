@@ -170,6 +170,7 @@ namespace DesktopAICompanion.Plugins
                 ok &= RevocationOperationSurvivesReplay(sb);
                 ok &= PublicationKeepsWhatWasAccepted(sb);
                 ok &= RemovalMarkerWriteIsWhole(sb);
+                ok &= PlacementKeepsWhatItFinds(sb);
                 ok &= CredentialsFolderPresenceIsTold(sb);
                 ok &= RetryNoticeSaysWhatItSaw(sb);
                 ok &= WeeklyScanLeavesStagedOut(sb);
@@ -737,13 +738,23 @@ namespace DesktopAICompanion.Plugins
                 File.WriteAllLines(removalHeld, earlierRemovals);
                 bool removalHeldThrew = false;
                 int removalReReads = 0;
-                using (new FileStream(removalHeld, FileMode.Open, FileAccess.Read, FileShare.Write))
+                // ...and writes nothing. Since marathon 1201 round 4 a write is a replace, which this hold refuses as well, so a
+                // mark that read the held marker as empty and wrote over it would also throw and leave it as it was (round 5
+                // measured the guard surviving that way). The round-4 seam records any write that starts; it never throws here.
+                bool removalHeldWrote = false;
+                PendingModuleRemovals.PartWayThroughWriteForSelfTest = delegate { removalHeldWrote = true; };
+                try
                 {
-                    try { PendingModuleRemovals.MarkForRemoval("third", removalHeld, delegate { removalReReads++; }); }
-                    catch (IOException) { removalHeldThrew = true; }
+                    using (new FileStream(removalHeld, FileMode.Open, FileAccess.Read, FileShare.Write))
+                    {
+                        try { PendingModuleRemovals.MarkForRemoval("third", removalHeld, delegate { removalReReads++; }); }
+                        catch (IOException) { removalHeldThrew = true; }
+                    }
                 }
-                ok &= Check(sb, "removal: marking onto a removal marker that cannot be read throws and keeps the uninstalls marked before it, marker=" + MarkerIdsForSelfTest(removalHeld),
-                    removalHeldThrew && MarkerIdsForSelfTest(removalHeld) == "first,second");
+                finally { PendingModuleRemovals.PartWayThroughWriteForSelfTest = null; }
+                ok &= Check(sb, "removal: marking onto a removal marker that cannot be read throws and keeps the uninstalls marked before it, marker=" + MarkerIdsForSelfTest(removalHeld) +
+                    ", wrote " + removalHeldWrote,
+                    removalHeldThrew && !removalHeldWrote && MarkerIdsForSelfTest(removalHeld) == "first,second");
                 ok &= Check(sb, "removal: an unreadable removal marker is read again before the mark gives up, re-reads=" + removalReReads,
                     removalReReads == PendingModuleUpdates.MarkerReReads);
 
@@ -4871,6 +4882,188 @@ namespace DesktopAICompanion.Plugins
             {
                 ok = false;
                 sb.AppendLine("EXC (removal write round 4): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                PendingModuleRemovals.PartWayThroughWriteForSelfTest = null;
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// Marathon 1201 round 5, the review's first and second points, at the host: a new module's placement
+        /// (PendingModuleRemovals.InstallUnlessRemovedSince), with a move standing for the pane's. (1) A reinstall whose install
+        /// folder a later uninstall removed AND finished, so its line went with it, puts nothing back; an Install over the same
+        /// state places the module (the WITNESS: only a reinstall needs something to replace). (2) A real uninstall whose
+        /// folder went while its data cleanup waits, its receipt bound to the removed folder's identity: a placement whose
+        /// cancel fails places nothing, and the next start finishes that uninstall; a move that fails after the cancel puts the
+        /// line back, and the next start finishes it too, and one that cannot put it back says both causes; a reinstall that
+        /// goes through leaves no line and no receipt, and the next start leaves the new folder alone (the WITNESS).
+        /// </summary>
+        private static bool PlacementKeepsWhatItFinds(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("module-placement-round5");
+            bool ok = true;
+            try
+            {
+                // A start's removals, without a grants record.
+                Func<RemovalGrantFixture, IReadOnlyList<string>> start = delegate (RemovalGrantFixture f)
+                {
+                    return PendingModuleRemovals.ProcessPending(f.Modules, f.Marker, f.Data, f.Staging, null);
+                };
+                // A downloaded copy of demo, unpacked into an attempt folder of its own as the pane's is.
+                Func<RemovalGrantFixture, string> download = delegate (RemovalGrantFixture f)
+                {
+                    string attempt = PendingModuleUpdates.PrepareAttemptDirectory("demo", f.Staging);
+                    File.WriteAllText(Path.Combine(attempt, "demo.dll"), "new");
+                    return attempt;
+                };
+
+                // (1) The reinstall's press saw demo installed and no uninstall waiting. Another copy of the app confirms one, and
+                // a start removes demo and finishes: the folder, the line and the receipt go together.
+                var finished = new RemovalGrantFixture(root, "finished");
+                InstallRemovalFixture(finished.Modules, "demo");
+                string pressed = PendingModuleRemovals.RevisionOf("demo", finished.Marker);
+                PendingModuleRemovals.MarkForRemoval("demo", "demo", finished.Marker);
+                IReadOnlyList<string> finishedLeft = start(finished);
+                string finishedAttempt = download(finished);
+                string finishedDemo = Path.Combine(finished.Modules, "demo");
+                bool moved = false;
+                string finishedOutcome = "placed";
+                try
+                {
+                    PendingModuleRemovals.InstallUnlessRemovedSince("demo", pressed, true, finished.Marker,
+                        delegate { Directory.Move(finishedAttempt, finishedDemo); moved = true; });
+                }
+                catch (PendingModuleRemovals.NothingToReinstallException) { finishedOutcome = "refused"; }
+                string finishedGot = finishedOutcome + ", reviewed " + (pressed ?? "none") + ", finished " +
+                    (finishedLeft.Count == 0 && !File.Exists(finished.Marker) && !File.Exists(ModuleRemovalTarget.ReceiptPath(finished.Marker, "demo"))) +
+                    ", moved " + moved + ", installed " + Directory.Exists(finishedDemo);
+                ok &= Check(sb, "placement-finished: a reinstall whose folder a later uninstall removed and finished puts nothing back (round 5; " +
+                    finishedGot + ")",
+                    finishedGot == "refused, reviewed none, finished True, moved False, installed False");
+                // An Install's press saw no installed copy, so the same state places the module.
+                if (!moved)
+                    PendingModuleRemovals.InstallUnlessRemovedSince("demo", pressed, false, finished.Marker,
+                        delegate { Directory.Move(finishedAttempt, finishedDemo); moved = true; });
+                ok &= Check(sb, "placement-finished: WITNESS an Install over the same state places the module (round 5; moved " + moved + ")",
+                    moved && ReadOr(Path.Combine(finishedDemo, "demo.dll")) == "new" && !File.Exists(finished.Marker));
+
+                // (2) A real uninstall whose folder went while its data cleanup waits: the data folder's file is held through the
+                // start, so the line stays, and so does its receipt, bound to the removed folder's identity (ModuleRemovalTarget).
+                Func<string, RemovalGrantFixture> receipted = delegate (string name)
+                {
+                    var f = new RemovalGrantFixture(root, name);
+                    InstallRemovalFixture(f.Modules, "demo");
+                    string settings = Path.Combine(Directory.CreateDirectory(Path.Combine(f.Data, "demo")).FullName, "settings");
+                    File.WriteAllText(settings, "the module's settings");
+                    PendingModuleRemovals.MarkForRemoval("demo", "demo", f.Marker);
+                    using (new FileStream(settings, FileMode.Open, FileAccess.Read, FileShare.None)) start(f);
+                    return f;
+                };
+                Func<RemovalGrantFixture, string> state = delegate (RemovalGrantFixture f)
+                {
+                    return "installed " + Directory.Exists(Path.Combine(f.Modules, "demo")) + ", marked " +
+                        PendingModuleRemovals.IsMarked("demo", f.Marker) + ", receipt " +
+                        File.Exists(ModuleRemovalTarget.ReceiptPath(f.Marker, "demo")) + ", data " + Directory.Exists(Path.Combine(f.Data, "demo"));
+                };
+
+                // Every scenario below starts from that state, in a fixture of its own. A start that leaves anything else (a
+                // mutant that loses the line, the receipt or the identity) fails this one check, and the scenarios, which read
+                // the marker they expect to find, are not run.
+                const string receiptedState = "installed False, marked True, receipt True, data True";
+                var cancelFails = receipted("cancel-fails");
+                var moveFails = receipted("move-fails");
+                var lost = receipted("move-and-restore-fail");
+                var placed = receipted("placed");
+                string setUp = state(cancelFails) + "; " + state(moveFails) + "; " + state(lost) + "; " + state(placed);
+                bool receiptedAll = setUp == string.Join("; ", receiptedState, receiptedState, receiptedState, receiptedState);
+                ok &= Check(sb, "placement-receipt: SETUP a real uninstall whose data cleanup waits leaves its line and its receipt (round 5; " +
+                    setUp + ")", receiptedAll);
+                if (!receiptedAll) return ok;
+
+                // (2a) The cancel cannot be written: the marker is held for reading only, so the placement reads it and its
+                // cancel (the folder's line is the only one, so a delete) fails.
+                string beforeCancel = state(cancelFails);
+                string cancelReviewed = PendingModuleRemovals.RevisionOf("demo", cancelFails.Marker);
+                byte[] cancelBefore = File.ReadAllBytes(cancelFails.Marker);
+                string cancelAttempt = download(cancelFails);
+                bool cancelMoved = false;
+                string cancelOutcome = "placed";
+                using (new FileStream(cancelFails.Marker, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    try
+                    {
+                        PendingModuleRemovals.InstallUnlessRemovedSince("demo", cancelReviewed, false, cancelFails.Marker,
+                            delegate { Directory.Move(cancelAttempt, Path.Combine(cancelFails.Modules, "demo")); cancelMoved = true; });
+                    }
+                    catch (PendingModuleRemovals.UninstallNotCancelledException ex) { cancelOutcome = "refused: " + ex.Message; }
+                }
+                string cancelGot = "moved " + cancelMoved + ", " + state(cancelFails) + ", intact " + SameBytes(cancelBefore, cancelFails.Marker);
+                IReadOnlyList<string> cancelLeft = start(cancelFails);
+                string cancelNext = "left " + cancelLeft.Count + ", " + state(cancelFails);
+                ok &= Check(sb, "placement-receipt: a placement whose cancel fails places nothing, and the next start finishes the uninstall it found (round 5; before " +
+                    beforeCancel + "; " + cancelGot + "; " + cancelOutcome + "; next start " + cancelNext + ")",
+                    beforeCancel == "installed False, marked True, receipt True, data True" &&
+                    cancelGot == "moved False, installed False, marked True, receipt True, data True, intact True" &&
+                    cancelOutcome.StartsWith("refused: the uninstall waiting for the next start could not be cancelled (", StringComparison.Ordinal) &&
+                    cancelNext == "left 0, installed False, marked False, receipt False, data False");
+
+                // (2b) The move fails after the cancel: the line goes back, byte for byte, and the next start finishes the uninstall.
+                string moveReviewed = PendingModuleRemovals.RevisionOf("demo", moveFails.Marker);
+                byte[] moveBefore = File.ReadAllBytes(moveFails.Marker);
+                string moveOutcome = "placed";
+                try
+                {
+                    PendingModuleRemovals.InstallUnlessRemovedSince("demo", moveReviewed, false, moveFails.Marker,
+                        delegate { throw new IOException("the move fails here"); });
+                }
+                catch (IOException ex) { moveOutcome = ex.GetType().Name + ": " + ex.Message; }
+                string moveGot = state(moveFails) + ", intact " + SameBytes(moveBefore, moveFails.Marker);
+                IReadOnlyList<string> moveLeft = start(moveFails);
+                string moveNext = "left " + moveLeft.Count + ", " + state(moveFails);
+                // ...and one whose write-back fails part-way too (round 4's seam): the cancel stands, and both causes are said.
+                string lostReviewed = PendingModuleRemovals.RevisionOf("demo", lost.Marker);
+                string lostOutcome = "placed";
+                PendingModuleRemovals.PartWayThroughWriteForSelfTest = delegate { throw new IOException("the write fails part-way here"); };
+                try
+                {
+                    PendingModuleRemovals.InstallUnlessRemovedSince("demo", lostReviewed, false, lost.Marker,
+                        delegate { throw new IOException("the move fails here"); });
+                }
+                catch (PendingModuleRemovals.UninstallNotRestoredException ex) { lostOutcome = ex.Message; }
+                catch (IOException ex) { lostOutcome = ex.GetType().Name + ": " + ex.Message; }
+                finally { PendingModuleRemovals.PartWayThroughWriteForSelfTest = null; }
+                string lostGot = state(lost);
+                ok &= Check(sb, "placement-receipt: a move that fails after the cancel puts the uninstall back, and the next start finishes it; one that cannot be put back says so (round 5; " +
+                    moveGot + "; " + moveOutcome + "; next start " + moveNext + "; " + lostGot + "; " + lostOutcome + ")",
+                    moveOutcome == "IOException: the move fails here" &&
+                    moveGot == "installed False, marked True, receipt True, data True, intact True" &&
+                    moveNext == "left 0, installed False, marked False, receipt False, data False" &&
+                    lostGot == "installed False, marked False, receipt True, data True" &&
+                    lostOutcome == "the move fails here The uninstall that was waiting for it had been cancelled first and could not be put back " +
+                        "(the write fails part-way here), so it no longer runs at the next start, and what it had not removed yet stays.");
+
+                // (2c) A reinstall whose reviewed uninstall still waits goes through: no line, no receipt, and the next start
+                // neither refuses the new folder as a different installation nor skips it.
+                string placedReviewed = PendingModuleRemovals.RevisionOf("demo", placed.Marker);
+                string placedAttempt = download(placed);
+                PendingModuleRemovals.InstallUnlessRemovedSince("demo", placedReviewed, true, placed.Marker,
+                    delegate { Directory.Move(placedAttempt, Path.Combine(placed.Modules, "demo")); });
+                string placedGot = state(placed);
+                IReadOnlyList<string> placedLeft = start(placed);
+                string placedFile = ReadOr(Path.Combine(placed.Modules, "demo", "demo.dll"));
+                ok &= Check(sb, "placement-receipt: WITNESS a reinstall that goes through leaves no line and no receipt, and the next start leaves the new folder alone (round 5; " +
+                    placedGot + "; next start left " + placedLeft.Count + ", demo.dll " + placedFile + ")",
+                    placedGot == "installed True, marked False, receipt False, data True" && placedLeft.Count == 0 && placedFile == "new");
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (placement round 5): " + ex.GetType().Name + ": " + ex.Message);
             }
             finally
             {

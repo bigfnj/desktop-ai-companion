@@ -1221,13 +1221,24 @@ namespace DesktopAICompanion.Wpf
             return _seams.IsBeingRemoved(folder) ? DesktopAICompanion.Plugins.PendingModuleRemovals.UnreadableRevision : null;
         }
 
-        /// <summary>What the status line says when an uninstall confirmed after the press keeps the folder marked. "After you
-        /// pressed", not "while it downloaded" (round 4): the confirmation may land while the press's own question is open,
-        /// before any download, and in another copy of the app.</summary>
+        /// <summary>What the status line says when a pending uninstall keeps the folder marked because it does not match what
+        /// the press checked. Only what the comparison establishes (round 5, the review's third point): round 4 said it "was
+        /// confirmed after you pressed the button", which is not known when the press found the list unreadable, when a start
+        /// gave an older line its operation since, or for any confirmation the comparison cannot date.</summary>
         private static string UninstallWinsText(CatalogModule module)
         {
             return "Didn't apply " + (module.Name ?? module.Id) + " v" + module.Version +
-                   ": an uninstall of it was confirmed after you pressed the button, and the uninstall still runs at the next start.";
+                   ": an uninstall of it is waiting for the next start that does not match what the app checked when you pressed " +
+                   "the button, so the app left it in place, and the uninstall still runs at the next start.";
+        }
+
+        /// <summary>What the status line says when a failed row's Reinstall found nothing to replace (round 5, the review's first
+        /// point): no install folder, and no uninstall its press checked still waiting. When or why the folder went is not known,
+        /// so it is not said.</summary>
+        private static string NothingToReinstallText(CatalogModule module)
+        {
+            return "Didn't reinstall " + (module.Name ?? module.Id) + ": its install folder is no longer there, and no uninstall the " +
+                   "app checked when you pressed the button is waiting for it, so the app did not put it back. Install it again if you want it.";
         }
 
         /// <summary>
@@ -1302,7 +1313,7 @@ namespace DesktopAICompanion.Wpf
                                DesktopAICompanion.Plugins.ModulePermissionConsent.Listed(module.Permissions, module.UnknownPermissions) + ".";
                 return;
             }
-            await InstallModuleAsync(module, repair, reviewedRemoval);
+            await InstallModuleAsync(module, repair, reviewedRemoval, true);
         }
 
         /// <summary>
@@ -1625,8 +1636,11 @@ namespace DesktopAICompanion.Wpf
                             catch (DesktopAICompanion.Plugins.PendingModuleRemovals.RemovalConfirmedSinceException)
                             {
                                 DiscardStaged(stagedHere);
-                                lines[toFetch[n]] = "✗ Left " + (module.Name ?? module.Id) + " as it is. An uninstall of it was confirmed " +
-                                                    "while it downloaded, and the uninstall still runs at the next start.";
+                                // What the comparison establishes, never when (round 5, the review's third point): the run checks
+                                // every module before the first download, so a confirmation may come before this one's transfer.
+                                lines[toFetch[n]] = "✗ Left " + (module.Name ?? module.Id) + " as it is. An uninstall of it is waiting for " +
+                                                    "the next start that does not match what the app checked when you pressed Update all, " +
+                                                    "so the app left it in place, and the uninstall still runs at the next start.";
                             }
                             catch (OperationCanceledException)
                             {
@@ -1889,7 +1903,7 @@ namespace DesktopAICompanion.Wpf
             install.IsEnabled = runnable && !_updatingAll && !_publishing.Contains(module.Id);
             if (_publishing.Contains(module.Id)) install.ToolTip = DownloadingNote;
             // The Install button asks no question, so its press is the click: the removal revision is read there (round 4).
-            install.Click += async delegate { await InstallModuleAsync(module, install, RemovalRevisionNow(module.Id)); };
+            install.Click += async delegate { await InstallModuleAsync(module, install, RemovalRevisionNow(module.Id), false); };
             sp.Children.Add(install);
             if (!runnable)
             {
@@ -1913,8 +1927,9 @@ namespace DesktopAICompanion.Wpf
 
         /// <summary>The install flow, with <paramref name="reviewedRemoval"/> the removal revision read at the press, before any
         /// question (see UpdateModuleAsync, N-audit-1201-F-C04 rounds 3 and 4): a reinstall's publication, and a new module's
-        /// placement, cancel a pending uninstall only when it is that one.</summary>
-        private async Task InstallModuleAsync(CatalogModule module, Button install, string reviewedRemoval)
+        /// placement, cancel a pending uninstall only when it is that one. <paramref name="replacing"/>: a failed row's
+        /// Reinstall, whose press saw the install folder; its placement needs something to replace (round 5).</summary>
+        private async Task InstallModuleAsync(CatalogModule module, Button install, string reviewedRemoval, bool replacing)
         {
             if (module == null) return;
             // See UpdateModuleAsync (N-audit-1201-F-C04): one attempt per folder, a stale button's press refused.
@@ -2014,26 +2029,18 @@ namespace DesktopAICompanion.Wpf
                 // than the reviewed one refuses before anything is placed (RemovalConfirmedSinceException, the catch below
                 // discards this attempt's copy), and a marker that cannot be read refuses too.
                 //
-                // A cancel that fails AFTER the move (a marker write that fails, RA-296) is partial progress: the module is in
-                // place and only the housekeeping failed, and the status says exactly that and what to do if it bites.
-                string unmarkWarning = "";
-                try
+                // Round 5: a reinstall with no folder and no reviewed uninstall left waiting places nothing (a later uninstall
+                // may have finished: NothingToReinstallException), and the cancel is written BEFORE the move, so one that
+                // fails places nothing either (UninstallNotCancelledException). The module is never left in place under an
+                // uninstall whose receipt would refuse it at the next start.
+                _seams.InstallUnlessRemovedSince(module.Id, reviewedRemoval, replacing, delegate
                 {
-                    _seams.InstallUnlessRemovedSince(module.Id, reviewedRemoval, delegate
-                    {
-                        Directory.Move(stagedHere, installDir);
-                        stagedHere = null;   // it is the install folder now
-                    });
-                }
-                catch (DesktopAICompanion.Plugins.PendingModuleRemovals.UninstallStillWaitsException ex)
-                {
-                    unmarkWarning = " A pending-uninstall marker could not be updated (" +
-                                    PaneText.Short(ex.InnerException != null ? ex.InnerException.Message : ex.Message) +
-                                    "); if the module is missing after the restart, install it again.";
-                }
+                    Directory.Move(stagedHere, installDir);
+                    stagedHere = null;   // it is the install folder now
+                });
                 if (_seams.SupersedeUpdateNotice != null) _seams.SupersedeUpdateNotice(module.Id);   // N-audit-1201-F-V02
 
-                _status.Text = module.Name + " installed." + unmarkWarning;
+                _status.Text = module.Name + " installed.";
                 Reload();
                 RenderAvailable(DiffNew());
                 // The restart is asked for only when the folder just written holds a module DLL the loader will
@@ -2061,6 +2068,33 @@ namespace DesktopAICompanion.Wpf
                 DiscardStaged(stagedHere);
                 redraw = true;
                 if (IsUp) _status.Text = UninstallWinsText(module);
+            }
+            // Round 5, the review's first point: a reinstall that found nothing to replace.
+            catch (DesktopAICompanion.Plugins.PendingModuleRemovals.NothingToReinstallException)
+            {
+                DiscardStaged(stagedHere);
+                redraw = true;
+                if (IsUp) _status.Text = NothingToReinstallText(module);
+            }
+            // Round 5, the review's second point: the cancel comes first, so a cancel that failed placed nothing.
+            catch (DesktopAICompanion.Plugins.PendingModuleRemovals.UninstallNotCancelledException ex)
+            {
+                DiscardStaged(stagedHere);
+                redraw = true;
+                if (IsUp)
+                    _status.Text = "Didn't install " + (module.Name ?? module.Id) + ": " +
+                        DesktopAICompanion.Plugins.PendingModuleRemovals.UninstallNotCancelledException.Words(
+                            PaneText.Short(ex.InnerException != null ? ex.InnerException.Message : ex.Message)) +
+                        " Install it again after the restart if you want it.";
+            }
+            catch (DesktopAICompanion.Plugins.PendingModuleRemovals.UninstallNotRestoredException ex)
+            {
+                DiscardStaged(stagedHere);
+                redraw = true;
+                if (IsUp)
+                    _status.Text = "Couldn't install " + (module.Name ?? module.Id) + ": " +
+                        DesktopAICompanion.Plugins.PendingModuleRemovals.UninstallNotRestoredException.Words(
+                            PaneText.Short(ex.Placing), PaneText.Short(ex.Restoring));
             }
             catch (Exception ex)
             {
@@ -2170,11 +2204,12 @@ namespace DesktopAICompanion.Wpf
         internal Func<string, string> AdmittedIdOf;
         internal Func<CatalogModule, CancellationToken, Task<byte[]>> DownloadVerified;
         /// <summary>A new module's placement, cancelling the pending uninstall the press reviewed (F352), as one step under the
-        /// removal marker's lease (round 4): the folder, the revision the press read (<see cref="RemovalRevisionOf"/>), and the
-        /// move that places the module. Refuses before the move over any other line. It replaced the UnmarkRemoval seam
-        /// (Install's own call since N-audit-1106-031), which forgot every line of the folder after the move. Shipped:
+        /// removal marker's lease (round 4): the folder, the revision the press read (<see cref="RemovalRevisionOf"/>), whether
+        /// it is a failed row's Reinstall (round 5: it needs something to replace), and the move that places the module.
+        /// Refuses before the move over any other line, and cancels before the move (round 5). It replaced the UnmarkRemoval
+        /// seam (Install's own call since N-audit-1106-031), which forgot every line of the folder after the move. Shipped:
         /// PendingModuleRemovals.InstallUnlessRemovedSince over the data folder's marker.</summary>
-        internal Action<string, string, Action> InstallUnlessRemovedSince;
+        internal Action<string, string, bool, Action> InstallUnlessRemovedSince;
         internal Func<string, string, MessageBoxImage, bool> AskYesNo;
         internal bool CountsAsLoaded;
         /// <summary>The Check button's (and the problem panel's Try again) check-now fetch (feature/catalog-insight).</summary>

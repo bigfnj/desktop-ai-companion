@@ -267,13 +267,62 @@ namespace DesktopAICompanion.Plugins
             return null;
         }
 
-        /// <summary>An uninstall of the folder was confirmed after the update or reinstall reviewed it (round 3): nothing was
-        /// handed over, and the uninstall runs at the next start.</summary>
+        /// <summary>A pending uninstall of the folder that the update, reinstall or install could not match to what its press
+        /// checked (round 3): nothing was handed over, and the uninstall runs at the next start. Worded by round 5 (the review's
+        /// third point) to say only what the comparison establishes, never when that uninstall was confirmed: the press may have
+        /// found the list unreadable, a start may have given an older line its operation since, or it may be a later
+        /// confirmation. The name is round 3's.</summary>
         internal sealed class RemovalConfirmedSinceException : IOException
         {
             internal RemovalConfirmedSinceException(string folder)
-                : base("an uninstall of " + folder + " was confirmed after this download began, so the update was not handed over; " +
-                       "the uninstall still runs at the next start.") { }
+                : base("an uninstall of " + folder + " waiting for the next start does not match what was checked when this began, " +
+                       "so nothing was handed over; the uninstall still runs at the next start.") { }
+        }
+
+        /// <summary>A reinstall with nothing to replace (round 5, the review's first point): the install folder is gone, and no
+        /// uninstall its press checked still waits for it, so an uninstall may have been confirmed and finished meanwhile.
+        /// Nothing was placed.</summary>
+        internal sealed class NothingToReinstallException : IOException
+        {
+            internal NothingToReinstallException(string folder)
+                : base("the install folder of " + folder + " is gone and no uninstall checked when this reinstall began is waiting " +
+                       "for it, so nothing was put back.") { }
+        }
+
+        /// <summary>A placement whose uninstall could not be cancelled (round 5, the review's second point). The cancel is
+        /// written BEFORE the module is placed, so nothing was placed, and the uninstall runs at the next start with its
+        /// receipt, as it would have.</summary>
+        internal sealed class UninstallNotCancelledException : IOException
+        {
+            internal UninstallNotCancelledException(Exception cause) : base(Words(cause.Message), cause) { }
+
+            /// <summary>The words, with <paramref name="cause"/> as the caller can show it (see UninstallStillWaitsException).</summary>
+            internal static string Words(string cause)
+            {
+                return "the uninstall waiting for the next start could not be cancelled (" + cause + "), so nothing was put in place, " +
+                       "and that uninstall still runs at the next start.";
+            }
+        }
+
+        /// <summary>A placement that failed after its uninstall was cancelled, where putting the uninstall back failed too
+        /// (round 5): the module is not installed, the uninstall no longer waits, and what it had not removed yet stays.</summary>
+        internal sealed class UninstallNotRestoredException : IOException
+        {
+            internal readonly string Placing, Restoring;
+
+            internal UninstallNotRestoredException(Exception placing, Exception restoring)
+                : base(Words(placing.Message, restoring.Message), placing)
+            {
+                Placing = placing.Message;
+                Restoring = restoring.Message;
+            }
+
+            /// <summary>The words, each cause as the caller can show it.</summary>
+            internal static string Words(string placing, string restoring)
+            {
+                return placing + " The uninstall that was waiting for it had been cancelled first and could not be put back (" +
+                       restoring + "), so it no longer runs at the next start, and what it had not removed yet stays.";
+            }
         }
 
         /// <summary>The update or reinstall WAS handed over, and the uninstall it reviewed could not be cancelled (round 3): the
@@ -314,18 +363,64 @@ namespace DesktopAICompanion.Plugins
         /// point): the Modules pane's install flow when the install folder is absent after the download, a reinstall's
         /// included (an uninstall whose folder went and whose cleanup still waits leaves exactly that). It moved the module
         /// into place and then Unmark forgot every line of the folder, an uninstall confirmed after the press with it. Now
-        /// <paramref name="place"/> (the move) and the cancel are the publication's one step under the removal lease
-        /// (<see cref="PublishUnlessRemovedSince"/>): another line refuses before the move, the reviewed one is cancelled
-        /// after it, and a cancel that fails then is partial progress (UninstallStillWaitsException).
+        /// <paramref name="place"/> (the move) and the cancel are one step under the removal lease: a line other than
+        /// <paramref name="reviewed"/> refuses before anything is placed (RemovalConfirmedSinceException).
+        ///
+        /// A REINSTALL NEEDS SOMETHING TO REPLACE (round 5, the review's first point). <paramref name="replacing"/> is a failed
+        /// row's Reinstall, whose press saw the install folder. With that folder gone, it may place the module only while the
+        /// uninstall its press reviewed still waits for it. With no line for the folder at all, an uninstall may have been
+        /// confirmed AND finished meanwhile (another copy of the app and its start): the folder and the line went together,
+        /// a comparison of lines saw no conflict, and the move put the module back. That refuses now
+        /// (NothingToReinstallException). An Install is not refused: its press saw no installed copy to keep.
+        ///
+        /// THE CANCEL IS DURABLE BEFORE THE MODULE IS PLACED (round 5, the review's second point). The move ran first, so a
+        /// cancel that failed after it left the old line with its receipt, which is bound to the removed folder's identity
+        /// (ModuleRemovalTarget): the next start refused the new folder as a different installation, the loader skipped it as
+        /// still being removed, and the module the user had just installed never loaded. Now the folder's lines are written
+        /// out first. A write that fails places nothing (UninstallNotCancelledException), and the uninstall runs at the next
+        /// start as it would have. A move that fails after the cancel writes the lines back, so the uninstall and its receipt
+        /// still agree; a write-back that fails too is said (UninstallNotRestoredException). The receipt goes once the module
+        /// is in place.
         /// </summary>
-        internal static void InstallUnlessRemovedSince(string folder, string reviewed, Action place)
+        internal static void InstallUnlessRemovedSince(string folder, string reviewed, bool replacing, Action place)
         {
-            InstallUnlessRemovedSince(folder, reviewed, FilePath, place);
+            InstallUnlessRemovedSince(folder, reviewed, replacing, FilePath, place);
         }
 
-        internal static void InstallUnlessRemovedSince(string folder, string reviewed, string markerPath, Action place)
+        internal static void InstallUnlessRemovedSince(string folder, string reviewed, bool replacing, string markerPath, Action place)
         {
-            HandOverUnlessRemovedSince(folder, reviewed, markerPath, PauseBeforeReRead, place, "this module was not installed");
+            PlaceUnlessRemovedSince(folder, reviewed, replacing, markerPath, PauseBeforeReRead, place);
+        }
+
+        private static void PlaceUnlessRemovedSince(string folder, string reviewed, bool replacing, string markerPath, Action beforeReRead,
+            Action place)
+        {
+            if (string.IsNullOrWhiteSpace(folder)) throw new InvalidDataException("No module folder was named.");
+            const string refused = "this module was not installed";
+            using (Locked(markerPath, refused))
+            {
+                List<string> mine;
+                List<string> marked = ReviewedLines(folder, reviewed, markerPath, beforeReRead, refused, out mine);
+                string wanted = folder.Trim();
+                if (replacing && mine.Count == 0) throw new NothingToReinstallException(wanted);
+                if (mine.Count == 0)
+                {
+                    place();
+                    return;
+                }
+                List<string> others = marked.FindAll(line => !string.Equals(FolderOf(line), wanted, StringComparison.OrdinalIgnoreCase));
+                try { WriteIds(markerPath, others); }
+                catch (Exception ex) { throw new UninstallNotCancelledException(ex); }
+                try { place(); }
+                catch (Exception placing)
+                {
+                    try { WriteIds(markerPath, marked); }
+                    catch (Exception restoring) { throw new UninstallNotRestoredException(placing, restoring); }
+                    throw;
+                }
+                // The module is in place: the cancelled uninstall's receipt goes (a leftover is deleted by the next confirmation).
+                try { File.Delete(ModuleRemovalTarget.ReceiptPath(markerPath, wanted)); } catch { }
+            }
         }
 
         private static void HandOverUnlessRemovedSince(string folder, string reviewed, string markerPath, Action beforeReRead, Action publish,
@@ -334,14 +429,9 @@ namespace DesktopAICompanion.Plugins
             if (string.IsNullOrWhiteSpace(folder)) throw new InvalidDataException("No module folder was named.");
             using (Locked(markerPath, refused))
             {
-                List<string> marked = ReadIdsReReading(markerPath, beforeReRead);
-                if (marked == null)
-                    throw new IOException("The list of uninstalls waiting for the next start could not be read, so " + refused +
-                        ": an uninstall of it may be waiting. Try again in a moment.");
+                List<string> mine;
+                List<string> marked = ReviewedLines(folder, reviewed, markerPath, beforeReRead, refused, out mine);
                 string wanted = folder.Trim();
-                List<string> mine = marked.FindAll(line => string.Equals(FolderOf(line), wanted, StringComparison.OrdinalIgnoreCase));
-                if (mine.Exists(line => !string.Equals(line, reviewed, StringComparison.Ordinal)))
-                    throw new RemovalConfirmedSinceException(wanted);
                 publish();
                 if (mine.Count == 0) return;
                 try
@@ -353,6 +443,26 @@ namespace DesktopAICompanion.Plugins
                 // The cancelled uninstall's receipt: one left over is deleted by the next confirmation, which is a new request.
                 try { File.Delete(ModuleRemovalTarget.ReceiptPath(markerPath, wanted)); } catch { }
             }
+        }
+
+        /// <summary>The check every hand-over makes first, under the removal lease its caller holds (round 3; shared by the
+        /// publication and the placement since round 5): the marker's lines, an unreadable marker refused, and a line for
+        /// <paramref name="folder"/> other than <paramref name="reviewed"/> refused (RemovalConfirmedSinceException).
+        /// <paramref name="mine"/>: the folder's lines, each of them the reviewed one.</summary>
+        private static List<string> ReviewedLines(string folder, string reviewed, string markerPath, Action beforeReRead, string refused,
+            out List<string> mine)
+        {
+            List<string> marked = ReadIdsReReading(markerPath, beforeReRead);
+            if (marked == null)
+            {
+                throw new IOException("The list of uninstalls waiting for the next start could not be read, so " + refused +
+                    ": an uninstall of it may be waiting. Try again in a moment.");
+            }
+            string wanted = folder.Trim();
+            mine = marked.FindAll(line => string.Equals(FolderOf(line), wanted, StringComparison.OrdinalIgnoreCase));
+            if (mine.Exists(line => !string.Equals(line, reviewed, StringComparison.Ordinal)))
+                throw new RemovalConfirmedSinceException(wanted);
+            return marked;
         }
 
         /// <summary>

@@ -1804,6 +1804,7 @@ namespace DesktopAICompanion
                 ok &= ModulesPaneHostModsRound2(sb);
                 ok &= ModulesPaneHostModsRound3(sb);
                 ok &= ModulesPaneHostModsRound4(sb);
+                ok &= ModulesPaneHostModsRound5(sb);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
 
@@ -4465,10 +4466,11 @@ namespace DesktopAICompanion
                     IsStaged = delegate (string id) { return DesktopAICompanion.Plugins.PendingModuleUpdates.IsStaged(id, Marker, StagingRoot); },
                     IsBeingRemoved = delegate (string id) { return DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked(id, RemovalMarker); },
                     RemovalNotices = () => RemovalNotices,
-                    // A new module's placement, conditional on the uninstall the press reviewed (round 4): the probe's removal marker.
-                    InstallUnlessRemovedSince = delegate (string folder, string reviewed, Action place)
+                    // A new module's placement, conditional on the uninstall the press reviewed (round 4) and, for a reinstall, on
+                    // something to replace (round 5): the probe's removal marker.
+                    InstallUnlessRemovedSince = delegate (string folder, string reviewed, bool replacing, Action place)
                     {
-                        DesktopAICompanion.Plugins.PendingModuleRemovals.InstallUnlessRemovedSince(folder, reviewed, RemovalMarker, place);
+                        DesktopAICompanion.Plugins.PendingModuleRemovals.InstallUnlessRemovedSince(folder, reviewed, replacing, RemovalMarker, place);
                     },
                     LoadedInfo = delegate (string id)
                     {

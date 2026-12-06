@@ -1238,10 +1238,11 @@ CASES = [
      "",
      "wpf", "install-press: Install downloads the module and moves it whole into modules/<id>"),
     # Re-pointed by marathon-1201 lane w2-hostmods round 4: the move and the cancel are one step under the removal lease
-    # (InstallUnlessRemovedSince); the mutant moves the module into place and cancels nothing.
+    # (InstallUnlessRemovedSince); the mutant moves the module into place and cancels nothing. Re-pointed by round 5: the
+    # placement also takes whether it is a reinstall.
     ("bd-w2-host-1: Install keeps a pending uninstall of the id it installed", MODULESPANE,
-     "                    _seams.InstallUnlessRemovedSince(module.Id, reviewedRemoval, delegate\n",
-     "                    new Action<string, string, Action>((f, r, p) => p())(module.Id, reviewedRemoval, delegate\n",
+     "                _seams.InstallUnlessRemovedSince(module.Id, reviewedRemoval, replacing, delegate\n",
+     "                new Action<string, string, bool, Action>((f, r, x, p) => p())(module.Id, reviewedRemoval, replacing, delegate\n",
      "wpf", "install-press: Install forgets a pending uninstall"),
     # Re-pointed by marathon-1201 lane w2-hostmods round 4: the reinstall's mark is the publication now (Publish, round 3).
     ("bd-w2-host-1: Reinstall stages without marking it for the next launch", MODULESPANE,

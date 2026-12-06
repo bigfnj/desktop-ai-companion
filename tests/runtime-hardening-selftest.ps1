@@ -2512,8 +2512,9 @@ Assert-True (
 # or update discards its staging folder and says so (F366). ORDER in InstallModuleAsync: extraction into the
 # staged folder, then the move; extraction straight into installDir asserted absent.
 $modulesPaneCodeHost = Remove-LineComments $modulesPaneSource
-# Re-pointed by marathon-1201 lane w2-hostmods round 4: the install flow takes the removal revision its press read.
-$installBody = Get-MethodBody $modulesPaneCodeHost 'private async Task InstallModuleAsync(CatalogModule module, Button install, string reviewedRemoval)' `
+# Re-pointed by marathon-1201 lane w2-hostmods round 4: the install flow takes the removal revision its press read; round 5:
+# and whether it is a failed row's Reinstall.
+$installBody = Get-MethodBody $modulesPaneCodeHost 'private async Task InstallModuleAsync(CatalogModule module, Button install, string reviewedRemoval, bool replacing)' `
     @("`n        private ", "`n        internal ", "`n        public ")
 $updateBody = Get-MethodBody $modulesPaneCodeHost 'private async Task UpdateModuleAsync(CatalogModule module, string folder, Button update)' `
     @("`n        private ", "`n        internal ", "`n        public ")
@@ -2525,9 +2526,11 @@ Assert-True (
     $installBody -cnotmatch 'ExtractToDirectoryAsync\(zipStream, installDir'
 ) 'a new module is unpacked into the staging folder and moved into modules/<id> whole, never extracted in place'
 # Three catches each since marathon-1201 lane w2-hostmods round 3: a publication refused over an uninstall confirmed since the
-# press (PendingModuleRemovals.RemovalConfirmedSinceException) discards the attempt's folder too.
+# press (PendingModuleRemovals.RemovalConfirmedSinceException) discards the attempt's folder too. Six in the install flow since
+# round 5: a reinstall with nothing to replace, a cancel that could not be written and a move whose cancel could not be put
+# back place nothing either, and each discards the attempt's folder.
 Assert-True (
-    ([regex]::Matches($installBody, 'DiscardStaged\(stagedHere\);')).Count -eq 3 -and
+    ([regex]::Matches($installBody, 'DiscardStaged\(stagedHere\);')).Count -eq 6 -and
     ([regex]::Matches($updateBody, 'DiscardStaged\(stagedHere\);')).Count -eq 3 -and
     $updateBody -cmatch '"Stopped updating "' -and
     $installBody -cmatch '"Stopped installing "'
@@ -9759,24 +9762,36 @@ $w2r3Removals = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRo
 # Re-pointed by round 4 (the review's third point): the publication and a new module's placement share one core under the
 # lease, HandOverUnlessRemovedSince, so the order is read there, and both shipped entry points must hand their step to it.
 $w2r3Publication = Get-MethodBody $w2r3Removals 'internal static void PublishUnlessRemovedSince(string folder, string reviewed, string markerPath, Action beforeReRead, Action publish)' $w2r2Stops
-$w2r4Placement = Get-MethodBody $w2r3Removals 'internal static void InstallUnlessRemovedSince(string folder, string reviewed, string markerPath, Action place)' $w2r2Stops
+# Re-pointed by round 5 (the review's first and second points): the placement has a core of its own, PlaceUnlessRemovedSince,
+# which writes the cancel BEFORE the move, and both cores make the same first check (ReviewedLines) under the lease. The order
+# in each core is the assertion: the publication publishes and then cancels, the placement cancels and then places.
+$w2r4Placement = Get-MethodBody $w2r3Removals 'internal static void InstallUnlessRemovedSince(string folder, string reviewed, bool replacing, string markerPath, Action place)' $w2r2Stops
 $w2r3Guarded = Get-MethodBody $w2r3Removals 'private static void HandOverUnlessRemovedSince(string folder, string reviewed, string markerPath, Action beforeReRead, Action publish,' $w2r2Stops
+$w2r5Placing = Get-MethodBody $w2r3Removals 'private static void PlaceUnlessRemovedSince(string folder, string reviewed, bool replacing, string markerPath, Action beforeReRead,' $w2r2Stops
+$w2r5Reviewed = Get-MethodBody $w2r3Removals 'private static List<string> ReviewedLines(string folder, string reviewed, string markerPath, Action beforeReRead, string refused,' $w2r2Stops
 $w2r3LeaseAt = $w2r3Guarded.IndexOf('using (Locked(markerPath, ')
-$w2r3RefuseAt = $w2r3Guarded.IndexOf('throw new RemovalConfirmedSinceException(wanted);')
+$w2r3RefuseAt = $w2r3Guarded.IndexOf('ReviewedLines(folder, reviewed, markerPath, beforeReRead, refused, out mine);')
 $w2r2PublishAt = $w2r3Guarded.IndexOf('publish();')
 $w2r2UnmarkAt = $w2r3Guarded.IndexOf('WriteIds(markerPath, marked);')
+$w2r5LeaseAt = $w2r5Placing.IndexOf('using (Locked(markerPath, ')
+$w2r5RefuseAt = $w2r5Placing.IndexOf('ReviewedLines(folder, reviewed, markerPath, beforeReRead, refused, out mine);')
+$w2r5CancelAt = $w2r5Placing.IndexOf('try { WriteIds(markerPath, others); }')
+$w2r5PlaceAt = $w2r5Placing.IndexOf('try { place(); }')
+$w2r5Refuses = $w2r5Reviewed -cmatch 'if \(mine\.Exists\(line => !string\.Equals\(line, reviewed, StringComparison\.Ordinal\)\)\)\s+throw new RemovalConfirmedSinceException\(wanted\);'
 $w2r4PublicationHands = $w2r3Publication -cmatch 'HandOverUnlessRemovedSince\(folder, reviewed, markerPath, beforeReRead, publish, "this update was not queued"\);'
-$w2r4PlacementHands = $w2r4Placement -cmatch 'HandOverUnlessRemovedSince\(folder, reviewed, markerPath, PauseBeforeReRead, place, "this module was not installed"\);'
+$w2r4PlacementHands = $w2r4Placement -cmatch 'PlaceUnlessRemovedSince\(folder, reviewed, replacing, markerPath, PauseBeforeReRead, place\);'
 Assert-True ($w2r2Pane -cmatch 'PendingModuleUpdates\.PrepareAttemptDirectory\(folder, _seams\.StagingRoot\)' -and
     ([regex]::Matches($w2r2Pane, 'PendingModuleUpdates\.PrepareAttemptDirectory\(module\.Id, _seams\.StagingRoot\)')).Count -eq 2 -and
     $w2r2Pane -cnotmatch 'PrepareStagingDirectory\(') (
     'lane w2-hostmods: every Modules pane attempt unpacks into a folder of its own, never the shared staging folder (N-audit-1201-F-C04)')
 Assert-True ($w2r2Publish -cmatch 'PublishStaged\(folder, attempt, reviewedRemoval, DefaultStagingRoot, FilePath, PendingModuleRemovals\.FilePath, pause\);' -and
-    $w2r4PublicationHands -and $w2r4PlacementHands -and
-    $w2r3LeaseAt -ge 0 -and $w2r3RefuseAt -gt $w2r3LeaseAt -and $w2r2PublishAt -gt $w2r3RefuseAt -and $w2r2UnmarkAt -gt $w2r2PublishAt) (
-    'lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets the pending removal it reviewed, under the removal lease (N-audit-1201-F-C04)' +
+    $w2r4PublicationHands -and $w2r4PlacementHands -and $w2r5Refuses -and
+    $w2r3LeaseAt -ge 0 -and $w2r3RefuseAt -gt $w2r3LeaseAt -and $w2r2PublishAt -gt $w2r3RefuseAt -and $w2r2UnmarkAt -gt $w2r2PublishAt -and
+    $w2r5LeaseAt -ge 0 -and $w2r5RefuseAt -gt $w2r5LeaseAt -and $w2r5CancelAt -gt $w2r5RefuseAt -and $w2r5PlaceAt -gt $w2r5CancelAt) (
+    'lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets the pending removal it reviewed, under the removal lease, and a placement forgets it before the move (N-audit-1201-F-C04)' +
     " -- lease at $w2r3LeaseAt, refusal at $w2r3RefuseAt, publication at $w2r2PublishAt, removal at $w2r2UnmarkAt" +
-    ", update hands over $w2r4PublicationHands, placement hands over $w2r4PlacementHands")
+    "; placement lease at $w2r5LeaseAt, refusal at $w2r5RefuseAt, removal at $w2r5CancelAt, move at $w2r5PlaceAt" +
+    ", update hands over $w2r4PublicationHands, placement hands over $w2r4PlacementHands, refusal checked $w2r5Refuses")
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that

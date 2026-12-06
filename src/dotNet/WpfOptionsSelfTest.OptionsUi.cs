@@ -563,7 +563,7 @@ namespace DesktopAICompanion
                     racing.Describe() + "; " + racing.Pane.StatusText + ")",
                     racingBegan && racingDone && DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked("beta", racing.RemovalMarker) &&
                     racing.MarkedIds().Length == 0 && !Directory.Exists(Path.Combine(racing.StagingRoot, "beta.staged")) &&
-                    racing.Pane.StatusText.Contains("an uninstall of it was confirmed after you pressed the button"));
+                    racing.Pane.StatusText.Contains("the uninstall still runs at the next start"));
 
                 // ---- F-V02: a swap that failed at launch says why on the row ----
                 var failedSwap = new ModulesPaneProbe(root, "update-swap-failed");
@@ -724,7 +724,7 @@ namespace DesktopAICompanion
                     DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked("beta", reconfirmed.RemovalMarker) &&
                     reconfirmed.MarkedIds().Length == 0 && AttemptFolders(reconfirmed) == 0 &&
                     !Directory.Exists(Path.Combine(reconfirmed.StagingRoot, "beta.staged")) &&
-                    reconfirmed.Pane.StatusText.Contains("an uninstall of it was confirmed after you pressed the button"));
+                    reconfirmed.Pane.StatusText.Contains("the uninstall still runs at the next start"));
 
                 // ---- F-C04: a redraw before the download completes holds that row's Update ----
                 var redrawn = new ModulesPaneProbe(root, "redraw-mid-download");
@@ -971,7 +971,8 @@ namespace DesktopAICompanion
                     allBegan && allDone && DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked("beta", allRaced.RemovalMarker) &&
                     allRaced.MarkedAre("alpha") && allRaced.StagedHolds("alpha", "Alpha", "1.1.0") && AttemptFolders(allRaced) == 0 &&
                     !Directory.Exists(Path.Combine(allRaced.StagingRoot, "beta.staged")) &&
-                    allRaced.Pane.StatusText.Contains("✗ Left Beta as it is. An uninstall of it was confirmed while it downloaded"));
+                    allRaced.Pane.StatusText.Contains("✗ Left Beta as it is. ") &&
+                    allRaced.Pane.StatusText.Contains("the uninstall still runs at the next start"));
 
                 // ---- a publication whose uninstall could not be cancelled is partial progress, said so ----
                 var stays = new ModulesPaneProbe(root, "update-uninstall-stays");
@@ -1126,6 +1127,128 @@ namespace DesktopAICompanion
                 string releaseDetail;
                 if (!DesktopAICompanion.Plugins.SelfTestScratch.TryRelease(root, out releaseDetail))
                     sb.AppendLine("NOTE: hostmods round-4 scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// Marathon-1201 lane w2-hostmods, round 5, at the pane. (1) A failed row's Reinstall whose install folder a later
+        /// uninstall removed and FINISHED during the download (another copy of the app and its start, so the line went too)
+        /// puts nothing back, and says so. (2) An Install over an uninstall whose cancel cannot be written places nothing, and
+        /// says the uninstall still runs at the next start. (3) A refusal says only that the pending uninstall does not match
+        /// what the press checked, never when it was confirmed: a marker the press could not read, and in Update all a
+        /// confirmation made before that module's transfer began.
+        /// </summary>
+        private static bool ModulesPaneHostModsRound5(StringBuilder sb)
+        {
+            bool ok = true;
+            string root = DesktopAICompanion.Plugins.SelfTestScratch.Create("hostmods5");
+            SynchronizationContext previousContext = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(
+                new System.Windows.Threading.DispatcherSynchronizationContext(System.Windows.Threading.Dispatcher.CurrentDispatcher));
+            FileStream hold = null;
+            try
+            {
+                // ---- (1) Reinstall whose folder a later uninstall removed and finished during the download ----
+                var finished = new ModulesPaneProbe(root, "reinstall-uninstall-finished");
+                finished.FailedToLoad("bar", "Bar", "2.0.0", "Could not load file or assembly.");
+                finished.Held["bar"] = new TaskCompletionSource<byte[]>();
+                finished.Build();
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(finished.Buttons(), "Reinstall v2.0.0"));
+                bool finishedBegan = PumpUntil(delegate { return finished.Downloads.Count == 1; }, 20000);
+                // Another copy of the app confirms an uninstall of bar, and a start removes it and finishes.
+                DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval("bar", "bar", finished.RemovalMarker);
+                IReadOnlyList<string> finishedLeft = DesktopAICompanion.Plugins.PendingModuleRemovals.ProcessPending(finished.ModulesRoot,
+                    finished.RemovalMarker, Path.Combine(root, "reinstall-uninstall-finished", "data"), finished.StagingRoot, null);
+                string barFolder = Path.Combine(finished.ModulesRoot, "bar");
+                bool finishedFirst = finishedLeft.Count == 0 && !Directory.Exists(barFolder) && !File.Exists(finished.RemovalMarker);
+                finished.Held["bar"].SetResult(ModulesPaneProbe.Payload(finished.Catalog.Modules[0]));
+                bool finishedDone = PumpUntil(delegate { return !finished.Pane.IsBusy; }, 20000);
+                ok &= Check(sb, "reinstall-uninstall-finished: a reinstall whose install folder a later uninstall removed and finished puts nothing back, and says so (round 5; finished first " +
+                    finishedFirst + ", folder " + Directory.Exists(barFolder) + "; " + finished.Describe() + "; " + finished.Pane.StatusText + ")",
+                    finishedBegan && finishedDone && finishedFirst && !Directory.Exists(barFolder) && AttemptFolders(finished) == 0 &&
+                    finished.MarkedIds().Length == 0 && finished.RestartQuestions() == 0 &&
+                    finished.Pane.StatusText == "Didn't reinstall Bar: its install folder is no longer there, and no uninstall the app checked " +
+                        "when you pressed the button is waiting for it, so the app did not put it back. Install it again if you want it.");
+
+                // ---- (2) Install over an uninstall whose cancel cannot be written ----
+                var stuck = new ModulesPaneProbe(root, "install-cancel-fails");
+                stuck.Available("delta", "Delta", "1.0.0");
+                DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval("delta", "delta", stuck.RemovalMarker);
+                string stuckReviewed = DesktopAICompanion.Plugins.PendingModuleRemovals.RevisionOf("delta", stuck.RemovalMarker);
+                stuck.Build();
+                // Held for reading only: the press and the placement read the marker, and the cancel (a delete) fails.
+                hold = new FileStream(stuck.RemovalMarker, FileMode.Open, FileAccess.Read, FileShare.Read);
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(stuck.Buttons(), "Install"));
+                bool stuckDone = PumpUntil(delegate { return stuck.Downloads.Count == 1 && !stuck.Pane.IsBusy; }, 20000);
+                hold.Dispose();
+                hold = null;
+                string stuckStatus = stuck.Pane.StatusText;
+                ok &= Check(sb, "install-cancel-fails: an Install whose uninstall cannot be cancelled places nothing and says the uninstall still runs (round 5; installed " +
+                    Directory.Exists(Path.Combine(stuck.ModulesRoot, "delta")) + "; " + stuck.Describe() + "; " + stuckStatus + ")",
+                    stuckDone && !Directory.Exists(Path.Combine(stuck.ModulesRoot, "delta")) && AttemptFolders(stuck) == 0 &&
+                    DesktopAICompanion.Plugins.PendingModuleRemovals.RevisionOf("delta", stuck.RemovalMarker) == stuckReviewed &&
+                    stuck.RestartQuestions() == 0 &&
+                    stuckStatus.StartsWith("Didn't install Delta: the uninstall waiting for the next start could not be cancelled (", StringComparison.Ordinal) &&
+                    stuckStatus.EndsWith("so nothing was put in place, and that uninstall still runs at the next start. Install it again after the restart if you want it.", StringComparison.Ordinal));
+
+                // ---- (3a) An uninstall waiting before the press, the marker unreadable at the press and readable at landing ----
+                var unread = new ModulesPaneProbe(root, "unreadable-at-press");
+                unread.Available("delta", "Delta", "1.0.0");
+                DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval("delta", "delta", unread.RemovalMarker);
+                string unreadLine = DesktopAICompanion.Plugins.PendingModuleRemovals.RevisionOf("delta", unread.RemovalMarker);
+                unread.Held["delta"] = new TaskCompletionSource<byte[]>();
+                unread.Build();
+                hold = new FileStream(unread.RemovalMarker, FileMode.Open, FileAccess.Read, FileShare.None);
+                ModulesPaneProbe.Press(ModulesPaneProbe.Find(unread.Buttons(), "Install"));
+                bool unreadBegan = PumpUntil(delegate { return unread.Downloads.Count == 1; }, 20000);
+                hold.Dispose();
+                hold = null;
+                unread.Held["delta"].SetResult(ModulesPaneProbe.Payload(unread.Catalog.Modules[0]));
+                bool unreadDone = PumpUntil(delegate { return !unread.Pane.IsBusy; }, 20000);
+                string unreadStatus = unread.Pane.StatusText;
+                ok &= Check(sb, "unreadable-at-press: a refusal over an uninstall the press could not read says only that it does not match, never when it was confirmed (round 5; " +
+                    unread.Describe() + "; " + unreadStatus + ")",
+                    unreadBegan && unreadDone && !Directory.Exists(Path.Combine(unread.ModulesRoot, "delta")) && AttemptFolders(unread) == 0 &&
+                    DesktopAICompanion.Plugins.PendingModuleRemovals.RevisionOf("delta", unread.RemovalMarker) == unreadLine &&
+                    unreadStatus == "Didn't apply Delta v1.0.0: an uninstall of it is waiting for the next start that does not match what the app " +
+                        "checked when you pressed the button, so the app left it in place, and the uninstall still runs at the next start.");
+
+                // ---- (3b) Update all: an uninstall confirmed after the run checked every module, before this one's transfer ----
+                var early = new ModulesPaneProbe(root, "update-all-before-transfer");
+                early.Offer("alpha", "Alpha", "1.0.0", "1.1.0");
+                early.Offer("beta", "Beta", "1.0.0", "1.1.0");
+                early.Held["alpha"] = new TaskCompletionSource<byte[]>();
+                early.Build();
+                ModulesPaneProbe.Press(ModulesPaneProbe.UpdateAll(early.Buttons()));
+                bool earlyBegan = PumpUntil(delegate { return early.Downloads.Count == 1; }, 20000);
+                // Another copy of the app confirms an uninstall of beta while alpha downloads: beta's transfer has not begun.
+                DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval("beta", "beta", early.RemovalMarker);
+                int downloadsAtConfirmation = early.Downloads.Count;
+                early.Held["alpha"].SetResult(ModulesPaneProbe.Payload(early.Catalog.Modules[0]));
+                bool earlyDone = PumpUntil(delegate { return !early.Pane.IsBusy; }, 20000);
+                string earlyStatus = early.Pane.StatusText;
+                ok &= Check(sb, "update-all-before-transfer: Update all's refusal over an uninstall confirmed before that module's transfer says only that it does not match (round 5; downloads at the confirmation " +
+                    downloadsAtConfirmation + "; " + early.Describe() + "; " + earlyStatus.Replace(Environment.NewLine, " / ") + ")",
+                    earlyBegan && earlyDone && downloadsAtConfirmation == 1 && early.Downloads.Count == 2 &&
+                    DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked("beta", early.RemovalMarker) &&
+                    early.MarkedAre("alpha") && AttemptFolders(early) == 0 &&
+                    earlyStatus.Contains("✗ Left Beta as it is. An uninstall of it is waiting for the next start that does not match what the app " +
+                        "checked when you pressed Update all, so the app left it in place, and the uninstall still runs at the next start.") &&
+                    !earlyStatus.Contains("while it downloaded"));
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("FAIL: the hostmods round-5 probe threw " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                if (hold != null) hold.Dispose();
+                SynchronizationContext.SetSynchronizationContext(previousContext);
+                string releaseDetail;
+                if (!DesktopAICompanion.Plugins.SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: hostmods round-5 scratch left for the next sweep (" + releaseDetail + ")");
             }
             return ok;
         }

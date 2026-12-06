@@ -8389,10 +8389,24 @@ CASES = (
      b"            HandOverUnlessRemovedSince(folder, reviewed, markerPath, beforeReRead, publish, \"this update was not queued\");\n",
      b"            publish();\n",
      "lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets"),
+    # Re-pointed by round 5: the placement hands its step to a core of its own, PlaceUnlessRemovedSince.
     ("w2-hostmods r4: a new module's placement runs outside the removal lease",
      os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
-     b"            HandOverUnlessRemovedSince(folder, reviewed, markerPath, PauseBeforeReRead, place, \"this module was not installed\");\n",
+     b"            PlaceUnlessRemovedSince(folder, reviewed, replacing, markerPath, PauseBeforeReRead, place);\n",
      b"            place();\n",
+     "lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets"),
+    # Round 5 (the review's second point): the placement's cancel is written before the move. The mutant moves first, where
+    # round 4 had it, and keeps every statement, so only the order differs.
+    ("w2-hostmods r5: a new module's placement moves it in before its cancel is written",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleRemovals.cs"),
+     b"                try { WriteIds(markerPath, others); }\n"
+     b"                catch (Exception ex) { throw new UninstallNotCancelledException(ex); }\n"
+     b"                try { place(); }\n",
+     b"                try { place(); }\n"
+     b"                catch (Exception) { throw; }\n"
+     b"                try { WriteIds(markerPath, others); }\n"
+     b"                catch (Exception ex) { throw new UninstallNotCancelledException(ex); }\n"
+     b"                try { }\n",
      "lane w2-hostmods: the shipped publication writes the real marker and staging root, then forgets"),
 
     # ---- lane bl/c r4 ----
