@@ -7671,8 +7671,8 @@ selection and a Transform that cannot enter its behaviour at every attempt, so o
 (512 KB by default) within minutes and push out the launch's own record, which is the part a later fault report needs.
 `TickFaultThrottle` (Shimeji/TickEnvironment.cs) lets the host log a fault, keyed by type and message, three times and a
 fourth time saying it is suppressed, and past 256 distinct faults says so once and stops. Parity traces keep every fault:
-the trace writer is its own observer and a comparison needs them all. Refused births go through a throttle of their own
-since N-audit-1201-F-C38, keyed by type and reason (`TickBirthRefusalLog`, which TickHost derives from so CoreTests drives
+the trace writer is its own observer and a comparison needs them all.
+Refused births go through a throttle of their own since N-audit-1201-F-C38, keyed by type and reason (`TickBirthRefusalLog`, which TickHost derives from so CoreTests drives
 the method the app runs): a breeder at the companion cap is refused at every attempt, a BreedMove or BreedJump at the
 default BornInterval of 1 on every tick and one Breed BornCount times, and each refusal was a line. Breed's loop itself is
 not capped: it is the parity-witnessed path of policy:birth-cap, which records every decision it makes. A count stops at
@@ -8837,8 +8837,8 @@ Decisions a later reader could take for defects:
   record outlives every folder it names: when anything survives it stays as a TOMBSTONE (installed and
   pending null, no rows, the surviving ids released), shown as its own card with Show what was kept and Clear. If the
   user deletes the tombstone or its folder by hand while a kept helper survives, nothing on disk names that helper and
-  it becomes NotCatalog: the app cannot tell it from a hand-placed pet, because the user removed the evidence. A
-  stopped record write's temporary files go with the record (N-audit-1201-F-C45): `.<target>.<32 lowercase hex>.tmp`,
+  it becomes NotCatalog: the app cannot tell it from a hand-placed pet, because the user removed the evidence.
+  A stopped record write's temporary files go with the record (N-audit-1201-F-C45): `.<target>.<32 lowercase hex>.tmp`,
   the shape WriteIfUnchanged makes, where the target is exactly a name a record-family writer passes it
   (`IsRecordWriteTarget`: the record and its intent from RecordGuard.Write, and SetAside's copy of the record, bl/c's
   record or the conflict marker, `SetAsideName`'s `.damaged` then `.damaged-2` to `-999`); a name
@@ -8937,8 +8937,8 @@ Decisions a later reader could take for defects:
   callback and before every write, removal, set-aside and commit (RecordGuard). A replace persists its intent first;
   after a crash a fresh engine reconciles: only the app's own verified old bytes may go, an approved file's old bytes
   are always kept, a member mismatch drops that file's row, and a record replace that displaced another writer's record
-  leaves the durable `catalog.install.json.conflict` marker, after which nothing is removed until a set-aside. A record
-  replace that finished and was stopped before its intent went (the record at the intent's new bytes, the backup gone,
+  leaves the durable `catalog.install.json.conflict` marker, after which nothing is removed until a set-aside.
+  A record replace that finished and was stopped before its intent went (the record at the intent's new bytes, the backup gone,
   no `catalog.install.json.kept-<n>` in the folder) is settled by removing only the intent, because settling the app's
   own verified old record removes its backup first; with a kept record copy there, the same state is what a displacing
   replace leaves before its marker, so it stays a conflict (N-audit-1201-F-C35). A member's row is not settled that way:

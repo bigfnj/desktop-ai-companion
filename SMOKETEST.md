@@ -256,6 +256,16 @@ Run the MSI **over a running app** — that is the path that used to fail.
       updated file (BACKLOG N-stale-pet-xml-01). With a copy of it also added by id, the status line says that
       copy was reloaded and that the default companion waits for the restart.
 - [ ] **G7. Download a new companion and add it.** It appears in the gallery with a thumbnail, downloads, spawns.
+- [ ] **G8. A broken library pet shows its startup notice once (owner-only, pending).** Exit the app and enable its Windows notifications.
+      In a dedicated PowerShell window, set `$env:DESKTOP_AI_COMPANION_DATA_ROOT` to the absolute path of a new,
+      empty test folder. Launch the test app from that window on each restart. In the Companions pane, download
+      a working non-built-in companion into this fresh profile. Click **Use** in the gallery, confirm the companion
+      appears, then exit. Back up `companions/<pet-id>/animations.xml` from the test folder to a separate folder.
+      Replace the test copy with a single `<` and restart. Look for **Companion at startup** naming the selected
+      pet and saying it is running the saved copy, with the reason the companion file failed. Exit and restart
+      again with the same file. After the first notice was
+      delivered, the second launch should stay quiet. Exit and restore the backed-up XML. Relaunch and confirm
+      the selected companion appears again.
 
 ## H. Modules (6 min, plus the waits in H7e, H8d and H8f)
 

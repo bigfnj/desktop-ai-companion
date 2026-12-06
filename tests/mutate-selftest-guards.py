@@ -39590,6 +39590,58 @@ CASES += (
      "GALLERY_STARTUP_SAVED_NOTICE_ONCE"),
 )
 
+# The selected pet owns the delivered startup notices. An explicit selection and a
+# stale delivery callback take different paths through the settings write-intent merge.
+CASES += (
+    ("host integration 453: explicitly reselecting the same pet clears its delivered causes",
+     os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs"),
+     b'                if (activePetChanged || !string.Equals(target.ActivePetId, current.ActivePetId, StringComparison.OrdinalIgnoreCase))\n',
+     b'                if (activePetChanged || Wrote(nameof(current.ActivePetId)))\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Same-pet startup notice episode: Explicitly reselecting the persisted pet must preserve its delivered cause."),
+    ("host integration 453: a stale pet choice keeps the other pet's delivered causes",
+     os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs"),
+     b'                if (activePetChanged || !string.Equals(target.ActivePetId, current.ActivePetId, StringComparison.OrdinalIgnoreCase))\n',
+     b'                if (activePetChanged)\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Stale-pet startup notice episode: An explicit stale choice must replace the other persisted pet and reset its delivered causes."),
+    ("host integration 453: a superseded notice callback reapplies unchanged settings",
+     os.path.join(REPO, "src", "Portable", "LocalData.cs"),
+     b'                        _settings.StartupNoticeCauses.Add(causeHash);\n                    }, reapplyUnchanged: false);\n',
+     b'                        _settings.StartupNoticeCauses.Add(causeHash);\n                    }, reapplyUnchanged: true);\n',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Delayed startup notice generation: A superseded callback must leave both files untouched until the current generation delivers."),
+)
+
+CASES += (
+    ("host integration 461: a stale delivery records its cause against a different persisted pet",
+     os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs"),
+     b'            if (string.Equals(target.ActivePetId, current.ActivePetId, StringComparison.OrdinalIgnoreCase) &&\n'
+     b'                (all || !StringListEquals(current.StartupNoticeCauses, baseline.StartupNoticeCauses)))',
+     b'            if (all || !StringListEquals(current.StartupNoticeCauses, baseline.StartupNoticeCauses))',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Cross-pet startup notice delivery: Delivering a stale alpha notice must preserve bravo's causes and leave that notice available to bravo."),
+    ("host integration 461: a sibling delivery replaces the persisted notice list",
+     os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs"),
+     b'                    MergeKeyedList(current.StartupNoticeCauses, all ? null : baseline.StartupNoticeCauses,\n'
+     b'                        target.StartupNoticeCauses, hash => hash, (x, y) => true, hash => hash);',
+     b'                    new List<string>(current.StartupNoticeCauses);',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Sibling startup notice deliveries: Both startup notice causes delivered by siblings on the same pet must survive."),
+    ("host integration 461: an explicit active-pet choice omits its settings write intent",
+     os.path.join(REPO, "src", "Portable", "LocalData.cs"),
+     b'            return Update(writes => writes.AddFields(nameof(AppSettingsDocument.ActivePetId)),',
+     b'            return Update(writes => { },',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Stale-pet startup notice episode: An explicit stale choice must replace the other persisted pet and reset its delivered causes."),
+    ("host integration 461: a superseded notice callback ignores its generation",
+     os.path.join(REPO, "src", "Portable", "LocalData.cs"),
+     b'                    () => generation == _startupNoticeGeneration && string.Equals(GetActivePetId(), id, StringComparison.OrdinalIgnoreCase) && !AlreadySubmitted(),',
+     b'                    () => string.Equals(GetActivePetId(), id, StringComparison.OrdinalIgnoreCase) && !AlreadySubmitted(),',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Delayed startup notice generation: A superseded callback must leave both files untouched until the current generation delivers."),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this

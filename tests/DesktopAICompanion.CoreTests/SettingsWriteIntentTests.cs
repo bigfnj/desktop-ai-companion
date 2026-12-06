@@ -105,6 +105,142 @@ namespace DesktopAICompanion
             CheckSettingsWriteThroughIntent();
         }
 
+        private static void DeliverStartupNotice(LocalData settings, string pet, string cause)
+        {
+            Action deliver = settings.PrepareStartupNotice(pet, cause);
+            AssertTrue(deliver != null, "The fresh startup notice could not be prepared.");
+            deliver();
+        }
+
+        private static void TestSamePetStartupNotices()
+        {
+            string path = Path.Combine(_testRoot, "settings-same-pet-notices.json");
+            AppSettingsStore OpenStore() => new AppSettingsStore(path, Array.Empty<string>());
+            var selector = new LocalData(OpenStore());
+            AssertTrue(selector.SetActivePetId("alpha"), "Could not seed the active pet.");
+            var sibling = new LocalData(OpenStore());
+            string cause = new string('a', 64);
+            DeliverStartupNotice(sibling, "alpha", cause);
+            AssertTrue(OpenStore().Load().StartupNoticeCauses?.SequenceEqual(new[] { cause }) == true,
+                "The sibling's delivery was not durable before reselection.");
+
+            bool saved = selector.SetActivePetId("alpha");
+            var durable = OpenStore().Load();
+            var reopened = new LocalData(OpenStore());
+            AssertTrue(saved && durable.ActivePetId == "alpha" &&
+                durable.StartupNoticeCauses?.SequenceEqual(new[] { cause }) == true &&
+                reopened.PrepareStartupNotice("alpha", cause) == null,
+                "Explicitly reselecting the persisted pet must preserve its delivered cause.");
+        }
+
+        private static void TestStalePetStartupNotices()
+        {
+            string path = Path.Combine(_testRoot, "settings-stale-pet-notices.json");
+            AppSettingsStore OpenStore() => new AppSettingsStore(path, Array.Empty<string>());
+            var selector = new LocalData(OpenStore());
+            AssertTrue(selector.SetActivePetId("alpha"), "Could not seed the stale selection.");
+            var sibling = new LocalData(OpenStore());
+            AssertTrue(sibling.SetActivePetId("bravo"), "Could not persist the sibling's different pet.");
+            string cause = new string('b', 64);
+            DeliverStartupNotice(sibling, "bravo", cause);
+            var previous = OpenStore().Load();
+            AssertTrue(previous.ActivePetId == "bravo" && previous.StartupNoticeCauses?.SequenceEqual(new[] { cause }) == true,
+                "The different pet and its delivered cause were not durable before the stale choice.");
+
+            // The selection is unchanged in this instance, while the sibling has persisted bravo.
+            AssertTrue(selector.GetActivePetId() == "alpha", "The selecting instance must still have alpha.");
+            bool saved = selector.SetActivePetId("alpha");
+            var durable = OpenStore().Load();
+            var reopened = new LocalData(OpenStore());
+            AssertTrue(saved && durable.ActivePetId == "alpha" &&
+                (durable.StartupNoticeCauses == null || durable.StartupNoticeCauses.Count == 0) &&
+                reopened.PrepareStartupNotice("alpha", cause) != null,
+                "An explicit stale choice must replace the other persisted pet and reset its delivered causes.");
+        }
+
+        private static void TestSupersededStartupNotice()
+        {
+            string path = Path.Combine(_testRoot, "settings-superseded-notice.json");
+            var store = new AppSettingsStore(path, Array.Empty<string>());
+            var settings = new LocalData(store);
+            AssertTrue(settings.SetActivePetId("alpha") && settings.SetVolume(0.4), "Could not seed the primary and backup.");
+            string oldCause = new string('c', 64);
+            string newCause = new string('d', 64);
+            Action stale = settings.PrepareStartupNotice("alpha", oldCause);
+            Action current = settings.PrepareStartupNotice("alpha", newCause);
+            AssertTrue(stale != null && current != null, "Could not prepare both callbacks for the same pet.");
+
+            // A real Save repairs this out-of-range value. It exposes an unintended save even if
+            // the invalidated callback adds no cause and the rest of the document is unchanged.
+            JsonObject edited = JsonNode.Parse(File.ReadAllText(path)).AsObject();
+            edited["volume"] = 2;
+            File.WriteAllText(path, edited.ToJsonString());
+            byte[] primary = File.ReadAllBytes(path);
+            byte[] backup = File.ReadAllBytes(path + ".bak");
+            int writes = store.DurableWrites;
+            stale();
+            bool untouched = store.DurableWrites == writes && primary.SequenceEqual(File.ReadAllBytes(path)) &&
+                backup.SequenceEqual(File.ReadAllBytes(path + ".bak"));
+
+            current();
+            var durable = new AppSettingsStore(path, Array.Empty<string>()).Load();
+            AssertTrue(untouched && store.DurableWrites == writes + 1 && durable.ActivePetId == "alpha" &&
+                durable.Volume == 1 && durable.StartupNoticeCauses?.SequenceEqual(new[] { newCause }) == true &&
+                primary.SequenceEqual(File.ReadAllBytes(path + ".bak")),
+                "A superseded callback must leave both files untouched until the current generation delivers.");
+        }
+
+        private static void TestCrossPetStartupNotice()
+        {
+            string path = Path.Combine(_testRoot, "settings-cross-pet-delivery.json");
+            AppSettingsStore OpenStore() => new AppSettingsStore(path, Array.Empty<string>());
+            var alpha = new LocalData(OpenStore());
+            AssertTrue(alpha.SetActivePetId("alpha"), "Could not seed alpha for the delayed delivery.");
+            string alphaCause = new string('a', 64);
+            string bravoCause = new string('b', 64);
+            Action delayed = alpha.PrepareStartupNotice("alpha", alphaCause);
+            AssertTrue(delayed != null, "Alpha's notice must be pending before the sibling changes pet.");
+
+            var sibling = new LocalData(OpenStore());
+            AssertTrue(sibling.SetActivePetId("bravo"), "Could not persist bravo before the delayed delivery.");
+            DeliverStartupNotice(sibling, "bravo", bravoCause);
+            var before = OpenStore().Load();
+            AssertTrue(before.ActivePetId == "bravo" && before.StartupNoticeCauses?.SequenceEqual(new[] { bravoCause }) == true,
+                "Bravo's own cause must be durable before alpha's callback runs.");
+
+            delayed();
+            AssertTrue(alpha.PrepareStartupNotice("alpha", alphaCause) == null,
+                "The delayed callback must have recorded its cause in the originating alpha instance.");
+            var after = OpenStore().Load();
+            var reopened = new LocalData(OpenStore());
+            AssertTrue(after.ActivePetId == "bravo" && after.StartupNoticeCauses?.SequenceEqual(before.StartupNoticeCauses) == true &&
+                reopened.PrepareStartupNotice("bravo", alphaCause) != null,
+                "Delivering a stale alpha notice must preserve bravo's causes and leave that notice available to bravo.");
+        }
+
+        private static void TestSiblingStartupNotices()
+        {
+            string path = Path.Combine(_testRoot, "settings-sibling-deliveries.json");
+            AppSettingsStore OpenStore() => new AppSettingsStore(path, Array.Empty<string>());
+            var first = new LocalData(OpenStore());
+            AssertTrue(first.SetActivePetId("alpha"), "Could not seed the pet for both deliveries.");
+            var second = new LocalData(OpenStore());
+            string firstCause = new string('c', 64);
+            string secondCause = new string('d', 64);
+            Action firstDelivery = first.PrepareStartupNotice("alpha", firstCause);
+            Action secondDelivery = second.PrepareStartupNotice("alpha", secondCause);
+            AssertTrue(firstDelivery != null && secondDelivery != null, "Both siblings must start with an undelivered cause.");
+
+            firstDelivery();
+            AssertTrue(OpenStore().Load().StartupNoticeCauses?.SequenceEqual(new[] { firstCause }) == true,
+                "The first cause must be durable before the second sibling delivers.");
+            secondDelivery();
+            var durable = OpenStore().Load();
+            var causes = durable.StartupNoticeCauses;
+            AssertTrue(durable.ActivePetId == "alpha" && causes?.Count == 2 && causes.Contains(firstCause) && causes.Contains(secondCause),
+                "Both startup notice causes delivered by siblings on the same pet must survive.");
+        }
+
         private static void CheckObservedPetMix()
         {
             string path = Path.Combine(_testRoot, "settings-observed-mix.json");

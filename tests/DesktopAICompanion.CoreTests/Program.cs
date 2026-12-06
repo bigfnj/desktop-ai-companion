@@ -48,6 +48,11 @@ namespace DesktopAICompanion
                 Run("AppPaths current-directory independence", TestCurrentDirectoryIndependence);
                 Run("Settings fresh defaults and clamps", TestFreshDefaultsAndClamps);
                 Run("Settings explicit writes survive stale views", TestSettingsExplicitWrites);
+                Run("Same-pet startup notice episode", TestSamePetStartupNotices);
+                Run("Stale-pet startup notice episode", TestStalePetStartupNotices);
+                Run("Delayed startup notice generation", TestSupersededStartupNotice);
+                Run("Cross-pet startup notice delivery", TestCrossPetStartupNotice);
+                Run("Sibling startup notice deliveries", TestSiblingStartupNotices);
                 Run("Fullscreen stand-down dismisses a visible speech bubble", TestFullscreenSpeechStandDown);
                 Run("DesktopWindows surface occlusion stops at its z-order bound", TestSurfaceOcclusionWalkBound);
                 Run("Settings legacy volume migration", TestLegacyVolumeMigration);
