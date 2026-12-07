@@ -2025,6 +2025,7 @@ $separateHostSelectors = @{
     '--petstudio-files-selftest' = 'Studio mutation rows run its isolated module file and permission checks.'
     '--last-chance-selftest'     = 'The hardening self-test grades its fatal child and exit 70.'
     '--catalog-peer'             = 'The catalog self-test supplies the peer operation, library, argument and output.'
+    '--catalog-gallery-selftest' = 'Gallery mutation rows run this strict mode; the catalog self-test runs its checks without a file link.'
     '--module-selftest='         = 'Test-ModuleSelfTests.ps1 supplies a module ID and grades the loaded module.'
     '--online-selftest'          = 'An explicit live catalog fetch and download.'
     '--resource-churn-selftest'  = 'runtime-resource-soak.ps1 configures and grades the normal host during the soak.'
