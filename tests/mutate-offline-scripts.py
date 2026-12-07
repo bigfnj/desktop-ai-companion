@@ -447,6 +447,26 @@ CASES += (
         os.path.join(TESTS, "Test-CatalogDeadChild.ps1"), "pwsh",
         "CATALOG_DEAD_CHILD_DELAYED_EXIT:",
     ),
+    (
+        "tools-1207: WiX build resolves defaults before explicit roots",
+        os.path.join(REPO, "installer", "build-installer.ps1"),
+        b"$resolvedWixToolRoot = if ([string]::IsNullOrWhiteSpace($WixToolRoot)) {\n"
+        b"    Get-DesktopAICompanionDotnetGlobalToolRoot\n"
+        b"} else {\n"
+        b"    [IO.Path]::GetFullPath($WixToolRoot)\n"
+        b"}\n"
+        b"$resolvedWixExtensionRoot = if ([string]::IsNullOrWhiteSpace($WixExtensionRoot)) {\n"
+        b"    Get-DesktopAICompanionWixGlobalExtensionRoot\n"
+        b"} else {\n"
+        b"    [IO.Path]::GetFullPath($WixExtensionRoot)\n"
+        b"}\n",
+        b"$resolvedWixToolRoot = Get-DesktopAICompanionDotnetGlobalToolRoot\n"
+        b"if (-not [string]::IsNullOrWhiteSpace($WixToolRoot)) { $resolvedWixToolRoot = [IO.Path]::GetFullPath($WixToolRoot) }\n"
+        b"$resolvedWixExtensionRoot = Get-DesktopAICompanionWixGlobalExtensionRoot\n"
+        b"if (-not [string]::IsNullOrWhiteSpace($WixExtensionRoot)) { $resolvedWixExtensionRoot = [IO.Path]::GetFullPath($WixExtensionRoot) }\n",
+        os.path.join(TESTS, "Test-InstallerPathSafety.ps1"), "pwsh",
+        "both explicit WiX roots resolve with an empty USERPROFILE.",
+    ),
 )
 
 

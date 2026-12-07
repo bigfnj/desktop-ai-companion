@@ -32,6 +32,34 @@ function Refuses([scriptblock]$Action) {
 }
 $bodyPassed = $false
 try {
+    # Run the installer's own selection statements before it opens the locked WiX tool.
+    . (Join-Path $repo 'packaging\WixToolchainPolicy.ps1')
+    $installerText = [IO.File]::ReadAllText((Join-Path $repo 'installer\build-installer.ps1'))
+    $selection = [regex]::Match($installerText,
+        '(?ms)^if \(\(\$WixToolRoot\b.*?(?=^\$wixTool = Open-DesktopAICompanionLockedWixExecutable\b)')
+    if (-not $selection.Success) { throw 'Could not locate the installer WiX root-selection block.' }
+    $resolveRoots = [scriptblock]::Create($selection.Value)
+    $WixToolRoot = Join-Path $scratch 'private\..\tools'
+    $WixExtensionRoot = Join-Path $scratch 'private\..\extensions'
+    $resolvedWixToolRoot = $null
+    $resolvedWixExtensionRoot = $null
+    $savedProfile = $env:USERPROFILE
+    $savedCliHome = $env:DOTNET_CLI_HOME
+    $rootError = $null
+    try {
+        $env:USERPROFILE = $null
+        $env:DOTNET_CLI_HOME = $null
+        . $resolveRoots
+    }
+    catch { $rootError = $_.Exception.Message }
+    finally {
+        $env:USERPROFILE = $savedProfile
+        $env:DOTNET_CLI_HOME = $savedCliHome
+    }
+    Check ($null -eq $rootError -and
+        $resolvedWixToolRoot -ceq (Join-Path $scratch 'tools') -and
+        $resolvedWixExtensionRoot -ceq (Join-Path $scratch 'extensions')) "both explicit WiX roots resolve with an empty USERPROFILE. $rootError"
+
     $ordinary = Join-Path $scratch 'not-created'
     Check ((Assert-ScopedShutdownPath -Path $ordinary -TrustedRoot $repo) -ceq $ordinary) 'ordinary output path is accepted'
     foreach ($protected in @('alias.key. ', '.env.hidden')) {

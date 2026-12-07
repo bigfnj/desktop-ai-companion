@@ -239,10 +239,16 @@ if ($versionParts[0] -gt 255 -or $versionParts[1] -gt 255 -or $versionParts[2] -
 if (($WixToolRoot -ne '') -ne ($WixExtensionRoot -ne '')) {
     throw 'WixToolRoot and WixExtensionRoot must be supplied together, or not at all: a private bootstrap installs both.'
 }
-$resolvedWixToolRoot = Get-DesktopAICompanionDotnetGlobalToolRoot
-if (-not [string]::IsNullOrWhiteSpace($WixToolRoot)) { $resolvedWixToolRoot = [IO.Path]::GetFullPath($WixToolRoot) }
-$resolvedWixExtensionRoot = Get-DesktopAICompanionWixGlobalExtensionRoot
-if (-not [string]::IsNullOrWhiteSpace($WixExtensionRoot)) { $resolvedWixExtensionRoot = [IO.Path]::GetFullPath($WixExtensionRoot) }
+$resolvedWixToolRoot = if ([string]::IsNullOrWhiteSpace($WixToolRoot)) {
+    Get-DesktopAICompanionDotnetGlobalToolRoot
+} else {
+    [IO.Path]::GetFullPath($WixToolRoot)
+}
+$resolvedWixExtensionRoot = if ([string]::IsNullOrWhiteSpace($WixExtensionRoot)) {
+    Get-DesktopAICompanionWixGlobalExtensionRoot
+} else {
+    [IO.Path]::GetFullPath($WixExtensionRoot)
+}
 $wixTool = Open-DesktopAICompanionLockedWixExecutable `
     -LockPath $wixToolchainLock `
     -ToolRoot $resolvedWixToolRoot
