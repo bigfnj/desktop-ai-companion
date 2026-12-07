@@ -3016,16 +3016,22 @@ Assert-True (
 # The Companions Check reads Available membership when it paints, AFTER its awaited staleness diff (reconciled at the
 # merge, marathon-1201 reconcile-next2): that await yields the dispatcher, and an unfinished card's Cancel or a download
 # clicked meanwhile changes which ids are local, so a membership read before it repainted the grid those clicks had just
-# corrected. The ORDER in the method, since no headless test reaches its fetch or its IsLoaded guards: the one DiffNew
-# read follows the awaited DiffStale and precedes the paint, and nothing reads it before the await.
-$checkAwait = $companionsCheckBody.IndexOf('.Run(delegate { return DiffStale(fetched); }')
+# corrected. The ORDER in the method, since no headless test reaches its fetch or its IsLoaded guards. Round 2 (lead
+# decision 3 on Codex F's cold review of 4e81ed86): bound to the scan's COMPLETION, not its scheduling. The one DiffStale
+# is started and awaited in ONE statement (a scan started, stored and awaited later passed the first form of this check
+# while DiffNew ran in between), that statement ENDS before the one DiffNew read, and the paint follows the read. What
+# it cannot see: membership read some other way than DiffNew (a helper that snapshots the local ids), or DiffNew reached
+# through another method called before the await.
+$checkScan = [regex]::Matches($companionsCheckBody, 'List<StalePet>\s+stalePets\s*=\s*await\s+Task\s*\.Run\(\s*delegate\s*\{\s*return\s+DiffStale\(fetched\);\s*\}\s*,\s*_netCts\.Token\s*\)\s*\.ConfigureAwait\(true\)\s*;')
+$checkScanEnd = -1
+if ($checkScan.Count -eq 1) { $checkScanEnd = $checkScan[0].Index + $checkScan[0].Length }
 $checkRead = $companionsCheckBody.IndexOf('List<CatalogCompanion> newPets = DiffNew();')
 $checkPaint = $companionsCheckBody.IndexOf('RenderAvailable(newPets);')
-$checkFirstDiff = $companionsCheckBody.IndexOf('DiffNew()')
 Assert-True (
-    $checkAwait -gt 0 -and $checkRead -gt $checkAwait -and $checkPaint -gt $checkRead -and
-    $checkFirstDiff -gt $checkRead -and $checkFirstDiff -lt $checkPaint -and $companionsCheckBody.LastIndexOf('DiffNew()') -eq $checkFirstDiff
-) "the Companions Check reads Available membership after its awaited staleness diff, when it paints ($checkAwait, $checkRead, $checkPaint)"
+    $checkScan.Count -eq 1 -and $checkScanEnd -gt 0 -and
+    [regex]::Matches($companionsCheckBody, 'DiffStale\(').Count -eq 1 -and [regex]::Matches($companionsCheckBody, 'DiffNew\(').Count -eq 1 -and
+    $checkRead -gt $checkScanEnd -and $checkPaint -gt $checkRead
+) "the Companions Check reads Available membership only after its staleness diff has been awaited, when it paints ($($checkScan.Count), $checkScanEnd, $checkRead, $checkPaint)"
 
 # Every writer of a pet file invalidates the per-id caches through the one call (F249, F336): Companion
 # Studio's install and uninstall through the host, and the pane's uninstall, beside the download that

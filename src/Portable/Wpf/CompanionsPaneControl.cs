@@ -1220,7 +1220,10 @@ namespace DesktopAICompanion.Wpf
         /// <summary>The card's line for what one read of the record observed (decision 605, reconciled at the merge): a folder
         /// or other item at the record's name before the generic unreadable line; with no record, the record's absence and what
         /// was found at the marker's or the intent's name, by what is known of it (the marker's look records only that its name
-        /// is occupied); "conflict" only for a record that reads whole.</summary>
+        /// is occupied, and an intent the app could not read only that the read failed, never that an item is there); with a
+        /// record that reads whole, "conflict" only beside the marker, and otherwise what was found at the intent's name or the
+        /// unfinished replace the record lists, the distinctions the Updates card makes (round 2 of the reconciliation, lead
+        /// decision 1 on Codex F's cold review of 4e81ed86).</summary>
         private static string AvailableRecordStatus(CatalogRecordRead read)
         {
             if (read.RecordNameNotAFile)
@@ -1236,10 +1239,21 @@ namespace DesktopAICompanion.Wpf
                     case CatalogFileState.Hashed: return absent + "a file named " + CatalogTickInstall.IntentFileName + ".";
                     case CatalogFileState.NotAFile: return absent + "a folder or other item, not a plain file, named " + CatalogTickInstall.IntentFileName + ".";
                     case CatalogFileState.Absent: return null;
-                    default: return absent + "an item named " + CatalogTickInstall.IntentFileName + " that the app could not read.";
+                    default: return "The app found no installation record, and could not read what is at " + CatalogTickInstall.IntentFileName + ".";
                 }
             }
-            if (read.Conflict) return "There is a conflict in the catalog installation.";
+            if (read.Conflict)
+            {
+                if (read.ConflictMarkerPresent) return "There is a conflict in the catalog installation.";
+                const string whole = "The app's installation record reads whole, and ";
+                switch (read.IntentState)
+                {
+                    case CatalogFileState.Hashed: return whole + "its folder holds a file named " + CatalogTickInstall.IntentFileName + ".";
+                    case CatalogFileState.NotAFile: return whole + "its folder holds a folder or other item, not a plain file, named " + CatalogTickInstall.IntentFileName + ".";
+                    case CatalogFileState.Unreadable: return whole + "the app could not read what is at " + CatalogTickInstall.IntentFileName + ".";
+                    default: return whole + "it lists a replace of the companion's files that did not finish.";
+                }
+            }
             switch (read.Record?.Pending?.Operation)
             {
                 case "install": return "An earlier download did not finish.";

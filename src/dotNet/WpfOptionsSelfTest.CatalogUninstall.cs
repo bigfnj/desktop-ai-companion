@@ -1134,18 +1134,47 @@ namespace DesktopAICompanion
             string marker = Path.Combine(directory, CatalogTickInstall.ConflictFileName);
             File.WriteAllText(marker, "conflict");
             ok &= CardSays(id, "conflict", "There is a conflict in the catalog installation.");
+            // Round 2 (lead decision 1 on Codex F's cold review of 4e81ed86): the same record still reads whole, with no marker,
+            // while the intent's name or the record's own replace rows put it in conflict. Each is said as observed, the
+            // distinctions the Updates card makes; only the marker above is "a conflict".
+            File.Delete(marker);
+            string intent = Path.Combine(directory, CatalogTickInstall.IntentFileName);
+            const string whole = "The app's installation record reads whole, and ";
+            File.WriteAllText(intent, "{ an intent }");
+            ok &= CardSays(id, "a whole record, a file at the intent name",
+                whole + "its folder holds a file named " + CatalogTickInstall.IntentFileName + ".");
+            using (new FileStream(intent, FileMode.Open, FileAccess.Read, FileShare.None))
+                ok &= CardSays(id, "a whole record, a held item at the intent name",
+                    whole + "the app could not read what is at " + CatalogTickInstall.IntentFileName + ".");
+            File.Delete(intent);
+            Directory.CreateDirectory(intent);
+            ok &= CardSays(id, "a whole record, a folder at the intent name",
+                whole + "its folder holds a folder or other item, not a plain file, named " + CatalogTickInstall.IntentFileName + ".");
+            Directory.Delete(intent);
+            record.Pending.Replacing.Add(new CatalogReplacingRow
+            {
+                File = id + "/" + CatalogTickInstall.FileName,
+                Backup = "." + CatalogTickInstall.FileName + ".0123456789abcdef0123456789abcdef.replaced",
+                OldSha256 = new string('a', 64), NewSha256 = new string('b', 64),
+            });
+            File.WriteAllBytes(recordFile, CatalogTickInstall.Serialize(record));
+            ok &= CardSays(id, "a whole record listing an unfinished replace",
+                whole + "it lists a replace of the companion's files that did not finish.");
+            record.Pending.Replacing.Clear();
+            File.WriteAllBytes(recordFile, CatalogTickInstall.Serialize(record));
+            File.WriteAllText(marker, "conflict");
             File.Delete(recordFile);
             ok &= CardSays(id, "no record, an item at the conflict marker name",
                 "The app found no installation record; its folder holds an item named " + CatalogTickInstall.ConflictFileName + ".");
             File.Delete(marker);
-            // The intent's look reads its state, so each is said as observed: a file, a folder, an item it could not read.
-            string intent = Path.Combine(directory, CatalogTickInstall.IntentFileName);
+            // The intent's look reads its state, so each is said as observed: a file, a folder, a name the app could not read
+            // (a failed open shows only that, not that an item is there).
             File.WriteAllText(intent, "{ an intent }");
             ok &= CardSays(id, "no record, a file at the intent name",
                 "The app found no installation record; its folder holds a file named " + CatalogTickInstall.IntentFileName + ".");
             using (new FileStream(intent, FileMode.Open, FileAccess.Read, FileShare.None))
                 ok &= CardSays(id, "no record, a held item at the intent name",
-                    "The app found no installation record; its folder holds an item named " + CatalogTickInstall.IntentFileName + " that the app could not read.");
+                    "The app found no installation record, and could not read what is at " + CatalogTickInstall.IntentFileName + ".");
             File.Delete(intent);
             Directory.CreateDirectory(intent);
             ok &= CardSays(id, "no record, a folder at the intent name",

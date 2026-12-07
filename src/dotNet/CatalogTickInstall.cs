@@ -569,6 +569,10 @@ namespace DesktopAICompanion
         /// the card, KindOf, the plan's set-aside question and the list of what stays (N-audit-1201-F-C45, round 4).</summary>
         internal const string ConflictProblem = "an interrupted replace left it in conflict";
         internal const string UnreleasedProblem = "it was written by an unreleased build";
+        /// <summary>The detail of a marker stand-in listed beside a folder or other item that is not a plain file at the record's
+        /// name (round 2 of the merge reconciliation, lead decision 2 on Codex F's cold review of 4e81ed86): no record stands
+        /// there for it to be beside.</summary>
+        internal const string MarkerBesideNotAFile = "the conflict marker's name, beside a non-file at the record's name";
         internal const string FileName = "animations.xml";
         internal const string StampFileName = CompanionProvenance.StampFileName;
 
@@ -1802,6 +1806,11 @@ namespace DesktopAICompanion
                 case CatalogLeftReason.Link: return "a folder or a link, not a file the app wrote";
                 case CatalogLeftReason.RecordInConflict: return "the app's record reads whole, but " + detail;
                 case CatalogLeftReason.StandInWithoutRecord:
+                    // Round 2 of the reconciliation: the marker beside a folder or other non-file at the record's name says what
+                    // stands there, never "the app's record".
+                    if (detail == MarkerBesideNotAFile)
+                        return "a file at the conflict marker's name, beside a folder or other item at " + RecordFileName +
+                            ", where the app expects its record; the app has no record of who wrote it";
                     return (string.Equals(detail, ConflictFileName, StringComparison.OrdinalIgnoreCase) ?
                         "a file at the conflict marker's name" : "a file at an earlier catalog record name") + "; the app has no record of who wrote it";
                 // O1 (catalog-followups DELTA2 review), reconciled at the merge: the conflict marker beside a record is named as the
@@ -4015,6 +4024,10 @@ namespace DesktopAICompanion
                 if (seen.State == CatalogFileState.NotAFile) return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.Link };
                 if (read.Status == CatalogRecordStatus.Absent)
                     return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.StandInWithoutRecord, Detail = name };
+                // Round 2 of the merge reconciliation (lead decision 2 on Codex F's cold review of 4e81ed86): with a folder or
+                // other item that is not a plain file at the record's name, the marker stands beside that, not beside a record.
+                if (read.RecordNameNotAFile && string.Equals(name, ConflictFileName, StringComparison.OrdinalIgnoreCase))
+                    return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.StandInWithoutRecord, Detail = MarkerBesideNotAFile };
                 return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.RecordDamaged, Detail = StandInProblem(name) };
             }
             if (listed.Reason.Length > 0 || (isEntry && IsRecordFamily(name))) return LeftFor(listed.Path, name, listed, false, false);

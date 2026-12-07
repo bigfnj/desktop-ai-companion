@@ -41415,7 +41415,8 @@ CASES += (
      b"                    Text = \"An earlier download did not finish.\",\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      # Re-measured by marathon-1201 reconcile-next2 after decision 605's distinct cases: the six pane labels plus the
-     # folder at the record name, the absent record beside the marker's name, and the three intent observations.
+     # folder at the record name, the absent record beside the marker's name, and the three intent observations; and in
+     # its round 2, the four cases of a record that reads whole beside an intent or listing an unfinished replace.
      ("available catalog card: unfinished update",
       "available catalog card: unfinished uninstall",
       "available catalog card: unfinished cancel",
@@ -41426,7 +41427,11 @@ CASES += (
       "available catalog card: no record, an item at the conflict marker name",
       "available catalog card: no record, a file at the intent name",
       "available catalog card: no record, a held item at the intent name",
-      "available catalog card: no record, a folder at the intent name")),
+      "available catalog card: no record, a folder at the intent name",
+      "available catalog card: a whole record, a file at the intent name",
+      "available catalog card: a whole record, a held item at the intent name",
+      "available catalog card: a whole record, a folder at the intent name",
+      "available catalog card: a whole record listing an unfinished replace")),
     ("pane-fu: the egg arrival status claims nothing changed",
      W2_CATALOG_PANE,
      b"UnconfirmedSetting(label, displayName, stored ? \"on\" : \"off\")",
@@ -41595,6 +41600,51 @@ CASES += (
      b'            return name + " was written outside " + Path.GetDirectoryName(requested) + ", and removed";',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: a create whose rename landed elsewhere says what is known of the rename and of its removal"),
+)
+
+# marathon-1201 reconcile-next2 round 2 (the lead's decisions on Codex F's cold review of 4e81ed86): the Available card of
+# a record that reads whole says what was observed at the intent's name or the replace it lists, an absent record's
+# unreadable intent name is said as a failed read, and a marker beside a folder at the record's name is listed beside that
+# folder. Each row reverts exactly one of these.
+CASES += (
+    ("reconcile-next2 r2: the available card calls a whole record beside an intent or a listed replace a conflict",
+     W2_CATALOG_PANE,
+     b'            if (read.Conflict)\n            {\n'
+     b'                if (read.ConflictMarkerPresent) return "There is a conflict in the catalog installation.";\n'
+     b'                const string whole = "The app\'s installation record reads whole, and ";\n'
+     b'                switch (read.IntentState)\n                {\n'
+     b'                    case CatalogFileState.Hashed: return whole + "its folder holds a file named " + CatalogTickInstall.IntentFileName + ".";\n'
+     b'                    case CatalogFileState.NotAFile: return whole + "its folder holds a folder or other item, not a plain file, named " + CatalogTickInstall.IntentFileName + ".";\n'
+     b'                    case CatalogFileState.Unreadable: return whole + "the app could not read what is at " + CatalogTickInstall.IntentFileName + ".";\n'
+     b'                    default: return whole + "it lists a replace of the companion\'s files that did not finish.";\n'
+     b'                }\n            }\n',
+     b'            if (read.Conflict) return "There is a conflict in the catalog installation.";\n',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("available catalog card: a whole record, a file at the intent name",
+      "available catalog card: a whole record, a held item at the intent name",
+      "available catalog card: a whole record, a folder at the intent name",
+      "available catalog card: a whole record listing an unfinished replace")),
+    ("reconcile-next2 r2: the available card says an absent record's unreadable intent name holds an item",
+     W2_CATALOG_PANE,
+     b'                    default: return "The app found no installation record, and could not read what is at " + CatalogTickInstall.IntentFileName + ".";\n',
+     b'                    default: return absent + "an item named " + CatalogTickInstall.IntentFileName + " that the app could not read.";\n',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "available catalog card: no record, a held item at the intent name"),
+    ("reconcile-next2 r2: O1 a marker beside a folder at the record name is listed beside the app's record",
+     W2_CATALOG_INSTALL,
+     b'                if (read.RecordNameNotAFile && string.Equals(name, ConflictFileName, StringComparison.OrdinalIgnoreCase))\n'
+     b'                    return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.StandInWithoutRecord, Detail = MarkerBesideNotAFile };\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "reconcile-next2: O1 a marker beside a folder at the record name is listed beside that folder, not beside a record"),
+    ("reconcile-next2 r2: O1 a marker beside a folder at the record name is said as a file at an earlier record name",
+     W2_CATALOG_INSTALL,
+     b'                    if (detail == MarkerBesideNotAFile)\n'
+     b'                        return "a file at the conflict marker\'s name, beside a folder or other item at " + RecordFileName +\n'
+     b'                            ", where the app expects its record; the app has no record of who wrote it";\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "reconcile-next2: O1 a marker beside a folder at the record name is listed beside that folder, not beside a record"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

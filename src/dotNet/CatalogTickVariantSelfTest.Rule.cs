@@ -1849,7 +1849,28 @@ namespace DesktopAICompanion
                 card != null && cancel.Damaged && CatalogTickInstall.CancelText(EntryId, cancel, f.Library) == expectedCancel &&
                 !File.Exists(backup) && !File.Exists(intent) && hash(kept) == displaced && hash(marker) == intentBefore);
 
-            const string next = " Setting the record aside leaves the companion files in place. The app asks before replacing a companion file it cannot show it wrote.";
+            // Round 2 of the merge reconciliation (lead decision 2 on Codex F's cold review of 4e81ed86): a folder at the record's
+            // name with a readable marker beside it. No record stands there, so Show what stays and the damaged card's cancel say
+            // what does: the marker's line names the folder at the record's name, never "the app's record".
+            clear();
+            Directory.CreateDirectory(record);
+            File.WriteAllText(marker, "marker beside a folder", utf8);
+            string besideBefore = hash(marker);
+            string markerLine = "- " + entry + "catalog.install.json.conflict (a file at the conflict marker's name, beside a folder or other item at " +
+                "catalog.install.json, where the app expects its record; the app has no record of who wrote it)\n";
+            string besideShown = CatalogTickInstall.LeftList(CatalogTickInstall.Staying(EntryId, f.Library));
+            CatalogUnfinished besideCard = CatalogTickInstall.UnfinishedInstalls(f.Library).Find(x => x.Id == EntryId);
+            TickInstallOutcome besideCancel = CatalogTickInstall.Cancel(EntryId, besideCard == null ? null : besideCard.Token, f.Library, null);
+            string besideAnswer = CatalogTickInstall.CancelText(EntryId, besideCancel, f.Library) ?? "";
+            check("reconcile-next2: O1 a marker beside a folder at the record name is listed beside that folder, not beside a record, in Show what stays and the damaged cancel (" +
+                  besideShown.Replace("\n", " ") + "| " + besideAnswer.Replace("\n", " ") + ")",
+                besideCard != null && besideCard.State == CatalogUnfinishedState.Damaged && besideShown.Contains(markerLine) &&
+                besideCancel.Damaged && besideAnswer.Contains(markerLine) &&
+                besideShown.IndexOf("beside the app's record", StringComparison.Ordinal) < 0 &&
+                besideAnswer.IndexOf("beside the app's record", StringComparison.Ordinal) < 0 &&
+                Directory.Exists(record) && hash(marker) == besideBefore);
+
+            const string next =" Setting the record aside leaves the companion files in place. The app asks before replacing a companion file it cannot show it wrote.";
             const string markerOffer = " If a conflict marker is present when the app checks after writing the fresh record, the app sets it aside when it can rename the file. If the marker stays, the app reports it.";
             const string canonicalOffer = "\n\nSet the record aside (it is kept beside the files as catalog.install.json.damaged, or under a numbered name when that one is taken) and go on? ";
             reset();

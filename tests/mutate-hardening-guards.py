@@ -9118,7 +9118,28 @@ CASES += (
      b"                    .ConfigureAwait(true);\n"
      b"                if (!IsLoaded) return;\n"
      b"                RenderAvailable(newPets);\n",
-     "the Companions Check reads Available membership after its awaited staleness diff, when it paints"),
+     "the Companions Check reads Available membership only after its staleness diff has been awaited, when it paints"),
+    # Round 2 (lead decision 3 on Codex F's cold review of 4e81ed86): the scan started and stored, membership read, and only
+    # then the stored scan awaited. The scan is still SCHEDULED before the read, so the first form of the check passed it,
+    # though a Cancel during the wait is painted over exactly as before.
+    ("reconcile-next2 r2: the Check starts and stores its staleness scan, reads Available membership, then awaits the scan",
+     PETSPANE,
+     b"                RemoteCatalog fetched = _lastCatalog;\n"
+     b"                List<StalePet> stalePets = await Task\n"
+     b"                    .Run(delegate { return DiffStale(fetched); }, _netCts.Token)\n"
+     b"                    .ConfigureAwait(true);\n"
+     b"                if (!IsLoaded) return;\n"
+     b"                // Read when painted: a Cancel or download clicked during the await above changes which ids are local.\n"
+     b"                List<CatalogCompanion> newPets = DiffNew();\n"
+     b"                RenderAvailable(newPets);\n",
+     b"                RemoteCatalog fetched = _lastCatalog;\n"
+     b"                Task<List<StalePet>> staleScan = Task\n"
+     b"                    .Run(delegate { return DiffStale(fetched); }, _netCts.Token);\n"
+     b"                List<CatalogCompanion> newPets = DiffNew();\n"
+     b"                List<StalePet> stalePets = await staleScan.ConfigureAwait(true);\n"
+     b"                if (!IsLoaded) return;\n"
+     b"                RenderAvailable(newPets);\n",
+     "the Companions Check reads Available membership only after its staleness diff has been awaited, when it paints"),
 )
 
 
