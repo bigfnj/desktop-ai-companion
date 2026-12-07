@@ -84,6 +84,15 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         // sides only, so the compositor self-test asserts that a square at this side is inside the pixel cap
         // (N-bd-codex-converter-1-01); that assertion is the pixel control for every sheet this builder returns.
         public const int MaxSheetDimension = DesktopAICompanion.CompanionXmlValidator.MaximumImageDimension;
+        // How far an ImageAnchor may lie OUTSIDE its own decoded frame, on any side, in source pixels
+        // (N-studio-anchor-range-01). BOUND to the widest sheet the host accepts: an anchor further than that from its
+        // frame makes the anchor-aligned cell wider or taller than any sheet the host takes from empty space alone, and
+        // the fit below shrinks every frame to carry it (1000000000,8 drew every frame at one pixel and converted).
+        // Measured 2026-12-07 over a private corpus of 2,850 actions files (534,667 poses, 522,100 with a readable PNG
+        // size): the farthest any anchor sits outside its frame is 404 px, and the repo's own fixtures stay within 5 px.
+        // Relative to the frame, not absolute as the tick lowering's +-4096 is (TickPackEmitter.AddFrame): this path
+        // admits sprites wider than 4096, and a bundle anchors each one at (width/2, height) of its own pixels.
+        internal const int MaximumAnchorOutsideFrame = MaxSheetDimension;
         // Bound as well (F458). The validator's budget was raised from 4 MiB so a frame-heavy skin fills the sheet
         // up to the cell cap instead of being squeezed under it; whatever the validator says, this says.
         public const int XmlBudgetBytes = DesktopAICompanion.CompanionXmlValidator.MaximumXmlBytes;
@@ -351,6 +360,9 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 //    means. Reclaiming that band makes the sheet smaller too.
                 int ox = 0, oy = 0, minY = 0;
                 long right = 0;
+                // The frame whose anchor lies farthest outside its own pixels, which both refusals below name.
+                ShimejiPose farthest = null;
+                long farthestOutside = 0;
                 foreach (ShimejiPose f in frames)
                 {
                     Bitmap b = images[f.Image];
@@ -358,10 +370,24 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                     right = Math.Max(right, (long)b.Width - f.AnchorX);
                     oy = Math.Max(oy, f.AnchorY);
                     minY = Math.Min(minY, f.AnchorY);
+                    long outside = AnchorOutsideFrame(f.AnchorX, f.AnchorY, b.Width, b.Height);
+                    if (outside > farthestOutside) { farthestOutside = outside; farthest = f; }
                 }
+                // Overflow first (F-C48): only an anchor far past the range below can overflow, so the pose it names
+                // is the one that did.
                 if (ox + right > int.MaxValue || (long)oy - minY > int.MaxValue)
                 {
-                    error = "ImageAnchor extents exceed the supported coordinate range.";
+                    error = "ImageAnchor extents exceed the supported coordinate range ("
+                        + (farthest == null ? "no pose named" : "sprite '" + farthest.Image + "', ImageAnchor " + farthest.AnchorX + "," + farthest.AnchorY) + ").";
+                    return false;
+                }
+                // N-studio-anchor-range-01: in int range but further outside its frame than MaximumAnchorOutsideFrame.
+                if (farthestOutside > MaximumAnchorOutsideFrame)
+                {
+                    Bitmap fb = images[farthest.Image];
+                    error = "sprite '" + farthest.Image + "' has ImageAnchor " + farthest.AnchorX + "," + farthest.AnchorY + ", "
+                        + farthestOutside + " px outside its " + fb.Width + "x" + fb.Height + " frame. An anchor may lie at most "
+                        + MaximumAnchorOutsideFrame + " px outside its frame; past that the cell is mostly empty space and every frame shrinks to fit it.";
                     return false;
                 }
                 int cellW = Math.Max(1, (int)(ox + right));
@@ -440,6 +466,15 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             {
                 foreach (Bitmap b in images.Values) b.Dispose();
             }
+        }
+
+        /// <summary>How many pixels an anchor lies outside its frame's own box, [0, width] by [0, height]: 0 inside it,
+        /// otherwise the larger of the two axes' distances. In long, so no int anchor can wrap it.</summary>
+        internal static long AnchorOutsideFrame(int anchorX, int anchorY, int width, int height)
+        {
+            long x = Math.Max(Math.Max(0L, -(long)anchorX), (long)anchorX - width);
+            long y = Math.Max(Math.Max(0L, -(long)anchorY), (long)anchorY - height);
+            return Math.Max(x, y);
         }
 
         /// <summary>

@@ -2099,8 +2099,48 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             ShimejiConfig extremes = ShimejiParser.ParseActionsXml("<Mascot><ActionList>" + ClassicStand + second + "</ActionList></Mascot>");
             string error;
             if (SpriteSheetBuilder.Build(PetEmitter.PosesToComposite(extremes), name => Solid(8, 8, Color.Red),
-                true, out sheet, out error) || sheet != null || error != "ImageAnchor extents exceed the supported coordinate range.")
+                true, out sheet, out error) || sheet != null
+                || error != "ImageAnchor extents exceed the supported coordinate range (sprite '/s.png', ImageAnchor 2147483647,8).")
                 failures.Add("classic source: combined ImageAnchor extents were not refused before compositing");
+
+            CheckClassicAnchorRange(failures);
+        }
+
+        // N-studio-anchor-range-01. An anchor in int range but far outside its frame (the cold review's 1000000000,8)
+        // passed the overflow guard above and converted with every frame drawn at one pixel. Past
+        // MaximumAnchorOutsideFrame on any side it is refused, naming the sprite and the anchor; exactly that far out on
+        // each side it still converts, so the range is the stated one and not a tighter one.
+        private static void CheckClassicAnchorRange(List<string> failures)
+        {
+            int limit = SpriteSheetBuilder.MaximumAnchorOutsideFrame;
+            Func<string, string> build = delegate (string anchor)
+            {
+                string other = ClassicStand.Replace("Name='Stand'", "Name='Other'").Replace("4,8", anchor);
+                ShimejiConfig config = ShimejiParser.ParseActionsXml("<Mascot><ActionList>" + ClassicStand + other + "</ActionList></Mascot>");
+                SpriteSheet built;
+                string buildError;
+                bool ok = SpriteSheetBuilder.Build(PetEmitter.PosesToComposite(config), name => Solid(8, 8, Color.Red),
+                    true, out built, out buildError);
+                return ok && built != null && buildError == null ? null : (buildError ?? "refused with no reason");
+            };
+            // Every side, one pixel past the limit (an 8x8 frame spans 0..8), and the review's own example.
+            var beyond = new[] { "1000000000,8", (8 + limit + 1) + ",8", -(limit + 1) + ",8", "4," + (8 + limit + 1), "4," + -(limit + 1) };
+            bool refusedByName = true;
+            foreach (string anchor in beyond)
+            {
+                string refusal = build(anchor);
+                if (refusal == null || !refusal.Contains("sprite '/s.png' has ImageAnchor " + anchor + ",")
+                    || !refusal.Contains("at most " + limit + " px outside its frame"))
+                    refusedByName = false;
+            }
+            if (!refusedByName)
+                failures.Add("classic source: an ImageAnchor beyond its range was not refused by name");
+            var atEdge = new[] { (8 + limit) + ",8", -limit + ",8", "4," + (8 + limit), "4," + -limit };
+            bool edgeConverts = true;
+            foreach (string anchor in atEdge)
+                if (build(anchor) != null) edgeConverts = false;
+            if (!edgeConverts)
+                failures.Add("classic source: an ImageAnchor at the edge of its range was refused");
         }
 
         private static void CheckClassicSourceCulture(List<string> failures)

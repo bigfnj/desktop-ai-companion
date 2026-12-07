@@ -37858,6 +37858,25 @@ CASES += (
      "Studio bounds the physical directory before reading its first record"),
 )
 
+# ---- marathon-1201 lane studio-followups ----
+# "studio-followups:" for one --only. N-studio-anchor-range-01, N-tick-decode-pixel-budget-01 and
+# N-studio-replacement-copies-01 (BACKLOG.md:270-272). Each row drops one new check and must fail exactly its label.
+CASES += (
+    ("studio-followups: N-studio-anchor-range-01 an anchor beyond its range is composited",
+     SPRITE_SHEET_BUILDER,
+     b"                if (farthestOutside > MaximumAnchorOutsideFrame)\n",
+     b"                if (farthestOutside < 0)\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "classic-emitter",
+     "classic source: an ImageAnchor beyond its range was not refused by name"),
+    # Over-refusal control: an anchor exactly MaximumAnchorOutsideFrame outside its frame is in range.
+    ("studio-followups: N-studio-anchor-range-01 an anchor at the edge of its range is refused",
+     SPRITE_SHEET_BUILDER,
+     b"                if (farthestOutside > MaximumAnchorOutsideFrame)\n",
+     b"                if (farthestOutside >= MaximumAnchorOutsideFrame)\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "classic-emitter",
+     "classic source: an ImageAnchor at the edge of its range was refused"),
+)
+
 CASES += (
     ("w2-hostrt-a: C26 an explicit setter skips the value shown by the stale instance",
      os.path.join(REPO, "src", "Portable", "LocalData.cs"),
