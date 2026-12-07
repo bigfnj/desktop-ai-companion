@@ -8341,11 +8341,33 @@ CASES = (
         'bl/c: the catalog download asks no question of its own before the plan exists',
     ),
     (
-        'bl/c r5: H2 the recursive delete runs without KindOf again after the question',
-        PETSPANE,
-        b'if (CatalogTickInstall.KindOfRemovalEntry(id, library, out refusal)?.Kind != CatalogKind.NotCatalog)',
-        b'if (true)',
+        'pane-fu: r3 source omits the catalog recheck after confirmation (bl/c r5: H2)',
+        HARDENING,
+        # These four rows change only the source observations passed to the hardening checker.
+        b'$blcRecheck = [regex]::Match($blcUninstall, ',
+        b"$blcRecheck = [regex]::Match($blcUninstall.Replace('CatalogTickInstall.KindOfRemovalEntry(id, library, out refusal)', '[unobserved]'), ",
         'bl/c: uninstalling asks KindOf first and sends a catalog install to UninstallCatalogPet',
+    ),
+    (
+        'pane-fu: r3 source omits the sibling owner refusal assignment and return',
+        HARDENING,
+        b'$blcOwnerBody = $blcOwnerBranch.Value\n',
+        br"$blcOwnerBody = $blcOwnerBranch.Value -creplace '(?m)^[ \t]*refusal\s*=\s*[^;]+;\s*return null;', '[unobserved owner refusal]'" b"\n",
+        'pane-fu: a sibling owner returns a refusal before personal classification and the pane stops before confirmation',
+    ),
+    (
+        'pane-fu: r3 source omits the comparison with the inspected identity',
+        HARDENING,
+        b'$blcIdentityGuard = [regex]::Match($blcDeletePlain, ',
+        b"$blcIdentityGuard = [regex]::Match($blcDeletePlain.Replace('!string.Equals(classifiedIdentity, current.Identity, StringComparison.Ordinal)', '[unobserved]'), ",
+        'pane-fu: a different inspected identity returns before the screen callback and folder deletion',
+    ),
+    (
+        'pane-fu: r3 source omits the reparse tag admission condition',
+        HARDENING,
+        b'$blcTagGuard = [regex]::Match($blcHeldFolder, ',
+        b"$blcTagGuard = [regex]::Match($blcHeldFolder.Replace('tag.Tag != MountPointTag && tag.Tag != SymbolicLinkTag', '[unobserved]'), ",
+        'pane-fu: a reparse tag other than a junction or symbolic link returns Unsafe before admitting the folder',
     ),
     (
         'bl/c r5: H3 the catalog uninstall deletes the folder itself as well',

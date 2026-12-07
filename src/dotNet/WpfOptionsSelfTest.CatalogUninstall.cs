@@ -791,6 +791,7 @@ namespace DesktopAICompanion
                     File.Exists(Path.Combine(tombDir, "notes.txt")) && !File.Exists(Path.Combine(tombDir, "animations.xml")));
                 ok &= AvailableCatalogCardLegs(sb, pane, library, created, runTo);
                 ok &= PersonalDirectoryLinkLegs(sb, pane, status, uninstall, library, bytes);
+                ok &= RemovalRefusalLegs(sb, pane, status, uninstall, library, bytes);
                 ok &= Check(sb, "catalog uninstall (pane): a readable catalog record in an unlistable folder still shows its conflict details",
                     KnownRecordWithoutListing(pane, uninstall, library, install, informed));
             }
@@ -880,6 +881,7 @@ namespace DesktopAICompanion
             {
                 AppPaths.LibraryOverrideForSelfTest = library;
                 bool made = CatalogTickVariantSelfTest.MakeJunction(link, target);
+                ok &= UnknownRemovalTagLeg(sb, pane, status, uninstall, library, id, sentinel, made);
                 int asked = 0, removals = 0;
                 bool linkQuestion = false;
                 Wpf.CompanionsPaneControl.AskSeam = delegate (string title, string question)

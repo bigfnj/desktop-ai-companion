@@ -574,6 +574,9 @@ namespace DesktopAICompanion
         /// folder's identity, as a link swapped above the held folder would, with no real redirection.</summary>
         internal static Func<string, string, string> BindSeam;
 
+        /// <summary>Self-test only. At this exact path, classify a real directory link as having an unsupported tag.</summary>
+        [ThreadStatic] internal static string UnsupportedRemovalTagPathForSelfTest;
+
         /// <summary>A file or folder's identity: its volume serial number and file id.</summary>
         private static string IdentityOf(ByHandleFileInformation information)
         {
@@ -1037,6 +1040,8 @@ namespace DesktopAICompanion
                     handle.Dispose();
                     return new CatalogFolderOpen { Result = CatalogActResult.Unreadable, Reason = Win32Message(error) };
                 }
+                if (string.Equals(path, UnsupportedRemovalTagPathForSelfTest, StringComparison.Ordinal))
+                    tag.Tag = 0x8000FFFFu; // Synthetic tag for this handle observation only.
                 if (tag.Tag != MountPointTag && tag.Tag != SymbolicLinkTag)
                 {
                     handle.Dispose();

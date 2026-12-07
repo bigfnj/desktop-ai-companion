@@ -1790,7 +1790,9 @@ namespace DesktopAICompanion.Wpf
                     if (!Ask("Uninstall companion")(plainQuestion)) return;
                     if (CatalogTickInstall.KindOfRemovalEntry(id, library, out refusal)?.Kind != CatalogKind.NotCatalog)
                     {
-                        _status.Text = "“" + name + "” changed while you were deciding, so nothing was removed. Uninstall it again.";
+                        _status.Text = refusal != null
+                            ? "Nothing was removed: " + refusal + "."
+                            : "“" + name + "” changed while you were deciding, so nothing was removed. Uninstall it again.";
                         if (!linked && refusal == null) Reload();
                         return;
                     }

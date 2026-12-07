@@ -9633,13 +9633,13 @@ $blcInitialGate = & $blcAt $blcUninstall 'if (initial.Kind != CatalogKind.NotCat
 $blcKind1 = & $blcAt $blcUninstall $blcKind
 $blcBranch = & $blcAt $blcUninstall 'UninstallCatalogPet(id, name);'
 $blcShow = & $blcAt $blcUninstall $blcPlainQuestion
-$blcKind2 = & $blcAt $blcUninstall 'CatalogTickInstall.KindOfRemovalEntry(id, library, out refusal)?.Kind != CatalogKind.NotCatalog'
+$blcRecheck = [regex]::Match($blcUninstall, 'if \(CatalogTickInstall\.KindOfRemovalEntry\(id, library, out refusal\)\?\.Kind != CatalogKind\.NotCatalog\)\s*\{[^{}]*\breturn;\s*\}')
 $blcDelete = & $blcAt $blcUninstall 'CompanionManagerBridge.DeletePlainFolder(id, library, RemoveFromScreen, confirmed.Identity);'
 $blcBranchReturns = $blcBranch -ge 0 -and $blcShow -gt $blcBranch -and $blcUninstall.Substring($blcBranch, $blcShow - $blcBranch) -cmatch '(?s)^UninstallCatalogPet\(id, name\);\s*return;'
-Assert-True ($blcKind1 -ge 0 -and $blcInitialGate -gt $blcKind1 -and $blcBranch -gt $blcInitialGate -and $blcBranchReturns -and $blcKind2 -gt $blcShow -and
-    (& $blcReturnsBetween $blcUninstall $blcKind2 $blcDelete) -and $blcDelete -gt $blcKind2) (
+Assert-True ($blcKind1 -ge 0 -and $blcInitialGate -gt $blcKind1 -and $blcBranch -gt $blcInitialGate -and $blcBranchReturns -and
+    $blcRecheck.Success -and $blcRecheck.Index -gt $blcShow -and $blcDelete -ge $blcRecheck.Index + $blcRecheck.Length) (
     "bl/c: uninstalling asks KindOf first and sends a catalog install to UninstallCatalogPet, and master's recursive delete runs only after KindOf again " +
-    "(kind $blcKind1, branch $blcBranch, question $blcShow, kind again $blcKind2, delete $blcDelete)")
+    "(kind $blcKind1, branch $blcBranch, question $blcShow, recheck found $($blcRecheck.Success), delete $blcDelete)")
 $blcCapture = & $blcAt $blcUninstall 'CatalogFolderOpen opened = CatalogFiles.OpenFolder(library, id, CatalogFolderAccess.ConfirmRemoval);'
 $blcHeld = & $blcAt $blcUninstall 'using (CatalogFolder confirmed = opened.Folder)'
 $blcFirstAsk = [regex]::Match($blcUninstall, '\bAsk\s*\(\s*"Uninstall companion"\s*\)\s*\(')
@@ -9656,6 +9656,37 @@ Assert-True ($blcCatalogUninstall -cnotmatch $blcOwnDelete -and ([regex]::Matche
     $blcDeletePlain -cmatch $blcOwnDelete -and $blcFetch -cmatch 'RemoteCatalogClient') (
     "bl/c: a catalog uninstall and an unfinished-download removal make one call each and delete nothing themselves, the removal without the catalog, and unfinished entries are listed (WITNESS: master's uninstall deletes, the download reads the catalog)")
 $blcInstallCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\CatalogTickInstall.cs') -Raw)
+$blcRemovalEntry = Get-MethodBody $blcInstallCode 'internal static CatalogEntryKind KindOfRemovalEntry(string id, string libraryRoot, CatalogFolderAccess access,'
+$blcFindOwner = & $blcAt $blcRemovalEntry 'owner = OtherRemovalRecord(id, root, out refusal);'
+$blcOwnerBranch = [regex]::Match($blcRemovalEntry, '(?ms)^[ \t]*if \(owner != null\)\s*\{.*?^[ \t]*\}')
+$blcOwnerBody = $blcOwnerBranch.Value
+$blcPersonal = & $blcAt $blcRemovalEntry 'return new CatalogEntryKind { Kind = CatalogKind.NotCatalog, Entry = id };'
+$blcPaneRefusal = [regex]::Match($blcUninstall, 'if \(refusal != null\)\s*\{[^{}]*\breturn;\s*\}')
+Assert-True ($blcFindOwner -ge 0 -and $blcOwnerBranch.Success -and $blcOwnerBranch.Index -gt $blcFindOwner -and
+    $blcOwnerBody -cmatch 'refusal\s*=\s*[^;]*\bowner\b[^;]*;\s*return null;\s*\}$' -and
+    $blcPersonal -ge $blcOwnerBranch.Index + $blcOwnerBranch.Length -and
+    $blcKind1 -ge 0 -and $blcPaneRefusal.Success -and $blcPaneRefusal.Index -gt $blcKind1 -and $blcCapture -gt $blcPaneRefusal.Index) (
+    'pane-fu: a sibling owner returns a refusal before personal classification and the pane stops before confirmation')
+
+$blcInspected = & $blcAt $blcDeletePlain 'out string inspectionFailure, out string classifiedIdentity);'
+$blcCurrent = & $blcAt $blcDeletePlain 'CatalogFiles.OpenFolder(libraryRoot, typeId, CatalogFolderAccess.Remove);'
+$blcIdentityGuard = [regex]::Match($blcDeletePlain, 'if \(!string\.Equals\(classifiedIdentity, current\.Identity, StringComparison\.Ordinal\)\)\s*return "[^"]*";')
+$blcAdmitted = & $blcAt $blcDeletePlain 'beforeDelete?.Invoke(typeId);'
+$blcRemoveTree = & $blcAt $blcDeletePlain 'DeleteConfirmedTree(current);'
+Assert-True ($blcInspected -ge 0 -and $blcCurrent -gt $blcInspected -and $blcIdentityGuard.Success -and
+    $blcIdentityGuard.Index -gt $blcCurrent -and $blcAdmitted -ge $blcIdentityGuard.Index + $blcIdentityGuard.Length -and
+    $blcRemoveTree -ge $blcIdentityGuard.Index + $blcIdentityGuard.Length) (
+    'pane-fu: a different inspected identity returns before the screen callback and folder deletion')
+
+$blcFileCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\CatalogFiles.cs') -Raw)
+$blcHeldFolder = Get-MethodBody $blcFileCode 'private static CatalogFolderOpen CheckHeld('
+$blcReadTag = & $blcAt $blcHeldFolder 'GetFileInformationByHandleEx(handle, FileAttributeTagInfoClass, out FileAttributeTagInfo tag,'
+$blcTagGuard = [regex]::Match($blcHeldFolder, 'if \(tag\.Tag != MountPointTag && tag\.Tag != SymbolicLinkTag\)\s*\{\s*handle\.Dispose\(\);\s*return new CatalogFolderOpen \{ Result = CatalogActResult\.Unsafe,[^{}]*\};\s*\}')
+$blcAdmitFolder = & $blcAt $blcHeldFolder 'Folder = new CatalogFolder(path, final, handle, ownedParent, IdentityOf(information), directoryLink)'
+Assert-True ($blcReadTag -ge 0 -and $blcTagGuard.Success -and $blcTagGuard.Index -gt $blcReadTag -and
+    $blcAdmitFolder -ge $blcTagGuard.Index + $blcTagGuard.Length) (
+    'pane-fu: a reparse tag other than a junction or symbolic link returns Unsafe before admitting the folder')
+
 $blcProven = Get-MethodBody $blcInstallCode 'internal static string ProvenSha(CatalogInstallRecord record, string file)' @("`n        private ", "`n        internal ", "`n        public ")
 $blcNamed = Get-MethodBody $blcInstallCode 'public List<string> NamedIds()' @("`n        public ", "`n        private ", "`n        internal ")
 Assert-True ($blcProven.Length -gt 0 -and $blcProven -cnotmatch 'Pending' -and $blcNamed -cmatch 'Pending') (

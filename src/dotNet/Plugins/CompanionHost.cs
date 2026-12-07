@@ -2158,6 +2158,10 @@ namespace DesktopAICompanion.Plugins
             return "“" + typeId + "” was installed from the catalog; uninstall it in Options, Companions, which removes only the files the app can show it wrote.";
         }
 
+        // Self-test only: substitute a second fixture's identity when the two real handles already agree.
+        // A real mismatch never consults this probe.
+        internal static Func<string, string, string> AlternateInspectedIdentityForSelfTest;
+
         private static void DeleteConfirmedTree(CatalogFolder current)
         {
             if (current.IsDirectoryLink)
@@ -2212,6 +2216,9 @@ namespace DesktopAICompanion.Plugins
                             return CatalogFolder.IsLinkIdentity(confirmedIdentity)
                                 ? "the companion link changed while you were deciding. Uninstall it again"
                                 : "the companion folder changed while you were deciding. Uninstall it again";
+                        var alternateIdentity = AlternateInspectedIdentityForSelfTest;
+                        if (alternateIdentity != null && string.Equals(classifiedIdentity, current.Identity, StringComparison.Ordinal))
+                            classifiedIdentity = alternateIdentity(typeId, classifiedIdentity) ?? classifiedIdentity;
                         if (!string.Equals(classifiedIdentity, current.Identity, StringComparison.Ordinal))
                             return "the companion folder changed while its catalog ownership was being checked. Uninstall it again";
                         beforeDelete?.Invoke(typeId);
