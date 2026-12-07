@@ -118,7 +118,9 @@ if ($probeThrew -notmatch 'did not return within' -or $probeThrew -notmatch 'Ref
 # through the generic branch, and must not read as the timeout. Drives the EOF path for real.
 $deadThrew = ''
 try {
-    $null = Get-CatalogAsset $repoRootForProbe $timeoutProbeRel $timeoutProbeFull $stallBudgetMs @('cmd.exe', '/c', 'exit 1')
+    # Allow the one-off child time to start and exit, even on a busy runner.
+    $deadChildBudgetMs = 10000
+    $null = Get-CatalogAsset $repoRootForProbe $timeoutProbeRel $timeoutProbeFull $deadChildBudgetMs @('cmd.exe', '/c', 'exit 1')
     $deadThrew = '(did not throw)'
 }
 catch { $deadThrew = $_.Exception.Message }

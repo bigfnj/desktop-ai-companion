@@ -437,6 +437,19 @@ CASES += tuple(
 )
 
 
+# Tools lane, December 7. Script checks execute in a fresh interpreter for each mutation.
+CASES += (
+    (
+        "tools-1207: catalog dead child uses the stall budget again",
+        os.path.join(REPO, "packaging", "Test-ContentCatalogIntegrity.ps1"),
+        b"$timeoutProbeFull $deadChildBudgetMs @('cmd.exe', '/c', 'exit 1')",
+        b"$timeoutProbeFull $stallBudgetMs @('cmd.exe', '/c', 'exit 1')",
+        os.path.join(TESTS, "Test-CatalogDeadChild.ps1"), "pwsh",
+        "CATALOG_DEAD_CHILD_DELAYED_EXIT:",
+    ),
+)
+
+
 # The floor fixture exercises raw failure-marker publication without launching the host.
 HOST_MARKER_OUTPUT = b"[IO.File]::AppendAllText($env:GITHUB_OUTPUT, 'host_marker_directory=' + $target + [Environment]::NewLine)"
 CASES += tuple(
