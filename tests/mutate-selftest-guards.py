@@ -40423,6 +40423,9 @@ CASES += (
      b"return ComparedFlags == other.ComparedFlags && OrderedAces == other.OrderedAces;",
      b"return System.Linq.Enumerable.SequenceEqual(Raw, other.Raw);",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     # A documented multi-label owner (DECISIONS 553): a raw byte comparison reads the auto-inherited flag as a change, and
+     # both checks below exist to tolerate exactly that flag: the WITNESS, a real put-back whose only change is the flag,
+     # and the synthetic plain and AI descriptor pair. Each fails by its own label.
      ("private-dacl-readback: WITNESS a changed raw DACL with the same access entries is restored",
       "private-dacl-readback: only the auto-inherited flag is ignored in otherwise identical descriptors")),
     ("ci-dacl-readback: the private comparison overlooks an extra access entry",
