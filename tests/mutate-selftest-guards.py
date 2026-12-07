@@ -41670,6 +41670,26 @@ CASES += (
      b"                string missing = savedModule + \" (not installed)\";\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
      "trigger speech: a saved module that is installed but has no responder is shown as installed and keeps its ID"),
+    # N-pane-uninstall-sibling-refusal-context-01: each refusal site of the sibling ownership check gives its bare reason
+    # again; each must fail only its own pane check. N-pane-uninstall-missing-card-refresh-01: the early return without the
+    # refresh comes back, and the stale card stays.
+    ("setpane-1207: an unreadable sibling record is refused with its bare reason again", W2_CATALOG_INSTALL,
+     b'refusal = SiblingCheckRefusal(id, other, "the catalog record for " + other + " could not be read");',
+     b'refusal = "the catalog record for " + other + " could not be read";',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): an unreadable sibling record explains the refusal before and after confirmation"),
+    ("setpane-1207: a sibling folder that cannot be held is refused with its bare reason again", W2_CATALOG_INSTALL,
+     b"refusal = SiblingCheckRefusal(id, other, held.Reason);",
+     b"refusal = held.Reason;",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): a sibling folder that cannot be held is refused naming the selected companion and the sibling"),
+    ("setpane-1207: a refused uninstall of a card whose folder is gone returns without listing again",
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b"                    if (SelectedFolderGone(library, id)) Reload();\n",
+     # The call stays, emptied, so the helper is still used and the mutant builds under warnings-as-errors.
+     b"                    if (SelectedFolderGone(library, id)) { }\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): a stale card whose folder is gone leaves the grid when its Uninstall is refused on a sibling check"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

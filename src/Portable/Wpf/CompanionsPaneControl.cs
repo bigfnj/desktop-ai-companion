@@ -1818,6 +1818,9 @@ namespace DesktopAICompanion.Wpf
                 if (refusal != null)
                 {
                     _status.Text = "Nothing was removed: " + refusal + ".";
+                    // A card whose folder has gone since it was painted is stale: list again so it leaves the grid, the
+                    // refusal staying on the status line (N-pane-uninstall-missing-card-refresh-01). A link is still there.
+                    if (SelectedFolderGone(library, id)) Reload();
                     return;
                 }
                 if (initial.Kind != CatalogKind.NotCatalog)
@@ -1870,6 +1873,18 @@ namespace DesktopAICompanion.Wpf
             // Mirror the download path: an uninstalled catalog pet (one that isn't also bundled) re-appears
             // under "available for download" immediately, instead of only after the next "Check for new companions".
             RenderAvailable(DiffNew());
+        }
+
+        /// <summary>Nothing, not even a link, is at the library name <paramref name="id"/> any more. False when that cannot
+        /// be told, so a doubt never relists through a link.</summary>
+        private static bool SelectedFolderGone(string library, string id)
+        {
+            try
+            {
+                string path = Path.Combine(library, id);
+                return !Directory.Exists(path) && !File.Exists(path);
+            }
+            catch (Exception) { return false; }
         }
 
         /// <summary>Uninstall a catalog-installed companion: exactly ONE call, CatalogTickInstall.Uninstall, which asks once,
