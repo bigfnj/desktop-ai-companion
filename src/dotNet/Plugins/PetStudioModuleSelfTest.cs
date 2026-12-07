@@ -728,10 +728,10 @@ namespace DesktopAICompanion.Plugins
 
             // Codex F's review of 57824811: every way the rotation can end, each on its own folder whose 999 numbered names
             // are taken, kept-n written n minutes after the epoch (kept-1 is the oldest). Private ordinary files only.
-            string FillKept(string id)
+            string FillKept(string id, string initial = "version 0")
             {
                 string dir = Path.Combine(library, id);
-                Apply(id, "version 0", null);
+                Apply(id, initial, null);
                 for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
                 {
                     string copy = Path.Combine(dir, CatalogTickInstall.FileName + ".kept-" + n);
@@ -813,13 +813,16 @@ namespace DesktopAICompanion.Plugins
                 && File.ReadAllText(KeptAt(retimedDir, 1)) == "rewritten after it was chosen"
                 && File.ReadAllText(Path.Combine(retimedDir, kept)) == "version 0" && Numbered(retimedDir) == CatalogFiles.MaximumKept && Backups(retimedDir) == 0);
 
-            // Every numbered copy is held: none can give up its name, so the success names the backup past the limit.
+            // Every numbered copy is held: none can give up its name, so the success names the backup past the limit. All but
+            // the last are held with no sharing (skipped at their observation); the last allows reading, so it is hashed and
+            // then refused at the exclusive open. One such copy keeps the suite from paying that open's retries 999 times.
             string allHeldDir = FillKept("rot-allheld");
             var holds = new List<FileStream>();
             try
             {
                 for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
-                    holds.Add(new FileStream(KeptAt(allHeldDir, n), FileMode.Open, FileAccess.Read, FileShare.Read));
+                    holds.Add(new FileStream(KeptAt(allHeldDir, n), FileMode.Open, FileAccess.Read,
+                        n == CatalogFiles.MaximumKept ? FileShare.Read : FileShare.None));
                 bool overInstalled = Apply("rot-allheld", null, null) && Apply("rot-allheld", "version 1", seen);
                 ok &= Check(sb, "studio host install: when no kept copy can be removed the success names the backup beyond the limit",
                     overInstalled && kept != null && kept.EndsWith(".replaced", StringComparison.Ordinal) && error != null
@@ -831,6 +834,104 @@ namespace DesktopAICompanion.Plugins
             {
                 foreach (FileStream hold in holds) hold.Dispose();
             }
+
+            // Codex F's review of 4bbf4a66. Every numbered copy is held, so the scan is exhausted with nothing removed, and the
+            // backup is deleted or rewritten during the scan (through the candidate seam): it must be proved again before its
+            // name is reported, so neither ends as an install, and every numbered copy is untouched.
+            bool OriginalsIntact(string dir)
+            {
+                for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
+                    if (File.ReadAllText(KeptAt(dir, n)) != "kept " + n) return false;
+                return true;
+            }
+            // Every candidate is held with no sharing, so each is skipped at its first observation (no exclusive-open
+            // retries), and the install goes through the public bridge so a reload request would be counted.
+            bool Exhaust(string id, Action<string> touchBackup)
+            {
+                string dir = FillKept(id);
+                var held = new List<FileStream>();
+                var exhaustReloads = new List<string>();
+                bool touched = false;
+                try
+                {
+                    for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
+                        held.Add(new FileStream(KeptAt(dir, n), FileMode.Open, FileAccess.Read, FileShare.None));
+                    var during = new CatalogWriteHooks
+                    {
+                        BeforeRotationObserve = path =>
+                        {
+                            if (touched) return;
+                            touched = true;
+                            foreach (string b in Directory.GetFiles(dir, "*.replaced")) touchBackup(b);
+                        }
+                    };
+                    return Apply(id, null, null)
+                        && !CompanionManagerBridge.InstallInspectedBytes(bundled, library, id, Encoding.UTF8.GetBytes("version 1"), seen,
+                            exhaustReloads.Add, out kept, out error, during)
+                        && touched && exhaustReloads.Count == 0;
+                }
+                finally
+                {
+                    foreach (FileStream hold in held) hold.Dispose();
+                }
+            }
+            string exGoneDir = Path.Combine(library, "rot-exhausted-gone");
+            bool exGone = Exhaust("rot-exhausted-gone", File.Delete);
+            ok &= Check(sb, "studio host install: an exhausted rotation whose backup vanished reports the written draft, removes no copy and requests no reload",
+                exGone && kept == null && error != null && error.Contains("Your draft was written to 'rot-exhausted-gone/animations.xml'")
+                && error.Contains("No numbered copy was removed") && error.Contains("could not be found") && error.Contains("did not request a reload")
+                && Definition(exGoneDir) == "version 1" && Numbered(exGoneDir) == CatalogFiles.MaximumKept && Backups(exGoneDir) == 0
+                && OriginalsIntact(exGoneDir));
+            string exAlteredDir = Path.Combine(library, "rot-exhausted-altered");
+            bool exAltered = Exhaust("rot-exhausted-altered", b => File.WriteAllText(b, "edited backup"));
+            ok &= Check(sb, "studio host install: an exhausted rotation whose backup changed names it unverified, removes no copy and requests no reload",
+                exAltered && kept != null && kept.EndsWith(".replaced", StringComparison.Ordinal) && error != null
+                && error.Contains("Your draft was written to 'rot-exhausted-altered/animations.xml'") && error.Contains("No numbered copy was removed")
+                && error.Contains("'" + kept + "'") && error.Contains("could not be verified") && error.Contains("did not request a reload")
+                && File.ReadAllText(Path.Combine(exAlteredDir, kept)) == "edited backup" && Definition(exAlteredDir) == "version 1"
+                && Numbered(exAlteredDir) == CatalogFiles.MaximumKept && Backups(exAlteredDir) == 1 && OriginalsIntact(exAlteredDir));
+
+            // A numbered name is freed after KeepAs found them all taken and before the scan: the displaced bytes take it and
+            // no other copy is removed.
+            string vacantDir = FillKept("rot-vacant");
+            var freeOne = new CatalogWriteHooks { BeforeRotationScan = folderPath => File.Delete(KeptAt(vacantDir, 500)) };
+            bool vacantInstalled = Apply("rot-vacant", null, null) && Apply("rot-vacant", "version 1", seen, freeOne);
+            bool othersKept = true;
+            for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
+                if (n != 500 && File.ReadAllText(KeptAt(vacantDir, n)) != "kept " + n) othersKept = false;
+            ok &= Check(sb, "studio host install: a numbered name freed before the scan takes the displaced bytes and no copy is removed (kept " + (kept ?? "nothing") + ")",
+                vacantInstalled && error == null && kept == CatalogTickInstall.FileName + ".kept-500"
+                && File.ReadAllText(KeptAt(vacantDir, 500)) == "version 0" && othersKept && Definition(vacantDir) == "version 1"
+                && Numbered(vacantDir) == CatalogFiles.MaximumKept && Backups(vacantDir) == 0);
+
+            // The public route (InstallInspectedType after its XML check): a rotation that lost the displaced bytes still
+            // wrote the draft, so the cached name goes although the install failed, and no reload is requested.
+            string cacheDir = FillKept("rot-cache", "<animations><header><petname>Old Fox</petname></header></animations>");
+            string primed = CompanionCatalog.DisplayNameForId("rot-cache", library, bundled);
+            var forgotten = new List<string>();
+            var reloads = new List<string>();
+            Action<string> listen = forgottenId => forgotten.Add(forgottenId);
+            bool cacheInstalled = true;
+            CompanionCatalog.Forgotten += listen;
+            try
+            {
+                var cacheVanish = new CatalogWriteHooks
+                {
+                    AfterRotationRemoved = removed => { foreach (string b in Directory.GetFiles(cacheDir, "*.replaced")) File.Delete(b); }
+                };
+                cacheInstalled = Apply("rot-cache", null, null) && CompanionManagerBridge.InstallInspectedBytes(bundled, library, "rot-cache",
+                    Encoding.UTF8.GetBytes("<animations><header><petname>New Fox Two</petname></header></animations>"), seen, reloads.Add,
+                    out kept, out error, cacheVanish);
+            }
+            finally
+            {
+                CompanionCatalog.Forgotten -= listen;
+            }
+            string after = CompanionCatalog.DisplayNameForId("rot-cache", library, bundled);
+            ok &= Check(sb, "studio host install: a public-route install whose rotation lost the displaced bytes clears the cached name and requests no reload ("
+                    + primed + ", then " + after + ")",
+                !cacheInstalled && kept == null && error != null && error.Contains("could not be found") && reloads.Count == 0
+                && forgotten.Contains("rot-cache") && primed == "Old Fox" && after == "New Fox Two");
             return ok;
         }
 

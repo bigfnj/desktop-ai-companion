@@ -136,6 +136,8 @@ namespace DesktopAICompanion
         /// before the displaced bytes are renamed into its name.</summary>
         public Action<string> BeforeRotationObserve;
         public Action<string> AfterRotationRemoved;
+        /// <summary>The held folder's final path, before the rotation's scan of the numbered names.</summary>
+        public Action<string> BeforeRotationScan;
     }
 
     /// <summary>A folder opened for an operation (design amendment A3), or why it could not be.</summary>
@@ -508,19 +510,35 @@ namespace DesktopAICompanion
         /// A candidate that cannot be proved or removed (in use, changed, unreadable) is skipped for the next oldest, so one
         /// copy held open cannot push the folder past the bound. A candidate is removed only if, after its bytes were hashed,
         /// its write time is still the one that chose it: a copy replaced between the choice and the hash is newer than it
-        /// was chosen for and stays. Only when no candidate can be removed do the bytes keep the backup name
-        /// (<see cref="CatalogDisplaced.OverLimit"/>). Once a copy has been removed (<see cref="CatalogDisplaced.Evicted"/>),
-        /// the rename's outcome is returned as it is: Done, the backup gone (Missing), other bytes or an unreadable file
-        /// there (Unresolved), or another file in the freed name (Exists: the backup still holds the verified bytes).
+        /// was chosen for and stays. A numbered name confirmed absent by the scan is taken first, with nothing removed. Only
+        /// when no candidate can be removed do the bytes keep the backup name (<see cref="CatalogDisplaced.OverLimit"/>), and
+        /// only after they are proved again there (else Missing or Unresolved, with nothing removed). Once a copy has been
+        /// removed (<see cref="CatalogDisplaced.Evicted"/>), the rename's outcome is returned as it is: Done, the backup gone
+        /// (Missing), other bytes or an unreadable file there (Unresolved), or another file in the freed name (Exists: the
+        /// backup still holds the verified bytes).
         /// </summary>
         internal CatalogDisplaced KeepInOldestName(string backupName, string name, string keepSha, CatalogWriteHooks hooks = null)
         {
+            if (hooks != null && hooks.BeforeRotationScan != null) hooks.BeforeRotationScan(FinalPath);
             var candidates = new List<KeyValuePair<long, int>>();
+            var vacant = new List<int>();
             for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
             {
                 long written;
-                if (CatalogFiles.TryWrittenAt(Join(KeptName(name, n)), FinalPath, out written))
+                bool absent;
+                if (CatalogFiles.TryWrittenAt(Join(KeptName(name, n)), FinalPath, out written, out absent))
                     candidates.Add(new KeyValuePair<long, int>(written, n));
+                else if (absent) vacant.Add(n);
+            }
+            // A numbered name confirmed absent since KeepAs found them all taken (not merely unreadable): the bytes take it,
+            // through the same hash-bound rename that never overwrites, and nothing is removed (Codex F's review of 4bbf4a66).
+            foreach (int n in vacant)
+            {
+                CatalogAct moved = RenameIfUnchanged(backupName, keepSha, KeptName(name, n));
+                if (moved.Result == CatalogActResult.Done) return new CatalogDisplaced { Name = KeptName(name, n) };
+                if (moved.Result == CatalogActResult.Exists) continue;
+                if (moved.Result == CatalogActResult.AlreadyAbsent) return new CatalogDisplaced { Missing = true, Reason = moved.ToString() };
+                return new CatalogDisplaced { Name = backupName, Unverified = true, Unresolved = true, Reason = moved.ToString() };
             }
             candidates.Sort((a, b) => a.Key != b.Key ? a.Key.CompareTo(b.Key) : a.Value.CompareTo(b.Value));
             foreach (KeyValuePair<long, int> candidate in candidates)
@@ -540,6 +558,12 @@ namespace DesktopAICompanion
                 if (renamed.Result == CatalogActResult.Exists) return new CatalogDisplaced { Name = backupName, Evicted = keptName };
                 return new CatalogDisplaced { Name = backupName, Unverified = true, Unresolved = true, Evicted = keptName, Reason = renamed.ToString() };
             }
+            // Exhausted, and no copy was removed. The backup was last proved before the scan, so prove it again before its
+            // name is reported as holding the previous definition (Codex F's review of 4bbf4a66).
+            CatalogFileObservation still = Observe(backupName);
+            if (still.State == CatalogFileState.Absent) return new CatalogDisplaced { Missing = true, Reason = backupName + " is " + still };
+            if (still.State != CatalogFileState.Hashed || !string.Equals(still.Hash, keepSha, StringComparison.OrdinalIgnoreCase))
+                return new CatalogDisplaced { Name = backupName, Unverified = true, Unresolved = true, Reason = backupName + " is " + still };
             return new CatalogDisplaced { Name = backupName, OverLimit = true };
         }
 
@@ -800,11 +824,24 @@ namespace DesktopAICompanion
         /// or a link, or not directly in <paramref name="folderFinal"/> (N-studio-replacement-copies-01).</summary>
         internal static bool TryWrittenAt(string path, string folderFinal, out long writtenUtc)
         {
+            bool absent;
+            return TryWrittenAt(path, folderFinal, out writtenUtc, out absent);
+        }
+
+        /// <summary>As above; <paramref name="absent"/> is true only when the open failed because no file has that name
+        /// (ERROR_FILE_NOT_FOUND), never for a link, a folder, an unreadable name or one outside the folder.</summary>
+        internal static bool TryWrittenAt(string path, string folderFinal, out long writtenUtc, out bool absent)
+        {
             writtenUtc = 0;
+            absent = false;
             using (SafeFileHandle probe = CreateFile(path, FileReadAttributes, ShareRead | ShareWrite | ShareDelete, IntPtr.Zero, OpenExisting,
                        FileFlagOpenReparsePoint | FileFlagBackupSemantics, IntPtr.Zero))
             {
-                if (probe.IsInvalid) return false;
+                if (probe.IsInvalid)
+                {
+                    absent = Marshal.GetLastWin32Error() == ErrorFileNotFound;
+                    return false;
+                }
                 ByHandleFileInformation information;
                 if (!GetFileInformationByHandle(probe, out information)) return false;
                 if (((FileAttributes)information.FileAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return false;

@@ -2005,19 +2005,33 @@ namespace DesktopAICompanion.Plugins
             {
                 byte[] bytes = TypeBytes(typeId, animationsXml, out error);
                 if (bytes == null) return false;
-                string current;
-                bool installed = StudioTypeFile(AppPaths.BundledPetsDirectory, AppPaths.LibraryPetsDirectory, typeId, bytes,
-                    expectedSha256, out current, out keptFile, out error);
-                if (installed || keptFile != null) CompanionCatalog.Forget(typeId);
-                if (!installed) return false;
-                if (_startUp != null)
-                {
-                    int reloaded; string reloadError;
-                    try { _startUp.ReloadPetType(typeId, out reloaded, out reloadError); } catch { }
-                }
-                return true;
+                return InstallInspectedBytes(AppPaths.BundledPetsDirectory, AppPaths.LibraryPetsDirectory, typeId, bytes, expectedSha256,
+                    id =>
+                    {
+                        if (_startUp == null) return;
+                        int reloaded; string reloadError;
+                        try { _startUp.ReloadPetType(id, out reloaded, out reloadError); } catch { }
+                    },
+                    out keptFile, out error);
             }
             catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        /// <summary><see cref="InstallInspectedType"/> after its XML check, over the roots and reload given: the self-test's
+        /// seam onto the public route's cache and reload decisions.</summary>
+        internal static bool InstallInspectedBytes(string bundledRoot, string libraryRoot, string typeId, byte[] bytes, string expectedSha256,
+            Action<string> reload, out string keptFile, out string error, CatalogWriteHooks testHooks = null)
+        {
+            string current;
+            bool draftWritten;
+            bool installed = StudioTypeFile(bundledRoot, libraryRoot, typeId, bytes, expectedSha256, out current, out keptFile,
+                out draftWritten, out error, testHooks);
+            // Whenever this operation wrote the draft, the cached name, icon and counts are stale, a later failure included
+            // (Codex F's review of 4bbf4a66): only a successful install reloads.
+            if (installed || draftWritten || keptFile != null) CompanionCatalog.Forget(typeId);
+            if (!installed) return false;
+            if (reload != null) reload(typeId);
+            return true;
         }
 
         // Null content inspects the destination. On the later write, ownership and the exact approved bytes
@@ -2025,8 +2039,19 @@ namespace DesktopAICompanion.Plugins
         internal static bool StudioTypeFile(string bundledRoot, string libraryRoot, string typeId, byte[] bytes, string expectedSha256,
             out string currentSha256, out string keptFile, out string error, CatalogWriteHooks testHooks = null)
         {
+            bool draftWritten;
+            return StudioTypeFile(bundledRoot, libraryRoot, typeId, bytes, expectedSha256, out currentSha256, out keptFile,
+                out draftWritten, out error, testHooks);
+        }
+
+        /// <summary>As above; <paramref name="draftWritten"/> is true once the replacement wrote the draft, whatever
+        /// happened after it.</summary>
+        internal static bool StudioTypeFile(string bundledRoot, string libraryRoot, string typeId, byte[] bytes, string expectedSha256,
+            out string currentSha256, out string keptFile, out bool draftWritten, out string error, CatalogWriteHooks testHooks)
+        {
             currentSha256 = null;
             keptFile = null;
+            draftWritten = false;
             error = null;
             try
             {
@@ -2070,6 +2095,7 @@ namespace DesktopAICompanion.Plugins
                         CatalogAct write = folder.WriteIfUnchanged(CatalogTickInstall.FileName, bytes, observed, false, testHooks);
                         keptFile = write.Kept;
                         if (write.Result != CatalogActResult.Done) { error = "'" + typeId + "': " + write; return false; }
+                        draftWritten = true;
                         // An external editor can change the target after the last check and before File.Replace.
                         // Check what the replace actually displaced before reloading the companion.
                         string wrote = "Your draft was written to '" + typeId + "/" + CatalogTickInstall.FileName + "'. ";
@@ -2093,14 +2119,18 @@ namespace DesktopAICompanion.Plugins
                         {
                             string backup = keptFile;
                             CatalogDisplaced rotated = folder.KeepInOldestName(backup, CatalogTickInstall.FileName, observed.Hash, testHooks);
-                            string evicted = "To stay within " + CatalogFiles.MaximumKept + " kept copies the host removed the oldest, '"
-                                + rotated.Evicted + "'";
-                            // Once a copy was removed, a rename that lost or could not verify the displaced bytes is not
-                            // an install: say what is known to remain and do not reload (Codex F's review of 57824811).
+                            // Name the copy that was removed, if any: earlier candidates may have been skipped, so it is not
+                            // necessarily the oldest (Codex F's review of 4bbf4a66).
+                            string evicted = rotated.Evicted != null
+                                ? "To stay within " + CatalogFiles.MaximumKept + " kept copies the host removed the kept copy '" + rotated.Evicted + "'"
+                                : "No numbered copy was removed";
+                            // A rename that lost or could not verify the displaced bytes, and an exhausted scan whose last
+                            // look at them failed, are not an install: say what is known to remain and do not reload
+                            // (Codex F's reviews of 57824811 and 4bbf4a66).
                             if (rotated.Missing)
                             {
                                 keptFile = null;
-                                error = wrote + evicted + ", and then the previous definition could not be found under '" + backup
+                                error = wrote + evicted + ", and the previous definition could not be found under '" + backup
                                     + "' (" + rotated.Reason + "). Studio did not request a reload. Review this folder before installing again.";
                                 return false;
                             }
@@ -2112,12 +2142,11 @@ namespace DesktopAICompanion.Plugins
                                     + "). Studio did not request a reload. Review these files before installing again.";
                                 return false;
                             }
-                            // Every numbered copy was in use or could not be proved: the verified bytes stay under the
-                            // backup name, one past the limit, and the success says so.
+                            // No numbered copy could be removed, and the bytes were proved again under the backup name: they
+                            // stay there, one past the limit, and the success says so.
                             if (rotated.OverLimit)
                                 error = "No kept copy could be removed to stay within " + CatalogFiles.MaximumKept
-                                    + " (each was in use or could not be verified), so the previous definition is kept as '" + keptFile
-                                    + "' beyond that limit.";
+                                    + ", so the previous definition is kept as '" + keptFile + "' beyond that limit.";
                         }
                         return true;
                     }
