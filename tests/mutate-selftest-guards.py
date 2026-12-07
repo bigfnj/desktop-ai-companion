@@ -40655,7 +40655,9 @@ CASES += (
 # fails exactly its own label in --fatal-exit-selftest (FatalExitSelfTest.CheckFatalTray, headless tray only).
 H4_TRAY = os.path.join(REPO, "src", "dotNet", "ProcessIcon.cs")
 CASES += (
-    ("w2-hostrt-b H4: a flush after fatal removal delivers the queued notice", H4_TRAY,
+    # Submit's pre-send check would stop this send too, so FATAL_FLUSH grades the flush's own check by readiness (a
+    # shell query in production) never being read after fatal removal.
+    ("w2-hostrt-b H4: a flush after fatal removal reads readiness for the queued notice", H4_TRAY,
      b"if (pendingBalloon == null || disposed || fatalRemoval || balloonAvailability() != BalloonAvailability.Ready) return;",
      b"if (pendingBalloon == null || disposed || balloonAvailability() != BalloonAvailability.Ready) return;",
      HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt", "C25_H4_FATAL_FLUSH"),
@@ -40671,10 +40673,13 @@ CASES += (
      b"                if (fatalRemoval) return;\n                assign();",
      b"                assign();",
      HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt", "C25_H4_FATAL_ASSIGN"),
+    # A documented three-label owner: both readiness-barrier cases need the fatal worker to finish while the gate is
+    # held, which an unbounded wait never does.
     ("w2-hostrt-b H4: fatal removal waits for the tray gate without a bound", H4_TRAY,
      b"System.Threading.Monitor.TryEnter(trayGate, gateWaitMilliseconds, ref gateTaken);",
      b"System.Threading.Monitor.Enter(trayGate, ref gateTaken);",
-     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt", "C25_H4_FATAL_BOUNDED"),
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
+     ("C25_H4_FATAL_BOUNDED", "C25_H4_READINESS_FLUSH", "C25_H4_READINESS_REQUEST")),
     ("w2-hostrt-b H4: fatal removal marks the tray only after its gate wait", H4_TRAY,
      b"            fatalRemoval = true;\n            bool gateTaken = false;\n            try\n            {\n"
      b"                System.Threading.Monitor.TryEnter(trayGate, gateWaitMilliseconds, ref gateTaken);\n",
@@ -40687,14 +40692,21 @@ CASES += (
      b"                if (System.Threading.Monitor.IsEntered(trayGate)) System.Threading.Thread.Sleep(gateWaitMilliseconds);\n"
      b"                else System.Threading.Monitor.TryEnter(trayGate, gateWaitMilliseconds, ref gateTaken);",
      HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt", "C25_H4_REENTRANT_GATE"),
-    # The reviewed defect itself: no mark at all. A documented five-label owner, because every guard above reads the mark;
-    # FATAL_BOUNDED and REENTRANT_GATE measure the gate wait, which this leaves alone.
+    # Codex re-review of b5f5d88b: the fatal step completes during the readiness observation. A documented two-label
+    # owner, one label per path into Submit (a pending flush and a fresh request).
+    ("w2-hostrt-b H4: a send admitted during the readiness observation goes out after fatal removal", H4_TRAY,
+     b"                    if (fatalRemoval) return;\n                    if (!sendBalloon(title, text, onClicked) || onSubmitted == null) return;",
+     b"                    if (!sendBalloon(title, text, onClicked) || onSubmitted == null) return;",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
+     ("C25_H4_READINESS_FLUSH", "C25_H4_READINESS_REQUEST")),
+    # The reviewed defect itself: no mark at all. A documented seven-label owner, because every guard above reads the
+    # mark; FATAL_BOUNDED and REENTRANT_GATE measure the gate wait, which this leaves alone.
     ("w2-hostrt-b H4: fatal removal leaves the tray unmarked", H4_TRAY,
      b"            fatalRemoval = true;\n            bool gateTaken = false;",
      b"            fatalRemoval = false;\n            bool gateTaken = false;",
      HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
      ("C25_H4_FATAL_FLUSH", "C25_H4_FATAL_REQUEST", "C25_H4_FATAL_ASSIGN", "C25_H4_INFLIGHT_NO_ACK",
-      "C25_H4_MARK_BEFORE_GATE")),
+      "C25_H4_MARK_BEFORE_GATE", "C25_H4_READINESS_FLUSH", "C25_H4_READINESS_REQUEST")),
 )
 
 CASES += (

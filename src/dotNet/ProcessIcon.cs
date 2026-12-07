@@ -31,8 +31,11 @@ namespace DesktopAICompanion
         //      before acting: AssignTrayIcon, FlushPendingBalloon, RequestBalloon and ReassertIcon. The presence timer
         //      checks it before it probes. A shell add already inside the gate when the fatal step starts completes
         //      before the delete, unless the gate wait runs out.
-        //   4. Submit checks fatalRemoval again after sendBalloon returns, so a send still in progress when the fatal
-        //      step began is never acknowledged, whether or not the gate wait ran out.
+        //   4. Submit, the one path to sendBalloon, checks fatalRemoval immediately before the send. The entry checks in
+        //      step 3 run before balloonAvailability(), which can query the shell, and the whole fatal step (mark, timed
+        //      out wait, delete) can complete during that query (Codex re-review of b5f5d88b), so no send starts after
+        //      the mark is visible. Submit checks it again after sendBalloon returns, so a send still in progress when
+        //      the fatal step began is never acknowledged, whether or not the gate wait ran out.
         // Monitor is reentrant: a fatal exception raised on the UI thread while it holds the gate reaches the fatal step on
         // that same thread, which takes the gate at once instead of waiting out the bound.
         private readonly object trayGate = new object();
@@ -298,6 +301,11 @@ namespace DesktopAICompanion
                 }
                 void Submit()
                 {
+                    // The last admission point before the send, read after the readiness observation (see trayGate).
+                    // Refused here, the notice is never acknowledged, so it shows on the next launch. A queued notice
+                    // was already taken out of pendingBalloon by FlushPendingBalloon; that is intended, because nothing
+                    // in an exiting process may deliver it.
+                    if (fatalRemoval) return;
                     if (!sendBalloon(title, text, onClicked) || onSubmitted == null) return;
                     // Read again after the send: a send that overlapped the fatal removal is never acknowledged.
                     if (fatalRemoval) return;
