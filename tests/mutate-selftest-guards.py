@@ -40420,6 +40420,37 @@ CASES += (
      "private-dacl-readback: the witness parent has its protected explicit access rule"),
 )
 
+# N-host-module-staging-long-path-01 (marathon 1201, lane longpath): each CreateFileW path argument on the staging and removal
+# paths goes through ParityTracePaths.LongPathForm, since the apphost declares no longPathAware. Each row puts one site back on the
+# plain path; the labels are that site's own cases in --module-host-selftest, whose paths are measured past 260 characters.
+LONGPATH_UPDATE_DIRECTORIES = os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleUpdateDirectories.cs")
+LONGPATH_REMOVAL_TARGET = os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleRemovalTarget.cs")
+CASES += (
+    ("longpath: the staging folders are opened by their plain path again",
+     LONGPATH_UPDATE_DIRECTORIES,
+     b"            var handle = CreateFileW(DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(path), TraverseAndReadAttributes,\n",
+     b"            var handle = CreateFileW(path, TraverseAndReadAttributes,\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("longpath-staging: PrepareStagingDirectory stages a folder past 260 characters and Present answers true",
+      "longpath-staging: PrepareAttemptDirectory makes an attempt folder past 260 characters and Present answers true",
+      "longpath-staging: under a staging root itself past 260 characters both folders are made and Present answers true")),
+    ("longpath: the uninstall opens its folders by their plain path again",
+     LONGPATH_REMOVAL_TARGET,
+     b"            SafeFileHandle handle = CreateFileW(DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(path), access,\n",
+     b"            SafeFileHandle handle = CreateFileW(path, access,\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("longpath-removal: OpenDirectory opens a module folder past 260 characters",
+      "longpath-removal: the uninstall removes a module folder past 260 characters",
+      "longpath-removal: the uninstall removes a module under a modules folder itself past 260 characters")),
+    ("longpath: FolderThere opens the module folder by its plain path again",
+     LONGPATH_REMOVAL_TARGET,
+     b"            using (SafeFileHandle child = CreateFileW(DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(Path.Combine(root, folder)),\n",
+     b"            using (SafeFileHandle child = CreateFileW(Path.Combine(root, folder),\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("longpath-removal: FolderThere answers true for a module folder present past 260 characters and false for one absent",
+      "longpath-removal: the launch settles a placement past 260 characters by what is there")),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this

@@ -63,8 +63,11 @@ namespace DesktopAICompanion.Plugins
             // Traverse participates in share checks so an open ancestor denies rename until disposal.
             // The receipt can live under one of these ancestors. Its writer also needs write sharing there.
             uint access = ReadAttributes | (forRemoval ? DeleteAccess : Traverse);
-            SafeFileHandle handle = CreateFileW(path, access, forRemoval ? FileShare.Read : FileShare.ReadWrite,
-                IntPtr.Zero, 3, OpenReparsePoint | BackupSemantics, IntPtr.Zero);
+            // The long form (N-host-module-staging-long-path-01): with no longPathAware manifest a plain path of 260 characters
+            // or more answered ERROR_PATH_NOT_FOUND. Callers pass full paths (GetFullPath, DirectoryInfo.FullName, a
+            // validated folder name under one). FinalPath answers the \\?\ spelling either way, so the receipt is unchanged.
+            SafeFileHandle handle = CreateFileW(DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(path), access,
+                forRemoval ? FileShare.Read : FileShare.ReadWrite, IntPtr.Zero, 3, OpenReparsePoint | BackupSemantics, IntPtr.Zero);
             try
             {
                 if (handle.IsInvalid || !GetFileInformationByHandleEx(handle, AttributeTagInfo, out AttributeTag info, 8))
@@ -89,8 +92,9 @@ namespace DesktopAICompanion.Plugins
             string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(modulesRoot));
             // Held while the child is opened, so a "not found" is about this modules folder.
             using (OpenDirectory(root, false))
-            using (SafeFileHandle child = CreateFileW(Path.Combine(root, folder), ReadAttributes,
-                FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3, OpenReparsePoint | BackupSemantics, IntPtr.Zero))
+            // The long form, as OpenDirectory's: a plain path past the limit answered 3, not 2, and threw for a folder there.
+            using (SafeFileHandle child = CreateFileW(DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(Path.Combine(root, folder)),
+                ReadAttributes, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3, OpenReparsePoint | BackupSemantics, IntPtr.Zero))
             {
                 if (child.IsInvalid)
                 {
