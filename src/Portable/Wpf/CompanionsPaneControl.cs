@@ -270,8 +270,12 @@ namespace DesktopAICompanion.Wpf
                     text = unfinished.InConflict
                         ? "The record of what the app installed for “" + entryId + "” reads whole, but " + unfinished.Reason +
                           ". The record still shows which files the app wrote, and the app removes none of them while the record is in conflict."
+                        : unfinished.StandInName != null
+                        ? "The app found no catalog record for “" + entryId + "”. Its folder contains a file named " + unfinished.StandInName + ". The app removes none of its files."
                         : unfinished.NotRead
                         ? "The app cannot tell what it installed for “" + entryId + "” (" + unfinished.Reason + "). The app removes none of its files."
+                        : unfinished.RecordAbsent
+                        ? "The app found no catalog record for “" + entryId + "” (" + unfinished.Reason + "). The app removes none of its files."
                         : "The record of what the app installed for “" + entryId + "” is damaged (" + unfinished.Reason + "). The app removes none of its files.";
                     action = "Show what stays";
                     break;

@@ -134,7 +134,11 @@ namespace DesktopAICompanion
         public CatalogInstallRecord Record;
         public string Reason = "";
         public string Sha = "";
-        public bool Conflict;
+        public bool ConflictMarkerPresent;
+        public CatalogFileState IntentState;
+        public bool ListedReplace;
+        public bool RecordNameNotAFile;
+        public bool Conflict { get { return ConflictMarkerPresent || IntentState != CatalogFileState.Absent || ListedReplace; } }
         public bool Damaged { get { return Status == CatalogRecordStatus.Invalid || Status == CatalogRecordStatus.Unreadable; } }
 
         public CatalogFileObservation Observation
@@ -178,6 +182,7 @@ namespace DesktopAICompanion
         /// record in conflict: what stays of a damaged card (Show what stays) says so, never that the app cannot show it
         /// wrote it (N-audit-1201-F-C36, round 4).</summary>
         ProvenInConflict,
+        RecordInConflict,
     }
 
     /// <summary>One file or folder left in the library, by its path relative to the library ("fox\notes.txt").</summary>
@@ -244,6 +249,7 @@ namespace DesktopAICompanion
         /// <summary>What recovery (reconciliation) kept while this plan was made: history, reported with the outcome, never
         /// part of what the plan is compared on.</summary>
         public readonly List<CatalogLeft> Recovered = new List<CatalogLeft>();
+        public readonly List<string> RecoveryActions = new List<string>();
         /// <summary>Other library copies of this pack's members ("key: id"), reported and never touched.</summary>
         public readonly List<string> Shadowed = new List<string>();
         public readonly List<string> Blocked = new List<string>();
@@ -251,6 +257,7 @@ namespace DesktopAICompanion
         public readonly List<string> Reservation = new List<string>();
         /// <summary>Why the entry's record cannot be used; then only a set-aside (when offered) lets the plan go on.</summary>
         public string RecordProblem;
+        public bool StandInNotAFile;
         /// <summary>The record-family file a set-aside renames, or null when none may be offered (unreadable, A5).</summary>
         public string SetAsideFile;
         public string SetAsideSha = "";
@@ -352,11 +359,14 @@ namespace DesktopAICompanion
         public bool MainLeft;
         public readonly List<string> Written = new List<string>();
         public readonly List<string> Removed = new List<string>();
+        public readonly List<string> RecoveryActions = new List<string>();
         public readonly List<CatalogLeft> Left = new List<CatalogLeft>();
         public readonly List<string> Shadowed = new List<string>();
         public readonly List<string> DroppedKeys = new List<string>();
         public string Refusal;
         public string Error;
+        /// <summary>The record changed at the first Execute check, before it wrote any companion files.</summary>
+        public bool RecordChangedBeforeWriting;
         /// <summary>A damaged record was set aside during this operation: where its copy was kept ("id\\name").</summary>
         public string SetAsideAs;
         /// <summary>A set-aside that did not happen but left the copy it made (not confirmed removed): "id\\name" as it was
@@ -372,11 +382,9 @@ namespace DesktopAICompanion
         /// review of 0d823e9e; round 9, review of c9540453: only the stopped answer had it). Set on the yes, from what the
         /// question was about, and carried by Execute with <see cref="SetAsideAs"/>.</summary>
         public bool SetAsideInConflict;
-        /// <summary>A set-aside that went on with the conflict marker still beside the fresh record: "id\\name (why)"
-        /// (round 6, Codex D's finding D). The companion is still in conflict, and the answer says so.</summary>
+        /// <summary>A marker the set-aside could not move, as "id\\name (why)".</summary>
         public string MarkerLeft;
-        /// <summary><see cref="MarkerLeft"/> carried by Execute from Ask (round 10, Codex D's review of d937db83, Q2): said as
-        /// what could not be moved when the record was set aside, never that the companion is still in conflict.</summary>
+        /// <summary>The marker was observed during the set-aside. The replan did not observe it, or Execute has run since.</summary>
         public bool MarkerLeftEarlier;
         /// <summary>A Damaged outcome whose record could not be read (in use, or another read failure), as opposed to one the
         /// app read and found damaged (round 10, Codex D's review of d937db83): its answer says the record was not read.</summary>
@@ -420,6 +428,9 @@ namespace DesktopAICompanion
         /// <summary>A Damaged card whose record reads whole but is in conflict: worded as Uninstall and Cancel word it, never as
         /// damaged (round 11, cat10 R11-4 e).</summary>
         public bool InConflict;
+        /// <summary>The readable stand-in observed in a folder without a canonical record.</summary>
+        public string StandInName;
+        public bool RecordAbsent;
     }
 
     /// <summary>
@@ -505,9 +516,11 @@ namespace DesktopAICompanion
                     else folder.RemoveIfUnchanged(CatalogTickInstall.IntentFileName, intentSha);
                 }
                 if (act.Now != null && act.Now.State == CatalogFileState.Hashed) Expected = act.Now;
-                return displaced
-                    ? "the record was changed by another writer while this operation replaced it (" + act + "); the entry is in conflict"
-                    : "the record could not be written: " + act;
+                if (!displaced) return "the record could not be written: " + act;
+                if (!Displaced) return "the app could not confirm whether the record was replaced (" + act + "); the entry is in conflict";
+                if (act.Result == CatalogActResult.Conflict)
+                    return "the record was replaced, but the app could not verify the result (" + act + "); the entry is in conflict";
+                return "the record was replaced and its backup was kept (" + act + "); the entry is in conflict";
             }
         }
 
@@ -662,8 +675,9 @@ namespace DesktopAICompanion
             CatalogFileObservation seen = CatalogFiles.Read(path, MaximumRecordBytes, out raw);
             var read = new CatalogRecordRead();
             string folder = Path.GetDirectoryName(path);
-            read.Conflict = CatalogFiles.Observe(Path.Combine(folder, ConflictFileName)).State != CatalogFileState.Absent ||
-                            CatalogFiles.Observe(Path.Combine(folder, IntentFileName)).State != CatalogFileState.Absent;
+            read.ConflictMarkerPresent = CatalogFiles.Observe(Path.Combine(folder, ConflictFileName)).State != CatalogFileState.Absent;
+            if (!read.ConflictMarkerPresent) read.IntentState = CatalogFiles.Observe(Path.Combine(folder, IntentFileName)).State;
+            read.RecordNameNotAFile = seen.State == CatalogFileState.NotAFile;
             if (seen.State == CatalogFileState.Absent) { read.Status = CatalogRecordStatus.Absent; return read; }
             if (seen.State != CatalogFileState.Hashed)
             {
@@ -678,7 +692,7 @@ namespace DesktopAICompanion
             string reason;
             CatalogInstallRecord record = Validate(text, entryId, out reason);
             if (record == null) { read.Status = CatalogRecordStatus.Invalid; read.Reason = reason; return read; }
-            if (record.Pending != null && record.Pending.Replacing.Count > 0) read.Conflict = true;
+            read.ListedReplace = record.Pending != null && record.Pending.Replacing.Count > 0;
             read.Status = CatalogRecordStatus.Valid;
             read.Record = record;
             return read;
@@ -894,15 +908,17 @@ namespace DesktopAICompanion
             return new UTF8Encoding(false).GetBytes(o.ToJsonString());
         }
 
-        /// <summary>Turn the record's intent file into the durable conflict marker, through the handle that proved it.</summary>
-        internal static void MarkConflict(CatalogFolder folder, string intentSha)
+        /// <summary>Turn the record's intent file into the durable conflict marker, through the handle that proved it. Returns the new name only after the rename succeeds.</summary>
+        internal static string MarkConflict(CatalogFolder folder, string intentSha)
         {
             for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
             {
                 string target = n == 1 ? ConflictFileName : ConflictFileName + "-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 CatalogAct renamed = folder.RenameIfUnchanged(IntentFileName, intentSha, target);
-                if (renamed.Result != CatalogActResult.Exists) return;
+                if (renamed.Result == CatalogActResult.Done) return target;
+                if (renamed.Result != CatalogActResult.Exists) break;
             }
+            return null;
         }
 
         // ---- what proves what (design 1.2) ------------------------------------------------------------------------------
@@ -1076,7 +1092,8 @@ namespace DesktopAICompanion
                 {
                     if (string.Equals(other, id, StringComparison.OrdinalIgnoreCase)) continue;
                     string otherUnlisted;
-                    List<string> otherFamily = FamilyNames(libraryRoot, other, null, out otherUnlisted);
+                    var otherFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    List<string> otherFamily = FamilyNames(libraryRoot, other, otherFiles, out otherUnlisted);
                     if (otherFamily != null && otherFamily.Count == 0) continue;
                     CatalogRecordRead otherRead = ReadRecord(other, libraryRoot);
                     if (otherRead.Status == CatalogRecordStatus.Valid) continue;
@@ -1089,7 +1106,8 @@ namespace DesktopAICompanion
                         (otherRead.Status == CatalogRecordStatus.Invalid ? "holds a damaged record"
                         : otherRead.Status == CatalogRecordStatus.Unreadable ? "holds a record the app could not read (" + otherRead.Reason + ")"
                         : otherFamily == null ? "could not be listed (" + otherUnlisted + ")"
-                        : "holds the app's record files but no record") };
+                        : otherFiles.Count == 0 ? "has entries at the app's record names but no record file"
+                              : "holds the app's record files but no record") };
                 }
 
             CatalogFileObservation stamp = CatalogFiles.Observe(MemberPath(libraryRoot, id, StampFileName));
@@ -1195,7 +1213,8 @@ namespace DesktopAICompanion
         /// "approved" backup is the user's and is kept; on a mismatch the backup is kept and the written row for that file
         /// is DROPPED in the same record write. Returns null, or why it could not finish.
         /// </summary>
-        internal static string Reconcile(string entryId, string libraryRoot, CatalogSeams seams, List<CatalogLeft> kept)
+        internal static string Reconcile(string entryId, string libraryRoot, CatalogSeams seams, List<CatalogLeft> kept,
+            List<string> recoveryActions = null)
         {
             CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, entryId);
             if (open.Result == CatalogActResult.AlreadyAbsent) return null;
@@ -1226,28 +1245,38 @@ namespace DesktopAICompanion
                     // record renames it to catalog.install.json.kept-n BEFORE its intent becomes the conflict marker, and a
                     // stop between the two looks the same apart from that copy, so then the conflict stands, as before.
                     bool settled = written && backupSeen.State == CatalogFileState.Absent && !HoldsKeptRecord(libraryRoot, entryId);
-                    if (clean || settled)
+                    // Before File.Replace the old bytes remain, the new bytes differ, and there is no backup or active conflict marker.
+                    // Kept files and numbered markers from earlier writes can survive an accepted set-aside.
+                    bool notReplaced = named && IsWriterRecordFile(backup) && IsSha(newSha) && canonical.State == CatalogFileState.Hashed &&
+                        canonical.Hash == oldSha && oldSha != newSha && backupSeen.State == CatalogFileState.Absent &&
+                        folder.Observe(ConflictFileName).State == CatalogFileState.Absent;
+                    if (clean || settled || notReplaced)
                     {
                         if (clean)
                         {
                             CatalogAct gone = folder.RemoveIfUnchanged(backup, oldSha);
                             if (!gone.Succeeded) return "the record's earlier copy could not be removed: " + gone;
+                            if (gone.Result == CatalogActResult.Done) RecordRecoveryRemoval(recoveryActions, entryId, backup);
                         }
                         // Said, never ignored: an intent left behind reads as an unresolved replace (KindOf Damaged), and a
                         // plan would then offer a set-aside of a record that is fine. Stopped here, the next attempt
                         // settles it.
                         CatalogAct intentGone = folder.RemoveIfUnchanged(IntentFileName, intentSeen.Hash);
                         if (!intentGone.Succeeded) return "the record's replace intent could not be removed: " + intentGone;
+                        if (intentGone.Result == CatalogActResult.Done) RecordRecoveryRemoval(recoveryActions, entryId, IntentFileName);
                     }
                     else
                     {
                         if (backupSeen.State == CatalogFileState.Hashed)
                         {
                             CatalogDisplaced d = folder.KeepAs(backup, RecordFileName, backupSeen.Hash);
+                            if (d.Name != null && d.Name != backup && !d.Unresolved)
+                                RecordRecoveryRename(recoveryActions, entryId, backup, d.Name);
                             if (d.Name != null && kept != null)
                                 kept.Add(new CatalogLeft { Path = entryId + "\\" + d.Name, Reason = CatalogLeftReason.PartialWrite });
                         }
-                        MarkConflict(folder, intentSeen.Hash);
+                        string marker = MarkConflict(folder, intentSeen.Hash);
+                        if (marker != null) RecordRecoveryRename(recoveryActions, entryId, IntentFileName, marker);
                         return null;
                     }
                 }
@@ -1280,6 +1309,7 @@ namespace DesktopAICompanion
                     {
                         CatalogAct gone = folder.RemoveIfUnchanged(row.Backup, row.OldSha256);
                         if (!gone.Succeeded) return id + "\\" + row.Backup + ": " + gone;
+                        if (gone.Result == CatalogActResult.Done) RecordRecoveryRemoval(recoveryActions, id, row.Backup);
                     }
                     else
                     {
@@ -1287,6 +1317,7 @@ namespace DesktopAICompanion
                         {
                             CatalogDisplaced d = folder.KeepAs(row.Backup, name, backupSeen.Hash);
                             if (d.Unresolved || d.Missing) return id + "\\" + row.Backup + ": " + d.Describe();
+                            if (d.Name != null && d.Name != row.Backup) RecordRecoveryRename(recoveryActions, id, row.Backup, d.Name);
                             if (kept != null) kept.Add(new CatalogLeft { Path = id + "\\" + d.Name, Reason = CatalogLeftReason.YourCopy });
                         }
                         else if (backupSeen.State != CatalogFileState.Absent) return id + "\\" + row.Backup + " " + backupSeen;
@@ -1296,6 +1327,18 @@ namespace DesktopAICompanion
                 record.Pending.Replacing.Remove(row);
             }
             return guard.Write(record, seams, kept);
+        }
+
+        // Completed filesystem actions, in order. A missing backup or an unsuccessful rename is not a change.
+        // This history belongs to the operation that recovered the files, not to the record or the approval signature.
+        private static void RecordRecoveryRemoval(List<string> actions, string id, string file)
+        {
+            if (actions != null) actions.Add("Recovery removed " + id + "\\" + file + ".");
+        }
+
+        private static void RecordRecoveryRename(List<string> actions, string id, string from, string to)
+        {
+            if (actions != null) actions.Add("Recovery renamed " + id + "\\" + from + " to " + id + "\\" + to + ".");
         }
 
         /// <summary>Whether the entry's folder holds a kept copy of a record (catalog.install.json.kept-n), the trace a
@@ -1412,14 +1455,16 @@ namespace DesktopAICompanion
         /// KindOf (N-audit-1201-F-C45, round 4). <paramref name="files"/>: the names among them that are plain files.
         /// <paramref name="notRead"/>: the reason is what a look at a listed file found (it could not be read, or was gone),
         /// not damage, so the card says it so (round 9).</summary>
-        private static string FamilyProblem(string libraryRoot, string id, List<string> family, HashSet<string> files, out bool notRead)
+        private static string FamilyProblem(string libraryRoot, string id, List<string> family, HashSet<string> files, out bool notRead, out string standInName)
         {
             notRead = false;
+            standInName = null;
             foreach (string name in family)
                 if (IsRecordStandIn(name))
                 {
                     CatalogFileObservation seen = StandInSeen(libraryRoot, id, name, files);
                     notRead = seen != null && (seen.State == CatalogFileState.Unreadable || seen.State == CatalogFileState.Absent);
+                    if (seen != null && seen.State == CatalogFileState.Hashed) standInName = name;
                     return StandInProblem(name, files.Contains(name), seen);
                 }
             return "its folder holds " + string.Join(", ", family.ToArray()) + " and no record";
@@ -1669,6 +1714,7 @@ namespace DesktopAICompanion
                 case CatalogLeftReason.Unreadable: return "could not be read: " + (detail ?? "");
                 case CatalogLeftReason.InUse: return "in use by another program; try again when it is closed";
                 case CatalogLeftReason.Link: return "a folder or a link, not a file the app wrote";
+                case CatalogLeftReason.RecordInConflict: return "the app's record reads whole, but " + detail;
                 case CatalogLeftReason.RecordDamaged: return "the app's record of what it installed, which is damaged: " + (detail ?? "");
                 case CatalogLeftReason.NotYetRemoved: return "written by the app and still as it wrote it, not removed yet because the removal stopped first; running it again removes it if it is still unchanged";
                 case CatalogLeftReason.Unrecognised: return "named like one of the app's record files, but the app has no record of where it came from";
@@ -1681,9 +1727,20 @@ namespace DesktopAICompanion
             }
         }
 
+        private static string RemovalAfterRecovery(TickInstallOutcome outcome, string answer)
+        {
+            if (outcome.RecoveryActions.Count == 0) return answer;
+            return string.Join(" ", outcome.RecoveryActions) + "\n\nRemoval result after recovery\n" + answer;
+        }
+
         /// <summary>What an uninstall says when it is over (design 2.6): the damaged card, or the result and the list of
         /// what stays. Every file is listed (amendment A5).</summary>
         internal static string ResultText(string display, TickInstallOutcome outcome, string libraryRoot)
+        {
+            return RemovalAfterRecovery(outcome, ResultTextAfterSurvey(display, outcome, libraryRoot));
+        }
+
+        private static string ResultTextAfterSurvey(string display, TickInstallOutcome outcome, string libraryRoot)
         {
             var sb = new StringBuilder();
             if (outcome.Damaged && outcome.RecordInConflict)
@@ -1715,6 +1772,12 @@ namespace DesktopAICompanion
                   .Append("Other folders installed with it cannot be identified without that record.");
                 return sb.ToString();
             }
+            if (outcome.RecoveryActions.Count > 0 && outcome.Refusal != null)
+            {
+                sb.Append(StatusTextAfterSurvey(display, outcome));
+                AppendLeft(sb, outcome.Left, libraryRoot);
+                return sb.ToString();
+            }
             if (!outcome.Complete)
                 sb.Append("Couldn't finish uninstalling “").Append(display).Append("”: ").Append(outcome.Error ?? outcome.Refusal ?? "it stopped")
                   .Append(". Nothing more was removed; Uninstall again to finish.");
@@ -1735,6 +1798,11 @@ namespace DesktopAICompanion
         /// <summary>The status line after an uninstall (design 2.6).</summary>
         internal static string StatusText(string display, TickInstallOutcome outcome)
         {
+            return RemovalAfterRecovery(outcome, StatusTextAfterSurvey(display, outcome));
+        }
+
+        private static string StatusTextAfterSurvey(string display, TickInstallOutcome outcome)
+        {
             if (outcome.Damaged && outcome.RecordInConflict)
                 return "“" + display + "” was not uninstalled: its record reads whole, but " + outcome.DamagedReason + ". Nothing was removed.";
             if (outcome.Damaged && outcome.RecordAbsent)
@@ -1753,9 +1821,14 @@ namespace DesktopAICompanion
         /// <summary>What a local cancel (or Clear) says (design 2.6).</summary>
         internal static string CancelText(string id, TickInstallOutcome outcome, string libraryRoot)
         {
+            return RemovalAfterRecovery(outcome, CancelTextAfterSurvey(id, outcome, libraryRoot));
+        }
+
+        private static string CancelTextAfterSurvey(string id, TickInstallOutcome outcome, string libraryRoot)
+        {
             if (outcome.Damaged && outcome.RecordInConflict)
-                return "Nothing was removed. The record of what the unfinished download of “" + id + "” wrote reads whole, but " + outcome.DamagedReason +
-                    ". The record still shows which files the download wrote, in every folder it names, and the app removes none of them while the " +
+                return "Nothing was removed. The record of what the app installed for “" + id + "” reads whole, but " + outcome.DamagedReason +
+                    ". The record still shows which files the app wrote, in every folder it names, and the app removes none of them while the " +
                     "record is in conflict.\n\nEverything stays where it is:\n" + LeftList(outcome.Left);
             if (outcome.Damaged)
             {
@@ -1847,7 +1920,7 @@ namespace DesktopAICompanion
                 return SetAsideSubject(display, outcome) + " was set aside as " + outcome.SetAsideAs + MarkerClause(outcome) +
                     ". " + StoppedBefore + ": " + outcome.Refusal + ".";
             if (outcome.SetAsideLeft != null)
-                return SetAsideSubject(display, outcome) + " was not set aside: " + outcome.Refusal + ". " + StoppedBefore + ".";
+                return SetAsideSubject(display, outcome) + " was copied, but " + outcome.Refusal + ". " + StoppedBefore + ".";
             return NotInstalledText + outcome.Refusal + ".";
         }
 
@@ -1895,8 +1968,7 @@ namespace DesktopAICompanion
         /// <summary>
         /// What the Companions pane says of a download or update that did not finish (its ReportUnfinished): the whole answer,
         /// which the pane offers in its result dialog when the status line clips it, and in <paramref name="shown"/> the status
-        /// line. A refusal is RefusalText; an error is the set-aside sentence, "Couldn't finish", the error, and that the next
-        /// attempt finishes it. One formatter for the pane and --catalog-selftest, so the test reads what the pane shows
+        /// line. A refusal is RefusalText; an error is the set-aside sentence, "Couldn't finish", the error, and what to expect on a retry. One formatter for the pane and --catalog-selftest, so the test reads what the pane shows
         /// (round 11 closing fix, lead row 507, F3: the test built its own copy of this text).
         /// </summary>
         internal static string UnfinishedText(string display, TickInstallOutcome installed, bool isUpdate, out string shown)
@@ -1910,7 +1982,8 @@ namespace DesktopAICompanion
             // What a set-aside did is said on an error too, first, as on a refusal (Codex B's review of 087f2d88: a replace
             // that failed after a set-aside said nothing of the copy).
             string head = SetAsideSentence(display, installed) + "Couldn't finish " + (isUpdate ? "updating " : "downloading ") + display + ": ";
-            string tail = ". What was done is recorded; " + (isUpdate ? "Update" : "Download") + " again finishes it.";
+            string tail = installed.RecordChangedBeforeWriting ? ". The next attempt checks the companion library again."
+                : ". What was done is recorded; " + (isUpdate ? "Update" : "Download") + " again finishes it.";
             shown = head + Wpf.PaneText.Short(installed.Error) + tail;
             return head + installed.Error + tail;
         }
@@ -1999,6 +2072,11 @@ namespace DesktopAICompanion
                 }
                 string name = listed.Path.Substring(id.Length + 1);
                 bool topFile = name.IndexOf('\\') < 0 && !listed.Folder && listed.Reason.Length == 0;
+                // A directory can be listed by a child instead of by its own name. It occupies the recorded
+                // main path, so the fallback for rows missing from the listing must not schedule it for removal.
+                if (isEntry && !topFile && (string.Equals(name, FileName, StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith(FileName + "\\", StringComparison.OrdinalIgnoreCase)))
+                    seen.Add(id + "/" + FileName);
                 if (isEntry && topFile && string.Equals(name, RecordFileName, StringComparison.OrdinalIgnoreCase)) continue;
                 if (isEntry && topFile && temporaries != null && IsRecordTemporary(name))
                 {
@@ -2021,6 +2099,17 @@ namespace DesktopAICompanion
                 string provenSha = topFile ? ProvenSha(proof, file) : null;
                 if (provenSha == null)
                 {
+                    if (isEntry && topFile && string.Equals(name, UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        CatalogFileObservation legacy = ObserveHeld(libraryRoot, id, name);
+                        if (legacy.State == CatalogFileState.Absent) continue;
+                        if (legacy.State == CatalogFileState.Unreadable || legacy.State == CatalogFileState.NotAFile)
+                        {
+                            left.Add(new CatalogLeft { Path = listed.Path, Reason = legacy.State == CatalogFileState.NotAFile ? CatalogLeftReason.Link :
+                                legacy.InUse ? CatalogLeftReason.InUse : CatalogLeftReason.Unreadable, Detail = legacy.Reason });
+                            continue;
+                        }
+                    }
                     left.Add(LeftFor(listed.Path, name, listed, plannedNoRow, released));
                     continue;
                 }
@@ -2105,7 +2194,7 @@ namespace DesktopAICompanion
             foreach (CatalogPackFile m in members) plan.Members.Add(m.Clone());
             if (reconcile)
             {
-                string unsettled = Reconcile(plan.Entry, libraryRoot, null, plan.Recovered);
+                string unsettled = Reconcile(plan.Entry, libraryRoot, null, plan.Recovered, plan.RecoveryActions);
                 if (unsettled != null) plan.Blocked.Add(unsettled);
             }
             plan.Record = ReadRecord(plan.Entry, libraryRoot);
@@ -2139,6 +2228,7 @@ namespace DesktopAICompanion
                         CatalogFileObservation seen = ObserveStandIn(MemberPath(libraryRoot, plan.Entry, name));
                         // Worded by the same rule it was matched by (N-audit-1201-F-C45, round 4: a marker spelled in mixed
                         // case was called an unreleased build's record in the question).
+                        plan.StandInNotAFile = seen.State == CatalogFileState.NotAFile;
                         plan.RecordProblem = StandInProblem(name, familyFiles.Contains(name), seen);
                         if (seen.State == CatalogFileState.Hashed) { plan.SetAsideFile = name; plan.SetAsideSha = seen.Hash; }
                         else plan.Blocked.Add(name + " could not be read (" + seen + ")");
@@ -2299,7 +2389,9 @@ namespace DesktopAICompanion
                 if (plan.SetAsideFile == null)
                 {
                     // Round 10 (R9-1): the reason only; the answer's opening says what the app did not do.
-                    outcome.Refusal = "the record of what the app installed for " + display + " could not be read (" + plan.RecordProblem + ")";
+                    outcome.Refusal = plan.Record.RecordNameNotAFile || plan.StandInNotAFile
+                        ? RecordProblemWithoutFile(plan)
+                        : "the record of what the app installed for " + display + " could not be read (" + plan.RecordProblem + ")";
                     return null;
                 }
                 // The question is asked outside the lease; the yes is bound to the damage as it was seen (the record's
@@ -2307,6 +2399,11 @@ namespace DesktopAICompanion
                 string damageSeen = DamageSignature(plan.Entry, libraryRoot);
                 if (!ask(SetAsideQuestion(plan, display)))
                 {
+                    if (plan.Record != null && plan.Record.Status == CatalogRecordStatus.Absent)
+                    {
+                        outcome.Refusal = "the app found no install record for “" + display + "”, and you kept the file at " + plan.SetAsideFile;
+                        return null;
+                    }
                     // A record in conflict reads whole, as the question says (round 7, Codex D's review of 9c5d28bb: the
                     // answer to a no called it damaged).
                     outcome.Refusal = plan.Record != null && plan.Record.Status == CatalogRecordStatus.Valid && plan.Record.Conflict
@@ -2358,6 +2455,8 @@ namespace DesktopAICompanion
                 // A conflict marker the set-aside could not move is said, with why (round 6, Codex D's finding D).
                 if (markerLeft != null) outcome.MarkerLeft = plan.Entry + "\\" + ConflictFileName + " (" + markerLeft + ")";
                 plan = replan();
+                // Only a replan that observed the marker can still describe it as present.
+                if (outcome.MarkerLeft != null) outcome.MarkerLeftEarlier = !plan.Record.ConflictMarkerPresent;
                 if (plan.Busy) { outcome.Refusal = BusyText; return null; }
                 if (plan.RecordProblem != null) { outcome.Refusal = plan.RecordProblem; return null; }
             }
@@ -2376,6 +2475,13 @@ namespace DesktopAICompanion
                 return null;
             }
             return CatalogConsent.To(plan);
+        }
+
+        private static string RecordProblemWithoutFile(TickInstallPlan plan)
+        {
+            if (plan.Record.RecordNameNotAFile)
+                return "a folder or other item that is not a plain file occupies the name " + RecordFileName;
+            return plan.RecordProblem;
         }
 
         /// <summary>What makes the entry's record damaged, as it is now: the record's status and bytes, and what is at the
@@ -2397,23 +2503,29 @@ namespace DesktopAICompanion
 
         internal static string SetAsideQuestion(TickInstallPlan plan, string display)
         {
-            // A record that reads whole still shows which files the app wrote (N-audit-1201-F-C36, round 5: the question said
-            // the app cannot tell, of the plan built from a record in conflict). Setting it aside is what stops it counting:
-            // the copy is kept, the fresh record proves none of the files the old one did, and the conflict marker goes aside
-            // when it can. Round 6 (Codex D's review of 5f9d620a, finding D): said as SetAside does it. The copy may take a
-            // numbered name, and the marker goes aside only as a plain file under a free name; one that stays is reported
-            // afterwards (MarkerLeft), and the companion is still in conflict.
-            if (plan.Record != null && plan.Record.Status == CatalogRecordStatus.Valid && plan.Record.Conflict)
-                return "The record of what the app installed for “" + display + "” reads whole, but " + plan.RecordProblem + ". It still " +
-                    "shows which files the app wrote, but while it is in conflict the app changes nothing.\n\n" +
-                    "Set the record aside (it is kept beside the files as " + plan.SetAsideFile + ".damaged, or under a numbered name when that one is " +
-                    "taken) and go on? The app then starts a fresh record that shows none of the files the old one did, and sets the conflict " +
-                    "marker beside it aside when it is a plain file the app can rename; if it cannot, the app says so, and the companion stays " +
-                    "in conflict. Every file stays where it is; any the app can then not show it wrote is named before it is replaced, and none is removed.";
-            return "The record of what the app installed for “" + display + "” is damaged: " + plan.RecordProblem + ". The app " +
-                "cannot tell which of its files it wrote, so it changes nothing while that record is in use.\n\n" +
-                "Set the record aside (it is kept beside the files as " + plan.SetAsideFile + ".damaged, or under a numbered name when that one is " +
-                "taken) and go on? Every file stays where it is; any the app can then not show it wrote is named before it is replaced, and none is removed.";
+            bool whole = plan.Record != null && plan.Record.Status == CatalogRecordStatus.Valid && plan.Record.Conflict;
+            bool absent = plan.Record != null && plan.Record.Status == CatalogRecordStatus.Absent;
+            string recovery = plan.RecoveryActions.Count == 0 ? "" : "\n\n" + string.Join(" ", plan.RecoveryActions);
+            string opening;
+            if (whole)
+                opening = "The record of what the app installed for “" + display + "” reads whole, but " + plan.RecordProblem +
+                    ". It still shows which files the app wrote." + recovery;
+            else if (absent)
+                opening = "The app found no install record for “" + display + "”. It found a readable file at " + plan.SetAsideFile + " instead." + recovery;
+            else
+                opening = "The record of what the app installed for “" + display + "” is damaged: " + plan.RecordProblem +
+                    ". The app cannot tell which files it wrote." + recovery;
+
+            string selected = absent ? plan.SetAsideFile : "the record";
+            string question = "\n\nSet " + selected + " aside (it is kept beside the files as " + plan.SetAsideFile +
+                ".damaged, or under a numbered name when that one is taken) and go on? ";
+            string fresh = whole ? "The app then starts a fresh record that shows none of the files the old one did."
+                : "The app then starts a fresh install record.";
+            if (absent)
+                fresh += " After copying " + plan.SetAsideFile + ", the app removes the original if its bytes still match the copy.";
+            fresh += " If a conflict marker is present when the app checks after writing the fresh record, the app sets it aside when it can rename the file. If the marker stays, the app reports it.";
+            return opening + question + fresh +
+                " Setting the record aside leaves the companion files in place. The app asks before replacing a companion file it cannot show it wrote.";
         }
 
         internal static string ReplaceQuestion(TickInstallPlan plan, string display)
@@ -2522,9 +2634,9 @@ namespace DesktopAICompanion
             finally { foreach (FileStream h in held) h.Dispose(); }
             // Round 11 (cat10 R11-2): a replace that happened and displaced other bytes is said as one: the fresh record was
             // written over the record (RefusalText's stopped answer, with the copy's name), then the guard's reason, which
-            // says the entry is in conflict. "Could not be replaced" only when the guard wrote nothing.
+            // distinguishes a completed replace from one whose outcome it could not confirm.
             if (stop != null && guard.Displaced) { freshWritten = true; return stop; }
-            if (stop != null) return "the record could not be replaced (" + stop + "); its copy is kept as " + kept;
+            if (stop != null) return stop + "; its copy is kept as " + kept;
             Action<string> afterWrite = SetAsideWrittenSeam;
             if (afterWrite != null) afterWrite(entryId);
             open = CatalogFiles.OpenFolder(libraryRoot, entryId);
@@ -2652,7 +2764,15 @@ namespace DesktopAICompanion
         /// every replace question covered by it, exactly.</summary>
         internal static bool Admit(TickInstallPlan plan, CatalogConsent consent, TickInstallOutcome outcome)
         {
-            if (plan.RecordProblem != null) { outcome.Refusal = "the record of what the app installed is damaged (" + plan.RecordProblem + ")"; return false; }
+            if (plan.RecordProblem != null)
+            {
+                if (plan.Record.RecordNameNotAFile || plan.StandInNotAFile)
+                    outcome.Refusal = RecordProblemWithoutFile(plan);
+                else if (plan.Record.Status == CatalogRecordStatus.Unreadable)
+                    outcome.Refusal = "the record of what the app installed could not be read (" + plan.RecordProblem + ")";
+                else outcome.Refusal = "the record of what the app installed is damaged (" + plan.RecordProblem + ")";
+                return false;
+            }
             if (plan.Blocked.Count > 0) { outcome.Refusal = string.Join("; ", plan.Blocked.ToArray()); return false; }
             var missing = new List<string>();
             foreach (TickWrite w in plan.Questions) if (consent == null || !consent.Covers(w)) missing.Add(w.Shown);
@@ -2695,6 +2815,7 @@ namespace DesktopAICompanion
                 Step(seams, "execute:check:" + plan.Entry);
                 string stop = guard.Check();
                 // Round 10 (R9-1): only the operation that stopped, never "nothing was written".
+                outcome.RecordChangedBeforeWriting = stop != null;
                 if (stop != null) { outcome.Error = stop + ", so the app stopped before writing any of the companion's files"; return outcome; }
                 Directory.CreateDirectory(CompanionProvenance.SafeLibraryDirectory(plan.Entry, libraryRoot));
                 CatalogInstallRecord record = plan.ValidRecord != null ? plan.ValidRecord.Clone() : new CatalogInstallRecord { Entry = plan.Entry };
@@ -3093,7 +3214,7 @@ namespace DesktopAICompanion
             // here. What is damaged after that removes nothing.
             if (reconcile && !HasConflictMarker(entry, libraryRoot))
             {
-                string unsettled = Reconcile(entry, libraryRoot, seams, outcome.Left);
+                string unsettled = Reconcile(entry, libraryRoot, seams, outcome.Left, outcome.RecoveryActions);
                 if (unsettled != null) { outcome.Error = unsettled; return null; }
             }
             // ONE read of the record decides what the entry is, and a damaged outcome's flag, reason and list
@@ -3607,12 +3728,15 @@ namespace DesktopAICompanion
                         bool setAside = false;
                         foreach (string name in family) if (IsSetAsideCopy(name) && familyFiles.Contains(name)) setAside = true;
                         bool notRead;
+                        string standInName;
                         card = new CatalogUnfinished
                         {
                             Id = id, State = setAside ? CatalogUnfinishedState.SetAside : CatalogUnfinishedState.Damaged,
-                            Reason = FamilyProblem(libraryRoot, id, family, familyFiles, out notRead),
+                            Reason = FamilyProblem(libraryRoot, id, family, familyFiles, out notRead, out standInName),
                         };
                         card.NotRead = notRead;
+                        card.StandInName = standInName;
+                        card.RecordAbsent = read.Status == CatalogRecordStatus.Absent;
                         // Round 9: the copies, by the names the listing found, for the card's heading.
                         foreach (string name in family) if (IsSetAsideCopy(name) && familyFiles.Contains(name)) card.Copies.Add(id + "\\" + name);
                     }
@@ -3772,7 +3896,8 @@ namespace DesktopAICompanion
                 if (read.Status == CatalogRecordStatus.Unreadable)
                     return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.Unreadable, Detail = read.Reason };
                 string problem = RecordProblemOf(read);
-                if (problem != null) return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.RecordDamaged, Detail = problem };
+                if (problem != null) return new CatalogLeft { Path = listed.Path,
+                    Reason = read.Status == CatalogRecordStatus.Valid ? CatalogLeftReason.RecordInConflict : CatalogLeftReason.RecordDamaged, Detail = problem };
             }
             if (isEntry && plain && IsRecordStandIn(name))
             {
@@ -3844,10 +3969,15 @@ namespace DesktopAICompanion
         /// </summary>
         internal static CompanionFreshness Freshness(TickInstallPlan plan, string libraryRoot)
         {
-            // Round 11 (cat10 R11-4 d): a record problem the plan offers a set-aside for ranks as a damaged record, whose update
-            // asks first; one with no set-aside offered (Ask refuses with the problem) ranks as an unreadable file. What the
-            // Updates card says of either is FreshnessText's, by what was observed (round 11 closing fix, F1).
-            if (plan.RecordProblem != null) return plan.SetAsideFile != null ? CompanionFreshness.RecordDamaged : CompanionFreshness.Unreadable;
+            if (plan.RecordProblem != null)
+            {
+                CatalogRecordRead read = plan.Record;
+                if (read.Status == CatalogRecordStatus.Valid) return CompanionFreshness.RecordInConflict;
+                if (read.Status == CatalogRecordStatus.Invalid) return CompanionFreshness.RecordDamaged;
+                if (read.RecordNameNotAFile || plan.StandInNotAFile) return CompanionFreshness.RecordNameOccupied;
+                if (read.Status == CatalogRecordStatus.Absent) return CompanionFreshness.RecordMissing;
+                return CompanionFreshness.Unreadable;
+            }
             CatalogInstallRecord record = plan.ValidRecord;
             var writes = new List<TickWrite>();
             foreach (TickWrite w in plan.Writes) if (w.Name == FileName) writes.Add(w);
@@ -3904,15 +4034,24 @@ namespace DesktopAICompanion
                 // Row 521 (1): only the conflict marker stands until the record is set aside. Without it the conflict is a
                 // replace's intent left beside the record, or replace rows the record lists, and the Update click plans with its
                 // recovery first (PlanInstall reconciling), which settles a replace that finished and then asks nothing.
-                bool marked = CatalogFiles.Observe(MemberPath(libraryRoot, plan.Entry, ConflictFileName)).State != CatalogFileState.Absent;
-                if (marked)
+                if (read.ConflictMarkerPresent)
                     return record + " reads whole, but " + plan.RecordProblem + ", so nothing is changed until it is set aside. Updating asks first.";
-                bool intent = CatalogFiles.Observe(MemberPath(libraryRoot, plan.Entry, IntentFileName)).State != CatalogFileState.Absent;
-                return record + " reads whole, and " + (intent ? "a replace of it left its intent file behind" : "it lists a replace of the companion's files that did not finish") +
+                string cause;
+                switch (read.IntentState)
+                {
+                    case CatalogFileState.Hashed: cause = "a replace of it left its intent file behind"; break;
+                    case CatalogFileState.NotAFile: cause = "a folder or other item that is not a plain file occupies the name " + IntentFileName; break;
+                    case CatalogFileState.Unreadable: cause = "the app could not read what is at the name " + IntentFileName; break;
+                    default: cause = "it lists a replace of the companion's files that did not finish"; break;
+                }
+                return record + " reads whole, and " + cause +
                     ". Updating checks it again first, and asks before setting it aside only if it is still in conflict.";
             }
             if (read != null && read.Status == CatalogRecordStatus.Invalid)
                 return record + " is damaged, so nothing is changed until it is set aside. Updating asks first.";
+            if (read != null && read.RecordNameNotAFile)
+                return "A folder or other item occupies " + RecordFileName + ", where the catalog expects a record file. " +
+                    "Updating checks that name again and leaves the companion's files in place while it is occupied.";
             if (read != null && read.Status == CatalogRecordStatus.Unreadable)
                 return record + " could not be read (" + plan.RecordProblem + "), so whether it is current is unknown. Updating reads it " +
                     "again, and installs or updates nothing while it cannot.";
@@ -3922,7 +4061,7 @@ namespace DesktopAICompanion
                 // be; the planner's reason ("written by an unreleased build") is the name's, not an observation.
                 string held = string.Equals(plan.SetAsideFile, UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase)
                     ? "a file at the name " + plan.SetAsideFile + " (the name an unreleased build used for its record), where the record should be"
-                    : plan.SetAsideFile + " in its place (" + plan.RecordProblem + ")";
+                    : "a file at the conflict marker's name (" + plan.SetAsideFile + ")";
                 return "The app found no record of what the catalog installed for this companion; its folder holds " + held +
                     ", so nothing is changed until that file is set aside. Updating asks first.";
             }

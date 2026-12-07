@@ -451,8 +451,8 @@ namespace DesktopAICompanion
                     replaceShown.IndexOf(packHelper + "\\animations.xml" + because(CatalogLeftReason.ProvenInConflict, null), StringComparison.Ordinal) >= 0 &&
                     replaceShown.IndexOf(showReplace + "\\" + CatalogTickInstall.IntentFileName + because(CatalogLeftReason.PartialWrite, null), StringComparison.Ordinal) >= 0 &&
                     replaceShown.IndexOf(showReplace + "\\" + replaceBackup + because(CatalogLeftReason.PartialWrite, null), StringComparison.Ordinal) >= 0 &&
-                    replaceShown.IndexOf(showReplace + "\\" + CatalogTickInstall.RecordFileName + because(CatalogLeftReason.RecordDamaged, replaceKind), StringComparison.Ordinal) >= 0 &&
-                    replaceShown.IndexOf(CatalogTickInstall.ConflictProblem, StringComparison.Ordinal) >= 0;
+                    replaceShown.IndexOf(showReplace + "\\" + CatalogTickInstall.RecordFileName + because(CatalogLeftReason.RecordInConflict, replaceKind), StringComparison.Ordinal) >= 0 &&
+                    replaceShown.IndexOf("an interrupted replace left it in conflict", StringComparison.Ordinal) >= 0;
                 // Changed-file control: the helper holding other bytes is the user's, never the app's.
                 string changedShown = "";
                 bool changedSame = false;
@@ -559,7 +559,7 @@ namespace DesktopAICompanion
                 reload.Invoke(pane, null);
                 FrameworkElement markerCard = unfinishedCard(showMarker);
                 bool markerWorded = markerCard != null && TextOf(markerCard).Exists(t =>
-                    t.IndexOf("“" + showMarker + "” is damaged (" + CatalogTickInstall.ConflictProblem + ").", StringComparison.Ordinal) >= 0);
+                    t == "The app found no catalog record for “" + showMarker + "”. Its folder contains a file named " + mixedMarker + ". The app removes none of its files.");
                 string markerBefore = libraryFiles();
                 informed.Clear();
                 Button markerAction = FirstButton(markerCard);
@@ -567,12 +567,42 @@ namespace DesktopAICompanion
                 string markerShown = informed.Count > 0 ? informed[informed.Count - 1] : "";
                 bool markerSame = libraryFiles() == markerBefore;
                 DesktopAICompanion.Wpf.CompanionsPaneControl.RemoveFromScreenSeam = null;
-                ok &= Check(sb, "catalog uninstall (pane): F-C45 a conflict marker spelled in mixed case is the conflict on its card and in its Show what stays (" +
+                ok &= Check(sb, "catalog uninstall (pane): F-C45 a mixed-case marker without a record is named on the card and in Show what stays (" +
                     (markerCard == null ? "no card" : string.Join(" ", TextOf(markerCard).ToArray())) + "; " + (markerSame ? "unchanged" : "CHANGED") + "; shown: " +
                     markerShown.Replace("\n", " ") + "; taken off the screen: " + string.Join(", ", showScreened.ToArray()) + ")",
                     markerWorded && markerSame && markerShown.IndexOf("The app removes none of these files.", StringComparison.Ordinal) == 0 &&
-                    markerShown.IndexOf(showMarker + "\\" + mixedMarker + because(CatalogLeftReason.RecordDamaged, CatalogTickInstall.ConflictProblem), StringComparison.Ordinal) >= 0 &&
+                    markerShown.IndexOf(showMarker + "\\" + mixedMarker + because(CatalogLeftReason.RecordDamaged, "an interrupted replace left it in conflict"), StringComparison.Ordinal) >= 0 &&
                     showScreened.Count == 0);
+
+                File.Delete(Path.Combine(markerDir, mixedMarker));
+                Directory.CreateDirectory(Path.Combine(markerDir, mixedMarker));
+                reload.Invoke(pane, null);
+                FrameworkElement directoryCard = unfinishedCard(showMarker);
+                ok &= Check(sb, "catalog uninstall (pane): a directory at the marker name is described without claiming the missing record is damaged",
+                    directoryCard != null && TextOf(directoryCard).Contains("The app found no catalog record for “" + showMarker + "” " +
+                        "(a folder or other item that is not a plain file occupies the name " + mixedMarker +
+                        ", which the app keeps for the conflict marker). The app removes none of its files."));
+                Directory.Delete(Path.Combine(markerDir, mixedMarker));
+                File.WriteAllText(Path.Combine(markerDir, mixedMarker), "A note.");
+
+                // Supply the same installed file to the catalog diff and render its returned entries offscreen.
+                File.WriteAllBytes(Path.Combine(markerDir, "animations.xml"), bytes);
+                var markerCatalog = new RemoteCatalog();
+                markerCatalog.Pets.Add(new CatalogCompanion { Id = showMarker, Name = showMarker, Sha256 = CompanionProvenance.HashBytes(bytes) });
+                MethodInfo diffStale = paneType.GetMethod("DiffStale", BindingFlags.Static | BindingFlags.NonPublic);
+                MethodInfo renderUpdates = paneType.GetMethod("RenderUpdates", BindingFlags.Instance | BindingFlags.NonPublic);
+                FieldInfo updatesGrid = paneType.GetField("_updatesGrid", BindingFlags.Instance | BindingFlags.NonPublic);
+                var updateLines = new List<string>();
+                if (diffStale != null && renderUpdates != null && updatesGrid != null)
+                {
+                    object entries = diffStale.Invoke(null, new object[] { markerCatalog });
+                    renderUpdates.Invoke(pane, new[] { entries });
+                    updateLines = TextOf(updatesGrid.GetValue(pane) as FrameworkElement);
+                }
+                ok &= Check(sb, "catalog updates (pane): the rendered update card shows the observed missing-record marker description (" +
+                    string.Join(" | ", updateLines.ToArray()) + ")",
+                    updateLines.Contains("The app found no record of what the catalog installed for this companion; its folder holds " +
+                        "a file at the conflict marker's name (" + mixedMarker + "), so nothing is changed until that file is set aside. Updating asks first."));
 
                 // Round 9 (Codex D's review of c9540453): the rendered SetAside card heads what was archived, in CancelText's
                 // words: a conflict marker's copy, alone or beside a record's copy, is "these files were set aside", never a
