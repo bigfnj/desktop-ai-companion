@@ -41647,6 +41647,31 @@ CASES += (
      "reconcile-next2: O1 a marker beside a folder at the record name is listed beside that folder, not beside a record"),
 )
 
+# ---- lane setpane-1207 (marathon-1201) ---- One contiguous block; run with --only="setpane-1207: ". Graded through
+# --preferences-selection-selftest (Program.cs dispatches it to WpfOptionsSelfTest.RunPreferencesSelection, which builds no
+# window: the same PreferencesSelectionChecks --wpf-options-selftest runs). N-settings-absent-choice-default-01: one row per
+# field puts back the fallback SHOWN for an absent saved choice, which is what let Save's shown-value skip drop a Default
+# chosen over it; each must fail only its own field's case. F11(b) of N-hostrt-b-guard-followups-01: the wording revert.
+CASES += (
+    ("setpane-1207: an absent saved speaker is shown as First companion on screen again", PREFERENCES_SHELL,
+     b"BuildSpeakerOptions(out speakerLabels, out speakerLabelToType, out speakerTypeToLabel, onScreenMix, savedSpeaker);",
+     b"BuildSpeakerOptions(out speakerLabels, out speakerLabelToType, out speakerTypeToLabel, onScreenMix);",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "absent choice: First companion on screen chosen over an absent saved speaker is saved"),
+    ("setpane-1207: an absent saved audio device is shown as the default device again", PREFERENCES_SHELL,
+     b"BuildDeviceOptions(deviceList, savedGuid, out deviceNames, out nameToGuid, out guidToName);",
+     b"BuildDeviceOptions(deviceList, null, out deviceNames, out nameToGuid, out guidToName);",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "absent choice: the default device chosen over an absent saved audio device is saved"),
+    ("setpane-1207: an installed module without a responder is called not installed again", PREFERENCES_SHELL,
+     b"                string missing = loadedName != null\n"
+     b"                    ? loadedName + TriggerSpeechSilentSuffix\n"
+     b"                    : savedModule + \" (not installed)\";\n",
+     b"                string missing = savedModule + \" (not installed)\";\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "trigger speech: a saved module that is installed but has no responder is shown as installed and keeps its ID"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this
