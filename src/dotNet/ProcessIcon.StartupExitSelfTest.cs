@@ -27,6 +27,14 @@ namespace DesktopAICompanion
             ok &= ExitCase(report, "C31 normal startup enters its hidden main loop", details => NormalStartup());
             ok &= ExitCase(report, "C24 tray session end closes Settings before exit", details => SessionEndClosesWindow(false, details));
             ok &= ExitCase(report, "C24 SystemEvents closes About on its UI thread before exit", details => SessionEndClosesWindow(true, details));
+            // N-startup-early-session-end-balloon-01, and its control: the same queued notice made ready the same way sends once.
+            ok &= ExitCase(report, "C31 session end inside a pumping constructor sends no queued startup notice", details => EarlySessionEndBalloon(true, details));
+            ok &= ExitCase(report, "C31 WITNESS a queued startup notice made ready inside the constructor sends once", details => EarlySessionEndBalloon(false, details));
+            // N-hostrt-b-guard-followups-01 F11(c) and F11(d): observations, recorded as INFO lines; each asserts only that the
+            // path stays harmless (no exception, one close, the loop ends, the tray is gone).
+            ok &= ExitCase(report, "F11c both session-end sources, watcher first, are harmless", details => BothSessionEndSources(true, details));
+            ok &= ExitCase(report, "F11c both session-end sources, SystemEvents first, are harmless", details => BothSessionEndSources(false, details));
+            ok &= ExitCase(report, "F11d an exit still posted after construction is delivered by the main loop", details => PendingExitAfterConstruction(details));
             WriteStartupExitMarker(report, ok);
             Console.Write(report.ToString());
             return ok;
@@ -165,6 +173,140 @@ namespace DesktopAICompanion
                     });
             }
             return initialized == 1 && prepared == 1 && loops == 1 && hidden;
+        }
+
+        // N-startup-early-session-end-balloon-01. LoadActivePet queues its notice while the shell has no icon yet; a module
+        // that pumps messages lets a session end in; then the shell has the icon and the flush the presence timer makes runs,
+        // all before the constructor returns. With sessionEnd false the same queued notice is the healthy control.
+        private static bool EarlySessionEndBalloon(bool sessionEnd, StringBuilder report)
+        {
+            var state = BalloonAvailability.WaitingForIcon;
+            int sends = 0, deliveries = 0, initializes = 0, preparations = 0, loops = 0;
+            string sent = null;
+            bool queued = false, latched = false;
+            using (var icon = new ProcessIcon(() => state, (title, text, action) => { sends++; sent = title + "|" + text; return true; }))
+            using (var watcher = TaskbarWatcher.CreateMessageOnlyForSelfTest(icon.RequestOrderlyExit,
+                       delegate { deliveries++; icon.RequestSessionEndExit(); }))
+            {
+                Program.RunHostStartup(icon, delegate
+                {
+                    initializes++;
+                    icon.ShowStartupBalloon("queued at startup", null);
+                    queued = sends == 0;
+                    if (sessionEnd)
+                    {
+                        NativeSendMessage(watcher.Handle, 0x0011, IntPtr.Zero, IntPtr.Zero);
+                        Application.DoEvents();
+                        latched = icon.ExitRequested;
+                    }
+                    state = BalloonAvailability.Ready;
+                    icon.FlushPendingBalloon();
+                }, delegate { preparations++; }, delegate { loops++; });
+            }
+            report.AppendLine("INFO: " + (sessionEnd ? "session end inside" : "healthy") + " construction: " + deliveries +
+                " session end(s) delivered, " + sends + " startup notice(s) sent, exit latched: " + latched);
+            if (initializes != 1 || !queued) return false;
+            // Only the delivery and the sends: that the latch skips the startup actions and loop is C31's own case above.
+            return sessionEnd
+                ? deliveries == 1 && sends == 0
+                : deliveries == 0 && sends == 1 && sent == "Companion at startup|queued at startup" && preparations == 1 && loops == 1;
+        }
+
+        // F11(c): TaskbarWatcher (WM_QUERYENDSESSION, posted to the UI thread) and AppLifetime (SystemEvents' SessionEnding,
+        // raised here on its owner thread) each deliver a session end. Driven in both orders under the main loop with Settings
+        // open; the INFO line records what each did.
+        private static bool BothSessionEndSources(bool watcherFirst, StringBuilder report)
+        {
+            FieldInfo field = typeof(Wpf.OptionsShell).GetField("_openWindow", BindingFlags.NonPublic | BindingFlags.Static);
+            if (field == null || field.GetValue(null) != null) throw new InvalidOperationException("Settings already open");
+            int deliveries = 0, sends = 0, closes = 0;
+            Exception thrown = null;
+            bool timedOut = false;
+            using (var icon = new ProcessIcon(() => BalloonAvailability.Ready, (title, text, action) => { sends++; return true; }))
+            {
+                MethodInvoker exit = delegate
+                {
+                    deliveries++;
+                    try { icon.RequestSessionEndExit(); }
+                    catch (Exception ex) { thrown = ex; }
+                };
+                using (var watcher = TaskbarWatcher.CreateMessageOnlyForSelfTest(icon.RequestOrderlyExit, delegate { exit(); }))
+                using (var lifetime = new AppLifetime(exit))
+                {
+                    var window = new Wpf.OptionsWindow(new Wpf.ShellPane[0]) { ShowInTaskbar = false, ShowActivated = false };
+                    window.Closed += delegate { closes++; };
+                    try
+                    {
+                        field.SetValue(null, window);
+                        new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
+                        using (var guard = new System.Windows.Forms.Timer { Interval = 1900 })
+                        {
+                            guard.Tick += delegate { timedOut = true; Application.ExitThread(); };
+                            guard.Start();
+                            lifetime.BeginInvoke((MethodInvoker)delegate
+                            {
+                                var ending = new Microsoft.Win32.SessionEndingEventArgs(Microsoft.Win32.SessionEndReasons.Logoff);
+                                if (watcherFirst)
+                                {
+                                    NativeSendMessage(watcher.Handle, 0x0011, IntPtr.Zero, IntPtr.Zero);
+                                    Application.DoEvents();
+                                    lifetime.OnSessionEnding(null, ending);
+                                }
+                                else
+                                {
+                                    lifetime.OnSessionEnding(null, ending);
+                                    NativeSendMessage(watcher.Handle, 0x0011, IntPtr.Zero, IntPtr.Zero);
+                                    Application.DoEvents();
+                                }
+                            });
+                            Application.Run(lifetime);
+                        }
+                        icon.ShowBalloon("after", "session end", null);
+                    }
+                    finally
+                    {
+                        if (closes == 0) window.Close();
+                        if (ReferenceEquals(field.GetValue(null), window)) field.SetValue(null, null);
+                    }
+                }
+            }
+            report.AppendLine("INFO: F11c " + (watcherFirst ? "watcher first" : "SystemEvents first") + ": " + deliveries +
+                " session-end deliveries, Settings closed " + closes + " time(s), notices after exit " + sends +
+                ", exception " + (thrown == null ? "none" : thrown.GetType().Name) + ", deadline expired: " + timedOut);
+            // The notices after exit are recorded, not asserted: the early-stop case above owns the tray's refusal.
+            return deliveries >= 1 && thrown == null && closes == 1 && !timedOut;
+        }
+
+        // F11(d): RunHostStartup checks ExitRequested before and after it constructs AppLifetime. A session end the watcher has
+        // POSTED during construction, which nothing has pumped, is latched at neither check: prepare runs, and the main loop
+        // delivers the exit and ends at once.
+        private static bool PendingExitAfterConstruction(StringBuilder report)
+        {
+            int preparations = 0, loops = 0;
+            bool latchedAtPrepare = true, timedOut = false;
+            using (var icon = new ProcessIcon(() => BalloonAvailability.Hidden, (title, text, action) => true))
+            using (var watcher = TaskbarWatcher.CreateMessageOnlyForSelfTest(icon.RequestOrderlyExit, icon.RequestSessionEndExit))
+            {
+                Program.RunHostStartup(icon, delegate
+                {
+                    // Sent, so the watcher answers at once and posts the exit; nothing pumps before construction ends.
+                    NativeSendMessage(watcher.Handle, 0x0011, IntPtr.Zero, IntPtr.Zero);
+                }, delegate { preparations++; latchedAtPrepare = icon.ExitRequested; }, delegate (AppLifetime lifetime)
+                {
+                    loops++;
+                    using (var guard = new System.Windows.Forms.Timer { Interval = 1900 })
+                    {
+                        guard.Tick += delegate { timedOut = true; Application.ExitThread(); };
+                        guard.Start();
+                        Application.Run(lifetime);
+                    }
+                });
+                report.AppendLine("INFO: F11d an exit posted during construction: prepare ran " + preparations +
+                    " time(s), latched at prepare " + latchedAtPrepare + ", main loop entered " + loops +
+                    " time(s), delivered by the loop " + icon.ExitRequested + ", deadline expired: " + timedOut);
+                // The latch the loop's delivery sets is recorded, not asserted: C31's session-end case owns the latch.
+                return preparations == 1 && !latchedAtPrepare && loops == 1 && !timedOut;
+            }
         }
 
         private static bool SessionEndClosesWindow(bool systemEvent, StringBuilder report)

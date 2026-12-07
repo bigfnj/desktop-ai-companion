@@ -236,6 +236,8 @@ namespace DesktopAICompanion
         /// it is free to delete now rather than re-lock it. Then every Update the same way, for the same locking reason. Order
         /// matters there too: removals first, so an uninstall that raced an update wins rather than the staged copy
         /// resurrecting the module the user just removed. Returns the removals that could not finish, for LoadFrom.
+        /// Since N-startup-fatal-slot-order-01 Main takes that one-shot wait before it claims its startup slot, so on a live
+        /// launch this first step finds the argument consumed and returns at once; it stays as the order's first step.
         /// </summary>
         internal static IReadOnlyList<string> ApplyPendingModuleChanges(string modulesDir, Action<string> log,
             Action<string, string> removalFailed, Action<string, string> updateFailed, PendingModuleSteps steps)
@@ -475,8 +477,21 @@ namespace DesktopAICompanion
                 // that is not its companion file.
                 string reason = choice.FileFailure == null ? error
                     : "Companion file: " + choice.FileFailure + " Saved copy: " + error;
-                notice = "Running the built-in " + CompanionCatalog.BuiltInPetId + " for '" + activeId + "'. " + reason;
-                noticeCause = "builtin:" + reason;
+                if (choice.Kind == ActiveCompanionSource.Kind.LocalXmlArgument)
+                {
+                    // The localxml= file failed, not the selected pet, which this launch never tried
+                    // (N-petload-localxml-notice-01): the notice names the file, and no cause is recorded, so the
+                    // selected pet's own record of delivered notices is neither added to nor cleared. The file is
+                    // asked for again on every launch that passes it, so its failure is said on every such launch.
+                    notice = "Running the built-in " + CompanionCatalog.BuiltInPetId + ": the localxml= file " +
+                             LocalXmlFileLabel(Program.InitialXmlOverridePath) + " could not run. " + reason;
+                    noticeCause = null;
+                }
+                else
+                {
+                    notice = "Running the built-in " + CompanionCatalog.BuiltInPetId + " for '" + activeId + "'. " + reason;
+                    noticeCause = "builtin:" + reason;
+                }
                 fellBackToBuiltIn = true;
                 activeId = CompanionCatalog.BuiltInPetId;
                 activeFactor = Program.MyData.GetEffectivePetScaleFactorD(activeId);
@@ -517,8 +532,20 @@ namespace DesktopAICompanion
                 Program.MyData.ClearStartupNotices();
                 return;
             }
+            if (noticeCause == null)
+            {
+                notify(notice, null);
+                return;
+            }
             Action submitted = Program.MyData.PrepareStartupNotice(selectedId, ActiveCompanionSource.HashOf(noticeCause));
             if (submitted != null) notify(notice, submitted);
+        }
+
+        /// <summary>The localxml= file as the start-up notice names it: its file name, quoted and bounded, or "(unnamed)".</summary>
+        internal static string LocalXmlFileLabel(string path)
+        {
+            string name = string.IsNullOrEmpty(path) ? "" : System.IO.Path.GetFileName(path);
+            return string.IsNullOrEmpty(name) ? "(unnamed)" : "'" + CatalogText.Echo(name, 80) + "'";
         }
 
         internal static bool TryStageRuntime(

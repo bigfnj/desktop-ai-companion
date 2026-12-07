@@ -94,10 +94,19 @@ namespace DesktopAICompanion
                         defaultPet.RefuseRespawn = true;
                         bool recovery = !defaultPet.StepForSelfTest() && defaultPet.IsDisposed && defaultPet.Respawns == 1;
                         var live = host.OnScreenMix();
-                        return first && second && third && recovery && host.iSheeps == 1 &&
+                        bool roster = first && second && third && recovery && host.iSheeps == 1 &&
                             live.Count == 1 && live[0].Id == extra.Id && live[0].Count == 1 &&
                             ReferenceEquals(host.DefaultSpeaker(), other) && !other.Visible &&
                             AppSettingsDocument.PetMixEquals(savedMix, new LocalData(store).GetPetMix());
+                        // N-hostrt-b-guard-followups-01 F8: the two pets the faults disposed left the roster as they were
+                        // disposed (asserted above), so the shutdown that follows meets only the live one and asks no
+                        // disposed pet for a farewell; a Kill on a disposed pet would throw out of this check. What the
+                        // shutdown retired is recorded, and C20_SHUTDOWN_ROSTER owns that it retires every pet.
+                        host.shuttingDown = true;
+                        host.RetireAllPets();
+                        output.AppendLine("INFO: C20_FAULT_ROSTER shutdown after the fault disposals: roster " + host.iSheeps +
+                            ", live pet disposed " + other.IsDisposed);
+                        return roster;
                     }
                 });
                 Check("C20_BORROWED_FRAME", delegate
@@ -126,21 +135,30 @@ namespace DesktopAICompanion
                     using (var a = new FormCompanion.RosterProbe(animations, xml))
                     using (var b = new FormCompanion.RosterProbe(animations, xml))
                     {
-                        var extra = host.registry.Add("fixture-farewell", xml, animations, true);
+                        // N-hostrt-b-guard-followups-01 F11(a): the retiring pet is of a type the mix counts and is not
+                        // born, so the mix can tell whether it left the roster (a transient or born pet is left out of the
+                        // mix either way). The born-pet cleanup is kept on b.
+                        var extra = host.registry.Add("fixture-farewell", xml, animations);
                         host.AdmitPet(a, extra);
                         host.AdmitPet(b, extra);
-                        host.bornPets.Add(a);
+                        host.bornPets.Add(b);
                         int releases = 0;
                         host.registry.EntryDisposed = ignored => releases++;
+                        List<CompanionCountEntry> before = host.OnScreenMix();
                         a.AlreadyPlayingFarewell();
-                        bool retired = host.KillSheep(a) && !a.IsDisposed && extra.RefCount == 2 &&
-                            host.OnScreenMix().Count == 0 && !host.KillSheep(a);
+                        bool killed = host.KillSheep(a);
+                        List<CompanionCountEntry> during = host.OnScreenMix();
+                        output.AppendLine("INFO: C20_FAREWELL_OWNER mix before retirement " + MixText(before) +
+                            ", during the farewell " + MixText(during));
+                        bool retired = killed && !a.IsDisposed && extra.RefCount == 2 && !extra.IsTransient &&
+                            before.Count == 1 && before[0].Id == extra.Id && before[0].Count == 1 &&
+                            during.Count == 0 && !host.KillSheep(a);
                         a.Close();
                         a.Dispose();
-                        bool survived = extra.RefCount == 1 && !host.bornPets.Contains(a) &&
+                        bool survived = extra.RefCount == 1 && host.bornPets.Contains(b) &&
                             extra.Xml.GetSpriteFrame(0, false).GetPixel(0, 0).ToArgb() == Color.Coral.ToArgb();
                         host.RetireTickPet(b);
-                        return retired && survived && extra.RefCount == 0 && releases == 1 &&
+                        return retired && survived && !host.bornPets.Contains(b) && extra.RefCount == 0 && releases == 1 &&
                             extra.Xml == null && host.iSheeps == 0;
                     }
                 });
@@ -200,6 +218,14 @@ namespace DesktopAICompanion
             File.WriteAllText(Path.Combine(Path.GetTempPath(), "dp-pet-roster-selftest.txt"), output.ToString());
             Console.Write(output.ToString());
             return passed;
+        }
+
+        private static string MixText(List<CompanionCountEntry> mix)
+        {
+            var text = new StringBuilder("[");
+            foreach (CompanionCountEntry entry in mix)
+                text.Append(text.Length > 1 ? ", " : "").Append(entry.Id ?? "(default)").Append(':').Append(entry.Count);
+            return text.Append(']').ToString();
         }
 
         private static Xml ProbeXml()

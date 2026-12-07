@@ -557,6 +557,11 @@ namespace DesktopAICompanion
             {
                 // Dispose the icon before anything else can fail. Everything after this is best effort.
                 if (main != null) main.RemoveTrayIconForSessionEnd();
+                // Before Program publishes Mainthread, a session end a module's message pump delivered while StartUp was
+                // still being constructed found no one to remove the icon until that constructor returned, and the presence
+                // timer could flush a queued startup notice meanwhile. The icon removes itself, which also refuses every
+                // later notice (N-startup-early-session-end-balloon-01).
+                else Dispose();
             }
             catch (Exception ex)
             {

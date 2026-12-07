@@ -26,6 +26,9 @@ namespace DesktopAICompanion
 
         public static LocalData MyData;
         public static string InitialXmlOverride = "";
+        /// <summary>The localxml= path <see cref="InitialXmlOverride"/> was read from, empty on any other launch: the start-up
+        /// notice names this file, not the selected pet, when it cannot run (N-petload-localxml-notice-01).</summary>
+        internal static string InitialXmlOverridePath = "";
         // A request may deliberately have no pane. Publish its payload in the same operation as the request.
         private sealed class RestartRequest
         {
@@ -345,8 +348,13 @@ namespace DesktopAICompanion
                 ResourceChurnSelfTestActive = true;
             }
 
+            // A replacement claims its slot only once the process it replaces has gone (N-startup-fatal-slot-order-01): a fatal
+            // exit starts its replacement while it still holds its own slot, so the replacement took slot 2, or was refused as a
+            // third instance beside a second one. The wait's line is kept until the log below has started.
+            var replacedWait = new System.Collections.Generic.List<string>();
+            Action waitForReplaced = () => WaitForReplacedProcess(replacedWait.Add);
             IDisposable instanceLease = OpenStartupSlot(() => AppPaths.DataRoot, TryAcquireInstanceSlot,
-                TryProbeDataRootWritable, (message, caption, icon) => MessageBox.Show(message, caption, MessageBoxButtons.OK, icon));
+                TryProbeDataRootWritable, (message, caption, icon) => MessageBox.Show(message, caption, MessageBoxButtons.OK, icon), waitForReplaced);
             if (instanceLease == null) return;
             try
             {
@@ -355,6 +363,8 @@ namespace DesktopAICompanion
                 // launch must not touch application data, including this. The slot decides the folder: the
                 // second instance logs beside, not over, the first one's live file (N-audit-1106-221).
                 DiagnosticLog.Start(InstanceSlotOf(instanceLease));
+                foreach (string line in replacedWait)
+                    DiagnosticLog.Write(LogCategory.App, "info", null, line);
 
                 // A pre-rename Run entry is moved onto this executable HERE, at launch (RA-267): every
                 // self-test flag has exited above, this instance owns a slot, and the log can record it.
@@ -422,6 +432,7 @@ namespace DesktopAICompanion
                             InitialXmlOverride = ReadBoundedUtf8File(
                                 localXmlPath,
                                 CompanionXmlValidator.MaximumXmlBytes);
+                            InitialXmlOverridePath = localXmlPath;
                         }
                         catch (Exception ex)
                         {
@@ -802,7 +813,14 @@ namespace DesktopAICompanion
             return TryAcquireInstanceSlot(AppPaths.DataRoot, slot, timeoutMilliseconds);
         }
 
-        private static IDisposable TryAcquireInstanceSlot(string root, int slot, int timeoutMilliseconds)
+        /// <summary>The two-step probe Main hands <see cref="OpenStartupSlot"/>, under a given root, so --module-host-selftest
+        /// can claim a startup slot the way a launch does (N-startup-fatal-slot-order-01).</summary>
+        internal static IDisposable AcquireStartupSlot(string root)
+        {
+            return TryAcquireInstanceSlot(root);
+        }
+
+        internal static IDisposable TryAcquireInstanceSlot(string root, int slot, int timeoutMilliseconds)
         {
             string path = InstanceSlotPath(root, slot);
             IDisposable lease = CrossSessionLock.TryAcquire(
@@ -843,9 +861,12 @@ namespace DesktopAICompanion
 
         internal delegate bool DataRootProbe(string root, out string fault);
 
-        // A failed first lookup has no slot or log yet. Report it before attempting either.
+        // A failed first lookup has no slot or log yet. Report it before attempting either. waitForReplaced runs before the
+        // slot is asked for: a replacement started by a fatal exit is launched while its predecessor still holds its slot, and
+        // the fatal thread cannot release that lease (a mutex belongs to the thread that took it), so the replacement waits,
+        // bounded, for the predecessor's exit, which releases it (N-startup-fatal-slot-order-01).
         internal static IDisposable OpenStartupSlot(Func<string> resolveRoot, Func<string, IDisposable> acquireSlot,
-            DataRootProbe probeWritable, Action<string, string, MessageBoxIcon> report)
+            DataRootProbe probeWritable, Action<string, string, MessageBoxIcon> report, Action waitForReplaced)
         {
             string root;
             try { root = resolveRoot(); }
@@ -856,6 +877,7 @@ namespace DesktopAICompanion
                 return null;
             }
 
+            waitForReplaced();
             IDisposable lease = acquireSlot(root);
             if (lease != null) return lease;
 

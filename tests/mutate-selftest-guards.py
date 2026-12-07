@@ -41761,6 +41761,47 @@ CASES += (
      "catalog uninstall (pane): a stale card whose folder is gone leaves the grid when its Uninstall is refused on a sibling check"),
 )
 
+# marathon-1201 lane hostlife (2026-12-07): host start-up and lifetime findings. Named "hostlife-1207: ..." so one
+# --only="hostlife-1207: " run covers the lane. Each row puts back exactly one defect the lane removed.
+HOSTLIFE_STARTUP = os.path.join(REPO, "src", "dotNet", "StartUp.cs")
+HOSTLIFE_PROGRAM = os.path.join(REPO, "src", "dotNet", "Program.cs")
+CASES += (
+    # N-startup-fatal-slot-order-01: the slot is claimed before the wait for the replaced process again.
+    ("hostlife-1207: N-startup-fatal-slot-order-01: a replacement claims its startup slot before its predecessor has exited",
+     HOSTLIFE_PROGRAM,
+     b'            waitForReplaced();\n            IDisposable lease = acquireSlot(root);\n',
+     b'            IDisposable lease = acquireSlot(root);\n            waitForReplaced();\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "slot-order: a replacement claims its startup slot only after the process it replaces has exited"),
+    # N-petload-localxml-notice-01: the text and the record are separate checks, so each mutant fails only its own.
+    ("hostlife-1207: N-petload-localxml-notice-01: a localxml= file that cannot run is announced as the selected pet",
+     HOSTLIFE_STARTUP,
+     b'                    notice = "Running the built-in " + CompanionCatalog.BuiltInPetId + ": the localxml= file " +\n'
+     b'                             LocalXmlFileLabel(Program.InitialXmlOverridePath) + " could not run. " + reason;\n',
+     b'                    notice = "Running the built-in " + CompanionCatalog.BuiltInPetId + " for \'" + activeId + "\'. " + reason;\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-gallery-selftest", "dp-catalog-gallery-selftest.txt",
+     "GALLERY_STARTUP_LOCALXML_TEXT"),
+    ("hostlife-1207: N-petload-localxml-notice-01: a localxml= failure records its cause under the selected pet again",
+     HOSTLIFE_STARTUP,
+     b'                    noticeCause = null;\n',
+     b'                    noticeCause = "builtin:" + reason;\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-gallery-selftest", "dp-catalog-gallery-selftest.txt",
+     "GALLERY_STARTUP_LOCALXML_RECORD"),
+    # N-startup-early-session-end-balloon-01: the early stop goes, so the tray is left to the StartUp that does not exist yet.
+    ("hostlife-1207: N-startup-early-session-end-balloon-01: a session end before Mainthread leaves the tray and its queued notice",
+     os.path.join(REPO, "src", "dotNet", "ProcessIcon.cs"),
+     b'                else Dispose();\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL, "--startup-exit-selftest", "dp-startup-exit-selftest.txt",
+     "C31 session end inside a pumping constructor sends no queued startup notice"),
+    # N-hostrt-b-guard-followups-01 F11(a): a retiring pet put back in the roster is counted in the mix again.
+    ("hostlife-1207: N-hostrt-b-guard-followups-01 F11(a): the on-screen mix counts a pet playing its farewell",
+     HOSTLIFE_STARTUP,
+     b'            if (bSheepRemoved) BeginFarewell(sheep);\n',
+     b'            if (bSheepRemoved) { BeginFarewell(sheep); if (!sheep.IsDisposed) sheeps[iSheeps++] = sheep; }\n',
+     HOST_CSPROJ, HOST_DLL, "--pet-roster-selftest", "dp-pet-roster-selftest.txt", "C20_FAREWELL_OWNER"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this

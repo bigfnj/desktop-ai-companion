@@ -220,6 +220,7 @@ namespace DesktopAICompanion.Plugins
                 ok &= RetryNoticeSaysWhatItSaw(sb);
                 ok &= WeeklyScanLeavesStagedOut(sb);
                 ok &= RestartWaitsForReplacedProcess(sb);
+                ok &= ReplacementClaimsSlotAfterPredecessor(sb);
                 // ---- marathon-1201 lane longpath ----
                 ok &= LongStagingPathsOpen(sb, scratch);
                 ok &= LongRemovalPathsOpen(sb, scratch);
@@ -6264,6 +6265,87 @@ namespace DesktopAICompanion.Plugins
                 reused.Contains("is not the one replaced") &&
                 (gone.Contains("had already exited") || gone.Contains("is not the one replaced") || gone.Contains(" exited after ")));
             return ok;
+        }
+
+        /// <summary>
+        /// N-startup-fatal-slot-order-01: a fatal exit starts its replacement while it still holds its own startup slot, and the
+        /// fatal thread cannot release that lease, so a replacement that claimed its slot first took slot 2 beside a dying slot 1,
+        /// or was refused beside a second instance. A launch now waits for the process it replaces before it claims a slot. Driven
+        /// on real slots under a private root, through the slot opening Main uses: a stand-in predecessor process whose slot 1 a
+        /// helper thread holds until just before that process exits, as a process's own slot is released when it ends.
+        /// </summary>
+        private static bool ReplacementClaimsSlotAfterPredecessor(StringBuilder sb)
+        {
+            string root = Path.Combine(Path.GetTempPath(), "so-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(root);
+            string previousArgument = Program.ReplacesProcessArgument;
+            bool ok = true;
+            try
+            {
+                string witnessLine, waitLine;
+                int witnessSlot = ClaimBesidePredecessor(root, false, out witnessLine);
+                int slot = ClaimBesidePredecessor(root, true, out waitLine);
+                ok &= Check(sb, "slot-order: WITNESS a launch that claims its slot while the process it replaces holds slot 1 takes slot 2 (slot " +
+                    witnessSlot + "; " + witnessLine + ")", witnessSlot == 2);
+                ok &= Check(sb, "slot-order: a replacement claims its startup slot only after the process it replaces has exited (N-startup-fatal-slot-order-01; slot " +
+                    slot + "; " + waitLine + ")",
+                    slot == 1 && waitLine.StartsWith("restart: the replaced process ", StringComparison.Ordinal) && waitLine.Contains(" exited after "));
+            }
+            finally
+            {
+                Program.ReplacesProcessArgument = previousArgument;
+                try { Directory.Delete(root, true); } catch { }
+            }
+            return ok;
+        }
+
+        /// <summary>One launch's slot claim beside a stand-in predecessor (cmd.exe blocked on its redirected input, no window).
+        /// Returns the slot the launch got, 0 for none and -1 when the stand-in could not take slot 1; <paramref name="waitLine"/>
+        /// is what the wait reported.</summary>
+        private static int ClaimBesidePredecessor(string root, bool waitForPredecessor, out string waitLine)
+        {
+            waitLine = "(no wait)";
+            var info = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /q /c set /p held=")
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true };
+            using (System.Diagnostics.Process predecessor = System.Diagnostics.Process.Start(info))
+            using (var held = new System.Threading.ManualResetEventSlim())
+            {
+                bool holderGotSlot = false;
+                var holder = new System.Threading.Thread(delegate ()
+                {
+                    try
+                    {
+                        // The mutex half of a slot belongs to the thread that took it, so this thread both takes and releases it.
+                        using (IDisposable predecessorSlot = Program.TryAcquireInstanceSlot(root, 1, 0))
+                        {
+                            holderGotSlot = predecessorSlot != null;
+                            held.Set();
+                            System.Threading.Thread.Sleep(400);
+                        }
+                    }
+                    finally
+                    {
+                        held.Set();
+                        try { predecessor.StandardInput.Close(); } catch { }
+                    }
+                });
+                holder.IsBackground = true;
+                holder.Start();
+                held.Wait(5000);
+                var lines = new List<string>();
+                if (waitForPredecessor) Program.ReplacesProcessArgument = predecessor.Id + ":" + Program.StartTicksOf(predecessor);
+                int slot;
+                IDisposable lease = Program.OpenStartupSlot(() => root, Program.AcquireStartupSlot,
+                    delegate (string probed, out string fault) { fault = null; return true; }, delegate { },
+                    waitForPredecessor ? (Action)(() => Program.WaitForReplacedProcess(lines.Add)) : delegate { });
+                try { slot = holderGotSlot ? Program.InstanceSlotOf(lease) : -1; }
+                finally { if (lease != null) lease.Dispose(); }
+                Program.ReplacesProcessArgument = null;
+                holder.Join(5000);
+                if (!predecessor.WaitForExit(5000)) { try { predecessor.Kill(); } catch { } }
+                if (lines.Count > 0) waitLine = string.Join(" | ", lines);
+                return slot;
+            }
         }
 
         // ---- marathon-1201 lane longpath (N-host-module-staging-long-path-01) ----
