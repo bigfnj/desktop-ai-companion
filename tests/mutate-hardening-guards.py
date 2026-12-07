@@ -8711,15 +8711,18 @@ CASES = (
      b"                SetStatus(PackImport.NotAPackLayout);\n",
      b"                HideImportLoss();\n                SetStatus(PackImport.NotAPackLayout);\n",
      "w2-studio r4: pack import refusals preserve the current report"),
+    # Re-pointed by lane studio-followups round 3 (Codex F's review of 4bbf4a66): the route's decisions moved into
+    # InstallInspectedBytes, and the check now also pins the cache invalidation whenever the draft was written.
     ("w2-studio r5: UI editor install omits the successful on-screen reload",
      COMPANION_HOST_CS,
-     b"                if (!installed) return false;\n"
-     b"                if (_startUp != null)\n"
-     b"                {\n"
-     b"                    int reloaded; string reloadError;\n"
-     b"                    try { _startUp.ReloadPetType(typeId, out reloaded, out reloadError); } catch { }\n"
-     b"                }\n",
-     b"                if (!installed) return false;\n",
+     b"            if (!installed) return false;\n"
+     b"            if (reload != null) reload(typeId);\n",
+     b"            if (!installed) return false;\n",
+     "Studio editor reloads on-screen copies only after the inspected install succeeds"),
+    ("studio-followups r3: editor install forgets the cached name only when installed or kept",
+     COMPANION_HOST_CS,
+     b"            if (installed || draftWritten || keptFile != null) CompanionCatalog.Forget(typeId);\n",
+     b"            if (installed || keptFile != null) CompanionCatalog.Forget(typeId);\n",
      "Studio editor reloads on-screen copies only after the inspected install succeeds"),
     ("w2-studio r5: UI an absent pack member clears the current import report",
      PETSTUDIO_WINDOW,

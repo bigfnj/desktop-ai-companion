@@ -62,6 +62,10 @@ namespace DesktopAICompanion
         /// <summary>The file named by <see cref="Kept"/> was there but could not be read, so what it holds is not
         /// verified.</summary>
         public bool KeptUnverified;
+        /// <summary>A write only: the target was read back holding exactly the bytes written. Set on every result after
+        /// that read-back, Done and a Conflict over the displaced bytes alike, and never before it, so a caller whose
+        /// write failed afterwards still knows the target holds the new bytes (Codex F's review of 93a95ee9).</summary>
+        public bool TargetWritten;
 
         public bool Succeeded { get { return Result == CatalogActResult.Done || Result == CatalogActResult.AlreadyAbsent; } }
 
@@ -93,6 +97,13 @@ namespace DesktopAICompanion
         /// last seen, unverified. Like Missing, never a success (Codex B's review of 6b9dfbf8).</summary>
         public bool Unresolved;
         public string Reason = "";
+        /// <summary><see cref="CatalogFolder.KeepInOldestName"/> only: every numbered copy was in use, changed or unreadable,
+        /// so none gave up its name and the verified bytes stay under the backup name in <see cref="Name"/>, one past the
+        /// kept-copy limit.</summary>
+        public bool OverLimit;
+        /// <summary><see cref="CatalogFolder.KeepInOldestName"/> only: the numbered copy it removed to make room, set
+        /// whenever one was removed, so a caller can say which copy is gone when the rename that followed failed.</summary>
+        public string Evicted;
 
         public string Describe()
         {
@@ -129,6 +140,16 @@ namespace DesktopAICompanion
         public Action<string> Race;
         public Action<CatalogReplaceIntent> BeforeReplace;
         public Action<string> AfterReplace;
+        /// <summary><see cref="CatalogFolder.KeepInOldestName"/>'s seams, for the self-test only: a candidate's full path
+        /// after it was chosen by age and before it is observed, the same path after its bytes were observed and before its
+        /// write time is re-read, the same path after that re-read and before its removal, and the removed copy's full path
+        /// after its removal and before the displaced bytes are renamed into its name.</summary>
+        public Action<string> BeforeRotationObserve;
+        public Action<string> BeforeRotationRetime;
+        public Action<string> BeforeRotationRemove;
+        public Action<string> AfterRotationRemoved;
+        /// <summary>The held folder's final path, before the rotation's scan of the numbered names.</summary>
+        public Action<string> BeforeRotationScan;
     }
 
     /// <summary>A folder opened for an operation (design amendment A3), or why it could not be.</summary>
@@ -276,9 +297,11 @@ namespace DesktopAICompanion
                     return CatalogFiles.Act(CatalogActResult.Changed, now, name + " holds other bytes than the app expected (" + now + ")");
                 string unbound = Bind();
                 if (unbound != null) return CatalogFiles.Act(CatalogActResult.Unsafe, now, name + " was not renamed: " + unbound);
-                int error = CatalogFiles.RenameHandle(handle, FinalPath, newName);
+                string landed;
+                int error = CatalogFiles.RenameHandle(handle, FinalPath, newName, out landed);
                 if (CatalogFiles.IsExists(error)) return CatalogFiles.Act(CatalogActResult.Exists, now, newName + " already exists");
-                if (error == CatalogFiles.RenamedElsewhere) return CatalogFiles.Act(CatalogActResult.Unsafe, now, name + " was renamed outside " + FinalPath);
+                if (error == CatalogFiles.RenamedElsewhere)
+                    return CatalogFiles.Act(CatalogActResult.Unsafe, now, CatalogFiles.RenamedElsewhereReason(name, landed, Join(newName)));
                 if (error != 0) return CatalogFiles.Act(CatalogActResult.Unreadable, now, name + " could not be renamed: " + CatalogFiles.Win32Message(error));
             }
             return CatalogFiles.Act(CatalogActResult.Done, null, "");
@@ -356,7 +379,9 @@ namespace DesktopAICompanion
                     CatalogFileObservation created = Observe(name);
                     if (created.State != CatalogFileState.Hashed || !string.Equals(created.Hash, newSha, StringComparison.OrdinalIgnoreCase))
                         return CatalogFiles.Act(CatalogActResult.Changed, created, name + " does not read back as the bytes written (now " + created + ")");
-                    return CatalogFiles.Act(CatalogActResult.Done, created, "");
+                    CatalogAct createdDone = CatalogFiles.Act(CatalogActResult.Done, created, "");
+                    createdDone.TargetWritten = true;
+                    return createdDone;
                 }
 
                 // File.Replace needs the temporary file closed. Its identity is kept, so the name it is replaced from can
@@ -427,20 +452,28 @@ namespace DesktopAICompanion
                     conflict.KeptUnverified = held.Unverified;
                     return conflict;
                 }
+                // From here on the target holds the bytes written, whatever becomes of the displaced ones: every result says
+                // so (TargetWritten), a Conflict included (Codex F's review of 93a95ee9).
                 CatalogDisplaced settled = SettleBackup(backupName, name, expected, oldProven);
                 if (settled.Missing)
-                    return CatalogFiles.Act(CatalogActResult.Conflict, after,
+                {
+                    CatalogAct missing = CatalogFiles.Act(CatalogActResult.Conflict, after,
                         name + " was replaced, and " + settled.Describe() + " under " + backupName + ", so the earlier version is not accounted for");
+                    missing.TargetWritten = true;
+                    return missing;
+                }
                 if (settled.Unresolved)
                 {
                     CatalogAct unresolved = CatalogFiles.Act(CatalogActResult.Conflict, after, name + " was replaced, and " + settled.Describe());
                     unresolved.Kept = settled.Name;
                     unresolved.KeptUnverified = true;
+                    unresolved.TargetWritten = true;
                     return unresolved;
                 }
                 CatalogAct done = CatalogFiles.Act(CatalogActResult.Done, after, "");
                 done.Kept = settled.Name;
                 done.KeptUnverified = settled.Unverified;
+                done.TargetWritten = true;
                 return done;
             }
             finally
@@ -501,6 +534,109 @@ namespace DesktopAICompanion
                 return new CatalogDisplaced { Name = backupName, Unverified = true, Unresolved = true, Reason = renamed.ToString() };
             }
             return new CatalogDisplaced { Name = backupName };
+        }
+
+        /// <summary>
+        /// N-studio-replacement-copies-01: for a caller that bounds its kept copies, the displaced bytes
+        /// <paramref name="backupName"/> (seen to hash to <paramref name="keepSha"/>) that <see cref="KeepAs"/> left under
+        /// the backup name because every numbered name of <paramref name="name"/> was taken. A caller that replaces the
+        /// same file again and again (Studio's Install) would otherwise add one GUID-named backup per replacement with no
+        /// bound. The numbered copy written EARLIEST (its last-write time, which a replace gives the bytes it installs and
+        /// a rename keeps; ties go to the lower number) is removed through the handle that proves its bytes, and the
+        /// displaced bytes are renamed to its name through theirs, so the folder keeps <see cref="CatalogFiles.MaximumKept"/>
+        /// numbered copies and no backup.
+        ///
+        /// A candidate that cannot be proved or removed (in use, changed, unreadable) is skipped for the next oldest, so one
+        /// copy held open cannot push the folder past the bound. A candidate is removed only if, after its bytes were hashed,
+        /// its write time is still the one that chose it: a copy replaced between the choice and the hash is newer than it
+        /// was chosen for and stays. A numbered name confirmed absent by the scan is taken first, with nothing removed, and
+        /// so is a candidate found absent at its observation, its write-time re-read or its removal (no next copy pays for
+        /// it). Only
+        /// when no candidate can be removed do the bytes keep the backup name (<see cref="CatalogDisplaced.OverLimit"/>), and
+        /// only after they are proved again there (else Missing or Unresolved, with nothing removed). Once a copy has been
+        /// removed (<see cref="CatalogDisplaced.Evicted"/>), the rename's outcome is returned as it is: Done, the backup gone
+        /// (Missing), other bytes or an unreadable file there (Unresolved), or another file in the freed name (Exists: the
+        /// backup still holds the verified bytes).
+        /// </summary>
+        internal CatalogDisplaced KeepInOldestName(string backupName, string name, string keepSha, CatalogWriteHooks hooks = null)
+        {
+            if (hooks != null && hooks.BeforeRotationScan != null) hooks.BeforeRotationScan(FinalPath);
+            var candidates = new List<KeyValuePair<long, int>>();
+            var vacant = new List<int>();
+            for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
+            {
+                long written;
+                bool absent;
+                if (CatalogFiles.TryWrittenAt(Join(KeptName(name, n)), FinalPath, out written, out absent))
+                    candidates.Add(new KeyValuePair<long, int>(written, n));
+                else if (absent) vacant.Add(n);
+            }
+            // A numbered name confirmed absent since KeepAs found them all taken (not merely unreadable): the bytes take it,
+            // through the same hash-bound rename that never overwrites, and nothing is removed (Codex F's review of 4bbf4a66).
+            foreach (int n in vacant)
+            {
+                CatalogDisplaced taken;
+                if (TryTakeVacant(backupName, keepSha, KeptName(name, n), out taken)) return taken;
+            }
+            candidates.Sort((a, b) => a.Key != b.Key ? a.Key.CompareTo(b.Key) : a.Value.CompareTo(b.Value));
+            foreach (KeyValuePair<long, int> candidate in candidates)
+            {
+                string keptName = KeptName(name, candidate.Value);
+                if (hooks != null && hooks.BeforeRotationObserve != null) hooks.BeforeRotationObserve(Join(keptName));
+                CatalogFileObservation seen = Observe(keptName);
+                // A candidate found absent here, or gone at its re-time read or its removal below, is a vacancy the host has
+                // observed: the bytes take that name as the vacant pass's would, and no other copy is evicted for them (Codex
+                // F's review of 93a95ee9). Another file in the name first (Exists) goes on to the next candidate.
+                CatalogDisplaced vacated;
+                if (seen.State == CatalogFileState.Absent && TryTakeVacant(backupName, keepSha, keptName, out vacated)) return vacated;
+                if (seen.State != CatalogFileState.Hashed) continue;
+                if (hooks != null && hooks.BeforeRotationRetime != null) hooks.BeforeRotationRetime(Join(keptName));
+                long retimed;
+                bool goneAtRetime;
+                bool retimeRead = CatalogFiles.TryWrittenAt(Join(keptName), FinalPath, out retimed, out goneAtRetime);
+                // Absent at the re-time read is the same observed vacancy (the lead's ruling on round 4's residuals); a
+                // changed write time or an unreadable name still passes the candidate over.
+                if (goneAtRetime && TryTakeVacant(backupName, keepSha, keptName, out vacated)) return vacated;
+                if (!retimeRead || retimed != candidate.Key) continue;
+                if (hooks != null && hooks.BeforeRotationRemove != null) hooks.BeforeRotationRemove(Join(keptName));
+                CatalogAct removal = RemoveIfUnchanged(keptName, seen.Hash);
+                if (removal.Result == CatalogActResult.AlreadyAbsent && TryTakeVacant(backupName, keepSha, keptName, out vacated)) return vacated;
+                if (removal.Result != CatalogActResult.Done) continue;
+                if (hooks != null && hooks.AfterRotationRemoved != null) hooks.AfterRotationRemoved(Join(keptName));
+                CatalogAct renamed = RenameIfUnchanged(backupName, keepSha, keptName);
+                if (renamed.Result == CatalogActResult.Done) return new CatalogDisplaced { Name = keptName, Evicted = keptName };
+                if (renamed.Result == CatalogActResult.AlreadyAbsent)
+                    return new CatalogDisplaced { Missing = true, Evicted = keptName, Reason = renamed.ToString() };
+                if (renamed.Result == CatalogActResult.Exists) return new CatalogDisplaced { Name = backupName, Evicted = keptName };
+                return new CatalogDisplaced { Name = backupName, Unverified = true, Unresolved = true, Evicted = keptName, Reason = renamed.ToString() };
+            }
+            // Exhausted, and no copy was removed. The backup was last proved before the scan, so prove it again before its
+            // name is reported as holding the previous definition (Codex F's review of 4bbf4a66).
+            CatalogFileObservation still = Observe(backupName);
+            if (still.State == CatalogFileState.Absent) return new CatalogDisplaced { Missing = true, Reason = backupName + " is " + still };
+            if (still.State != CatalogFileState.Hashed || !string.Equals(still.Hash, keepSha, StringComparison.OrdinalIgnoreCase))
+                return new CatalogDisplaced { Name = backupName, Unverified = true, Unresolved = true, Reason = backupName + " is " + still };
+            return new CatalogDisplaced { Name = backupName, OverLimit = true };
+        }
+
+        /// <summary><see cref="KeepInOldestName"/>'s move into a numbered name seen free, with nothing removed for it: the
+        /// hash-bound rename that never overwrites. False only when another file holds the name first (Exists), so the
+        /// caller goes on; otherwise true with the outcome: <paramref name="keptName"/> (Done), Missing (the backup is
+        /// gone) or Unresolved (any other answer, the backup name last seen).</summary>
+        private bool TryTakeVacant(string backupName, string keepSha, string keptName, out CatalogDisplaced outcome)
+        {
+            CatalogAct moved = RenameIfUnchanged(backupName, keepSha, keptName);
+            outcome = null;
+            if (moved.Result == CatalogActResult.Exists) return false;
+            if (moved.Result == CatalogActResult.Done) outcome = new CatalogDisplaced { Name = keptName };
+            else if (moved.Result == CatalogActResult.AlreadyAbsent) outcome = new CatalogDisplaced { Missing = true, Reason = moved.ToString() };
+            else outcome = new CatalogDisplaced { Name = backupName, Unverified = true, Unresolved = true, Reason = moved.ToString() };
+            return true;
+        }
+
+        private static string KeptName(string name, int n)
+        {
+            return name + ".kept-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
 
         /// <summary>A subfolder of this folder, held the same way and required to sit directly in it. The caller keeps this
@@ -765,6 +901,32 @@ namespace DesktopAICompanion
         private static CatalogFileObservation OversizedFile(int maximumBytes)
         {
             return new CatalogFileObservation { State = CatalogFileState.Unreadable, TooLarge = true, Reason = "larger than " + maximumBytes + " bytes" };
+        }
+
+        /// <summary>The last-write time (UTC file time) of the plain file at <paramref name="path"/>, read through a handle
+        /// that asks for attributes only and shares everything, so nothing is read or held; false when it is absent, a folder
+        /// or a link, or not directly in <paramref name="folderFinal"/> (N-studio-replacement-copies-01).
+        /// <paramref name="absent"/> is true only when the open failed because no file has that name (ERROR_FILE_NOT_FOUND),
+        /// never for a link, a folder, an unreadable name or one outside the folder.</summary>
+        internal static bool TryWrittenAt(string path, string folderFinal, out long writtenUtc, out bool absent)
+        {
+            writtenUtc = 0;
+            absent = false;
+            using (SafeFileHandle probe = CreateFile(path, FileReadAttributes, ShareRead | ShareWrite | ShareDelete, IntPtr.Zero, OpenExisting,
+                       FileFlagOpenReparsePoint | FileFlagBackupSemantics, IntPtr.Zero))
+            {
+                if (probe.IsInvalid)
+                {
+                    absent = Marshal.GetLastWin32Error() == ErrorFileNotFound;
+                    return false;
+                }
+                ByHandleFileInformation information;
+                if (!GetFileInformationByHandle(probe, out information)) return false;
+                if (((FileAttributes)information.FileAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return false;
+                if (ContainmentProblem(probe, folderFinal) != null) return false;
+                writtenUtc = ((long)(uint)information.LastWriteTime.dwHighDateTime << 32) | (uint)information.LastWriteTime.dwLowDateTime;
+                return true;
+            }
         }
 
         private static bool IsFolderOrLink(string path)
@@ -1310,6 +1472,15 @@ namespace DesktopAICompanion
         /// </summary>
         internal static int RenameHandle(SafeFileHandle handle, string folderFinal, string newName)
         {
+            string ignored;
+            return RenameHandle(handle, folderFinal, newName, out ignored);
+        }
+
+        /// <summary>As above; <paramref name="landed"/> is the renamed file's final path as read back after the rename, null
+        /// when the rename failed or that path could not be read.</summary>
+        internal static int RenameHandle(SafeFileHandle handle, string folderFinal, string newName, out string landed)
+        {
+            landed = null;
             CheckName(newName);
             string target = folderFinal + "\\" + newName;
             int nameOffset = IntPtr.Size == 8 ? 20 : 12;
@@ -1326,8 +1497,17 @@ namespace DesktopAICompanion
                 if (!SetFileInformationByHandle(handle, FileRenameInfoClass, buffer, (uint)size)) return Marshal.GetLastWin32Error();
             }
             finally { Marshal.FreeHGlobal(buffer); }
-            string final = FinalPathOf(handle);
-            return final != null && string.Equals(final, target, StringComparison.OrdinalIgnoreCase) ? 0 : RenamedElsewhere;
+            landed = FinalPathOf(handle);
+            return landed != null && string.Equals(landed, target, StringComparison.OrdinalIgnoreCase) ? 0 : RenamedElsewhere;
+        }
+
+        /// <summary>The reason given for <see cref="RenamedElsewhere"/>, saying only what is known (Codex F's review of
+        /// 1bd6e115): the rename completed, and the final path read back afterwards either could not be read
+        /// (<paramref name="landed"/> null) or is not <paramref name="requested"/>.</summary>
+        internal static string RenamedElsewhereReason(string name, string landed, string requested)
+        {
+            if (landed == null) return name + " was renamed, but its final location could not be read";
+            return name + " was renamed, but its final path reads " + landed + ", not " + requested;
         }
 
         internal static bool IsExists(int error)

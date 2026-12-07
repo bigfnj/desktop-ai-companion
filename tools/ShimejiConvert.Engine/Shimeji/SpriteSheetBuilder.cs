@@ -35,6 +35,21 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         public const string ImageLessFrameKey = "";
     }
 
+    /// <summary>A sprite refused by its declared size BEFORE it was decoded, because it needs more pixels than the
+    /// combined budget has left (N-tick-decode-pixel-budget-01).</summary>
+    internal sealed class SpritePixelBudgetException : IOException
+    {
+        internal SpritePixelBudgetException(string sprite, long pixels, long remaining)
+            : base("sprite '" + sprite + "' needs " + pixels + " pixels and the combined decoded sprite budget has " + remaining + " left, so it was not decoded")
+        {
+            Pixels = pixels;
+            Remaining = remaining;
+        }
+
+        internal long Pixels { get; private set; }
+        internal long Remaining { get; private set; }
+    }
+
     /// <summary>
     /// Composites a Shimeji skin's individual pose PNGs into ONE equal-cell sprite sheet in the exact shape
     /// the desktopPet engine slices (Xml.ReadImages): tilesx * tilesy equal cells, row-major 0-based indices.
@@ -84,6 +99,16 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         // sides only, so the compositor self-test asserts that a square at this side is inside the pixel cap
         // (N-bd-codex-converter-1-01); that assertion is the pixel control for every sheet this builder returns.
         public const int MaxSheetDimension = DesktopAICompanion.CompanionXmlValidator.MaximumImageDimension;
+        // How far an ImageAnchor may lie OUTSIDE its own decoded frame, on any side, in source pixels
+        // (N-studio-anchor-range-01). BOUND to the widest sheet the host accepts: an anchor further than that from its
+        // frame makes the anchor-aligned cell wider or taller than any sheet the host takes from empty space alone, and
+        // the fit below shrinks every frame to carry it (1000000000,8 drew every frame at one pixel and converted).
+        // Measured 2026-12-07 over a private corpus of 2,850 actions files: of 534,667 poses, the 522,100 with usable
+        // geometry (a readable PNG size) had a largest measured distance outside the frame of 404 px, and the repo's own
+        // fixtures measured at most 5 px. Those are measured maxima for that sample, not bounds on what a skin may contain.
+        // Relative to the frame, not absolute as the tick lowering's +-4096 is (TickPackEmitter.AddFrame): this path
+        // admits sprites wider than 4096, and a bundle anchors each one at (width/2, height) of its own pixels.
+        internal const int MaximumAnchorOutsideFrame = MaxSheetDimension;
         // Bound as well (F458). The validator's budget was raised from 4 MiB so a frame-heavy skin fills the sheet
         // up to the cell cap instead of being squeezed under it; whatever the validator says, this says.
         public const int XmlBudgetBytes = DesktopAICompanion.CompanionXmlValidator.MaximumXmlBytes;
@@ -181,6 +206,24 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         internal static bool Build(IList<ShimejiPose> poses, Func<string, Bitmap> load, bool alpha,
             long maximumDecodedFramePixels, out SpriteSheet sheet, out string error)
         {
+            return Build(poses, (image, remaining) => load(image), alpha, maximumDecodedFramePixels, out sheet, out error);
+        }
+
+        /// <summary>As <see cref="Build(IList{ShimejiPose}, Func{string, Bitmap}, bool, out SpriteSheet, out string)"/>,
+        /// with a loader told the pixels the combined budget has LEFT before it decodes each distinct image
+        /// (N-tick-decode-pixel-budget-01). A loader that can read the image's size before decoding it throws
+        /// <see cref="SpritePixelBudgetException"/> when the image needs more, and the candidate is never decoded; the
+        /// bundle path's <see cref="WebPLoader.ForDirectoryWithin"/> does. The count after each load below stays the
+        /// truth for a loader that cannot.</summary>
+        internal static bool Build(IList<ShimejiPose> poses, Func<string, long, Bitmap> loadWithin, bool alpha,
+            out SpriteSheet sheet, out string error)
+        {
+            return Build(poses, loadWithin, alpha, MaximumDecodedFramePixels, out sheet, out error);
+        }
+
+        internal static bool Build(IList<ShimejiPose> poses, Func<string, long, Bitmap> loadWithin, bool alpha,
+            long maximumDecodedFramePixels, out SpriteSheet sheet, out string error)
+        {
             sheet = null;
             error = null;
 
@@ -226,7 +269,14 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 {
                     if (images.ContainsKey(f.Image)) continue;
                     Bitmap bmp;
-                    try { bmp = load(f.Image); }
+                    try { bmp = loadWithin(f.Image, maximumDecodedFramePixels - retainedPixels); }
+                    catch (SpritePixelBudgetException over)
+                    {
+                        // Refused by its size before it was decoded: the same refusal the count below gives a decoded one.
+                        error = "sprite '" + f.Image + "' would exceed the combined decoded sprite limit of " +
+                            maximumDecodedFramePixels + " pixels (" + retainedPixels + " already loaded, " + over.Pixels + " in this sprite).";
+                        return false;
+                    }
                     catch (Exception ex) { error = "could not load sprite '" + f.Image + "': " + ex.Message; return false; }
                     if (bmp == null) { error = "sprite loader returned null for '" + f.Image + "'."; return false; }
                     images[f.Image] = bmp; // owned by the finally below, including on a budget refusal
@@ -351,6 +401,9 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 //    means. Reclaiming that band makes the sheet smaller too.
                 int ox = 0, oy = 0, minY = 0;
                 long right = 0;
+                // The frame whose anchor lies farthest outside its own pixels, which both refusals below name.
+                ShimejiPose farthest = null;
+                long farthestOutside = 0;
                 foreach (ShimejiPose f in frames)
                 {
                     Bitmap b = images[f.Image];
@@ -358,10 +411,24 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                     right = Math.Max(right, (long)b.Width - f.AnchorX);
                     oy = Math.Max(oy, f.AnchorY);
                     minY = Math.Min(minY, f.AnchorY);
+                    long outside = AnchorOutsideFrame(f.AnchorX, f.AnchorY, b.Width, b.Height);
+                    if (outside > farthestOutside) { farthestOutside = outside; farthest = f; }
                 }
+                // Overflow first (F-C48): only an anchor far past the range below can overflow, so the pose it names
+                // is the one that did.
                 if (ox + right > int.MaxValue || (long)oy - minY > int.MaxValue)
                 {
-                    error = "ImageAnchor extents exceed the supported coordinate range.";
+                    error = "ImageAnchor extents exceed the supported coordinate range ("
+                        + (farthest == null ? "no pose named" : "sprite '" + farthest.Image + "', ImageAnchor " + farthest.AnchorX + "," + farthest.AnchorY) + ").";
+                    return false;
+                }
+                // N-studio-anchor-range-01: in int range but further outside its frame than MaximumAnchorOutsideFrame.
+                if (farthestOutside > MaximumAnchorOutsideFrame)
+                {
+                    Bitmap fb = images[farthest.Image];
+                    error = "sprite '" + farthest.Image + "' has ImageAnchor " + farthest.AnchorX + "," + farthest.AnchorY + ", "
+                        + farthestOutside + " px outside its " + fb.Width + "x" + fb.Height + " frame. An anchor may lie at most "
+                        + MaximumAnchorOutsideFrame + " px outside its frame; past that the cell is mostly empty space and every frame shrinks to fit it.";
                     return false;
                 }
                 int cellW = Math.Max(1, (int)(ox + right));
@@ -440,6 +507,15 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             {
                 foreach (Bitmap b in images.Values) b.Dispose();
             }
+        }
+
+        /// <summary>How many pixels an anchor lies outside its frame's own box, [0, width] by [0, height]: 0 inside it,
+        /// otherwise the larger of the two axes' distances. In long, so no int anchor can wrap it.</summary>
+        internal static long AnchorOutsideFrame(int anchorX, int anchorY, int width, int height)
+        {
+            long x = Math.Max(Math.Max(0L, -(long)anchorX), (long)anchorX - width);
+            long y = Math.Max(Math.Max(0L, -(long)anchorY), (long)anchorY - height);
+            return Math.Max(x, y);
         }
 
         /// <summary>

@@ -35,8 +35,10 @@ namespace DesktopAICompanion.PetStudioModule
             }
             string kept;
             if (!host.InstallInspectedType(id, xml, observed, out kept, out error)) return error ?? "The host did not complete the install.";
+            // A host may add a note to a success (the kept-copy limit could not be held); older hosts leave it null.
             return "Installed as '" + id + "'. It is now in Options, Companions."
-                + (kept == null ? "" : " The previous definition is in its folder as " + kept + ".");
+                + (kept == null ? "" : " The previous definition is in its folder as " + kept + ".")
+                + (string.IsNullOrEmpty(error) ? "" : " " + error);
         }
 
         internal static bool ReadPicked(ICompanionManager pets, string id, out string installId, out string xml, out string error)

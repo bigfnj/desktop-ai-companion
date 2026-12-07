@@ -33,6 +33,13 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         /// </summary>
         public static ConversionResult ConvertBundle(string bundleDir, string skinName, out string error)
         {
+            return ConvertBundle(bundleDir, skinName, SpriteSheetBuilder.MaximumDecodedFramePixels, out error);
+        }
+
+        /// <summary>As the public overload, with the combined decoded sprite budget the bundle self-test lowers to see the
+        /// sprite that crosses it refused before it is decoded (N-tick-decode-pixel-budget-01).</summary>
+        internal static ConversionResult ConvertBundle(string bundleDir, string skinName, long maximumDecodedFramePixels, out string error)
+        {
             error = null;
             if (!IsBundle(bundleDir))
             {
@@ -54,8 +61,11 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
 
             SpriteSheet sheet;
             // ALPHA mode: WebP has real per-pixel alpha, so the emitter writes <transparency>Alpha and the app
-            // renders the pet per-pixel rather than through the 1-bit magenta key.
-            if (!SpriteSheetBuilder.Build(PetEmitter.PosesToComposite(config), load, true, out sheet, out error))
+            // renders the pet per-pixel rather than through the 1-bit magenta key. The compositor gets the budget-aware
+            // loader, which refuses the sprite that would cross the combined budget before decoding it
+            // (N-tick-decode-pixel-budget-01); the emitter's one icon read below keeps the plain one.
+            if (!SpriteSheetBuilder.Build(PetEmitter.PosesToComposite(config), WebPLoader.ForDirectoryWithin(spritesDir), true,
+                    maximumDecodedFramePixels, out sheet, out error))
                 return null;
 
             ConversionResult result = PetEmitter.Emit(config, sheet, load, name);

@@ -833,6 +833,8 @@ namespace DesktopAICompanion.Modules
         // A replacement keeps the displaced definition beside the new one and returns its filename in keptFile.
         // If an external editor changes the file during replacement, false can mean the draft was written
         // and different bytes were kept. Display the host's diagnostic, which says what happened.
+        // On success error is normally null; when it is not, it is a note to show with the success (for example that
+        // the kept-copy limit could not be held and the previous definition is under a backup name).
         bool InstallInspectedType(string typeId, string animationsXml, string expectedSha256, out string keptFile, out string error);
     }
 

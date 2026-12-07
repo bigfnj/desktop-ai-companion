@@ -46,6 +46,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "offer-binding-override", Run = (Action)OfferBindingOverride },
                 new { Name = "mixed-pose-geometry", Run = (Action)MixedPoseGeometry },
                 new { Name = "paged-sheets", Run = (Action)PagedSheetChecks },
+                new { Name = "decode-budget", Run = (Action)DecodeBudgetChecks },
                 new { Name = "explicit-right-geometry", Run = (Action)ExplicitRightGeometry },
                 new { Name = "pair-anchor-cache", Run = (Action)PairAnchorCache },
                 new { Name = "pair-anchor-preload-order", Run = (Action)PairAnchorPreloadOrder },
@@ -3090,14 +3091,28 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 }
                 finally { foreach (Bitmap cell in cells) cell.Dispose(); }
             }
-            // The paged budget: 43 distinct 768x768 frames take a page of 25 cells and one of 20 (18 frames, 5 by 4, the
+            // The paged budget: 42 distinct 768x768 frames take a page of 25 cells and one of 20 (17 frames, 4 by 5, the
             // fewest cells that fit), 45 cells of 768 x 768 = 26,542,080 pixels, past the host's 24 Mi (25,165,824): the
             // empty cells count, as the host stages them. Refused by name, and nothing is written. (41 frames, 25 + 16
-            // cells, 24,182,784 pixels, would fit.)
+            // cells, 24,182,784 pixels, would fit.) The frames themselves, 42 x 589,824 = 24,772,608 pixels, are inside
+            // the budget, so the decode budget (the "decode-budget" case, which takes this member's 43rd frame) admits
+            // every one of them and the refusal is the pages'. This was 43 frames until N-tick-decode-pixel-budget-01.
+            {
+                int decoded;
+                string outcome = ConvertLargeFrames(42, out decoded);
+                Require(outcome.IndexOf("TICK_SHEET_BUDGET: 42 frames of up to 768 x 768 need 26542080 pixels", StringComparison.Ordinal) >= 0,
+                    "42 distinct 768x768 frames were not refused as TICK_SHEET_BUDGET (" + outcome + ")");
+            }
+        }
+
+        /// <summary>A member of <paramref name="count"/> distinct 768 x 768 frames, converted: the refusal text (or
+        /// "accepted"), how many sprite decodes the conversion started, and a check that a refusal wrote nothing.</summary>
+        private static string ConvertLargeFrames(int count, out int decoded)
+        {
             using (var fixture = new Fixture())
             {
                 var poses = new List<XElement>();
-                for (int i = 0; i < 43; i++)
+                for (int i = 0; i < count; i++)
                 {
                     string name = "big" + i + ".png";
                     fixture.Write("img/A/" + name, "");
@@ -3109,13 +3124,32 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 fixture.Behaviors(new XDocument(S("Mascot", S("BehaviorList", S("Behavior", A("Name", "Main"),
                     A("Action", "Stand"), A("Frequency", 1))))));
                 string outcome;
+                int before = TickPackEmitter.SpriteDecodes;
                 try { TickPackEmitter.ConvertPack(fixture.Pack, fixture.Output); outcome = "accepted"; }
                 catch (InvalidDataException error) { outcome = error.Message; }
                 catch (Exception error) { outcome = error.GetType().Name + ": " + error.Message; }
-                Require(outcome.IndexOf("TICK_SHEET_BUDGET: 43 frames of up to 768 x 768 need 26542080 pixels", StringComparison.Ordinal) >= 0,
-                    "43 distinct 768x768 frames were not refused as TICK_SHEET_BUDGET (" + outcome + ")");
-                Require(!Directory.Exists(fixture.Output), "a member past the paged budget left output");
+                decoded = TickPackEmitter.SpriteDecodes - before;
+                if (outcome != "accepted") Require(!Directory.Exists(fixture.Output), "a member past a pixel budget left output");
+                return outcome;
             }
+        }
+
+        /// <summary>
+        /// N-tick-decode-pixel-budget-01: a member's frames are refused by the PNG header's size BEFORE they are decoded once
+        /// they would need more than the host's paged budget (MaximumPagedPixels, 24 Mi), which the frames' pages can
+        /// never be smaller than. Each frame here is admissible on its own (768 x 768, 589,824 pixels, the tick cell cap),
+        /// the first 42 fit (24,772,608), and the 43rd crosses what is left (393,216): it is refused by name, and the
+        /// conversion decoded the 42 it admitted and not the 43rd. A per-image guard passes this member: no image is over
+        /// any limit on its own.
+        /// </summary>
+        private static void DecodeBudgetChecks()
+        {
+            int decoded;
+            string outcome = ConvertLargeFrames(43, out decoded);
+            Require(outcome.IndexOf("TICK_DECODE_BUDGET: sprite 'big42.png' is 768 x 768 (589824 pixels), and this member's frames already need "
+                    + "24772608 of the host's paged budget of 25165824 pixels, so it was not decoded.", StringComparison.Ordinal) >= 0 && decoded == 42,
+                "TICK_DECODE_BUDGET: the 43rd 768x768 frame was decoded or not refused by name past the remaining paged budget ("
+                + decoded + " decodes; " + outcome + ")");
         }
 
         private static bool SamePixels(Bitmap a, Bitmap b)

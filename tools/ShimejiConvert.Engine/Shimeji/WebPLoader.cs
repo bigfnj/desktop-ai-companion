@@ -32,8 +32,17 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         /// reads a pose image name like "/0005.webp" from <paramref name="spritesDir"/> and decodes it.</summary>
         public static Func<string, Bitmap> ForDirectory(string spritesDir)
         {
+            Func<string, long, Bitmap> within = ForDirectoryWithin(spritesDir);
+            return image => within(image, long.MaxValue);
+        }
+
+        /// <summary>As <see cref="ForDirectory"/>, for <see cref="SpriteSheetBuilder"/>'s budget-aware Build: the second
+        /// argument is the pixels the combined budget has left, and a sprite whose declared size needs more is refused
+        /// (<see cref="SpritePixelBudgetException"/>) before it is decoded (N-tick-decode-pixel-budget-01).</summary>
+        internal static Func<string, long, Bitmap> ForDirectoryWithin(string spritesDir)
+        {
             if (string.IsNullOrEmpty(spritesDir)) throw new ArgumentNullException("spritesDir");
-            return delegate(string image)
+            return delegate(string image, long maximumPixels)
             {
                 // The name comes from the manifest's filePattern, so it is held to the sprites folder as the
                 // basePath is held to the bundle (BundleConverter.TryResolveSpritesDir): Path.Combine alone let a
@@ -42,7 +51,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 string path = ContainedPath(spritesDir, image, out reason);
                 if (path == null) throw new InvalidDataException("Sprite path '" + image + "' refused: " + reason);
                 if (!File.Exists(path)) throw new FileNotFoundException("Sprite not found: " + path);
-                return Decode(path);
+                return Decode(path, maximumPixels);
             };
         }
 
@@ -97,33 +106,95 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         /// goes through dwebp; everything else (PNG/JPEG) goes through WIC.</summary>
         public static Bitmap Decode(string path)
         {
+            return Decode(path, long.MaxValue);
+        }
+
+        // N-tick-decode-pixel-budget-01: what the budget checks below let the self-test see. DwebpLaunches counts dwebp
+        // processes started, PamPayloads counts PAMs whose payload was read past the header, WicDecodes counts WIC
+        // images whose pixels were copied out: a candidate refused by its declared size is none of these.
+        internal static int DwebpLaunches;
+        internal static int PamPayloads;
+        internal static int WicDecodes;
+
+        /// <summary>As <see cref="Decode(string)"/>, refusing (<see cref="SpritePixelBudgetException"/>) an image whose
+        /// declared size needs more than <paramref name="maximumPixels"/> BEFORE it is decoded: a WebP by its container
+        /// header before dwebp starts, and again by dwebp's PAM header before the payload is buffered; any other image by
+        /// the WIC frame's size before its pixels are copied (N-tick-decode-pixel-budget-01).</summary>
+        internal static Bitmap Decode(string path, long maximumPixels)
+        {
             if (string.IsNullOrEmpty(path)) throw new ArgumentNullException("path");
             if (path.EndsWith(".webp", StringComparison.OrdinalIgnoreCase))
             {
+                int declaredWidth, declaredHeight;
+                if (TryReadWebPSize(path, out declaredWidth, out declaredHeight)
+                    && (long)declaredWidth * declaredHeight > maximumPixels)
+                    throw new SpritePixelBudgetException(Path.GetFileName(path), (long)declaredWidth * declaredHeight, maximumPixels);
                 int pamLength;
-                byte[] pam = DwebpToPam(path, out pamLength);
+                byte[] pam = DwebpToPam(path, maximumPixels, out pamLength);
                 return DecodePam(pam, pamLength, path);
             }
             using (FileStream fs = File.OpenRead(path))
-                return DecodeStream(fs);
+                return DecodeStream(fs, maximumPixels, Path.GetFileName(path));
         }
 
-        /// <summary>WIC-decode an image stream (straight BGRA) into a detached Format32bppArgb bitmap.</summary>
-        private static Bitmap DecodeStream(Stream source)
+        /// <summary>The canvas size a WebP's first chunk declares (VP8X, VP8L or a VP8 key frame), read from its first
+        /// 30 bytes, or false when the file is not a WebP this can read; dwebp and the PAM check then decide.</summary>
+        internal static bool TryReadWebPSize(string path, out int width, out int height)
         {
+            width = 0;
+            height = 0;
+            var h = new byte[30];
+            int length;
+            using (FileStream fs = File.OpenRead(path)) length = fs.ReadAtLeast(h, h.Length, throwOnEndOfStream: false);
+            if (length < 25 || h[0] != 'R' || h[1] != 'I' || h[2] != 'F' || h[3] != 'F'
+                || h[8] != 'W' || h[9] != 'E' || h[10] != 'B' || h[11] != 'P' || h[12] != 'V' || h[13] != 'P' || h[14] != '8')
+                return false;
+            if (h[15] == 'L')
+            {
+                if (h[20] != 0x2F) return false;
+                uint bits = (uint)(h[21] | h[22] << 8 | h[23] << 16 | h[24] << 24);
+                width = (int)(bits & 0x3FFF) + 1;
+                height = (int)((bits >> 14) & 0x3FFF) + 1;
+                return true;
+            }
+            if (length < 30) return false;
+            if (h[15] == 'X')
+            {
+                width = (h[24] | h[25] << 8 | h[26] << 16) + 1;
+                height = (h[27] | h[28] << 8 | h[29] << 16) + 1;
+                return true;
+            }
+            if (h[15] == ' ' && h[23] == 0x9D && h[24] == 0x01 && h[25] == 0x2A)
+            {
+                width = (h[26] | h[27] << 8) & 0x3FFF;
+                height = (h[28] | h[29] << 8) & 0x3FFF;
+                return width > 0 && height > 0;
+            }
+            return false;
+        }
+
+        /// <summary>WIC-decode an image stream (straight BGRA) into a detached Format32bppArgb bitmap, refusing it by its
+        /// frame's size, which WIC reads from the header, before any pixel is decoded.</summary>
+        private static Bitmap DecodeStream(Stream source, long maximumPixels, string name)
+        {
+            // BitmapCacheOption.None, not OnLoad: OnLoad decodes the whole image inside Create, before its size can be
+            // checked. The stream stays open (the caller's using) until CopyPixels below has read it.
             System.Windows.Media.Imaging.BitmapDecoder decoder =
                 System.Windows.Media.Imaging.BitmapDecoder.Create(
                     source,
                     System.Windows.Media.Imaging.BitmapCreateOptions.None,
-                    System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+                    System.Windows.Media.Imaging.BitmapCacheOption.None);
             if (decoder.Frames == null || decoder.Frames.Count == 0)
                 throw new InvalidOperationException("no frames decoded from the image stream");
+            long declared = (long)decoder.Frames[0].PixelWidth * decoder.Frames[0].PixelHeight;
+            if (declared > maximumPixels) throw new SpritePixelBudgetException(name, declared, maximumPixels);
 
             // Force straight BGRA (not premultiplied Pbgra32) so the bytes map 1:1 onto Format32bppArgb.
             System.Windows.Media.Imaging.FormatConvertedBitmap converted =
                 new System.Windows.Media.Imaging.FormatConvertedBitmap(
                     decoder.Frames[0], System.Windows.Media.PixelFormats.Bgra32, null, 0);
 
+            System.Threading.Interlocked.Increment(ref WicDecodes);
             int width = converted.PixelWidth;
             int height = converted.PixelHeight;
             int stride = width * 4;
@@ -150,7 +221,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         // header that lies.
         private const int MaxPamSide = 16384;
         // dwebp's header is under a hundred bytes; a header that has not ended by here is not dwebp's.
-        private const int MaxPamHeaderBytes = 1024;
+        internal const int MaxPamHeaderBytes = 1024;
 
         /// <summary>
         /// Turn dwebp's PAM into a Format32bppArgb bitmap. The header is seven ASCII lines --
@@ -256,7 +327,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         /// the payload. Handing the buffer over instead of ToArray() removes one whole copy of the raw RGBA
         /// (1 MiB for a 512px sprite, 256 MiB for an 8192px background) from the transient the decode holds
         /// before the bitmap exists (R-074). A property, not a measured saving.</summary>
-        private static byte[] DwebpToPam(string webpPath, out int length)
+        private static byte[] DwebpToPam(string webpPath, long maximumPixels, out int length)
         {
             string exe = FindDwebp();
             var psi = new ProcessStartInfo
@@ -277,6 +348,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             psi.ArgumentList.Add("-o");
             psi.ArgumentList.Add("-");          // write it to stdout
 
+            System.Threading.Interlocked.Increment(ref DwebpLaunches);
             using (Process p = Process.Start(psi))
             {
                 // Drain stderr on another thread so a chatty decoder can never deadlock the stdout read.
@@ -291,8 +363,17 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 // The PAM is larger than the PNG was (four bytes a pixel, 1 MiB for a 512px sprite), and the
                 // bound is unchanged: it is a wall-clock bound on a hung child, not a size.
                 const int TimeoutMs = 30000;
-                Task copy = p.StandardOutput.BaseStream.CopyToAsync(outBytes);
-                if (!copy.Wait(TimeoutMs))
+                Task copy = CopyPamWithinAsync(p.StandardOutput.BaseStream, outBytes, maximumPixels, Path.GetFileName(webpPath));
+                bool copied;
+                try { copied = copy.Wait(TimeoutMs); }
+                catch (AggregateException failed)
+                {
+                    // Refused by the PAM header's size, or the read failed: dwebp may still be writing, so it goes too.
+                    try { p.Kill(true); } catch { }
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failed.GetBaseException()).Throw();
+                    throw;
+                }
+                if (!copied)
                 {
                     // Kill(true) takes the tree, matching Engine.cs. dwebp spawns nothing today, but a
                     // killed parent leaving a child holding the pipe is how this fix quietly comes undone.
@@ -327,6 +408,56 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 length = pam.Length;
                 return pam;
             }
+        }
+
+        /// <summary>Copy dwebp's PAM from <paramref name="source"/> into <paramref name="target"/>, reading the header
+        /// first in reads that never pass <see cref="MaxPamHeaderBytes"/> in all, and refusing
+        /// (<see cref="SpritePixelBudgetException"/>) a PAM whose declared WIDTH x HEIGHT needs more than
+        /// <paramref name="maximumPixels"/> while the buffer holds no more than that header bound: the payload is never
+        /// buffered (N-tick-decode-pixel-budget-01). A header that does not end in that bound, or does not parse, is
+        /// copied whole for <see cref="DecodePam"/> to refuse by its own rules, as before.</summary>
+        internal static async Task CopyPamWithinAsync(Stream source, MemoryStream target, long maximumPixels, string name)
+        {
+            var buffer = new byte[81920];
+            int read;
+            while (target.Length < MaxPamHeaderBytes)
+            {
+                read = await source.ReadAsync(buffer, 0, MaxPamHeaderBytes - (int)target.Length).ConfigureAwait(false);
+                if (read == 0) return;
+                target.Write(buffer, 0, read);
+                int width, height;
+                int header = PamHeaderSize(target.GetBuffer(), (int)target.Length, out width, out height);
+                if (header == 0) continue;
+                if (header > 0 && (long)width * height > maximumPixels)
+                    throw new SpritePixelBudgetException(name, (long)width * height, maximumPixels);
+                break;
+            }
+            System.Threading.Interlocked.Increment(ref PamPayloads);
+            while ((read = await source.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+                target.Write(buffer, 0, read);
+        }
+
+        /// <summary>1 with the WIDTH and HEIGHT a PAM header declares once its ENDHDR line is in the first
+        /// <paramref name="length"/> bytes; 0 while it has not ended; -1 when it ended without a positive WIDTH and HEIGHT.</summary>
+        private static int PamHeaderSize(byte[] pam, int length, out int width, out int height)
+        {
+            width = 0;
+            height = 0;
+            string text = System.Text.Encoding.ASCII.GetString(pam, 0, Math.Min(length, MaxPamHeaderBytes));
+            int end = text.IndexOf("\nENDHDR", StringComparison.Ordinal);
+            if (end < 0 || text.IndexOf('\n', end + 1) < 0) return 0;
+            foreach (string raw in text.Substring(0, end).Split('\n'))
+            {
+                string line = raw.Trim();
+                int space = line.IndexOf(' ');
+                if (space < 0) continue;
+                string key = line.Substring(0, space), value = line.Substring(space + 1).Trim();
+                int parsed;
+                if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed)) continue;
+                if (key == "WIDTH") width = parsed;
+                else if (key == "HEIGHT") height = parsed;
+            }
+            return width > 0 && height > 0 ? 1 : -1;
         }
 
         private static string _dwebpPath;

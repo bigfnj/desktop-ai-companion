@@ -3028,16 +3028,24 @@ Assert-True (
     $uninstallTypeBody -cmatch 'CompanionCatalog\.Forget\(typeId\)'
 ) 'a Companion Studio install forgets the cached name and reloads the on-screen copies, and its uninstall forgets too'
 # Editor Install goes through the inspected install route. A partial replacement can invalidate the
-# cache, but only a successful install can refresh the live pets.
+# cache, but only a successful install can refresh the live pets. Since Codex F's review of 4bbf4a66 the
+# route's decisions live in InstallInspectedBytes (the self-test's seam), which forgets the cached name
+# whenever the draft was written, a later failure included, and reloads only after success.
 $editorInstallBody = Get-MethodBody $petHostCodeHost 'public bool InstallInspectedType(string typeId, string animationsXml, string expectedSha256, out string keptFile, out string error)' @("`n        private ", "`n        internal ", "`n        public ")
 $editorInstallFlow = $editorInstallBody -replace '\s+', ' '
-$editorInstallFinish = 'byte[] bytes = TypeBytes(typeId, animationsXml, out error); if (bytes == null) return false; string current; ' +
-    'bool installed = StudioTypeFile(AppPaths.BundledPetsDirectory, AppPaths.LibraryPetsDirectory, typeId, bytes, ' +
-    'expectedSha256, out current, out keptFile, out error); if (installed || keptFile != null) CompanionCatalog.Forget(typeId); ' +
-    'if (!installed) return false; if (_startUp != null) { int reloaded; string reloadError; ' +
-    'try { _startUp.ReloadPetType(typeId, out reloaded, out reloadError); } catch { } } return true;'
+$editorInstallFinish = 'byte[] bytes = TypeBytes(typeId, animationsXml, out error); if (bytes == null) return false; ' +
+    'return InstallInspectedBytes(AppPaths.BundledPetsDirectory, AppPaths.LibraryPetsDirectory, typeId, bytes, expectedSha256, ' +
+    'id => { if (_startUp == null) return; int reloaded; string reloadError; ' +
+    'try { _startUp.ReloadPetType(id, out reloaded, out reloadError); } catch { } }, out keptFile, out error);'
+$inspectedBytesBody = Get-MethodBody $petHostCodeHost 'internal static bool InstallInspectedBytes(' @("`n        private ", "`n        internal ", "`n        public ")
+$inspectedBytesFlow = $inspectedBytesBody -replace '\s+', ' '
+$inspectedBytesFinish = 'if (installed || draftWritten || keptFile != null) CompanionCatalog.Forget(typeId); ' +
+    'if (!installed) return false; if (reload != null) reload(typeId); return true;'
 Assert-True ($editorInstallFlow.Contains($editorInstallFinish) -and
-    ([regex]::Matches($editorInstallFlow, '\bReloadPetType\s*\(')).Count -eq 1) (
+    ([regex]::Matches($editorInstallFlow, '\bReloadPetType\s*\(')).Count -eq 1 -and
+    $inspectedBytesFlow.Contains('out current, out keptFile, out draftWritten, out error, testHooks);') -and
+    $inspectedBytesFlow.Contains($inspectedBytesFinish) -and
+    ([regex]::Matches($inspectedBytesFlow, '\breload\s*\(')).Count -eq 1) (
     'Studio editor reloads on-screen copies only after the inspected install succeeds')
 Assert-True (
     # Re-pointed in marathon-1201's tick round three: the folder goes through the one locked plain-folder delete.

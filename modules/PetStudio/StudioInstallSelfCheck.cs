@@ -31,7 +31,7 @@ namespace DesktopAICompanion.PetStudioModule
                 return;
             }
             object service = DispatchProxy.Create(capability, typeof(PackImportSelfCheck.InstallNewProxy));
-            string hash = new string('a', 64), expected = hash, forwarded = "never called";
+            string hash = new string('a', 64), expected = hash, forwarded = "never called", note = null;
             int writes = 0;
             ((PackImportSelfCheck.InstallNewProxy)service).Handler = (name, args) =>
             {
@@ -47,7 +47,7 @@ namespace DesktopAICompanion.PetStudioModule
                     writes++;
                     forwarded = (string)args[2];
                     args[3] = expected == null ? null : "animations.xml.kept-1";
-                    args[4] = null;
+                    args[4] = note;
                 }
                 else throw new InvalidOperationException(name);
                 return true;
@@ -60,6 +60,12 @@ namespace DesktopAICompanion.PetStudioModule
             string yes = StudioInstall.Install(service, "fox", "<draft/>", q => true, () => true);
             probe.Check("studio install: an approved replacement forwards the inspected hash and reports the saved copy",
                 writes == 1 && forwarded == hash && yes.Contains("animations.xml.kept-1"));
+            // N-studio-replacement-copies-01: a host that could not hold the kept-copy limit says so beside a success.
+            note = "No kept copy could be removed to stay within 999.";
+            string noted = StudioInstall.Install(service, "fox", "<draft/>", q => true, () => true);
+            note = null;
+            probe.Check("studio install: a host's note on a successful replacement is shown with the status",
+                noted.StartsWith("Installed as 'fox'", StringComparison.Ordinal) && noted.Contains("No kept copy could be removed to stay within 999."));
             writes = 0;
             string changed = StudioInstall.Install(service, "fox", "<draft/>", q => true, () => false);
             probe.Check("studio install: a different draft after Yes writes nothing", writes == 0 && changed.Contains("changed"));

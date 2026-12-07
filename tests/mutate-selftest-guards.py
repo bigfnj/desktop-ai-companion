@@ -27892,13 +27892,15 @@ CASES = (
     # refusal on purpose: a member no one grid holds now goes on pages of its own cell sizes (PagedComposite), and the
     # self-test 'paged-sheets' replaced the 26 x 768x768 refusal with an accepted paged member. The refusal that member
     # class still meets is TICK_SHEET_BUDGET (pages past the host's paged pixel budget); the case below deletes it the same
-    # way, and 'paged-sheets' must see its 43 x 768x768 member go unrefused by that name.
+    # way, and 'paged-sheets' must see its 42 x 768x768 member go unrefused by that name. (43 until lane studio-followups,
+    # N-tick-decode-pixel-budget-01: 43 such frames now cross the decode budget, which refuses the 43rd before decoding it,
+    # so the member that reaches the pages has 42 frames, 24,772,608 pixels, on 45 cells, 26,542,080.)
     ("bd-w7-converter-1: the paged sheets' budget refusal is deleted (N-audit-1106-163)",
      os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
      b"                if (pixels > DesktopAICompanion.CompanionXmlValidator.MaximumPagedPixels)\n",
      b"                if (pixels < 0)\n",
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL,
-     SHIMEJI, "tick-emitter/paged-sheets", "43 distinct 768x768 frames were not refused as TICK_SHEET_BUDGET"),
+     SHIMEJI, "tick-emitter/paged-sheets", "42 distinct 768x768 frames were not refused as TICK_SHEET_BUDGET"),
 
     # ---- burndown/w7-host-1 ----
     # Host entries of burn-down wave 7. "bd-w7-host-1:" for one --only.
@@ -37888,6 +37890,228 @@ CASES += (
      b'',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
      "Studio bounds the physical directory before reading its first record"),
+)
+
+# ---- marathon-1201 lane studio-followups ----
+# "studio-followups:" for one --only. N-studio-anchor-range-01, N-tick-decode-pixel-budget-01 and
+# N-studio-replacement-copies-01 (BACKLOG.md:270-272). Each row drops one new check and must fail exactly its label.
+CASES += (
+    ("studio-followups: N-studio-anchor-range-01 an anchor beyond its range is composited",
+     SPRITE_SHEET_BUILDER,
+     b"                if (farthestOutside > MaximumAnchorOutsideFrame)\n",
+     b"                if (farthestOutside < 0)\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "classic-emitter",
+     "classic source: an ImageAnchor beyond its range was not refused by name"),
+    # Over-refusal control: an anchor exactly MaximumAnchorOutsideFrame outside its frame is in range.
+    ("studio-followups: N-studio-anchor-range-01 an anchor at the edge of its range is refused",
+     SPRITE_SHEET_BUILDER,
+     b"                if (farthestOutside > MaximumAnchorOutsideFrame)\n",
+     b"                if (farthestOutside >= MaximumAnchorOutsideFrame)\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "classic-emitter",
+     "classic source: an ImageAnchor at the edge of its range was refused"),
+    ("studio-followups: N-tick-decode-pixel-budget-01 the tick path decodes a frame past the remaining paged budget",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
+     b"                    if (pixels > DesktopAICompanion.CompanionXmlValidator.MaximumPagedPixels - _framePixels)\n",
+     b"                    if (pixels < 0)\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/decode-budget",
+     "TICK_DECODE_BUDGET: the 43rd 768x768 frame was decoded or not refused by name past the remaining paged budget"),
+    ("studio-followups: N-tick-decode-pixel-budget-01 the bundle loader starts dwebp past the remaining budget",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Shimeji", "WebPLoader.cs"),
+     b"                    && (long)declaredWidth * declaredHeight > maximumPixels)\n",
+     b"                    && (long)declaredWidth * declaredHeight < 0)\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle",
+     "BUNDLE_DECODE_BUDGET: the WebP that crosses the remaining budget was decoded or not refused by name"),
+    ("studio-followups: N-tick-decode-pixel-budget-01 dwebp's PAM payload is buffered past the remaining budget",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Shimeji", "WebPLoader.cs"),
+     b"                if (header > 0 && (long)width * height > maximumPixels)\n",
+     b"                if (header > 0 && (long)width * height < 0)\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle",
+     "BUNDLE_PAM_BUDGET: dwebp's PAM past the remaining budget was buffered or not refused by its header"),
+    ("studio-followups: N-tick-decode-pixel-budget-01 the bundle loader copies WIC pixels past the remaining budget",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Shimeji", "WebPLoader.cs"),
+     b"            if (declared > maximumPixels) throw new SpritePixelBudgetException(name, declared, maximumPixels);\n",
+     b"            if (declared < 0) throw new SpritePixelBudgetException(name, declared, maximumPixels);\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle",
+     "BUNDLE_WIC_BUDGET: the WIC image that crosses the remaining budget was decoded or not refused by name"),
+    # The compositor must hand the loader what is LEFT of the budget: given the whole cap, both bundle loaders decode the
+    # crossing image and only the count after the load refuses it, so both of their cases fail and nothing else.
+    ("studio-followups: N-tick-decode-pixel-budget-01 the compositor tells the loader the whole cap, not what is left",
+     SPRITE_SHEET_BUILDER,
+     b"                    try { bmp = loadWithin(f.Image, maximumDecodedFramePixels - retainedPixels); }\n",
+     b"                    try { bmp = loadWithin(f.Image, long.MaxValue); }\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle",
+     ("BUNDLE_DECODE_BUDGET: the WebP that crosses the remaining budget was decoded or not refused by name",
+      "BUNDLE_WIC_BUDGET: the WIC image that crosses the remaining budget was decoded or not refused by name")),
+    # The converter must hand the compositor the budget-aware loader: given the plain one, ConvertBundle decodes the
+    # crossing sprite on both of its cases (the WebP and the WIC one) before the count refuses it.
+    ("studio-followups: N-tick-decode-pixel-budget-01 the bundle converter composites through the plain loader",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Shimeji", "BundleConverter.cs"),
+     b"            if (!SpriteSheetBuilder.Build(PetEmitter.PosesToComposite(config), WebPLoader.ForDirectoryWithin(spritesDir), true,\n",
+     b"            if (!SpriteSheetBuilder.Build(PetEmitter.PosesToComposite(config), load, true,\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle",
+     ("BUNDLE_DECODE_BUDGET: the WebP that crosses the remaining budget was decoded or not refused by name",
+      "BUNDLE_WIC_BUDGET: the WIC image that crosses the remaining budget was decoded or not refused by name")),
+    # Without the rotation the GUID backup stays on every replacement past the limit, so every case that reaches the
+    # rotation fails with it (round 2 added six; each also has its own row below).
+    ("studio-followups: N-studio-replacement-copies-01 [r3] a replacement past the kept-copy limit leaves its GUID-named backup",
+     COMPANION_HOST,
+     b"                            CatalogDisplaced rotated = folder.KeepInOldestName(backup, CatalogTickInstall.FileName, observed.Hash, testHooks);\n",
+     b"                            CatalogDisplaced rotated = new CatalogDisplaced { Name = backup };\n",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     ("studio host install: a replacement past the kept-copy limit keeps MaximumKept numbered copies and no backup",
+      "studio host install: a rotation whose displaced file vanished reports the written draft and requests no reload",
+      "studio host install: a rotation whose displaced file changed names it unverified and requests no reload",
+      "studio host install: a freed name taken by another file keeps the displaced bytes under their named backup",
+      "studio host install: a held oldest copy is passed over and three replacements keep MaximumKept numbered copies and no backup",
+      "studio host install: a copy rewritten after it was chosen as the oldest is not removed",
+      "studio host install: when no kept copy can be removed the success names the backup beyond the limit",
+      "studio host install: an exhausted rotation whose backup vanished reports the written draft, removes no copy and requests no reload",
+      "studio host install: an exhausted rotation whose backup changed names it unverified, removes no copy and requests no reload",
+      "studio host install: a numbered name freed before the scan takes the displaced bytes and no copy is removed",
+      "studio host install: a public-route install whose rotation lost the displaced bytes clears the cached name and requests no reload")),
+    # Round 2 (Codex F's review of 57824811): each way the rotation can end, one row per new case. Round 3 (its review of
+    # 4bbf4a66) routes the exhausted scan's Missing and Unresolved through the same two branches, so those rows now also
+    # fail the exhausted and public-route cases that end there.
+    # Round 4 moved both failure texts into RotationFailureText, so the next two rows pin each branch's return in
+    # StudioTypeFile instead of the text before it; labels unchanged.
+    ("studio-followups: N-studio-replacement-copies-01 [r3] a rotation that lost the displaced bytes still reports an install",
+     COMPANION_HOST,
+     b'                                keptFile = null;\n                                error = RotationFailureText(wrote, backup, rotated);\n                                return false;\n',
+     b'                                keptFile = null;\n                                error = RotationFailureText(wrote, backup, rotated);\n',
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     ("studio host install: a rotation whose displaced file vanished reports the written draft and requests no reload",
+      "studio host install: an exhausted rotation whose backup vanished reports the written draft, removes no copy and requests no reload",
+      "studio host install: a public-route install whose rotation lost the displaced bytes clears the cached name and requests no reload")),
+    ("studio-followups: N-studio-replacement-copies-01 [r3] a rotation that cannot verify the displaced bytes still reports an install",
+     COMPANION_HOST,
+     b'                            if (rotated.Unresolved)\n                            {\n'
+     b'                                error = RotationFailureText(wrote, backup, rotated);\n                                return false;\n',
+     b'                            if (rotated.Unresolved)\n                            {\n'
+     b'                                error = RotationFailureText(wrote, backup, rotated);\n',
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     ("studio host install: a rotation whose displaced file changed names it unverified and requests no reload",
+      "studio host install: an exhausted rotation whose backup changed names it unverified, removes no copy and requests no reload")),
+    # Round 3 (Codex F's review of 4bbf4a66).
+    ("studio-followups: N-studio-replacement-copies-01 [r3] an exhausted rotation reports a vanished backup as unverified",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'            if (still.State == CatalogFileState.Absent) return new CatalogDisplaced { Missing = true, Reason = backupName + " is " + still };\n',
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host install: an exhausted rotation whose backup vanished reports the written draft, removes no copy and requests no reload"),
+    ("studio-followups: N-studio-replacement-copies-01 [r3] an exhausted rotation reports changed backup bytes as kept",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b"            if (still.State != CatalogFileState.Hashed || !string.Equals(still.Hash, keepSha, StringComparison.OrdinalIgnoreCase))\n"
+     b'                return new CatalogDisplaced { Name = backupName, Unverified = true, Unresolved = true, Reason = backupName + " is " + still };\n',
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host install: an exhausted rotation whose backup changed names it unverified, removes no copy and requests no reload"),
+    ("studio-followups: N-studio-replacement-copies-01 [r3] a numbered name freed before the scan is ignored",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b"            foreach (int n in vacant)\n",
+     b"            foreach (int n in new List<int>())\n",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host install: a numbered name freed before the scan takes the displaced bytes and no copy is removed"),
+    ("studio-followups: N-studio-replacement-copies-01 [r3] a failed install that wrote the draft keeps the cached name",
+     COMPANION_HOST,
+     b"            if (installed || draftWritten || keptFile != null) CompanionCatalog.Forget(typeId);\n",
+     b"            if (installed || keptFile != null) CompanionCatalog.Forget(typeId);\n",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     # Round 4's verified draft (a Conflict with no kept name) reaches the cache only through draftWritten as well.
+     ("studio host install: a public-route install whose rotation lost the displaced bytes clears the cached name and requests no reload",
+      "studio host install: a verified draft whose displaced file vanished before settlement clears the cached name and requests no reload")),
+    ("studio-followups: N-studio-replacement-copies-01 a freed name taken by another file is treated as unverified",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b"                if (renamed.Result == CatalogActResult.Exists) return new CatalogDisplaced { Name = backupName, Evicted = keptName };\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host install: a freed name taken by another file keeps the displaced bytes under their named backup"),
+    ("studio-followups: N-studio-replacement-copies-01 the rotation stops at the first copy it cannot remove",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     # Re-pointed in round 4: the removal's result is named, since an AlreadyAbsent is now read from it.
+     b"                if (removal.Result != CatalogActResult.Done) continue;\n",
+     b"                if (removal.Result != CatalogActResult.Done) break;\n",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host install: a held oldest copy is passed over and three replacements keep MaximumKept numbered copies and no backup"),
+    ("studio-followups: N-studio-replacement-copies-01 the rotation removes a copy without re-reading its write time",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b" || retimed != candidate.Key) continue;\n",
+     b") continue;\n",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host install: a copy rewritten after it was chosen as the oldest is not removed"),
+    ("studio-followups: N-studio-replacement-copies-01 [r3] a success past the kept-copy limit says nothing",
+     COMPANION_HOST,
+     b"                            if (rotated.OverLimit)\n",
+     b"                            if (rotated.Missing)\n",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host install: when no kept copy can be removed the success names the backup beyond the limit"),
+    ("studio-followups: N-studio-replacement-copies-01 the editor drops the host's note on a success",
+     os.path.join(REPO, "modules", "PetStudio", "StudioInstall.cs"),
+     b'                + (string.IsNullOrEmpty(error) ? "" : " " + error);\n',
+     b"                ;\n",
+     PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio install: a host's note on a successful replacement is shown with the status"),
+    # Round 4 (Codex F's review of 93a95ee9). A write whose target read back as the draft and whose displaced bytes then
+    # went unaccounted for is a Conflict with no kept name: without TargetWritten in the assignment the cache is kept.
+    ("studio-followups: N-studio-replacement-copies-01 r4 a verified draft that lost its displaced bytes keeps the cached name",
+     COMPANION_HOST,
+     b"                        draftWritten = write.Result == CatalogActResult.Done || write.TargetWritten;\n",
+     b"                        draftWritten = write.Result == CatalogActResult.Done;\n",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host install: a verified draft whose displaced file vanished before settlement clears the cached name and requests no reload"),
+    # A vacancy the rotation observes itself, at a candidate's observation or at its removal, is passed over again (the
+    # code before round 4) and the next archive is evicted. One row per branch.
+    ("studio-followups: N-studio-replacement-copies-01 r4 a copy found absent at its evaluation costs the next archive",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b"                if (seen.State == CatalogFileState.Absent && TryTakeVacant(backupName, keepSha, keptName, out vacated)) return vacated;\n",
+     b"                if (seen.State == CatalogFileState.Absent) continue;\n",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host rotation: a copy freed at its evaluation takes the displaced bytes, evicts nothing and keeps the 998 others"),
+    ("studio-followups: N-studio-replacement-copies-01 r4 a copy gone at its removal costs the next archive",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b"                if (removal.Result == CatalogActResult.AlreadyAbsent && TryTakeVacant(backupName, keepSha, keptName, out vacated)) return vacated;\n",
+     b"                if (removal.Result == CatalogActResult.AlreadyAbsent) continue;\n",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host rotation: a copy gone at its removal takes the displaced bytes, evicts nothing and keeps the 998 others"),
+    # The round 3 wording put back: the backup name as where the definition is, and a removal statement for every writer.
+    ("studio-followups: N-studio-replacement-copies-01 r4 an unverified rotation names the backup as where the definition is",
+     COMPANION_HOST,
+     b'            return wrote + evicted + ". The previous definition was last verified as \'" + rotated.Name\n'
+     b'                + "\' in the same folder, but where it is now and what it holds could not be verified (" + rotated.Reason\n',
+     b'            return wrote + evicted + ". The previous definition was kept as \'" + rotated.Name\n'
+     b'                + "\' in the same folder, but its contents could not be verified after that (" + rotated.Reason\n',
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host install: an unverified rotation names the backup as last verified there, and any removal as the host's own"),
+    ("studio-followups: N-studio-replacement-copies-01 r4 a statement that no copy was removed speaks for every writer",
+     COMPANION_HOST,
+     b'                : "The host removed no numbered copy";\n',
+     b'                : "No numbered copy was removed";\n',
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     ("studio host install: an exhausted rotation whose backup vanished reports the written draft, removes no copy and requests no reload",
+      "studio host install: an exhausted rotation whose backup changed names it unverified, removes no copy and requests no reload",
+      "studio host install: an unverified rotation names the backup as last verified there, and any removal as the host's own")),
+    # Round 4b (the lead's ruling on round 4's residuals): a candidate absent at its write-time re-read is the same
+    # observed vacancy; passed over again, the next archive is evicted.
+    ("studio-followups: N-studio-replacement-copies-01 r4b a copy gone at its re-time read costs the next archive",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b"                if (goneAtRetime && TryTakeVacant(backupName, keepSha, keptName, out vacated)) return vacated;\n",
+     b"                if (goneAtRetime) continue;\n",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host rotation: a copy gone at its re-time read takes the displaced bytes, evicts nothing and keeps the 998 others"),
+    # Round 5 (Codex F's review of 1bd6e115). A replace whose read-back found a third version and whose displaced bytes are
+    # gone reports no kept name and TargetWritten false: without its own Forget the cached name stays.
+    ("studio-followups: N-studio-replacement-copies-01 r5 a replace whose read-back found a third version keeps the cached name",
+     COMPANION_HOST,
+     b"                        if (write.Result == CatalogActResult.Conflict && !write.TargetWritten) CompanionCatalog.Forget(typeId);\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host install: a replace whose read-back found a third version and no displaced file clears the cached name and requests no reload"),
+    # The round 4 reason put back for a final path that could not be read: it claimed the bytes left the folder.
+    ("studio-followups: N-studio-replacement-copies-01 r5 a rename whose final path was not read says it landed outside the folder",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'            if (landed == null) return name + " was renamed, but its final location could not be read";\n',
+     b'            if (landed == null) return name + " was renamed outside " + Path.GetDirectoryName(requested);\n',
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host install: a rename whose final path could not be read or differs says only that"),
 )
 
 CASES += (
