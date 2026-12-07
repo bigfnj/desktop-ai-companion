@@ -9002,9 +9002,9 @@ CASES += (
      "w2-hostrt-b H4: the presence timer stops on the fatal mark before it probes, flushes or repairs"),
     ("w2-hostrt-b H4: the gate grades the fatal selector against its old floor",
      os.path.join(REPO, "tests", "Invoke-SelfTests.ps1"),
-     b"        '--fatal-exit-selftest' = 14\n",
+     b"        '--fatal-exit-selftest' = 16\n",
      b"        '--fatal-exit-selftest' = 5\n",
-     "Invoke-SelfTests.ps1 grades --fatal-exit-selftest using dp-fatal-exit-selftest.txt and a floor of 14"),
+     "Invoke-SelfTests.ps1 grades --fatal-exit-selftest using dp-fatal-exit-selftest.txt and a floor of 16"),
 )
 
 def repair_stranded_mutant():

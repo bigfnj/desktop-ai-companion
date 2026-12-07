@@ -2076,7 +2076,7 @@ $floorTable = @($floorAssignment[0].Right.FindAll({param($n) $n -is [Management.
 if ($floorTable.Count -ne 1) { throw 'Expected one host assertion-floor table.' }
 $hostFloorValues = @{}
 foreach ($pair in $floorTable[0].KeyValuePairs) { $hostFloorValues[$pair.Item1.Value] = $pair.Item2.Extent.Text }
-$requiredHostFloors = @{ '--pet-roster-selftest' = 5; '--startup-exit-selftest' = 6; '--fatal-exit-selftest' = 14 }
+$requiredHostFloors = @{ '--pet-roster-selftest' = 5; '--startup-exit-selftest' = 6; '--fatal-exit-selftest' = 16 }
 foreach ($selector in $requiredHostFloors.Keys) {
     $marker = 'dp-' + $selector.Substring(2) + '.txt'
     $floor = $requiredHostFloors[$selector]
@@ -9734,7 +9734,7 @@ $rtShowBalloon = Get-MethodBody $trayAvailabilityCode 'public void ShowBalloon('
 $rtRequestBalloon = Get-MethodBody $trayAvailabilityCode 'private void RequestBalloon(' $trayAvailabilityStops
 $rtNativeBalloon = Get-MethodBody $trayAvailabilityCode 'private bool SendNativeBalloon(' $rtMethodEnd
 $rtForwardsClick = $rtShowBalloon -cmatch '\Apublic void ShowBalloon\(string title, string text, Action onClicked\)\s*=>\s*RequestBalloon\(title, text, onClicked, false, null\);\s*\z' -and
-    $rtRequestBalloon -cmatch '\bvoid Submit\(\)\s*\{\s*if \(!sendBalloon\(title, text, onClicked\) \|\| onSubmitted == null\) return;'
+    $rtRequestBalloon -cmatch '\bvoid Submit\(\)\s*\{\s*if \(fatalRemoval\) return;\s*if \(!sendBalloon\(title, text, onClicked\) \|\| onSubmitted == null\) return;'
 $rtClick = 'balloonClicked\s*=\s*delegate\s*\{\s*if\s*\(balloonClicked != null\)\s*\{[^{}]*?\}\s*onClicked\(\);\s*\};'
 $rtCallbacks = [ordered]@{
     'tray Settings' = ($rtMenus -cmatch 'item\.Click \+= new EventHandler\(Options_Click\);' -and

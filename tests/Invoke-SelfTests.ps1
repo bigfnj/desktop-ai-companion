@@ -184,7 +184,7 @@ function Get-HostSelfTestFloorFailure([string]$Flag, [string]$MarkerPath, [ref]$
         '--fullscreen-selftest' = 33              # Source lower bound from FullscreenScan.Expect calls.
         '--pet-roster-selftest' = 5
         '--startup-exit-selftest' = 6
-        '--fatal-exit-selftest' = 14
+        '--fatal-exit-selftest' = 16
         '--pettyperegistry-selftest' = 59         # Source lower bound from CompanionTypeRegistrySelfTest.
         '--hardening-selftest' = 300              # Source lower bound from RuntimeHardeningSelfTest.
         '--audio-selftest' = 90                   # Source lower bound from AudioOutputSelfTest and its fixed input tables.

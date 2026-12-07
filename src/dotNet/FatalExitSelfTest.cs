@@ -71,16 +71,18 @@ namespace DesktopAICompanion
         // names one guard in ProcessIcon (see its trayGate comment for the ordering these cases pin).
         private static void CheckFatalTray(Action<string, bool> check)
         {
-            int sends, acks;
+            int sends, acks, observations;
             // Controls: queued while waiting, delivered and acknowledged once when ready; nothing at all after Dispose.
-            check("C25_H4_HEALTHY_CONTROL", QueueThenReady(null, out sends, out acks) && sends == 1 && acks == 1);
-            check("C25_H4_DISPOSE_CONTROL", QueueThenReady(icon => icon.Dispose(), out sends, out acks) && sends == 0 && acks == 0);
-            // The reviewer's order, through the real fatal exit step: waiting, fatal removal, ready, two flushes.
+            check("C25_H4_HEALTHY_CONTROL", QueueThenReady(null, out sends, out acks, out observations) && sends == 1 && acks == 1);
+            check("C25_H4_DISPOSE_CONTROL", QueueThenReady(icon => icon.Dispose(), out sends, out acks, out observations) && sends == 0 && acks == 0);
+            // The reviewer's order, through the real fatal exit step: waiting, fatal removal, ready, two flushes. Submit's
+            // pre-send check would also stop this send, so the flush's own entry check is graded by readiness never being
+            // read after the step: in production that read is a shell query, which an exiting process does not make.
             check("C25_H4_FATAL_FLUSH", QueueThenReady(delegate(ProcessIcon icon)
             {
                 Program.RegisterFatalExit(icon.RemoveForFatalExit, delegate { });
                 LastChance.RunExitStep();
-            }, out sends, out acks) && sends == 0 && acks == 0);
+            }, out sends, out acks, out observations) && sends == 0 && acks == 0 && observations == 0);
             check("C25_H4_FATAL_REQUEST", RequestAfterFatal());
             check("C25_H4_FATAL_ASSIGN", AssignAfterFatal());
             bool bounded, unacknowledged;
@@ -89,35 +91,43 @@ namespace DesktopAICompanion
             check("C25_H4_INFLIGHT_NO_ACK", unacknowledged);
             check("C25_H4_MARK_BEFORE_GATE", MarkBeforeGate());
             check("C25_H4_REENTRANT_GATE", ReentrantGate());
+            // Codex re-review of b5f5d88b: the whole fatal step completes while a flush or a fresh request is inside its
+            // readiness observation, holding the gate; readiness then answers Ready. Nothing may be sent or acknowledged.
+            check("C25_H4_READINESS_FLUSH", FatalDuringReadiness(true));
+            check("C25_H4_READINESS_REQUEST", FatalDuringReadiness(false));
         }
 
         // Queue a startup notice while the tray waits for its icon, run the step, then report Ready and flush twice.
-        // True when the notice started queued and unsent.
-        private static bool QueueThenReady(Action<ProcessIcon> step, out int sends, out int acks)
+        // True when the notice started queued and unsent. observations counts the readiness reads after the step.
+        private static bool QueueThenReady(Action<ProcessIcon> step, out int sends, out int acks, out int observations)
         {
             var state = ProcessIcon.BalloonAvailability.WaitingForIcon;
-            int sent = 0, acknowledged = 0;
+            int sent = 0, acknowledged = 0, observed = 0, observedBeforeFlush;
             bool queued;
-            using (var icon = new ProcessIcon(() => state, (title, text, click) => { sent++; return true; }))
+            using (var icon = new ProcessIcon(() => { observed++; return state; }, (title, text, click) => { sent++; return true; }))
             {
                 icon.ShowStartupBalloon(TrayNotice, () => acknowledged++);
                 queued = sent == 0 && acknowledged == 0;
                 if (step != null) step(icon);
+                observedBeforeFlush = observed;
                 state = ProcessIcon.BalloonAvailability.Ready;
                 icon.FlushPendingBalloon();
                 icon.FlushPendingBalloon();
             }
             sends = sent;
             acks = acknowledged;
+            observations = observed - observedBeforeFlush;
             return queued;
         }
 
-        // After fatal removal a request is neither sent on a ready tray nor queued on a waiting one for a later flush.
+        // After fatal removal a request is neither sent on a ready tray nor queued on a waiting one for a later flush, and
+        // neither the requests nor the flush read readiness: Submit's pre-send check would stop the sends on its own, so
+        // the request's entry check is graded by the shell never being consulted.
         private static bool RequestAfterFatal()
         {
             var state = ProcessIcon.BalloonAvailability.Ready;
-            int sent = 0, acknowledged = 0;
-            using (var icon = new ProcessIcon(() => state, (title, text, click) => { sent++; return true; }))
+            int sent = 0, acknowledged = 0, observed = 0;
+            using (var icon = new ProcessIcon(() => { observed++; return state; }, (title, text, click) => { sent++; return true; }))
             {
                 icon.RemoveForFatalExit();
                 icon.ShowStartupBalloon(TrayNotice, () => acknowledged++);
@@ -127,7 +137,47 @@ namespace DesktopAICompanion
                 state = ProcessIcon.BalloonAvailability.Ready;
                 icon.FlushPendingBalloon();
             }
-            return sent == 0 && acknowledged == 0;
+            return sent == 0 && acknowledged == 0 && observed == 0;
+        }
+
+        // The readiness barrier. The injected readiness observer, called with the gate held, runs the real fatal step on a
+        // worker and waits for it to return before it answers Ready. The worker cannot take the held gate, so its bounded
+        // wait runs out and it deletes and returns first; only then does readiness answer. pendingFlush picks the path: a
+        // notice queued while waiting and then flushed, or a fresh startup request on a ready tray.
+        private static bool FatalDuringReadiness(bool pendingFlush)
+        {
+            var state = ProcessIcon.BalloonAvailability.WaitingForIcon;
+            int sent = 0, acknowledged = 0;
+            bool armed = false, workerReturned = false, taken = true;
+            ProcessIcon tray = null;
+            Func<ProcessIcon.BalloonAvailability> observe = delegate
+            {
+                if (!armed) return state;
+                armed = false;
+                var worker = new Thread(delegate() { taken = tray.RemoveForFatalExitWithin(ProcessIcon.FatalGateWaitMilliseconds); })
+                    { IsBackground = true };
+                worker.Start();
+                workerReturned = worker.Join(5000);
+                return ProcessIcon.BalloonAvailability.Ready;
+            };
+            using (var icon = new ProcessIcon(observe, (title, text, click) => { Interlocked.Increment(ref sent); return true; }))
+            {
+                tray = icon;
+                if (pendingFlush)
+                {
+                    icon.ShowStartupBalloon(TrayNotice, () => Interlocked.Increment(ref acknowledged));
+                    armed = true;
+                    icon.FlushPendingBalloon();
+                }
+                else
+                {
+                    armed = true;
+                    icon.ShowStartupBalloon(TrayNotice, () => Interlocked.Increment(ref acknowledged));
+                }
+                icon.FlushPendingBalloon();
+            }
+            return !armed && workerReturned && !Volatile.Read(ref taken) &&
+                Volatile.Read(ref sent) == 0 && Volatile.Read(ref acknowledged) == 0;
         }
 
         // After fatal removal the icon assignment (the shell ADD) does not run, so it cannot flush the queued notice either.
