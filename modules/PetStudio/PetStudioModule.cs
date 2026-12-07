@@ -26,7 +26,15 @@ namespace DesktopAICompanion.PetStudioModule
         {
             Id = "petstudio",
             Name = "Companion Studio",
-            Version = "1.6.4",   // 1.6.4: Editor Install asks before replacing a writable library companion and keeps
+            Version = "1.6.5",   // 1.6.5: Importing a skin as a pack or an Android bundle checks what is left of the
+                                 //        decoded-pixel budget before each sprite is decoded, so the sprite that would cross it is
+                                 //        refused by name without being decoded first; a skin within the budget imports as before.
+                                 //        Classic import refuses an ImageAnchor more than 4,096 pixels outside its own frame on any
+                                 //        side, naming the sprite, the anchor, the distance and the frame size, where such a skin
+                                 //        used to convert with every frame drawn at one pixel. When app 1.16.1 or later installs an
+                                 //        Editor draft but cannot keep the companion's folder within its limit of 999 earlier copies,
+                                 //        Editor Install shows the app's note with the success (the backlog marathon of 2026-12-01).
+                                 // 1.6.4: Editor Install asks before replacing a writable library companion and keeps
                                  //        its previous XML. The installed-pet picker keeps the spelling of the chosen id.
                                  //        Editor Install names built-in, bundled and catalog-owned ids that
                                  //        need a different install id. On older hosts, save the draft to a file or
