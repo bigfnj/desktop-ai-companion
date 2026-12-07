@@ -88,6 +88,13 @@ namespace DesktopAICompanion
         /// last seen, unverified. Like Missing, never a success (Codex B's review of 6b9dfbf8).</summary>
         public bool Unresolved;
         public string Reason = "";
+        /// <summary><see cref="CatalogFolder.KeepInOldestName"/> only: every numbered copy was in use, changed or unreadable,
+        /// so none gave up its name and the verified bytes stay under the backup name in <see cref="Name"/>, one past the
+        /// kept-copy limit.</summary>
+        public bool OverLimit;
+        /// <summary><see cref="CatalogFolder.KeepInOldestName"/> only: the numbered copy it removed to make room, set
+        /// whenever one was removed, so a caller can say which copy is gone when the rename that followed failed.</summary>
+        public string Evicted;
 
         public string Describe()
         {
@@ -124,6 +131,11 @@ namespace DesktopAICompanion
         public Action<string> Race;
         public Action<CatalogReplaceIntent> BeforeReplace;
         public Action<string> AfterReplace;
+        /// <summary><see cref="CatalogFolder.KeepInOldestName"/>'s seams, for the self-test only: a candidate's full path
+        /// after it was chosen by age and before it is observed, and the removed copy's full path after its removal and
+        /// before the displaced bytes are renamed into its name.</summary>
+        public Action<string> BeforeRotationObserve;
+        public Action<string> AfterRotationRemoved;
     }
 
     /// <summary>A folder opened for an operation (design amendment A3), or why it could not be.</summary>
@@ -491,33 +503,49 @@ namespace DesktopAICompanion
         /// bound. The numbered copy written EARLIEST (its last-write time, which a replace gives the bytes it installs and
         /// a rename keeps; ties go to the lower number) is removed through the handle that proves its bytes, and the
         /// displaced bytes are renamed to its name through theirs, so the folder keeps <see cref="CatalogFiles.MaximumKept"/>
-        /// numbered copies and no backup. When the oldest copy cannot be proved or removed (in use, changed, unreadable),
-        /// nothing is removed and the backup name is returned, as KeepAs returned it.
+        /// numbered copies and no backup.
+        ///
+        /// A candidate that cannot be proved or removed (in use, changed, unreadable) is skipped for the next oldest, so one
+        /// copy held open cannot push the folder past the bound. A candidate is removed only if, after its bytes were hashed,
+        /// its write time is still the one that chose it: a copy replaced between the choice and the hash is newer than it
+        /// was chosen for and stays. Only when no candidate can be removed do the bytes keep the backup name
+        /// (<see cref="CatalogDisplaced.OverLimit"/>). Once a copy has been removed (<see cref="CatalogDisplaced.Evicted"/>),
+        /// the rename's outcome is returned as it is: Done, the backup gone (Missing), other bytes or an unreadable file
+        /// there (Unresolved), or another file in the freed name (Exists: the backup still holds the verified bytes).
         /// </summary>
-        internal CatalogDisplaced KeepInOldestName(string backupName, string name, string keepSha)
+        internal CatalogDisplaced KeepInOldestName(string backupName, string name, string keepSha, CatalogWriteHooks hooks = null)
         {
-            var unchanged = new CatalogDisplaced { Name = backupName };
-            string oldest = null;
-            long oldestWritten = long.MaxValue;
+            var candidates = new List<KeyValuePair<long, int>>();
             for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
             {
-                string keptName = name + ".kept-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 long written;
-                if (CatalogFiles.TryWrittenAt(Join(keptName), FinalPath, out written) && written < oldestWritten)
-                {
-                    oldest = keptName;
-                    oldestWritten = written;
-                }
+                if (CatalogFiles.TryWrittenAt(Join(KeptName(name, n)), FinalPath, out written))
+                    candidates.Add(new KeyValuePair<long, int>(written, n));
             }
-            if (oldest == null) return unchanged;
-            CatalogFileObservation seen = Observe(oldest);
-            if (seen.State != CatalogFileState.Hashed) return unchanged;
-            if (RemoveIfUnchanged(oldest, seen.Hash).Result != CatalogActResult.Done) return unchanged;
-            CatalogAct renamed = RenameIfUnchanged(backupName, keepSha, oldest);
-            if (renamed.Result == CatalogActResult.Done) return new CatalogDisplaced { Name = oldest };
-            if (renamed.Result == CatalogActResult.AlreadyAbsent) return new CatalogDisplaced { Missing = true };
-            if (renamed.Result == CatalogActResult.Exists) return unchanged;
-            return new CatalogDisplaced { Name = backupName, Unverified = true, Unresolved = true, Reason = renamed.ToString() };
+            candidates.Sort((a, b) => a.Key != b.Key ? a.Key.CompareTo(b.Key) : a.Value.CompareTo(b.Value));
+            foreach (KeyValuePair<long, int> candidate in candidates)
+            {
+                string keptName = KeptName(name, candidate.Value);
+                if (hooks != null && hooks.BeforeRotationObserve != null) hooks.BeforeRotationObserve(Join(keptName));
+                CatalogFileObservation seen = Observe(keptName);
+                if (seen.State != CatalogFileState.Hashed) continue;
+                long retimed;
+                if (!CatalogFiles.TryWrittenAt(Join(keptName), FinalPath, out retimed) || retimed != candidate.Key) continue;
+                if (RemoveIfUnchanged(keptName, seen.Hash).Result != CatalogActResult.Done) continue;
+                if (hooks != null && hooks.AfterRotationRemoved != null) hooks.AfterRotationRemoved(Join(keptName));
+                CatalogAct renamed = RenameIfUnchanged(backupName, keepSha, keptName);
+                if (renamed.Result == CatalogActResult.Done) return new CatalogDisplaced { Name = keptName, Evicted = keptName };
+                if (renamed.Result == CatalogActResult.AlreadyAbsent)
+                    return new CatalogDisplaced { Missing = true, Evicted = keptName, Reason = renamed.ToString() };
+                if (renamed.Result == CatalogActResult.Exists) return new CatalogDisplaced { Name = backupName, Evicted = keptName };
+                return new CatalogDisplaced { Name = backupName, Unverified = true, Unresolved = true, Evicted = keptName, Reason = renamed.ToString() };
+            }
+            return new CatalogDisplaced { Name = backupName, OverLimit = true };
+        }
+
+        private static string KeptName(string name, int n)
+        {
+            return name + ".kept-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
 
         /// <summary>A subfolder of this folder, held the same way and required to sit directly in it. The caller keeps this

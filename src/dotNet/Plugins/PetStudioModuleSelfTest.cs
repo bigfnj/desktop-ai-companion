@@ -725,6 +725,112 @@ namespace DesktopAICompanion.Plugins
                 && File.ReadAllText(Path.Combine(fullDir, firstKept)) == "version 0"
                 && File.ReadAllText(Path.Combine(fullDir, secondKept)) == "version 1"
                 && numbered == CatalogFiles.MaximumKept && names.Length == CatalogFiles.MaximumKept + 1 && othersIntact);
+
+            // Codex F's review of 57824811: every way the rotation can end, each on its own folder whose 999 numbered names
+            // are taken, kept-n written n minutes after the epoch (kept-1 is the oldest). Private ordinary files only.
+            string FillKept(string id)
+            {
+                string dir = Path.Combine(library, id);
+                Apply(id, "version 0", null);
+                for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
+                {
+                    string copy = Path.Combine(dir, CatalogTickInstall.FileName + ".kept-" + n);
+                    File.WriteAllText(copy, "kept " + n);
+                    File.SetLastWriteTimeUtc(copy, epoch.AddMinutes(n));
+                }
+                return dir;
+            }
+            int Numbered(string dir) => Directory.GetFiles(dir).Count(f => Path.GetFileName(f).StartsWith(CatalogTickInstall.FileName + ".kept-", StringComparison.Ordinal));
+            int Backups(string dir) => Directory.GetFiles(dir).Count(f => f.EndsWith(".replaced", StringComparison.Ordinal));
+            string KeptAt(string dir, int n) => Path.Combine(dir, CatalogTickInstall.FileName + ".kept-" + n);
+            string Definition(string dir) => File.ReadAllText(Path.Combine(dir, CatalogTickInstall.FileName));
+
+            // The oldest copy is removed, then the displaced bytes vanish before they take its name.
+            string goneDir = FillKept("rot-gone");
+            var vanish = new CatalogWriteHooks { AfterRotationRemoved = removed => { foreach (string b in Directory.GetFiles(goneDir, "*.replaced")) File.Delete(b); } };
+            bool goneRefused = Apply("rot-gone", null, null) && !Apply("rot-gone", "version 1", seen, vanish);
+            ok &= Check(sb, "studio host install: a rotation whose displaced file vanished reports the written draft and requests no reload",
+                goneRefused && kept == null && error != null && error.Contains("Your draft was written to 'rot-gone/animations.xml'")
+                && error.Contains("'animations.xml.kept-1'") && error.Contains("could not be found") && error.Contains("did not request a reload")
+                && Definition(goneDir) == "version 1" && !File.Exists(KeptAt(goneDir, 1))
+                && Numbered(goneDir) == CatalogFiles.MaximumKept - 1 && Backups(goneDir) == 0);
+
+            // The displaced bytes change before they take the freed name.
+            string alteredDir = FillKept("rot-altered");
+            var alter = new CatalogWriteHooks { AfterRotationRemoved = removed => { foreach (string b in Directory.GetFiles(alteredDir, "*.replaced")) File.WriteAllText(b, "edited backup"); } };
+            bool alteredRefused = Apply("rot-altered", null, null) && !Apply("rot-altered", "version 1", seen, alter);
+            ok &= Check(sb, "studio host install: a rotation whose displaced file changed names it unverified and requests no reload",
+                alteredRefused && kept != null && kept.EndsWith(".replaced", StringComparison.Ordinal) && error != null
+                && error.Contains("Your draft was written to 'rot-altered/animations.xml'") && error.Contains("'" + kept + "'")
+                && error.Contains("could not be verified") && error.Contains("did not request a reload")
+                && Definition(alteredDir) == "version 1" && File.ReadAllText(Path.Combine(alteredDir, kept)) == "edited backup"
+                && !File.Exists(KeptAt(alteredDir, 1)) && Numbered(alteredDir) == CatalogFiles.MaximumKept - 1 && Backups(alteredDir) == 1);
+
+            // Another file takes the freed name first: the displaced bytes stay, verified, under their backup name.
+            string takenDir = FillKept("rot-taken");
+            var occupy = new CatalogWriteHooks { AfterRotationRemoved = removed => File.WriteAllText(removed, "arrived in the freed name") };
+            bool takenInstalled = Apply("rot-taken", null, null) && Apply("rot-taken", "version 1", seen, occupy);
+            ok &= Check(sb, "studio host install: a freed name taken by another file keeps the displaced bytes under their named backup",
+                takenInstalled && error == null && kept != null && kept.EndsWith(".replaced", StringComparison.Ordinal)
+                && File.ReadAllText(Path.Combine(takenDir, kept)) == "version 0" && File.ReadAllText(KeptAt(takenDir, 1)) == "arrived in the freed name"
+                && Definition(takenDir) == "version 1" && Numbered(takenDir) == CatalogFiles.MaximumKept && Backups(takenDir) == 1);
+
+            // The oldest copy is held open with read sharing and no delete sharing: the next oldest gives up its name, three
+            // times over, and the folder stays at MaximumKept numbered copies and no backup.
+            string heldDir = FillKept("rot-held");
+            bool heldEach = true;
+            var heldKept = new List<string>();
+            using (new FileStream(KeptAt(heldDir, 1), FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                for (int round = 1; round <= 3; round++)
+                {
+                    bool installed = Apply("rot-held", null, null) && Apply("rot-held", "version " + round, seen);
+                    heldKept.Add(kept ?? "nothing");
+                    heldEach &= installed && error == null && kept == CatalogTickInstall.FileName + ".kept-" + (round + 1)
+                        && Numbered(heldDir) == CatalogFiles.MaximumKept && Backups(heldDir) == 0;
+                }
+            }
+            ok &= Check(sb, "studio host install: a held oldest copy is passed over and three replacements keep MaximumKept numbered copies and no backup"
+                    + " (kept " + string.Join(", ", heldKept) + ")",
+                heldEach && File.ReadAllText(KeptAt(heldDir, 1)) == "kept 1" && Definition(heldDir) == "version 3");
+
+            // The chosen oldest copy is rewritten between its choice and its hash: it is newer than it was chosen for, so it
+            // stays and the next oldest gives up its name.
+            string retimedDir = FillKept("rot-retimed");
+            bool rewritten = false;
+            var rewrite = new CatalogWriteHooks
+            {
+                BeforeRotationObserve = path =>
+                {
+                    if (rewritten || !path.EndsWith(".kept-1", StringComparison.Ordinal)) return;
+                    rewritten = true;
+                    File.WriteAllText(path, "rewritten after it was chosen");
+                }
+            };
+            bool retimedInstalled = Apply("rot-retimed", null, null) && Apply("rot-retimed", "version 1", seen, rewrite);
+            ok &= Check(sb, "studio host install: a copy rewritten after it was chosen as the oldest is not removed (kept " + (kept ?? "nothing") + ")",
+                retimedInstalled && rewritten && kept == CatalogTickInstall.FileName + ".kept-2"
+                && File.ReadAllText(KeptAt(retimedDir, 1)) == "rewritten after it was chosen"
+                && File.ReadAllText(Path.Combine(retimedDir, kept)) == "version 0" && Numbered(retimedDir) == CatalogFiles.MaximumKept && Backups(retimedDir) == 0);
+
+            // Every numbered copy is held: none can give up its name, so the success names the backup past the limit.
+            string allHeldDir = FillKept("rot-allheld");
+            var holds = new List<FileStream>();
+            try
+            {
+                for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
+                    holds.Add(new FileStream(KeptAt(allHeldDir, n), FileMode.Open, FileAccess.Read, FileShare.Read));
+                bool overInstalled = Apply("rot-allheld", null, null) && Apply("rot-allheld", "version 1", seen);
+                ok &= Check(sb, "studio host install: when no kept copy can be removed the success names the backup beyond the limit",
+                    overInstalled && kept != null && kept.EndsWith(".replaced", StringComparison.Ordinal) && error != null
+                    && error.Contains("No kept copy could be removed") && error.Contains("'" + kept + "'")
+                    && File.ReadAllText(Path.Combine(allHeldDir, kept)) == "version 0"
+                    && Numbered(allHeldDir) == CatalogFiles.MaximumKept && Backups(allHeldDir) == 1);
+            }
+            finally
+            {
+                foreach (FileStream hold in holds) hold.Dispose();
+            }
             return ok;
         }
 

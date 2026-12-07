@@ -2086,13 +2086,38 @@ namespace DesktopAICompanion.Plugins
                         }
                         // N-studio-replacement-copies-01: retention across both names. A verified replacement whose
                         // displaced bytes are still under the GUID-named backup found every numbered name taken
-                        // (CatalogFiles.MaximumKept of them); the oldest numbered copy gives up its name to them, so a
-                        // type folder keeps at most MaximumKept copies, all numbered, and a successful replacement leaves
-                        // no backup. A conflict above keeps everything.
+                        // (CatalogFiles.MaximumKept of them); the oldest numbered copy that can be proved gives up its name
+                        // to them, so a type folder keeps at most MaximumKept copies, all numbered, and a successful
+                        // replacement leaves no backup. A conflict above keeps everything.
                         if (!write.KeptUnverified && !keptFile.StartsWith(CatalogTickInstall.FileName + ".kept-", StringComparison.Ordinal))
                         {
-                            CatalogDisplaced rotated = folder.KeepInOldestName(keptFile, CatalogTickInstall.FileName, observed.Hash);
-                            keptFile = rotated.Missing ? null : rotated.Name;
+                            string backup = keptFile;
+                            CatalogDisplaced rotated = folder.KeepInOldestName(backup, CatalogTickInstall.FileName, observed.Hash, testHooks);
+                            string evicted = "To stay within " + CatalogFiles.MaximumKept + " kept copies the host removed the oldest, '"
+                                + rotated.Evicted + "'";
+                            // Once a copy was removed, a rename that lost or could not verify the displaced bytes is not
+                            // an install: say what is known to remain and do not reload (Codex F's review of 57824811).
+                            if (rotated.Missing)
+                            {
+                                keptFile = null;
+                                error = wrote + evicted + ", and then the previous definition could not be found under '" + backup
+                                    + "' (" + rotated.Reason + "). Studio did not request a reload. Review this folder before installing again.";
+                                return false;
+                            }
+                            keptFile = rotated.Name;
+                            if (rotated.Unresolved)
+                            {
+                                error = wrote + evicted + ". The previous definition was kept as '" + keptFile
+                                    + "' in the same folder, but its contents could not be verified after that (" + rotated.Reason
+                                    + "). Studio did not request a reload. Review these files before installing again.";
+                                return false;
+                            }
+                            // Every numbered copy was in use or could not be proved: the verified bytes stay under the
+                            // backup name, one past the limit, and the success says so.
+                            if (rotated.OverLimit)
+                                error = "No kept copy could be removed to stay within " + CatalogFiles.MaximumKept
+                                    + " (each was in use or could not be verified), so the previous definition is kept as '" + keptFile
+                                    + "' beyond that limit.";
                         }
                         return true;
                     }

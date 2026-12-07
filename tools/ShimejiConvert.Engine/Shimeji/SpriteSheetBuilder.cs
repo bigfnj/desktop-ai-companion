@@ -103,8 +103,9 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         // (N-studio-anchor-range-01). BOUND to the widest sheet the host accepts: an anchor further than that from its
         // frame makes the anchor-aligned cell wider or taller than any sheet the host takes from empty space alone, and
         // the fit below shrinks every frame to carry it (1000000000,8 drew every frame at one pixel and converted).
-        // Measured 2026-12-07 over a private corpus of 2,850 actions files (534,667 poses, 522,100 with a readable PNG
-        // size): the farthest any anchor sits outside its frame is 404 px, and the repo's own fixtures stay within 5 px.
+        // Measured 2026-12-07 over a private corpus of 2,850 actions files: of 534,667 poses, the 522,100 with usable
+        // geometry (a readable PNG size) had a largest measured distance outside the frame of 404 px, and the repo's own
+        // fixtures measured at most 5 px. Those are measured maxima for that sample, not bounds on what a skin may contain.
         // Relative to the frame, not absolute as the tick lowering's +-4096 is (TickPackEmitter.AddFrame): this path
         // admits sprites wider than 4096, and a bundle anchors each one at (width/2, height) of its own pixels.
         internal const int MaximumAnchorOutsideFrame = MaxSheetDimension;
