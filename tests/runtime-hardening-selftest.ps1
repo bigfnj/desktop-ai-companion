@@ -597,7 +597,11 @@ Assert-True (
     # broke the check while strictly improving what it was protecting. Re-pointed by marathon-1201 lane w2-catalog
     # (round 11 closing fix, F1): the pane takes the same set with each card's line, StaleInstalledDescribed, which
     # StaleInstalled now reads its freshness from.
-    $petsPane -match '(?s)private static List<StalePet> DiffStale\([\s\S]{0,900}?CompanionProvenance\.StaleInstalled(Described)?\(' -and
+    $petsPane -match '(?s)private static List<StalePet> DiffStale\([\s\S]{0,900}?CompanionProvenance\.StaleInstalledDescribed\(' -and
+    # Follow the description from the lookup result into the returned row and the actual card's text block.
+    $petsPane -match '(?ms)^\s*if\s*\(!stale\.TryGetValue\(pet\.Id, out seen\)\) continue;\s*result\.Add\(new StalePet\s*\{[^}]*\bText\s*=\s*seen\.Text\s*\}\);' -and
+    $petsPane -match '(?m)^\s*_updatesGrid\.Children\.Add\(BuildUpdateCard\(entry\)\);' -and
+    $petsPane -match '(?ms)^\s*private FrameworkElement BuildUpdateCard\(StalePet entry\)[^}]*\}\);\s*sp\.Children\.Add\(new TextBlock\s*\{\s*Text\s*=\s*entry\.Text\s*,' -and
     # ...and it is actually wired to the button that checks the catalog, or nothing ever populates it.
     $petsPane -match '(?s)CheckButton_Click[\s\S]{0,1600}?DiffStale\(' -and
     $petsPane -match '(?s)CheckButton_Click[\s\S]{0,1800}?RenderUpdates\(' -and

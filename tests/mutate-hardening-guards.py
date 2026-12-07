@@ -8990,6 +8990,19 @@ CASES += (
      b"delegate(AppLifetime lifetime) { if (false) Application.Run(lifetime); }",
      "w2-hostrt-b C31: normal startup uses the guarded main loop and cleans up on return"),
 )
+CASES += (
+    ("catalog-605: the Updates lookup drops the observed description before building the row",
+     PETSPANE,
+     b"result.Add(new StalePet { Pet = pet, Freshness = seen.Freshness, Text = seen.Text });",
+     b"result.Add(new StalePet { Pet = pet, Freshness = seen.Freshness });",
+     "the Pets pane offers a content update, stamps what it installed, and says so"),
+    ("catalog-605: the Updates renderer constructs the card without adding it to the grid",
+     PETSPANE,
+     b"_updatesGrid.Children.Add(BuildUpdateCard(entry));",
+     b"BuildUpdateCard(entry);",
+     "the Pets pane offers a content update, stamps what it installed, and says so"),
+)
+
 
 # The ONE baseline failure a branch is allowed to carry, and the reason it is safe to score
 # against. The self-test compares SMOKETEST.md's "N source invariants" figure to its own

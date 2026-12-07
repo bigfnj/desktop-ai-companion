@@ -376,6 +376,118 @@ namespace DesktopAICompanion
                     outlivedStatus.IndexOf(stale(outlived), StringComparison.Ordinal) == 0 &&
                     remadeCard != null && remadeKept && remadeStatus.IndexOf(stale(remade), StringComparison.Ordinal) == 0);
 
+                // A first install stopped at commit has a pending record and its written main file, so this is the
+                // card that actually offers Cancel. A reader of the intent allows recovery to read it but prevents
+                // its removal. Each click uses the card the pane most recently rendered, with its current token.
+                const string recovering = "dp-wpf-cat-recovering";
+                string recoveryDir = Path.Combine(library, recovering);
+                string recoveryRecord = Path.Combine(recoveryDir, CatalogTickInstall.RecordFileName);
+                string recoveryMain = Path.Combine(recoveryDir, "animations.xml");
+                string recoveryIntent = Path.Combine(recoveryDir, CatalogTickInstall.IntentFileName);
+                string recoveryBackup = "." + CatalogTickInstall.RecordFileName + "." + Guid.NewGuid().ToString("N") + ".replaced";
+                string backupPath = Path.Combine(recoveryDir, recoveryBackup);
+                string stopText = "Nothing more was removed: the record's replace intent could not be removed: InUse: " +
+                    "catalog.install.json.replacing is in use by another program; try again when it is closed.";
+                string completedText = "Removed what the unfinished download of “" + recovering + "” left.";
+                string resultHeading = "\n\nRemoval result after recovery\n";
+                string backupAction = "Recovery removed " + recovering + "\\" + recoveryBackup + ".";
+                string intentAction = "Recovery removed " + recovering + "\\catalog.install.json.replacing.";
+                bool stoppedAfterBackup = false, stoppedWithIntentOnly = false, finished = false, fullDialog = false;
+                Func<string, bool> clickCancelCard = delegate (string id)
+                {
+                    informed.Clear();
+                    status.Text = "";
+                    Button button = FirstButton(unfinishedCard(id));
+                    if (button == null || !Equals(button.Content, "Remove what it left")) return false;
+                    button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    return true;
+                };
+                runTo(recovering, "write:" + recovering);
+                byte[] prior = File.Exists(recoveryRecord) ? File.ReadAllBytes(recoveryRecord) : null;
+                TickInstallOutcome recoveryPending = runTo(recovering, "commit");
+                if (prior != null && !recoveryPending.Complete && File.Exists(recoveryMain) && File.Exists(recoveryRecord))
+                {
+                    string recordSha = CompanionProvenance.HashFile(recoveryRecord);
+                    File.WriteAllBytes(backupPath, prior);
+                    byte[] intentBytes = CatalogTickInstall.IntentBytes(new CatalogReplaceIntent
+                    {
+                        Backup = recoveryBackup, NewSha = recordSha,
+                        Expected = new CatalogFileObservation { State = CatalogFileState.Hashed, Hash = CompanionProvenance.HashBytes(prior) },
+                    });
+                    File.WriteAllBytes(recoveryIntent, intentBytes);
+                    reload.Invoke(pane, null);
+                    using (new FileStream(recoveryIntent, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    {
+                        stoppedAfterBackup = clickCancelCard(recovering) && !File.Exists(backupPath) && status.Text == stopText &&
+                            informed.Count == 1 && informed[0] == backupAction + resultHeading + stopText;
+                        // No further action can complete while the intent remains open. The error alone warrants details.
+                        stoppedWithIntentOnly = clickCancelCard(recovering) && status.Text == stopText && informed.Count == 1 && informed[0] == stopText;
+                    }
+                    bool kept = File.Exists(recoveryMain) && CompanionProvenance.HashFile(recoveryMain) == CompanionProvenance.HashBytes(bytes) &&
+                        File.Exists(recoveryRecord) && CompanionProvenance.HashFile(recoveryRecord) == recordSha &&
+                        File.Exists(recoveryIntent) && CompanionProvenance.HashFile(recoveryIntent) == CompanionProvenance.HashBytes(intentBytes);
+                    stoppedWithIntentOnly &= kept;
+                    // F-C35: the canonical record is the intent's new hash and the backup has gone.
+                    bool removed = !File.Exists(backupPath) && clickCancelCard(recovering) && !Directory.Exists(recoveryDir);
+                    finished = removed && status.Text == completedText;
+                    fullDialog = removed && informed.Count == 1 && informed[0] == intentAction + resultHeading + completedText;
+                }
+                ok &= Check(sb, "catalog uninstall (pane): recovery shows the cancel result in the status after settling a replace", finished);
+                ok &= Check(sb, "catalog uninstall (pane): recovery shows the completed actions and the cancel result in the dialog", fullDialog);
+                ok &= Check(sb, "catalog uninstall (pane): a stopped cancel with no files listed shows the file error in the status and dialog",
+                    stoppedAfterBackup && stoppedWithIntentOnly);
+
+                const string lockedCancel = "dp-wpf-cat-stop-list";
+                string lockedDir = Path.Combine(library, lockedCancel);
+                string lockedMain = Path.Combine(lockedDir, "animations.xml");
+                string note = Path.Combine(lockedDir, "my-notes.txt");
+                TickInstallOutcome interrupted = runTo(lockedCancel, "commit");
+                bool listedStop = false, longStopShown = false;
+                if (!interrupted.Complete && File.Exists(lockedMain))
+                {
+                    // Fail the pending cancel's record write before it creates its temporary. The private entry has no
+                    // other files to list yet, so this click isolates the length of the status from the list in the dialog.
+                    const string reason = "The storage provider could not create the temporary catalog record because its " +
+                        "synchronization service paused the write while it was checking the destination. Keep the companion " +
+                        "library open and retry the cancellation after the provider has finished checking the destination";
+                    string expectedStatus = "Nothing more was removed: " + reason + ".";
+                    reload.Invoke(pane, null);
+                    var previousTempPath = CatalogFiles.TempPathSeam;
+                    bool injected = false;
+                    try
+                    {
+                        CatalogFiles.TempPathSeam = (folder, name) =>
+                        {
+                            if (string.Equals(Path.GetFileName(folder), lockedCancel, StringComparison.OrdinalIgnoreCase) &&
+                                name.StartsWith("." + CatalogTickInstall.RecordFileName + ".", StringComparison.Ordinal))
+                            {
+                                injected = true;
+                                throw new IOException(reason);
+                            }
+                            return previousTempPath == null ? Path.Combine(folder, name) : previousTempPath(folder, name);
+                        };
+                        longStopShown = clickCancelCard(lockedCancel) && injected && expectedStatus.Length > 200 && status.Text == expectedStatus;
+                    }
+                    finally { CatalogFiles.TempPathSeam = previousTempPath; }
+
+                    File.WriteAllText(note, "owner's note");
+                    reload.Invoke(pane, null);
+                    string heldReason = "in use by another program; try again when it is closed";
+                    string shownPath = lockedCancel + "\\animations.xml";
+                    string firstError = "Nothing more was removed: " + shownPath + " " + heldReason + ".";
+                    using (new FileStream(lockedMain, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        listedStop = clickCancelCard(lockedCancel) && status.Text == firstError && informed.Count == 1 &&
+                            informed[0].StartsWith(firstError + "\n\nLeft in your companion library for you to remove:\n", StringComparison.Ordinal) &&
+                            informed[0].Contains("- " + shownPath + " (" + heldReason + ")\n") &&
+                            informed[0].Contains("- " + lockedCancel + "\\my-notes.txt (not written by the app)\n");
+                    }
+                    listedStop &= File.Exists(lockedMain) && CompanionProvenance.HashFile(lockedMain) == CompanionProvenance.HashBytes(bytes) &&
+                        File.Exists(note) && File.ReadAllText(note) == "owner's note";
+                }
+                ok &= Check(sb, "catalog uninstall (pane): a stopped cancel keeps the retained-file list in the dialog and the error in status", listedStop);
+                ok &= Check(sb, "catalog uninstall (pane): a stopped cancel shows its complete error line past 200 characters", longStopShown);
+
                 // N-audit-1201-F-C45, round 2: a folder holding nothing but a stopped record write's temporary files, with no
                 // record, has a card that says what it is and offers their removal, which takes them and the folder.
                 string leftoversDir = Path.Combine(library, leftovers);
@@ -451,8 +563,8 @@ namespace DesktopAICompanion
                     replaceShown.IndexOf(packHelper + "\\animations.xml" + because(CatalogLeftReason.ProvenInConflict, null), StringComparison.Ordinal) >= 0 &&
                     replaceShown.IndexOf(showReplace + "\\" + CatalogTickInstall.IntentFileName + because(CatalogLeftReason.PartialWrite, null), StringComparison.Ordinal) >= 0 &&
                     replaceShown.IndexOf(showReplace + "\\" + replaceBackup + because(CatalogLeftReason.PartialWrite, null), StringComparison.Ordinal) >= 0 &&
-                    replaceShown.IndexOf(showReplace + "\\" + CatalogTickInstall.RecordFileName + because(CatalogLeftReason.RecordDamaged, replaceKind), StringComparison.Ordinal) >= 0 &&
-                    replaceShown.IndexOf(CatalogTickInstall.ConflictProblem, StringComparison.Ordinal) >= 0;
+                    replaceShown.IndexOf(showReplace + "\\" + CatalogTickInstall.RecordFileName + because(CatalogLeftReason.RecordInConflict, replaceKind), StringComparison.Ordinal) >= 0 &&
+                    replaceShown.IndexOf("an interrupted replace left it in conflict", StringComparison.Ordinal) >= 0;
                 // Changed-file control: the helper holding other bytes is the user's, never the app's.
                 string changedShown = "";
                 bool changedSame = false;
@@ -559,7 +671,7 @@ namespace DesktopAICompanion
                 reload.Invoke(pane, null);
                 FrameworkElement markerCard = unfinishedCard(showMarker);
                 bool markerWorded = markerCard != null && TextOf(markerCard).Exists(t =>
-                    t.IndexOf("“" + showMarker + "” is damaged (" + CatalogTickInstall.ConflictProblem + ").", StringComparison.Ordinal) >= 0);
+                    t == "The app found no catalog record for “" + showMarker + "”. Its folder contains a file named " + mixedMarker + ". The app removes none of its files.");
                 string markerBefore = libraryFiles();
                 informed.Clear();
                 Button markerAction = FirstButton(markerCard);
@@ -567,12 +679,42 @@ namespace DesktopAICompanion
                 string markerShown = informed.Count > 0 ? informed[informed.Count - 1] : "";
                 bool markerSame = libraryFiles() == markerBefore;
                 DesktopAICompanion.Wpf.CompanionsPaneControl.RemoveFromScreenSeam = null;
-                ok &= Check(sb, "catalog uninstall (pane): F-C45 a conflict marker spelled in mixed case is the conflict on its card and in its Show what stays (" +
+                ok &= Check(sb, "catalog uninstall (pane): F-C45 a mixed-case marker without a record is named on the card and in Show what stays (" +
                     (markerCard == null ? "no card" : string.Join(" ", TextOf(markerCard).ToArray())) + "; " + (markerSame ? "unchanged" : "CHANGED") + "; shown: " +
                     markerShown.Replace("\n", " ") + "; taken off the screen: " + string.Join(", ", showScreened.ToArray()) + ")",
                     markerWorded && markerSame && markerShown.IndexOf("The app removes none of these files.", StringComparison.Ordinal) == 0 &&
-                    markerShown.IndexOf(showMarker + "\\" + mixedMarker + because(CatalogLeftReason.RecordDamaged, CatalogTickInstall.ConflictProblem), StringComparison.Ordinal) >= 0 &&
+                    markerShown.IndexOf(showMarker + "\\" + mixedMarker + " (a file at the conflict marker's name; the app has no record of who wrote it)", StringComparison.Ordinal) >= 0 &&
                     showScreened.Count == 0);
+
+                File.Delete(Path.Combine(markerDir, mixedMarker));
+                Directory.CreateDirectory(Path.Combine(markerDir, mixedMarker));
+                reload.Invoke(pane, null);
+                FrameworkElement directoryCard = unfinishedCard(showMarker);
+                ok &= Check(sb, "catalog uninstall (pane): a directory at the marker name is described without claiming the missing record is damaged",
+                    directoryCard != null && TextOf(directoryCard).Contains("The app found no catalog record for “" + showMarker + "” " +
+                        "(a folder or other item that is not a plain file occupies the name " + mixedMarker +
+                        ", which the app keeps for the conflict marker). The app removes none of its files."));
+                Directory.Delete(Path.Combine(markerDir, mixedMarker));
+                File.WriteAllText(Path.Combine(markerDir, mixedMarker), "A note.");
+
+                // Supply the same installed file to the catalog diff and render its returned entries offscreen.
+                File.WriteAllBytes(Path.Combine(markerDir, "animations.xml"), bytes);
+                var markerCatalog = new RemoteCatalog();
+                markerCatalog.Pets.Add(new CatalogCompanion { Id = showMarker, Name = showMarker, Sha256 = CompanionProvenance.HashBytes(bytes) });
+                MethodInfo diffStale = paneType.GetMethod("DiffStale", BindingFlags.Static | BindingFlags.NonPublic);
+                MethodInfo renderUpdates = paneType.GetMethod("RenderUpdates", BindingFlags.Instance | BindingFlags.NonPublic);
+                FieldInfo updatesGrid = paneType.GetField("_updatesGrid", BindingFlags.Instance | BindingFlags.NonPublic);
+                var updateLines = new List<string>();
+                if (diffStale != null && renderUpdates != null && updatesGrid != null)
+                {
+                    object entries = diffStale.Invoke(null, new object[] { markerCatalog });
+                    renderUpdates.Invoke(pane, new[] { entries });
+                    updateLines = TextOf(updatesGrid.GetValue(pane) as FrameworkElement);
+                }
+                ok &= Check(sb, "catalog updates (pane): the rendered update card shows the observed missing-record marker description (" +
+                    string.Join(" | ", updateLines.ToArray()) + ")",
+                    updateLines.Contains("The app found no record of what the catalog installed for this companion; its folder holds " +
+                        "a file at the conflict marker's name (" + mixedMarker + "), so nothing is changed until that file is set aside. Updating asks first."));
 
                 // Round 9 (Codex D's review of c9540453): the rendered SetAside card heads what was archived, in CancelText's
                 // words: a conflict marker's copy, alone or beside a record's copy, is "these files were set aside", never a

@@ -69,7 +69,12 @@ namespace DesktopAICompanion
         {
             string text = Result.ToString();
             if (Reason.Length > 0) text += ": " + Reason;
-            if (Kept != null) text += " (the replaced bytes were kept as " + Kept + (KeptUnverified ? ", unverified" : "") + ")";
+            if (Kept != null)
+            {
+                if (KeptUnverified) text += " (the app could not verify a backup at " + Kept + ")";
+                else if (Result == CatalogActResult.Unreadable) text += " (a backup was found as " + Kept + ")";
+                else text += " (the replaced bytes were kept as " + Kept + ")";
+            }
             return text;
         }
     }
@@ -384,7 +389,7 @@ namespace DesktopAICompanion
                     CatalogFileObservation there = Observe(name);
                     if (ex is FileNotFoundException && backupSeen.State == CatalogFileState.Absent)
                         return CatalogFiles.Act(CatalogActResult.Changed, there, name + " was removed before it was replaced (now " + there + ")");
-                    CatalogAct failed = CatalogFiles.Act(CatalogActResult.Unreadable, there, name + " could not be replaced: " + ex.Message);
+                    CatalogAct failed = CatalogFiles.Act(CatalogActResult.Unreadable, there, name + (backupSeen.State == CatalogFileState.Absent ? " could not be replaced: " : " replacement was interrupted: ") + ex.Message);
                     if (backupSeen.State != CatalogFileState.Absent)
                     {
                         failed.Kept = backupName;
