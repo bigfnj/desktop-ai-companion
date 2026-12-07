@@ -879,14 +879,14 @@ namespace DesktopAICompanion.Plugins
             bool exGone = Exhaust("rot-exhausted-gone", File.Delete);
             ok &= Check(sb, "studio host install: an exhausted rotation whose backup vanished reports the written draft, removes no copy and requests no reload",
                 exGone && kept == null && error != null && error.Contains("Your draft was written to 'rot-exhausted-gone/animations.xml'")
-                && error.Contains("No numbered copy was removed") && error.Contains("could not be found") && error.Contains("did not request a reload")
+                && error.Contains("The host removed no numbered copy") && error.Contains("could not be found") && error.Contains("did not request a reload")
                 && Definition(exGoneDir) == "version 1" && Numbered(exGoneDir) == CatalogFiles.MaximumKept && Backups(exGoneDir) == 0
                 && OriginalsIntact(exGoneDir));
             string exAlteredDir = Path.Combine(library, "rot-exhausted-altered");
             bool exAltered = Exhaust("rot-exhausted-altered", b => File.WriteAllText(b, "edited backup"));
             ok &= Check(sb, "studio host install: an exhausted rotation whose backup changed names it unverified, removes no copy and requests no reload",
                 exAltered && kept != null && kept.EndsWith(".replaced", StringComparison.Ordinal) && error != null
-                && error.Contains("Your draft was written to 'rot-exhausted-altered/animations.xml'") && error.Contains("No numbered copy was removed")
+                && error.Contains("Your draft was written to 'rot-exhausted-altered/animations.xml'") && error.Contains("The host removed no numbered copy")
                 && error.Contains("'" + kept + "'") && error.Contains("could not be verified") && error.Contains("did not request a reload")
                 && File.ReadAllText(Path.Combine(exAlteredDir, kept)) == "edited backup" && Definition(exAlteredDir) == "version 1"
                 && Numbered(exAlteredDir) == CatalogFiles.MaximumKept && Backups(exAlteredDir) == 1 && OriginalsIntact(exAlteredDir));
@@ -932,6 +932,114 @@ namespace DesktopAICompanion.Plugins
                     + primed + ", then " + after + ")",
                 !cacheInstalled && kept == null && error != null && error.Contains("could not be found") && reloads.Count == 0
                 && forgotten.Contains("rot-cache") && primed == "Old Fox" && after == "New Fox Two");
+
+            // Codex F's review of 93a95ee9, the public route again: the draft reads back as written and only then do the
+            // displaced bytes go (removed after the replace, before settlement), so the write is a Conflict with no kept
+            // name and no rotation runs. The target holds the draft all the same, so the cached name goes; the install
+            // still fails and requests no reload. No full archive folder is needed.
+            string settleDir = Path.Combine(library, "settle-cache");
+            string settleDraft = "<animations><header><petname>New Hare</petname></header></animations>";
+            bool settleCreated = Apply("settle-cache", "<animations><header><petname>Old Hare</petname></header></animations>", null);
+            string settlePrimed = CompanionCatalog.DisplayNameForId("settle-cache", library, bundled);
+            var settleForgotten = new List<string>();
+            var settleReloads = new List<string>();
+            Action<string> settleListen = forgottenId => settleForgotten.Add(forgottenId);
+            bool settleInspected = false, settleInstalled = true;
+            CompanionCatalog.Forgotten += settleListen;
+            try
+            {
+                var loseBeforeSettling = new CatalogWriteHooks
+                {
+                    AfterReplace = target => { foreach (string b in Directory.GetFiles(settleDir, "*.replaced")) File.Delete(b); }
+                };
+                settleInspected = Apply("settle-cache", null, null);
+                settleInstalled = CompanionManagerBridge.InstallInspectedBytes(bundled, library, "settle-cache", Encoding.UTF8.GetBytes(settleDraft),
+                    seen, settleReloads.Add, out kept, out error, loseBeforeSettling);
+            }
+            finally
+            {
+                CompanionCatalog.Forgotten -= settleListen;
+            }
+            string settleAfter = CompanionCatalog.DisplayNameForId("settle-cache", library, bundled);
+            ok &= Check(sb, "studio host install: a verified draft whose displaced file vanished before settlement clears the cached name and requests no reload ("
+                    + settlePrimed + ", then " + settleAfter + ")",
+                settleCreated && settleInspected && !settleInstalled && kept == null && error != null && error.Contains("could not be found")
+                && settleReloads.Count == 0 && Definition(settleDir) == settleDraft && Backups(settleDir) == 0 && Numbered(settleDir) == 0
+                && settleForgotten.Contains("settle-cache") && settlePrimed == "Old Hare" && settleAfter == "New Hare");
+
+            // Codex F's review of 93a95ee9: a vacancy the rotation observes itself costs no archive. All 999 names are
+            // taken and listed by the scan; then another writer removes the oldest, kept-1, at its own evaluation (before its
+            // observation) or between its observation and its removal. The displaced bytes take kept-1 through the
+            // hash-bound rename, nothing is evicted, and the 998 other copies are untouched. KeepInOldestName is called on
+            // the held folder directly, so its outcome (no Evicted name) is read, not inferred.
+            CatalogDisplaced RotateFreeing(string id, CatalogWriteHooks hooks, out string dir, out string backupName)
+            {
+                dir = FillKept(id);
+                backupName = "." + CatalogTickInstall.FileName + "." + Guid.NewGuid().ToString("N") + ".replaced";
+                File.WriteAllText(Path.Combine(dir, backupName), "displaced");
+                string backupSha = CompanionProvenance.HashFile(Path.Combine(dir, backupName));
+                CatalogFolderOpen open = CatalogFiles.OpenFolder(library, id);
+                if (open.Folder == null) return null;
+                using (CatalogFolder folder = open.Folder)
+                    return folder.KeepInOldestName(backupName, CatalogTickInstall.FileName, backupSha, hooks);
+            }
+            bool TookFreedName(CatalogDisplaced outcome, string dir, string backupName)
+            {
+                if (outcome == null || outcome.Name != CatalogTickInstall.FileName + ".kept-1" || outcome.Evicted != null
+                    || outcome.Missing || outcome.Unresolved || outcome.OverLimit) return false;
+                if (!File.Exists(KeptAt(dir, 1)) || File.ReadAllText(KeptAt(dir, 1)) != "displaced" || File.Exists(Path.Combine(dir, backupName))) return false;
+                for (int n = 2; n <= CatalogFiles.MaximumKept; n++)
+                    if (!File.Exists(KeptAt(dir, n)) || File.ReadAllText(KeptAt(dir, n)) != "kept " + n) return false;
+                return Numbered(dir) == CatalogFiles.MaximumKept && Backups(dir) == 0;
+            }
+            bool freedAtObserve = false;
+            var freeAtObserve = new CatalogWriteHooks
+            {
+                BeforeRotationObserve = path =>
+                {
+                    if (freedAtObserve || !path.EndsWith(".kept-1", StringComparison.Ordinal)) return;
+                    freedAtObserve = true;
+                    File.Delete(path);
+                }
+            };
+            string observeDir, observeBackup;
+            CatalogDisplaced observed = RotateFreeing("rot-freed-observe", freeAtObserve, out observeDir, out observeBackup);
+            ok &= Check(sb, "studio host rotation: a copy freed at its evaluation takes the displaced bytes, evicts nothing and keeps the 998 others ("
+                    + (observed == null ? "no outcome" : (observed.Name ?? "no name") + ", evicted " + (observed.Evicted ?? "none")) + ")",
+                freedAtObserve && TookFreedName(observed, observeDir, observeBackup));
+            bool freedAtRemove = false;
+            var freeAtRemove = new CatalogWriteHooks
+            {
+                BeforeRotationRemove = path =>
+                {
+                    if (freedAtRemove || !path.EndsWith(".kept-1", StringComparison.Ordinal)) return;
+                    freedAtRemove = true;
+                    File.Delete(path);
+                }
+            };
+            string removeDir, removeBackup;
+            CatalogDisplaced removedFirst = RotateFreeing("rot-freed-remove", freeAtRemove, out removeDir, out removeBackup);
+            ok &= Check(sb, "studio host rotation: a copy gone at its removal takes the displaced bytes, evicts nothing and keeps the 998 others ("
+                    + (removedFirst == null ? "no outcome" : (removedFirst.Name ?? "no name") + ", evicted " + (removedFirst.Evicted ?? "none")) + ")",
+                freedAtRemove && TookFreedName(removedFirst, removeDir, removeBackup));
+
+            // Codex F's review of 93a95ee9, at the outcome, with no operating-system failure induced: a rename that completed
+            // and whose final path then failed verification answers Unresolved with the backup name. Studio names it as where
+            // the previous definition was last verified, not as where it is, and says what the HOST removed, since another
+            // writer may have freed a name too.
+            string lastBackup = "." + CatalogTickInstall.FileName + "." + Guid.NewGuid().ToString("N") + ".replaced";
+            string lastWrote = "Your draft was written to 'moved/" + CatalogTickInstall.FileName + "'. ";
+            string renamedOutside = CatalogFiles.Act(CatalogActResult.Unsafe, null, lastBackup + " was renamed outside " + library).ToString();
+            string unplaced = CompanionManagerBridge.RotationFailureText(lastWrote, lastBackup,
+                new CatalogDisplaced { Name = lastBackup, Unverified = true, Unresolved = true, Reason = renamedOutside });
+            string unplacedEvicted = CompanionManagerBridge.RotationFailureText(lastWrote, lastBackup,
+                new CatalogDisplaced { Name = lastBackup, Unverified = true, Unresolved = true, Evicted = CatalogTickInstall.FileName + ".kept-7", Reason = renamedOutside });
+            ok &= Check(sb, "studio host install: an unverified rotation names the backup as last verified there, and any removal as the host's own",
+                unplaced != null && unplaced.StartsWith(lastWrote, StringComparison.Ordinal) && unplaced.Contains("The host removed no numbered copy")
+                && unplaced.Contains("was last verified as '" + lastBackup + "'") && !unplaced.Contains("was kept as")
+                && unplaced.Contains(renamedOutside) && unplaced.Contains("did not request a reload")
+                && unplacedEvicted != null && unplacedEvicted.Contains("the host removed the kept copy '" + CatalogTickInstall.FileName + ".kept-7'")
+                && unplacedEvicted.Contains("was last verified as '" + lastBackup + "'") && !unplacedEvicted.Contains("was kept as"));
             return ok;
         }
 

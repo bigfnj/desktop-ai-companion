@@ -2094,8 +2094,10 @@ namespace DesktopAICompanion.Plugins
                         { error = changed; return false; }
                         CatalogAct write = folder.WriteIfUnchanged(CatalogTickInstall.FileName, bytes, observed, false, testHooks);
                         keptFile = write.Kept;
+                        // The target read back as the draft even when the displaced bytes then went unaccounted for (a
+                        // Conflict with no kept name), so the caller's cache must still go (Codex F's review of 93a95ee9).
+                        draftWritten = write.Result == CatalogActResult.Done || write.TargetWritten;
                         if (write.Result != CatalogActResult.Done) { error = "'" + typeId + "': " + write; return false; }
-                        draftWritten = true;
                         // An external editor can change the target after the last check and before File.Replace.
                         // Check what the replace actually displaced before reloading the companion.
                         string wrote = "Your draft was written to '" + typeId + "/" + CatalogTickInstall.FileName + "'. ";
@@ -2119,27 +2121,19 @@ namespace DesktopAICompanion.Plugins
                         {
                             string backup = keptFile;
                             CatalogDisplaced rotated = folder.KeepInOldestName(backup, CatalogTickInstall.FileName, observed.Hash, testHooks);
-                            // Name the copy that was removed, if any: earlier candidates may have been skipped, so it is not
-                            // necessarily the oldest (Codex F's review of 4bbf4a66).
-                            string evicted = rotated.Evicted != null
-                                ? "To stay within " + CatalogFiles.MaximumKept + " kept copies the host removed the kept copy '" + rotated.Evicted + "'"
-                                : "No numbered copy was removed";
                             // A rename that lost or could not verify the displaced bytes, and an exhausted scan whose last
                             // look at them failed, are not an install: say what is known to remain and do not reload
                             // (Codex F's reviews of 57824811 and 4bbf4a66).
                             if (rotated.Missing)
                             {
                                 keptFile = null;
-                                error = wrote + evicted + ", and the previous definition could not be found under '" + backup
-                                    + "' (" + rotated.Reason + "). Studio did not request a reload. Review this folder before installing again.";
+                                error = RotationFailureText(wrote, backup, rotated);
                                 return false;
                             }
                             keptFile = rotated.Name;
                             if (rotated.Unresolved)
                             {
-                                error = wrote + evicted + ". The previous definition was kept as '" + keptFile
-                                    + "' in the same folder, but its contents could not be verified after that (" + rotated.Reason
-                                    + "). Studio did not request a reload. Review these files before installing again.";
+                                error = RotationFailureText(wrote, backup, rotated);
                                 return false;
                             }
                             // No numbered copy could be removed, and the bytes were proved again under the backup name: they
@@ -2153,6 +2147,29 @@ namespace DesktopAICompanion.Plugins
                 }
             }
             catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        /// <summary>N-studio-replacement-copies-01: what Studio is told when the rotation after a written draft did not end as
+        /// an install (<see cref="CatalogDisplaced.Missing"/> or <see cref="CatalogDisplaced.Unresolved"/>), null otherwise.
+        /// Built from the outcome alone, so the self-test can check the wording of outcomes it does not induce, such as a
+        /// rename whose final path then failed verification.</summary>
+        internal static string RotationFailureText(string wrote, string backup, CatalogDisplaced rotated)
+        {
+            // The host's own action, named: earlier candidates may have been skipped, so the copy removed is not necessarily
+            // the oldest (Codex F's review of 4bbf4a66), and another writer may have freed a name too, so a statement that
+            // nothing was removed speaks only for the host (its review of 93a95ee9).
+            string evicted = rotated.Evicted != null
+                ? "To stay within " + CatalogFiles.MaximumKept + " kept copies the host removed the kept copy '" + rotated.Evicted + "'"
+                : "The host removed no numbered copy";
+            if (rotated.Missing)
+                return wrote + evicted + ", and the previous definition could not be found under '" + backup
+                    + "' (" + rotated.Reason + "). Studio did not request a reload. Review this folder before installing again.";
+            if (!rotated.Unresolved) return null;
+            // The name is where the bytes were last verified, not where they certainly are: a rename can complete and its
+            // final path then fail verification (Codex F's review of 93a95ee9).
+            return wrote + evicted + ". The previous definition was last verified as '" + rotated.Name
+                + "' in the same folder, but where it is now and what it holds could not be verified (" + rotated.Reason
+                + "). Studio did not request a reload. Review these files before installing again.";
         }
 
         /// <summary>

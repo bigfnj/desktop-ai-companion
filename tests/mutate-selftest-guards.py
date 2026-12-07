@@ -37940,19 +37940,22 @@ CASES += (
     # Round 2 (Codex F's review of 57824811): each way the rotation can end, one row per new case. Round 3 (its review of
     # 4bbf4a66) routes the exhausted scan's Missing and Unresolved through the same two branches, so those rows now also
     # fail the exhausted and public-route cases that end there.
+    # Round 4 moved both failure texts into RotationFailureText, so the next two rows pin each branch's return in
+    # StudioTypeFile instead of the text before it; labels unchanged.
     ("studio-followups: N-studio-replacement-copies-01 [r3] a rotation that lost the displaced bytes still reports an install",
      COMPANION_HOST,
-     b'Review this folder before installing again.";\n                                return false;\n',
-     b'Review this folder before installing again.";\n',
+     b'                                keptFile = null;\n                                error = RotationFailureText(wrote, backup, rotated);\n                                return false;\n',
+     b'                                keptFile = null;\n                                error = RotationFailureText(wrote, backup, rotated);\n',
      HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
      ("studio host install: a rotation whose displaced file vanished reports the written draft and requests no reload",
       "studio host install: an exhausted rotation whose backup vanished reports the written draft, removes no copy and requests no reload",
       "studio host install: a public-route install whose rotation lost the displaced bytes clears the cached name and requests no reload")),
     ("studio-followups: N-studio-replacement-copies-01 [r3] a rotation that cannot verify the displaced bytes still reports an install",
      COMPANION_HOST,
-     b'                                    + "). Studio did not request a reload. Review these files before installing again.";\n'
-     b'                                return false;\n',
-     b'                                    + "). Studio did not request a reload. Review these files before installing again.";\n',
+     b'                            if (rotated.Unresolved)\n                            {\n'
+     b'                                error = RotationFailureText(wrote, backup, rotated);\n                                return false;\n',
+     b'                            if (rotated.Unresolved)\n                            {\n'
+     b'                                error = RotationFailureText(wrote, backup, rotated);\n',
      HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
      ("studio host install: a rotation whose displaced file changed names it unverified and requests no reload",
       "studio host install: an exhausted rotation whose backup changed names it unverified, removes no copy and requests no reload")),
@@ -37981,7 +37984,9 @@ CASES += (
      b"            if (installed || draftWritten || keptFile != null) CompanionCatalog.Forget(typeId);\n",
      b"            if (installed || keptFile != null) CompanionCatalog.Forget(typeId);\n",
      HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
-     "studio host install: a public-route install whose rotation lost the displaced bytes clears the cached name and requests no reload"),
+     # Round 4's verified draft (a Conflict with no kept name) reaches the cache only through draftWritten as well.
+     ("studio host install: a public-route install whose rotation lost the displaced bytes clears the cached name and requests no reload",
+      "studio host install: a verified draft whose displaced file vanished before settlement clears the cached name and requests no reload")),
     ("studio-followups: N-studio-replacement-copies-01 a freed name taken by another file is treated as unverified",
      os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
      b"                if (renamed.Result == CatalogActResult.Exists) return new CatalogDisplaced { Name = backupName, Evicted = keptName };\n",
@@ -37990,8 +37995,9 @@ CASES += (
      "studio host install: a freed name taken by another file keeps the displaced bytes under their named backup"),
     ("studio-followups: N-studio-replacement-copies-01 the rotation stops at the first copy it cannot remove",
      os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
-     b"                if (RemoveIfUnchanged(keptName, seen.Hash).Result != CatalogActResult.Done) continue;\n",
-     b"                if (RemoveIfUnchanged(keptName, seen.Hash).Result != CatalogActResult.Done) break;\n",
+     # Re-pointed in round 4: the removal's result is named, since an AlreadyAbsent is now read from it.
+     b"                if (removal.Result != CatalogActResult.Done) continue;\n",
+     b"                if (removal.Result != CatalogActResult.Done) break;\n",
      HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
      "studio host install: a held oldest copy is passed over and three replacements keep MaximumKept numbered copies and no backup"),
     ("studio-followups: N-studio-replacement-copies-01 the rotation removes a copy without re-reading its write time",
@@ -38012,6 +38018,45 @@ CASES += (
      b"                ;\n",
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
      "studio install: a host's note on a successful replacement is shown with the status"),
+    # Round 4 (Codex F's review of 93a95ee9). A write whose target read back as the draft and whose displaced bytes then
+    # went unaccounted for is a Conflict with no kept name: without TargetWritten in the assignment the cache is kept.
+    ("studio-followups: N-studio-replacement-copies-01 r4 a verified draft that lost its displaced bytes keeps the cached name",
+     COMPANION_HOST,
+     b"                        draftWritten = write.Result == CatalogActResult.Done || write.TargetWritten;\n",
+     b"                        draftWritten = write.Result == CatalogActResult.Done;\n",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host install: a verified draft whose displaced file vanished before settlement clears the cached name and requests no reload"),
+    # A vacancy the rotation observes itself, at a candidate's observation or at its removal, is passed over again (the
+    # code before round 4) and the next archive is evicted. One row per branch.
+    ("studio-followups: N-studio-replacement-copies-01 r4 a copy found absent at its evaluation costs the next archive",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b"                if (seen.State == CatalogFileState.Absent && TryTakeVacant(backupName, keepSha, keptName, out vacated)) return vacated;\n",
+     b"                if (seen.State == CatalogFileState.Absent) continue;\n",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host rotation: a copy freed at its evaluation takes the displaced bytes, evicts nothing and keeps the 998 others"),
+    ("studio-followups: N-studio-replacement-copies-01 r4 a copy gone at its removal costs the next archive",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b"                if (removal.Result == CatalogActResult.AlreadyAbsent && TryTakeVacant(backupName, keepSha, keptName, out vacated)) return vacated;\n",
+     b"                if (removal.Result == CatalogActResult.AlreadyAbsent) continue;\n",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host rotation: a copy gone at its removal takes the displaced bytes, evicts nothing and keeps the 998 others"),
+    # The round 3 wording put back: the backup name as where the definition is, and a removal statement for every writer.
+    ("studio-followups: N-studio-replacement-copies-01 r4 an unverified rotation names the backup as where the definition is",
+     COMPANION_HOST,
+     b'            return wrote + evicted + ". The previous definition was last verified as \'" + rotated.Name\n'
+     b'                + "\' in the same folder, but where it is now and what it holds could not be verified (" + rotated.Reason\n',
+     b'            return wrote + evicted + ". The previous definition was kept as \'" + rotated.Name\n'
+     b'                + "\' in the same folder, but its contents could not be verified after that (" + rotated.Reason\n',
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host install: an unverified rotation names the backup as last verified there, and any removal as the host's own"),
+    ("studio-followups: N-studio-replacement-copies-01 r4 a statement that no copy was removed speaks for every writer",
+     COMPANION_HOST,
+     b'                : "The host removed no numbered copy";\n',
+     b'                : "No numbered copy was removed";\n',
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     ("studio host install: an exhausted rotation whose backup vanished reports the written draft, removes no copy and requests no reload",
+      "studio host install: an exhausted rotation whose backup changed names it unverified, removes no copy and requests no reload",
+      "studio host install: an unverified rotation names the backup as last verified there, and any removal as the host's own")),
 )
 
 CASES += (

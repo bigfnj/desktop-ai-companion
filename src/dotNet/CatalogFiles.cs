@@ -62,6 +62,10 @@ namespace DesktopAICompanion
         /// <summary>The file named by <see cref="Kept"/> was there but could not be read, so what it holds is not
         /// verified.</summary>
         public bool KeptUnverified;
+        /// <summary>A write only: the target was read back holding exactly the bytes written. Set on every result after
+        /// that read-back, Done and a Conflict over the displaced bytes alike, and never before it, so a caller whose
+        /// write failed afterwards still knows the target holds the new bytes (Codex F's review of 93a95ee9).</summary>
+        public bool TargetWritten;
 
         public bool Succeeded { get { return Result == CatalogActResult.Done || Result == CatalogActResult.AlreadyAbsent; } }
 
@@ -132,9 +136,11 @@ namespace DesktopAICompanion
         public Action<CatalogReplaceIntent> BeforeReplace;
         public Action<string> AfterReplace;
         /// <summary><see cref="CatalogFolder.KeepInOldestName"/>'s seams, for the self-test only: a candidate's full path
-        /// after it was chosen by age and before it is observed, and the removed copy's full path after its removal and
-        /// before the displaced bytes are renamed into its name.</summary>
+        /// after it was chosen by age and before it is observed, the same path after its bytes were observed and its write
+        /// time re-read and before its removal, and the removed copy's full path after its removal and before the displaced
+        /// bytes are renamed into its name.</summary>
         public Action<string> BeforeRotationObserve;
+        public Action<string> BeforeRotationRemove;
         public Action<string> AfterRotationRemoved;
         /// <summary>The held folder's final path, before the rotation's scan of the numbered names.</summary>
         public Action<string> BeforeRotationScan;
@@ -350,7 +356,9 @@ namespace DesktopAICompanion
                     CatalogFileObservation created = Observe(name);
                     if (created.State != CatalogFileState.Hashed || !string.Equals(created.Hash, newSha, StringComparison.OrdinalIgnoreCase))
                         return CatalogFiles.Act(CatalogActResult.Changed, created, name + " does not read back as the bytes written (now " + created + ")");
-                    return CatalogFiles.Act(CatalogActResult.Done, created, "");
+                    CatalogAct createdDone = CatalogFiles.Act(CatalogActResult.Done, created, "");
+                    createdDone.TargetWritten = true;
+                    return createdDone;
                 }
 
                 // File.Replace needs the temporary file closed. Its identity is kept, so the name it is replaced from can
@@ -421,20 +429,28 @@ namespace DesktopAICompanion
                     conflict.KeptUnverified = held.Unverified;
                     return conflict;
                 }
+                // From here on the target holds the bytes written, whatever becomes of the displaced ones: every result says
+                // so (TargetWritten), a Conflict included (Codex F's review of 93a95ee9).
                 CatalogDisplaced settled = SettleBackup(backupName, name, expected, oldProven);
                 if (settled.Missing)
-                    return CatalogFiles.Act(CatalogActResult.Conflict, after,
+                {
+                    CatalogAct missing = CatalogFiles.Act(CatalogActResult.Conflict, after,
                         name + " was replaced, and " + settled.Describe() + " under " + backupName + ", so the earlier version is not accounted for");
+                    missing.TargetWritten = true;
+                    return missing;
+                }
                 if (settled.Unresolved)
                 {
                     CatalogAct unresolved = CatalogFiles.Act(CatalogActResult.Conflict, after, name + " was replaced, and " + settled.Describe());
                     unresolved.Kept = settled.Name;
                     unresolved.KeptUnverified = true;
+                    unresolved.TargetWritten = true;
                     return unresolved;
                 }
                 CatalogAct done = CatalogFiles.Act(CatalogActResult.Done, after, "");
                 done.Kept = settled.Name;
                 done.KeptUnverified = settled.Unverified;
+                done.TargetWritten = true;
                 return done;
             }
             finally
@@ -510,7 +526,8 @@ namespace DesktopAICompanion
         /// A candidate that cannot be proved or removed (in use, changed, unreadable) is skipped for the next oldest, so one
         /// copy held open cannot push the folder past the bound. A candidate is removed only if, after its bytes were hashed,
         /// its write time is still the one that chose it: a copy replaced between the choice and the hash is newer than it
-        /// was chosen for and stays. A numbered name confirmed absent by the scan is taken first, with nothing removed. Only
+        /// was chosen for and stays. A numbered name confirmed absent by the scan is taken first, with nothing removed, and
+        /// so is a candidate found absent at its observation or gone at its removal (no next copy pays for it). Only
         /// when no candidate can be removed do the bytes keep the backup name (<see cref="CatalogDisplaced.OverLimit"/>), and
         /// only after they are proved again there (else Missing or Unresolved, with nothing removed). Once a copy has been
         /// removed (<see cref="CatalogDisplaced.Evicted"/>), the rename's outcome is returned as it is: Done, the backup gone
@@ -534,11 +551,8 @@ namespace DesktopAICompanion
             // through the same hash-bound rename that never overwrites, and nothing is removed (Codex F's review of 4bbf4a66).
             foreach (int n in vacant)
             {
-                CatalogAct moved = RenameIfUnchanged(backupName, keepSha, KeptName(name, n));
-                if (moved.Result == CatalogActResult.Done) return new CatalogDisplaced { Name = KeptName(name, n) };
-                if (moved.Result == CatalogActResult.Exists) continue;
-                if (moved.Result == CatalogActResult.AlreadyAbsent) return new CatalogDisplaced { Missing = true, Reason = moved.ToString() };
-                return new CatalogDisplaced { Name = backupName, Unverified = true, Unresolved = true, Reason = moved.ToString() };
+                CatalogDisplaced taken;
+                if (TryTakeVacant(backupName, keepSha, KeptName(name, n), out taken)) return taken;
             }
             candidates.Sort((a, b) => a.Key != b.Key ? a.Key.CompareTo(b.Key) : a.Value.CompareTo(b.Value));
             foreach (KeyValuePair<long, int> candidate in candidates)
@@ -546,10 +560,18 @@ namespace DesktopAICompanion
                 string keptName = KeptName(name, candidate.Value);
                 if (hooks != null && hooks.BeforeRotationObserve != null) hooks.BeforeRotationObserve(Join(keptName));
                 CatalogFileObservation seen = Observe(keptName);
+                // A candidate found absent here, or gone at its removal below, is a vacancy the host has observed: the bytes
+                // take that name as the vacant pass's would, and no other copy is evicted for them (Codex F's review of
+                // 93a95ee9). Another file in the name first (Exists) goes on to the next candidate.
+                CatalogDisplaced vacated;
+                if (seen.State == CatalogFileState.Absent && TryTakeVacant(backupName, keepSha, keptName, out vacated)) return vacated;
                 if (seen.State != CatalogFileState.Hashed) continue;
                 long retimed;
                 if (!CatalogFiles.TryWrittenAt(Join(keptName), FinalPath, out retimed) || retimed != candidate.Key) continue;
-                if (RemoveIfUnchanged(keptName, seen.Hash).Result != CatalogActResult.Done) continue;
+                if (hooks != null && hooks.BeforeRotationRemove != null) hooks.BeforeRotationRemove(Join(keptName));
+                CatalogAct removal = RemoveIfUnchanged(keptName, seen.Hash);
+                if (removal.Result == CatalogActResult.AlreadyAbsent && TryTakeVacant(backupName, keepSha, keptName, out vacated)) return vacated;
+                if (removal.Result != CatalogActResult.Done) continue;
                 if (hooks != null && hooks.AfterRotationRemoved != null) hooks.AfterRotationRemoved(Join(keptName));
                 CatalogAct renamed = RenameIfUnchanged(backupName, keepSha, keptName);
                 if (renamed.Result == CatalogActResult.Done) return new CatalogDisplaced { Name = keptName, Evicted = keptName };
@@ -565,6 +587,21 @@ namespace DesktopAICompanion
             if (still.State != CatalogFileState.Hashed || !string.Equals(still.Hash, keepSha, StringComparison.OrdinalIgnoreCase))
                 return new CatalogDisplaced { Name = backupName, Unverified = true, Unresolved = true, Reason = backupName + " is " + still };
             return new CatalogDisplaced { Name = backupName, OverLimit = true };
+        }
+
+        /// <summary><see cref="KeepInOldestName"/>'s move into a numbered name seen free, with nothing removed for it: the
+        /// hash-bound rename that never overwrites. False only when another file holds the name first (Exists), so the
+        /// caller goes on; otherwise true with the outcome: <paramref name="keptName"/> (Done), Missing (the backup is
+        /// gone) or Unresolved (any other answer, the backup name last seen).</summary>
+        private bool TryTakeVacant(string backupName, string keepSha, string keptName, out CatalogDisplaced outcome)
+        {
+            CatalogAct moved = RenameIfUnchanged(backupName, keepSha, keptName);
+            outcome = null;
+            if (moved.Result == CatalogActResult.Exists) return false;
+            if (moved.Result == CatalogActResult.Done) outcome = new CatalogDisplaced { Name = keptName };
+            else if (moved.Result == CatalogActResult.AlreadyAbsent) outcome = new CatalogDisplaced { Missing = true, Reason = moved.ToString() };
+            else outcome = new CatalogDisplaced { Name = backupName, Unverified = true, Unresolved = true, Reason = moved.ToString() };
+            return true;
         }
 
         private static string KeptName(string name, int n)
