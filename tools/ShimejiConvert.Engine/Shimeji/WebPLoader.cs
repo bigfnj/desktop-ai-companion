@@ -119,16 +119,26 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         /// <summary>As <see cref="Decode(string)"/>, refusing (<see cref="SpritePixelBudgetException"/>) an image whose
         /// declared size needs more than <paramref name="maximumPixels"/> BEFORE it is decoded: a WebP by its container
         /// header before dwebp starts, and again by dwebp's PAM header before the payload is buffered; any other image by
-        /// the WIC frame's size before its pixels are copied (N-tick-decode-pixel-budget-01).</summary>
+        /// the WIC frame's size before its pixels are copied (N-tick-decode-pixel-budget-01). A WebP whose container size
+        /// cannot be read is held to the largest image dwebp can return before dwebp starts
+        /// (N-tick-decode-predecode-residual-01 (4)).</summary>
         internal static Bitmap Decode(string path, long maximumPixels)
         {
             if (string.IsNullOrEmpty(path)) throw new ArgumentNullException("path");
             if (path.EndsWith(".webp", StringComparison.OrdinalIgnoreCase))
             {
                 int declaredWidth, declaredHeight;
-                if (TryReadWebPSize(path, out declaredWidth, out declaredHeight)
+                bool sized = TryReadWebPSize(path, out declaredWidth, out declaredHeight);
+                if (sized
                     && (long)declaredWidth * declaredHeight > maximumPixels)
                     throw new SpritePixelBudgetException(Path.GetFileName(path), (long)declaredWidth * declaredHeight, maximumPixels);
+                // N-tick-decode-predecode-residual-01 (4): dwebp also decodes WebPs this reader does not size (a bare VP8L or
+                // VP8 bitstream with no RIFF container, for one), and the PAM check below can only refuse one once dwebp is
+                // running and its first bounded read may already hold pixels. With no declared size, the candidate is
+                // admitted only while what is left covers the largest image dwebp can return, which the PAM reader bounds
+                // at MaxPamSide a side; otherwise it is refused here, by name, and dwebp never starts for it.
+                if (!sized && LargestDecodablePixels > maximumPixels)
+                    throw SpritePixelBudgetException.Unsized(Path.GetFileName(path), LargestDecodablePixels, maximumPixels);
                 int pamLength;
                 byte[] pam = DwebpToPam(path, maximumPixels, out pamLength);
                 return DecodePam(pam, pamLength, path);
@@ -220,6 +230,9 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         // per side, so nothing real is refused; it exists to keep the allocation arithmetic honest against a
         // header that lies.
         private const int MaxPamSide = 16384;
+        // The most pixels a PAM this decoder accepts can hold, so the most any WebP can cost the budget, whatever its
+        // header says or fails to say (N-tick-decode-predecode-residual-01 (4)).
+        internal const long LargestDecodablePixels = (long)MaxPamSide * MaxPamSide;
         // dwebp's header is under a hundred bytes; a header that has not ended by here is not dwebp's.
         internal const int MaxPamHeaderBytes = 1024;
 

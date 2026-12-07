@@ -53,6 +53,15 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
         /// play a second writer publishing the output after this one passed its TICK_OUTPUT_EXISTS check.</summary>
         internal static Action<string> AfterOutputCheckForSelfTest;
 
+        /// <summary>N-tick-decode-predecode-residual-01: null except while a tick-emitter self-test case runs. Told the path of
+        /// every sprite ReadSprite is about to decode, after its declared size was admitted, so a case can prove that one
+        /// particular read never started a decode (<see cref="SpriteDecodes"/> counts them all).</summary>
+        internal static Action<string> BeforeSpriteDecodeForSelfTest;
+
+        /// <summary>N-tick-decode-predecode-residual-01 (3): null except while the render-reread self-test case runs, which uses
+        /// it to replace a sprite after the member's frames were measured and laid out and before the page render rereads them.</summary>
+        internal static Action<string> BeforeRenderForSelfTest;
+
         /// <summary>F-A23: the prefix of the private sibling a pack is staged in before its one rename onto the output.</summary>
         internal const string PackStagePrefix = ".tickpack-";
 
@@ -1685,13 +1694,24 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 {
                     if (bitmap.Width > SpriteSheetBuilder.MaxSheetDimension || bitmap.Height > SpriteSheetBuilder.MaxSheetDimension)
                         Fail(source, "sprite exceeds image dimension limit");
-                }, source, attribute);
+                }, source, attribute, (width, height) =>
+                {
+                    // N-tick-decode-predecode-residual-01 (1): the same limit, held to the size the header declares BEFORE GDI+
+                    // decodes the sprite. It was checked only in the callback above, after the whole image had been decoded. The
+                    // callback stays for an image that decodes to another size than its header declares.
+                    if (width > SpriteSheetBuilder.MaxSheetDimension || height > SpriteSheetBuilder.MaxSheetDimension)
+                        Fail(source, "TICK_SPRITE_DIMENSION: sprite '" + relative + "' is " + width + " x " + height + ", past the image dimension limit of "
+                            + SpriteSheetBuilder.MaxSheetDimension + " a side, so it was not decoded.");
+                });
             }
 
             // GDI+ calls corrupt images "Parameter is not valid" (and sometimes OutOfMemoryException). Keep the
             // actual opened file in every decoding refusal, including zero-length poses and the compositor's reread.
-            // N-tick-decode-pixel-budget-01: admitDeclaredSize sees a PNG's IHDR size BEFORE GDI+ decodes it, and refuses by
-            // throwing. A file with no PNG header is decoded as before and judged by what it decodes to.
+            // N-tick-decode-pixel-budget-01: admitDeclaredSize sees the sprite's declared size BEFORE GDI+ decodes it, and refuses
+            // by throwing. N-tick-decode-predecode-residual-01 (2): a PNG's size is its IHDR's; any other image GDI+ would decode
+            // (a JPEG, GIF or BMP saved as .png) has its size read from its header by WIC, which decodes no pixels for that, and
+            // a file whose size neither can read is refused rather than decoded unmeasured. Until then a file with no PNG header
+            // skipped admitDeclaredSize and was decoded whole before anything judged it.
             private static void ReadSprite(string path, Action<Bitmap> use, ShimejiSourceElement source = null, string attribute = null,
                 Action<int, int> admitDeclaredSize = null)
             {
@@ -1705,9 +1725,11 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                             int length = input.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
                             input.Position = 0;
                             int width, height;
-                            if (length == header.Length && DesktopAICompanion.CompanionXmlValidator.TryReadPngDimensions(header, out width, out height))
-                                admitDeclaredSize(width, height);
+                            if (length != header.Length || !DesktopAICompanion.CompanionXmlValidator.TryReadPngDimensions(header, out width, out height))
+                                ReadHeaderSize(input, path, out width, out height);
+                            admitDeclaredSize(width, height);
                         }
+                        if (BeforeSpriteDecodeForSelfTest != null) BeforeSpriteDecodeForSelfTest(path);
                         System.Threading.Interlocked.Increment(ref TickPackEmitter.SpriteDecodes);
                         using (var bitmap = new Bitmap(input)) use(bitmap);
                     }
@@ -1726,6 +1748,30 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                 {
                     throw new InvalidDataException("TICK_SPRITE_READ: could not read sprite '" + path + "': " + failure.Message, failure);
                 }
+            }
+
+            /// <summary>N-tick-decode-predecode-residual-01 (2): the size the header of a sprite with no PNG header declares, read
+            /// by WIC with BitmapCacheOption.None, which parses the header and decodes no pixels (the bundle loader's WIC route,
+            /// WebPLoader.DecodeStream, relies on the same). Refuses (TICK_SPRITE_READ) a file WIC cannot size, since GDI+ would
+            /// then decode it with nothing admitted. Leaves <paramref name="input"/> at its start for the decode.</summary>
+            private static void ReadHeaderSize(Stream input, string path, out int width, out int height)
+            {
+                try
+                {
+                    System.Windows.Media.Imaging.BitmapDecoder decoder = System.Windows.Media.Imaging.BitmapDecoder.Create(
+                        input, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.None);
+                    if (decoder.Frames == null || decoder.Frames.Count == 0) throw new InvalidDataException("no frame in its header");
+                    width = decoder.Frames[0].PixelWidth;
+                    height = decoder.Frames[0].PixelHeight;
+                }
+                catch (Exception failure) when (!(failure is OutOfMemoryException))
+                {
+                    throw new InvalidDataException("TICK_SPRITE_READ: could not read sprite '" + path + "': its size could not be read from its header ("
+                        + failure.Message + "), so it was not decoded.", failure);
+                }
+                input.Position = 0;
+                if (width <= 0 || height <= 0)
+                    throw new InvalidDataException("TICK_SPRITE_READ: could not read sprite '" + path + "': its header declares " + width + " x " + height + ".");
             }
 
             private static string SpriteRelative(string image, ShimejiSourceElement source)
@@ -2589,6 +2635,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             /// <paramref name="frames"/> in order, each at its cell's top-left, as a PNG.</summary>
             private byte[] RenderPage(List<int> frames, int tilesX, int tilesY, int width, int height)
             {
+                if (BeforeRenderForSelfTest != null) BeforeRenderForSelfTest(_member);
                 using (var sheet = new Bitmap(tilesX * width, tilesY * height, PixelFormat.Format32bppArgb))
                 {
                     BitmapData destination = sheet.LockBits(new Rectangle(0, 0, sheet.Width, sheet.Height),
@@ -2602,8 +2649,17 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                         {
                             Frame frame = _frames[frames[i]];
                             int tile = i, columns = tilesX;
+                            // N-tick-decode-predecode-residual-01 (3): the reread is admitted by its declared size too, and the only size
+                            // it may declare is the one the first read measured and the layout and the paged budget were planned on. A
+                            // file replaced between the two reads was decoded here in full before CopyPixels compared what it held.
                             ReadSprite(frame.Path, bitmap => CopyPixels(bitmap, destination, (tile % columns) * width, (tile / columns) * height,
-                                frame.Width, frame.Height));
+                                frame.Width, frame.Height), null, null, (declaredWidth, declaredHeight) =>
+                            {
+                                if (declaredWidth != frame.Width || declaredHeight != frame.Height)
+                                    throw new InvalidDataException("TICK_SPRITE_CHANGED: sprite '" + frame.Image + "' was measured " + frame.Width + " x "
+                                        + frame.Height + " and now declares " + declaredWidth + " x " + declaredHeight
+                                        + "; it changed during the conversion, so it was not decoded again. Convert again.");
+                            });
                         }
                     }
                     finally { sheet.UnlockBits(destination); }
