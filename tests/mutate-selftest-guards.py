@@ -41414,12 +41414,19 @@ CASES += (
      b"                    Text = recordStatus,\n",
      b"                    Text = \"An earlier download did not finish.\",\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     # Re-measured by marathon-1201 reconcile-next2 after decision 605's distinct cases: the six pane labels plus the
+     # folder at the record name, the absent record beside the marker's name, and the three intent observations.
      ("available catalog card: unfinished update",
       "available catalog card: unfinished uninstall",
       "available catalog card: unfinished cancel",
       "available catalog card: conflict",
       "available catalog card: damaged record",
-      "available catalog card: unreadable record")),
+      "available catalog card: unreadable record",
+      "available catalog card: a folder at the record name",
+      "available catalog card: no record, an item at the conflict marker name",
+      "available catalog card: no record, a file at the intent name",
+      "available catalog card: no record, a held item at the intent name",
+      "available catalog card: no record, a folder at the intent name")),
     ("pane-fu: the egg arrival status claims nothing changed",
      W2_CATALOG_PANE,
      b"UnconfirmedSetting(label, displayName, stored ? \"on\" : \"off\")",
@@ -41544,6 +41551,50 @@ CASES += (
      b"if (access == CatalogFolderAccess.ProbeRemoval && handle.IsInvalid && Marshal.GetLastWin32Error() == ErrorPathNotFound)",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "catalog uninstall (pane): a readable catalog record in an unlistable folder still shows its conflict details"),
+)
+
+# marathon-1201 reconcile-next2: the one reconciliation commit after the catalog, pane and Studio merges. Each row reverts
+# exactly one of its fixes: the Available card's folder-at-the-record-name line and its absent-record lines (decision 605),
+# the Available re-diff after the unfinished card's Cancel, the conflict marker named as the marker (DELTA2 O1), and the
+# create path's elsewhere reason with its removal said by MarkForDeletion's answer (Codex F on the Studio head).
+CASES += (
+    ("reconcile-next2: the available card calls a folder at the record name an unreadable record",
+     W2_CATALOG_PANE,
+     b'            if (read.RecordNameNotAFile)\n'
+     b'                return "A folder or other item occupies " + CatalogTickInstall.RecordFileName + ", where the app expects its installation record.";\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "available catalog card: a folder at the record name"),
+    ("reconcile-next2: the available card calls an absent record beside an occupied name a conflict",
+     W2_CATALOG_PANE,
+     b'            if (read.Status == CatalogRecordStatus.Absent)\n            {\n'
+     b'                const string absent = "The app found no installation record; its folder holds ";\n',
+     b'            if (read.Status == CatalogRecordStatus.Absent && !read.Conflict)\n            {\n'
+     b'                const string absent = "The app found no installation record; its folder holds ";\n',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("available catalog card: no record, an item at the conflict marker name",
+      "available catalog card: no record, a file at the intent name",
+      "available catalog card: no record, a held item at the intent name",
+      "available catalog card: no record, a folder at the intent name")),
+    ("reconcile-next2: the unfinished card's Cancel leaves the Available grid as it was",
+     W2_CATALOG_PANE,
+     b'            RenderAvailable(DiffNew());\n        }\n\n        /// <summary>What an operation did and left',
+     b'        }\n\n        /// <summary>What an operation did and left',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "available catalog card: the unfinished card's real Cancel button refreshes the Available grid already on screen"),
+    ("reconcile-next2: O1 the conflict marker beside a record is listed as the damaged record",
+     W2_CATALOG_INSTALL,
+     b'return detail == ConflictProblem ? "the conflict marker beside the app\'s record: " + ConflictProblem\n'
+     b'                        : "the app\'s record of what it installed, which is damaged: " + (detail ?? "");',
+     b'return "the app\'s record of what it installed, which is damaged: " + (detail ?? "");',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog-followups: recovery names the displaced backup and marker in the damaged card's cancel answer"),
+    ("reconcile-next2: a create renamed elsewhere says it was written outside the folder and removed",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'            return removal == 0 ? renamed + ", and it was removed" : renamed + "; it could not be removed: " + Win32Message(removal);',
+     b'            return name + " was written outside " + Path.GetDirectoryName(requested) + ", and removed";',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: a create whose rename landed elsewhere says what is known of the rename and of its removal"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

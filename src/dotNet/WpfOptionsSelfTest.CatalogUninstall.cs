@@ -1129,11 +1129,32 @@ namespace DesktopAICompanion
             record.Pending.Operation = "update";
             File.WriteAllBytes(recordFile, CatalogTickInstall.Serialize(record));
             ok &= CardSays(id, "unfinished update", "An earlier update did not finish.");
-            File.Delete(recordFile);
+            // Decision 605, reconciled at the merge: a valid record beside the marker is the conflict; with the record gone the
+            // card says it found none and names what occupies the marker's name, which records only occupancy.
             string marker = Path.Combine(directory, CatalogTickInstall.ConflictFileName);
             File.WriteAllText(marker, "conflict");
             ok &= CardSays(id, "conflict", "There is a conflict in the catalog installation.");
+            File.Delete(recordFile);
+            ok &= CardSays(id, "no record, an item at the conflict marker name",
+                "The app found no installation record; its folder holds an item named " + CatalogTickInstall.ConflictFileName + ".");
             File.Delete(marker);
+            // The intent's look reads its state, so each is said as observed: a file, a folder, an item it could not read.
+            string intent = Path.Combine(directory, CatalogTickInstall.IntentFileName);
+            File.WriteAllText(intent, "{ an intent }");
+            ok &= CardSays(id, "no record, a file at the intent name",
+                "The app found no installation record; its folder holds a file named " + CatalogTickInstall.IntentFileName + ".");
+            using (new FileStream(intent, FileMode.Open, FileAccess.Read, FileShare.None))
+                ok &= CardSays(id, "no record, a held item at the intent name",
+                    "The app found no installation record; its folder holds an item named " + CatalogTickInstall.IntentFileName + " that the app could not read.");
+            File.Delete(intent);
+            Directory.CreateDirectory(intent);
+            ok &= CardSays(id, "no record, a folder at the intent name",
+                "The app found no installation record; its folder holds a folder or other item, not a plain file, named " + CatalogTickInstall.IntentFileName + ".");
+            Directory.Delete(intent);
+            Directory.CreateDirectory(recordFile);
+            ok &= CardSays(id, "a folder at the record name",
+                "A folder or other item occupies " + CatalogTickInstall.RecordFileName + ", where the app expects its installation record.");
+            Directory.Delete(recordFile);
             File.WriteAllText(recordFile, "{");
             ok &= CardSays(id, "damaged record", "The app's installation record is damaged.");
             using (new FileStream(recordFile, FileMode.Open, FileAccess.Read, FileShare.None))
@@ -1165,6 +1186,45 @@ namespace DesktopAICompanion
                     ? "The app did not finish cleaning up after a cancellation." : "An earlier uninstall did not finish.",
                     installed && removal.Error == stop && !File.Exists(main));
             }
+
+            // Reconciliation at the merge: the Available grid is already on screen, offering another entry, when the real
+            // "Remove what it left" button of a first install stopped at its commit is clicked. Nothing here redraws Available
+            // after the click: the grid read afterwards is the one the click left, and it now offers the entry Cancel removed,
+            // with the Cancel's own status line.
+            const string cancelled = "dp-wpf-cat-available-cancelled", other = "dp-wpf-cat-available-other";
+            TickInstallOutcome stopped = runTo(cancelled, "commit");
+            string cancelledDir = Path.Combine(library, cancelled);
+            catalog.Pets.Clear();
+            catalog.Pets.Add(new CatalogCompanion { Id = other, Name = other });
+            catalog.Pets.Add(new CatalogCompanion { Id = cancelled, Name = cancelled });
+            render.Invoke(pane, new object[] { diff.Invoke(pane, null) });
+            Func<List<string>> offered = delegate
+            {
+                var names = new List<string>();
+                foreach (UIElement card in grid.Children)
+                {
+                    List<string> text = TextOf(card);
+                    if (ButtonsIn(card).Contains("Download") && text.Count > 0) names.Add(text[0]);
+                }
+                return names;
+            };
+            List<string> before = offered();
+            paneType.GetMethod("Reload", fields).Invoke(pane, null);
+            var installedGrid = (Panel)paneType.GetField("_grid", fields).GetValue(pane);
+            var status = (TextBlock)paneType.GetField("_status", fields).GetValue(pane);
+            Button cancelButton = null;
+            foreach (UIElement child in installedGrid.Children)
+                if (child is Border && TextOf(child).Exists(t => t.IndexOf("“" + cancelled + "”", StringComparison.Ordinal) >= 0))
+                    cancelButton = FirstButton(child);
+            bool clicked = cancelButton != null && Equals(cancelButton.Content, "Remove what it left");
+            if (clicked) cancelButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            List<string> after = offered();
+            string expectedStatus = "Removed what the unfinished download of “" + cancelled + "” left.";
+            ok &= Check(sb, "available catalog card: the unfinished card's real Cancel button refreshes the Available grid already on screen (" +
+                string.Join(", ", before) + " -> " + string.Join(", ", after) + "; " + status.Text + ")",
+                stopped.Error != null && before.Count == 1 && before[0] == other && clicked && !Directory.Exists(cancelledDir) &&
+                after.Count == 2 && after.Contains(other) && after.Contains(cancelled) && grid.Visibility == Visibility.Visible &&
+                status.Text == expectedStatus);
             return ok;
         }
 

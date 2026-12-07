@@ -1842,7 +1842,7 @@ namespace DesktopAICompanion
             string expectedCancel = renames + "\n\nRemoval result after recovery\nNothing was removed. The record of what the app installed for “" +
                 EntryId + "” is damaged (its schema is not 3), so the app cannot tell which files it wrote.\n\nEverything stays where it is:\n" +
                 "- " + entry + "catalog.install.json (the app's record of what it installed, which is damaged: its schema is not 3)\n" +
-                "- " + entry + "catalog.install.json.conflict (the app's record of what it installed, which is damaged: an interrupted replace left it in conflict)\n" +
+                "- " + entry + "catalog.install.json.conflict (the conflict marker beside the app's record: an interrupted replace left it in conflict)\n" +
                 "- " + entry + "catalog.install.json.kept-1 (left by an interrupted write)\n" +
                 "Other folders the app may have written for it cannot be identified without that record.";
             check("catalog-followups: recovery names the displaced backup and marker in the damaged card's cancel answer",

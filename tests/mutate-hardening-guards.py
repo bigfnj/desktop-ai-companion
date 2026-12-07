@@ -9090,6 +9090,36 @@ CASES += (
      b"BuildUpdateCard(entry);",
      "the Pets pane offers a content update, stamps what it installed, and says so"),
 )
+# marathon-1201 reconcile-next2: the Companions Check reads Available membership before its awaited staleness diff again,
+# as it did before the reconciliation, so a Cancel or download clicked during that await is painted over.
+CASES += (
+    ("reconcile-next2: the Check reads Available membership before its awaited staleness diff",
+     PETSPANE,
+     b"                if (!IsLoaded) return;\n"
+     b"                // Off the UI thread, for the reason RefreshCatalogOnOpen gives: this SHA-256s every\n"
+     b"                // installed catalog companion. A deliberate button press made it tolerable, not\n"
+     b"                // free, and the window froze for the duration on a large library.\n"
+     b"                RemoteCatalog fetched = _lastCatalog;\n"
+     b"                List<StalePet> stalePets = await Task\n"
+     b"                    .Run(delegate { return DiffStale(fetched); }, _netCts.Token)\n"
+     b"                    .ConfigureAwait(true);\n"
+     b"                if (!IsLoaded) return;\n"
+     b"                // Read when painted: a Cancel or download clicked during the await above changes which ids are local.\n"
+     b"                List<CatalogCompanion> newPets = DiffNew();\n"
+     b"                RenderAvailable(newPets);\n",
+     b"                if (!IsLoaded) return;\n"
+     b"                List<CatalogCompanion> newPets = DiffNew();\n"
+     b"                // Off the UI thread, for the reason RefreshCatalogOnOpen gives: this SHA-256s every\n"
+     b"                // installed catalog companion. A deliberate button press made it tolerable, not\n"
+     b"                // free, and the window froze for the duration on a large library.\n"
+     b"                RemoteCatalog fetched = _lastCatalog;\n"
+     b"                List<StalePet> stalePets = await Task\n"
+     b"                    .Run(delegate { return DiffStale(fetched); }, _netCts.Token)\n"
+     b"                    .ConfigureAwait(true);\n"
+     b"                if (!IsLoaded) return;\n"
+     b"                RenderAvailable(newPets);\n",
+     "the Companions Check reads Available membership after its awaited staleness diff, when it paints"),
+)
 
 
 # The ONE baseline failure a branch is allowed to carry, and the reason it is safe to score

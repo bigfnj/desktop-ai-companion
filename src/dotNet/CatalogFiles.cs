@@ -360,18 +360,20 @@ namespace DesktopAICompanion
                     if (hooks.Race != null) hooks.Race(path);
                     string unbound = Bind();
                     if (unbound != null) return CatalogFiles.Act(CatalogActResult.Unsafe, null, name + " was not written: " + unbound);
-                    int error = CatalogFiles.RenameHandle(temp, FinalPath, name);
+                    string landed;
+                    int error = CatalogFiles.RenameHandle(temp, FinalPath, name, out landed);
                     if (error != 0)
                     {
-                        // The temporary file is this call's own, wherever the rename left it: it goes through its handle.
-                        CatalogFiles.MarkForDeletion(temp);
+                        // The temporary file is this call's own, wherever the rename left it: it goes through its handle, and
+                        // whether that removal took is that call's answer, never assumed.
+                        int unremoved = CatalogFiles.MarkForDeletion(temp);
                         temp.Dispose();
                         tempHeld = false;
                         CatalogFileObservation there = Observe(name);
                         if (CatalogFiles.IsExists(error))
                             return CatalogFiles.Act(CatalogActResult.Changed, there, name + " appeared before it was written (now " + there + ")");
                         if (error == CatalogFiles.RenamedElsewhere)
-                            return CatalogFiles.Act(CatalogActResult.Unsafe, there, name + " was written outside " + FinalPath + ", and removed");
+                            return CatalogFiles.Act(CatalogActResult.Unsafe, there, CatalogFiles.CreatedElsewhereReason(name, landed, Join(name), unremoved));
                         return CatalogFiles.Act(CatalogActResult.Unreadable, there, name + " could not be written: " + CatalogFiles.Win32Message(error));
                     }
                     temp.Dispose();
@@ -1508,6 +1510,18 @@ namespace DesktopAICompanion
         {
             if (landed == null) return name + " was renamed, but its final location could not be read";
             return name + " was renamed, but its final path reads " + landed + ", not " + requested;
+        }
+
+        /// <summary>The reason <see cref="CatalogFolder.WriteIfUnchanged"/> gives when the temporary file it wrote for
+        /// <paramref name="name"/> answered <see cref="RenamedElsewhere"/>: the rename as <see cref="RenamedElsewhereReason"/>
+        /// says it, never "written outside" a folder nobody read, then the removal through the file's own handle by
+        /// <paramref name="removal"/>, <see cref="MarkForDeletion"/>'s answer: removed only when it was 0, otherwise that it
+        /// was not and why (reconciled at the merge after Codex F's review of the Studio head, which found the answer
+        /// ignored and "and removed" said regardless).</summary>
+        internal static string CreatedElsewhereReason(string name, string landed, string requested, int removal)
+        {
+            string renamed = RenamedElsewhereReason("the temporary file for " + name, landed, requested);
+            return removal == 0 ? renamed + ", and it was removed" : renamed + "; it could not be removed: " + Win32Message(removal);
         }
 
         internal static bool IsExists(int error)

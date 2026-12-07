@@ -382,6 +382,9 @@ namespace DesktopAICompanion.Wpf
                 Inform("Remove unfinished download", details);
             }
             Reload();
+            // As both uninstalls do: a Cancel that removed the entry makes it a download again, so the Available grid already
+            // on screen is diffed again from the cached catalog (no fetch). The status and details above stay as the Cancel set them.
+            RenderAvailable(DiffNew());
         }
 
         /// <summary>What an operation did and left, in full (amendment A5): every file with its reason, in a dialog that
@@ -1059,7 +1062,6 @@ namespace DesktopAICompanion.Wpf
                 // The host's own Check: the one fetch here that may send the proxy sign-in (N-audit-1106-387).
                 _lastCatalog = await RemoteCatalogClient.RefreshSharedAsync(proxySignIn: true, cancellationToken: _netCts.Token);
                 if (!IsLoaded) return;
-                List<CatalogCompanion> newPets = DiffNew();
                 // Off the UI thread, for the reason RefreshCatalogOnOpen gives: this SHA-256s every
                 // installed catalog companion. A deliberate button press made it tolerable, not
                 // free, and the window froze for the duration on a large library.
@@ -1068,6 +1070,8 @@ namespace DesktopAICompanion.Wpf
                     .Run(delegate { return DiffStale(fetched); }, _netCts.Token)
                     .ConfigureAwait(true);
                 if (!IsLoaded) return;
+                // Read when painted: a Cancel or download clicked during the await above changes which ids are local.
+                List<CatalogCompanion> newPets = DiffNew();
                 RenderAvailable(newPets);
                 RenderUpdates(stalePets);
                 // Both counts, and never the bare "you already have every available companion" while an update is
@@ -1213,10 +1217,28 @@ namespace DesktopAICompanion.Wpf
             return card;
         }
 
+        /// <summary>The card's line for what one read of the record observed (decision 605, reconciled at the merge): a folder
+        /// or other item at the record's name before the generic unreadable line; with no record, the record's absence and what
+        /// was found at the marker's or the intent's name, by what is known of it (the marker's look records only that its name
+        /// is occupied); "conflict" only for a record that reads whole.</summary>
         private static string AvailableRecordStatus(CatalogRecordRead read)
         {
+            if (read.RecordNameNotAFile)
+                return "A folder or other item occupies " + CatalogTickInstall.RecordFileName + ", where the app expects its installation record.";
             if (read.Status == CatalogRecordStatus.Unreadable) return "The app could not read its installation record.";
             if (read.Status == CatalogRecordStatus.Invalid) return "The app's installation record is damaged.";
+            if (read.Status == CatalogRecordStatus.Absent)
+            {
+                const string absent = "The app found no installation record; its folder holds ";
+                if (read.ConflictMarkerPresent) return absent + "an item named " + CatalogTickInstall.ConflictFileName + ".";
+                switch (read.IntentState)
+                {
+                    case CatalogFileState.Hashed: return absent + "a file named " + CatalogTickInstall.IntentFileName + ".";
+                    case CatalogFileState.NotAFile: return absent + "a folder or other item, not a plain file, named " + CatalogTickInstall.IntentFileName + ".";
+                    case CatalogFileState.Absent: return null;
+                    default: return absent + "an item named " + CatalogTickInstall.IntentFileName + " that the app could not read.";
+                }
+            }
             if (read.Conflict) return "There is a conflict in the catalog installation.";
             switch (read.Record?.Pending?.Operation)
             {

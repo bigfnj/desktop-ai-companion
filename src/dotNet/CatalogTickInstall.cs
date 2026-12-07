@@ -1804,7 +1804,12 @@ namespace DesktopAICompanion
                 case CatalogLeftReason.StandInWithoutRecord:
                     return (string.Equals(detail, ConflictFileName, StringComparison.OrdinalIgnoreCase) ?
                         "a file at the conflict marker's name" : "a file at an earlier catalog record name") + "; the app has no record of who wrote it";
-                case CatalogLeftReason.RecordDamaged: return "the app's record of what it installed, which is damaged: " + (detail ?? "");
+                // O1 (catalog-followups DELTA2 review), reconciled at the merge: the conflict marker beside a record is named as the
+                // marker, with the record's reason. Only StayingItem's stand-in gives this reason ConflictProblem as its detail (the
+                // marker's StandInProblem), as SetAside gives the marker's name above.
+                case CatalogLeftReason.RecordDamaged:
+                    return detail == ConflictProblem ? "the conflict marker beside the app's record: " + ConflictProblem
+                        : "the app's record of what it installed, which is damaged: " + (detail ?? "");
                 case CatalogLeftReason.NotYetRemoved: return "written by the app and still as it wrote it, not removed yet because the removal stopped first; running it again removes it if it is still unchanged";
                 case CatalogLeftReason.Unrecognised: return "named like one of the app's record files, but the app has no record of where it came from";
                 case CatalogLeftReason.ProvenInConflict: return "written by the app and still as it wrote it; the app keeps it while its record is in conflict";

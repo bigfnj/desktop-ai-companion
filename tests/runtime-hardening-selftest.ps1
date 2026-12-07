@@ -3013,6 +3013,19 @@ Assert-True (
     $modulesLiveSeams -cmatch 'RefreshCatalog = delegate \(CancellationToken token\)\s*\{\s*return RemoteCatalogClient\.RefreshSharedAsync\(proxySignIn: (?:true|false), cancellationToken: token\);\s*\},' -and
     $modulesLiveSeams -cnotmatch 'InvalidateShared\(\)'
 ) "both panes' check-now buttons refill the shared catalog copy rather than dropping it for the next pane to fetch again"
+# The Companions Check reads Available membership when it paints, AFTER its awaited staleness diff (reconciled at the
+# merge, marathon-1201 reconcile-next2): that await yields the dispatcher, and an unfinished card's Cancel or a download
+# clicked meanwhile changes which ids are local, so a membership read before it repainted the grid those clicks had just
+# corrected. The ORDER in the method, since no headless test reaches its fetch or its IsLoaded guards: the one DiffNew
+# read follows the awaited DiffStale and precedes the paint, and nothing reads it before the await.
+$checkAwait = $companionsCheckBody.IndexOf('.Run(delegate { return DiffStale(fetched); }')
+$checkRead = $companionsCheckBody.IndexOf('List<CatalogCompanion> newPets = DiffNew();')
+$checkPaint = $companionsCheckBody.IndexOf('RenderAvailable(newPets);')
+$checkFirstDiff = $companionsCheckBody.IndexOf('DiffNew()')
+Assert-True (
+    $checkAwait -gt 0 -and $checkRead -gt $checkAwait -and $checkPaint -gt $checkRead -and
+    $checkFirstDiff -gt $checkRead -and $checkFirstDiff -lt $checkPaint -and $companionsCheckBody.LastIndexOf('DiffNew()') -eq $checkFirstDiff
+) "the Companions Check reads Available membership after its awaited staleness diff, when it paints ($checkAwait, $checkRead, $checkPaint)"
 
 # Every writer of a pet file invalidates the per-id caches through the one call (F249, F336): Companion
 # Studio's install and uninstall through the host, and the pane's uninstall, beside the download that

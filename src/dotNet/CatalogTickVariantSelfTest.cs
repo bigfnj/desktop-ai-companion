@@ -858,6 +858,20 @@ namespace DesktopAICompanion
                           created + "; " + appeared + ")",
                           none.State == CatalogFileState.Absent && created.Result == CatalogActResult.Done && Sha(file) == shaA &&
                           appeared.Result == CatalogActResult.Changed && Sha(late) == shaB && Names(folder) == "animations.xml, late.xml");
+                    // Reconciled at the merge (Codex F's review of the Studio head): a create whose rename answers RenamedElsewhere
+                    // says only what is known, the rename as RenamedElsewhereReason says it and the removal by MarkForDeletion's
+                    // answer. No seam reaches that answer on a real volume, so the reason is pinned in the outcome it is returned in.
+                    string requestedLate = Path.Combine(fox.FinalPath, "late.xml"), landedLate = Path.Combine(library, "elsewhere", "late.xml");
+                    const string tempForLate = "the temporary file for late.xml";
+                    string unreadRemoved = CatalogFiles.Act(CatalogActResult.Unsafe, null, CatalogFiles.CreatedElsewhereReason("late.xml", null, requestedLate, 0)).ToString();
+                    string elsewhereRemoved = CatalogFiles.Act(CatalogActResult.Unsafe, null, CatalogFiles.CreatedElsewhereReason("late.xml", landedLate, requestedLate, 0)).ToString();
+                    string elsewhereKept = CatalogFiles.Act(CatalogActResult.Unsafe, null, CatalogFiles.CreatedElsewhereReason("late.xml", landedLate, requestedLate, 5)).ToString();
+                    check("catalog install: a create whose rename landed elsewhere says what is known of the rename and of its removal (" +
+                          unreadRemoved + " | " + elsewhereRemoved + " | " + elsewhereKept + ")",
+                          unreadRemoved == "Unsafe: " + tempForLate + " was renamed, but its final location could not be read, and it was removed" &&
+                          elsewhereRemoved == "Unsafe: " + tempForLate + " was renamed, but its final path reads " + landedLate + ", not " + requestedLate + ", and it was removed" &&
+                          elsewhereKept == "Unsafe: " + tempForLate + " was renamed, but its final path reads " + landedLate + ", not " + requestedLate +
+                              "; it could not be removed: " + CatalogFiles.Win32Message(5));
                     clean();
                     put(a);
                     CatalogFileObservation proven = fox.Observe("animations.xml");
