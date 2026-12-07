@@ -2314,10 +2314,10 @@
       "id": "petstudio",
       "name": "Companion Studio",
       "desc": "Check a companion's animations.xml before you use it: what the host would reject, which animations can never play, and how it actually looks running on your desktop. Edit the XML in place, watch any animation's real sprite frames, preview the companion temporarily on your desktop, then install it.",
-      "version": "1.6.3",
+      "version": "1.6.4",
       "url": "https://raw.githubusercontent.com/bigfnj/desktop-ai-companion/master/modules-dist/petstudio.zip",
-      "sha256": "19b5da103baa4471ca8f15927fa7129a7c108afb05d844e89bb8fed234d0fd7b",
-      "bytes": 580412,
+      "sha256": "c9cac13b1ebd9adda16b384769f2df2b9528d11c2a49bfd7028bbf4e5fc4d026",
+      "bytes": 594342,
       "permissions": "Speech, Animation, Companions, Storage, LaunchProcess",
       "minHostVersion": "1.10.0"
     },
