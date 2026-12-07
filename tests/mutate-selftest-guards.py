@@ -40499,6 +40499,34 @@ CASES += (
      b'                            ? "Nothing was removed: the companion changed."',
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "catalog uninstall (pane): an unreadable sibling record explains the refusal before and after confirmation"),
+)
+
+# DELTA-REVIEW F1/F5 (marathon-1201 pane-followups-review-claude): fail-open counterparts, run by a Claude agent.
+# Each row removes a refusal's condition or the refusal itself, never only its wording: F1a the classified-identity
+# comparison under the lease, F1b the reparse-tag allow-list, F5 the owner refusal for a link another entry claims.
+CASES += (
+    ("pane-fu: r3 open uninstall proceeds when the inspected identity differs",
+     COMPANION_HOST,
+     b"                        if (!string.Equals(classifiedIdentity, current.Identity, StringComparison.Ordinal))",
+     b"                        if (false && !string.Equals(classifiedIdentity, current.Identity, StringComparison.Ordinal))",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): a different inspected folder identity refuses removal before any screen change"),
+    ("pane-fu: r3 open any reparse tag is admitted as a link",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b"                if (tag.Tag != MountPointTag && tag.Tag != SymbolicLinkTag)",
+     b"                if (false && tag.Tag != MountPointTag && tag.Tag != SymbolicLinkTag)",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): an unsupported reparse tag is unsafe and leaves the link and target untouched without asking"),
+    ("pane-fu: r3 open a link claimed by another catalog entry is removed as personal",
+     W2_CATALOG_INSTALL,
+     b'                    refusal = "this link belongs to the catalog entry " + owner + ". Review that entry in Companions";\n'
+     b'                    return null;\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): a junction named by another catalog record is kept and names its owner"),
+)
+
+CASES += (
     ("pane-fu: r2 personal directory link removal is refused",
      COMPANION_HOST,
      b"                current.RemoveIfEmpty();\n                return;",

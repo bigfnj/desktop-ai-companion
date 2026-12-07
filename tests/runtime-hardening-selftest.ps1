@@ -9662,11 +9662,17 @@ $blcOwnerBranch = [regex]::Match($blcRemovalEntry, '(?ms)^[ \t]*if \(owner != nu
 $blcOwnerBody = $blcOwnerBranch.Value
 $blcPersonal = & $blcAt $blcRemovalEntry 'return new CatalogEntryKind { Kind = CatalogKind.NotCatalog, Entry = id };'
 $blcPaneRefusal = [regex]::Match($blcUninstall, 'if \(refusal != null\)\s*\{[^{}]*\breturn;\s*\}')
+# The WHOLE owner branch (DELTA2-REVIEW G1, guard-rows lane): only an absent entry (`entry == null`) returns Member, and
+# the owner refusal comes straight after it. Pinning only the branch's end let `if (true)` in front of the Member return
+# pass while the refusal sat there unreachable, every owned link then classifying as its owner's Member.
 Assert-True ($blcFindOwner -ge 0 -and $blcOwnerBranch.Success -and $blcOwnerBranch.Index -gt $blcFindOwner -and
-    $blcOwnerBody -cmatch 'refusal\s*=\s*[^;]*\bowner\b[^;]*;\s*return null;\s*\}$' -and
+    $blcOwnerBody -cmatch ('^[ \t]*if \(owner != null\)\s*\{\s*' +
+        'if \(entry == null\) return new CatalogEntryKind \{ Kind = CatalogKind\.Member, Entry = owner \};\s*' +
+        'refusal\s*=\s*[^;]*\bowner\b[^;]*;\s*return null;\s*\}$') -and
     $blcPersonal -ge $blcOwnerBranch.Index + $blcOwnerBranch.Length -and
     $blcKind1 -ge 0 -and $blcPaneRefusal.Success -and $blcPaneRefusal.Index -gt $blcKind1 -and $blcCapture -gt $blcPaneRefusal.Index) (
-    'pane-fu: a sibling owner returns a refusal before personal classification and the pane stops before confirmation')
+    'pane-fu: a sibling owner returns a refusal before personal classification and the pane stops before confirmation; ' +
+    'only an absent entry returns Member first')
 
 $blcInspected = & $blcAt $blcDeletePlain 'out string inspectionFailure, out string classifiedIdentity);'
 $blcCurrent = & $blcAt $blcDeletePlain 'CatalogFiles.OpenFolder(libraryRoot, typeId, CatalogFolderAccess.Remove);'
@@ -9686,6 +9692,72 @@ $blcAdmitFolder = & $blcAt $blcHeldFolder 'Folder = new CatalogFolder(path, fina
 Assert-True ($blcReadTag -ge 0 -and $blcTagGuard.Success -and $blcTagGuard.Index -gt $blcReadTag -and
     $blcAdmitFolder -ge $blcTagGuard.Index + $blcTagGuard.Length) (
     'pane-fu: a reparse tag other than a junction or symbolic link returns Unsafe before admitting the folder')
+
+# DELTA2-REVIEW G2 (guard-rows lane): two production self-test hooks sit directly in front of the compared values above.
+# Each may only turn an admission into a refusal, so each is pinned by its GATE and its place, not by its presence. The
+# identity hook is read once, consulted only when the classified and current ids already agree, writes the only
+# assignment to classifiedIdentity, and the classified guard comes straight after it. The tag hook rewrites the tag only
+# at its exact path, only after the tag query succeeded (its failure block returns first), to a fixed unsupported tag,
+# with the allow-list straight after it.
+$blcConfirmedGuard = & $blcAt $blcDeletePlain 'if (!string.Equals(confirmedIdentity, current.Identity, StringComparison.Ordinal))'
+$blcIdentityHook = [regex]::Match($blcDeletePlain, ('var alternateIdentity = AlternateInspectedIdentityForSelfTest;\s*' +
+    'if \(alternateIdentity != null && string\.Equals\(classifiedIdentity, current\.Identity, StringComparison\.Ordinal\)\)\s*' +
+    'classifiedIdentity = alternateIdentity\(typeId, classifiedIdentity\) \?\? classifiedIdentity;\s*' +
+    'if \(!string\.Equals\(classifiedIdentity, current\.Identity, StringComparison\.Ordinal\)\)'))
+$blcIdentityHookReads = ([regex]::Matches($blcDeletePlain, '\bAlternateInspectedIdentityForSelfTest\b')).Count
+$blcIdentityWrites = ([regex]::Matches($blcDeletePlain, '\bclassifiedIdentity\s*(?:\?\?)?=(?!=)|\b(?:ref|out)\s+classifiedIdentity\b')).Count
+Assert-True ($blcCurrent -ge 0 -and $blcConfirmedGuard -gt $blcCurrent -and $blcIdentityHook.Success -and
+    $blcIdentityHook.Index -gt $blcConfirmedGuard -and $blcIdentityHookReads -eq 1 -and $blcIdentityWrites -eq 1 -and
+    $blcIdentityGuard.Success -and $blcIdentityGuard.Index -gt $blcIdentityHook.Index -and
+    $blcIdentityHook.Index + $blcIdentityHook.Length -gt $blcIdentityGuard.Index) (
+    'pane-fu: the inspected-identity self-test hook is read once, only when the classified and current ids agree, and the classified guard follows it ' +
+    "(remove open $blcCurrent, confirmed guard $blcConfirmedGuard, hook found $($blcIdentityHook.Success), reads $blcIdentityHookReads, writes $blcIdentityWrites)")
+$blcTagHook = [regex]::Match($blcHeldFolder, ('if \(!GetFileInformationByHandleEx\(handle, FileAttributeTagInfoClass, out FileAttributeTagInfo tag,\s*' +
+    '\(uint\)Marshal\.SizeOf<FileAttributeTagInfo>\(\)\)\)\s*' +
+    '\{\s*int error = Marshal\.GetLastWin32Error\(\);\s*handle\.Dispose\(\);\s*' +
+    'return new CatalogFolderOpen \{ Result = CatalogActResult\.Unreadable, Reason = Win32Message\(error\) \};\s*\}\s*' +
+    'if \(string\.Equals\(path, UnsupportedRemovalTagPathForSelfTest, StringComparison\.Ordinal\)\)\s*' +
+    'tag\.Tag = 0x8000FFFFu;\s*' +
+    'if \(tag\.Tag != MountPointTag && tag\.Tag != SymbolicLinkTag\)'))
+$blcTagHookReads = ([regex]::Matches($blcHeldFolder, '\bUnsupportedRemovalTagPathForSelfTest\b')).Count
+$blcTagWrites = ([regex]::Matches($blcHeldFolder, '\btag\.Tag\s*(?:[|&^+\-]|<<|>>|\?\?)?=(?!=)|\b(?:ref|out)\s+tag\b')).Count
+Assert-True ($blcReadTag -ge 0 -and $blcTagHook.Success -and $blcReadTag -gt $blcTagHook.Index -and
+    $blcReadTag -lt $blcTagHook.Index + $blcTagHook.Length -and $blcTagHookReads -eq 1 -and $blcTagWrites -eq 1 -and
+    $blcTagGuard.Success -and $blcTagGuard.Index -gt $blcTagHook.Index -and
+    $blcTagHook.Index + $blcTagHook.Length -gt $blcTagGuard.Index) (
+    'pane-fu: the unsupported-tag self-test hook rewrites the tag only at its exact path, after a successful tag query and before the allow-list ' +
+    "(tag query $blcReadTag, hook found $($blcTagHook.Success) at $($blcTagHook.Index), reads $blcTagHookReads, writes $blcTagWrites)")
+# Where the two hooks may be SET: only the WPF options self-test's own files, src/dotNet/WpfOptionsSelfTest*.cs, which
+# restore them in a finally. Every tracked or untracked .cs outside bin and obj is read with its line comments removed. An
+# assignment, a compound assignment, an initialiser, an expression body or a ref/out argument elsewhere fails, and at least
+# one assignment must be found inside the allowed files, so a scan that saw nothing cannot pass.
+$blcHookFiles = @($redirectScanFiles | Where-Object { $_.FullName -notmatch '\\(obj|bin)\\' })
+$blcHookAllowed = '^src\\dotNet\\WpfOptionsSelfTest[^\\]*\.cs$'
+$blcHookSites = @{}
+foreach ($blcHookName in @('AlternateInspectedIdentityForSelfTest', 'UnsupportedRemovalTagPathForSelfTest')) {
+    $blcHookSites[$blcHookName] = @{ Allowed = 0; Outside = @() }
+}
+foreach ($blcHookFile in $blcHookFiles) {
+    $blcHookText = [IO.File]::ReadAllText($blcHookFile.FullName)
+    if (-not ($blcHookText.Contains('AlternateInspectedIdentityForSelfTest') -or $blcHookText.Contains('UnsupportedRemovalTagPathForSelfTest'))) { continue }
+    $blcHookCode = Remove-LineComments $blcHookText
+    $blcHookRelative = $blcHookFile.FullName.Substring($repoRoot.Length + 1)
+    foreach ($blcHookName in @($blcHookSites.Keys)) {
+        $blcHookSetCount = ([regex]::Matches($blcHookCode,
+            ('\b' + $blcHookName + '\s*(?:[+\-]|\?\?)?=(?!=)|\b(?:ref|out)\s+(?:[\w.]+\.)?' + $blcHookName + '\b'))).Count
+        if ($blcHookSetCount -eq 0) { continue }
+        if ($blcHookRelative -match $blcHookAllowed) { $blcHookSites[$blcHookName].Allowed += $blcHookSetCount }
+        else { $blcHookSites[$blcHookName].Outside += "$blcHookRelative x$blcHookSetCount" }
+    }
+}
+$blcIdentitySites = $blcHookSites['AlternateInspectedIdentityForSelfTest']
+Assert-True ($blcHookFiles.Count -gt 50 -and $blcIdentitySites.Allowed -gt 0 -and $blcIdentitySites.Outside.Count -eq 0) (
+    'pane-fu: AlternateInspectedIdentityForSelfTest is set only in src/dotNet/WpfOptionsSelfTest*.cs ' +
+    "(files read $($blcHookFiles.Count), sets there $($blcIdentitySites.Allowed), elsewhere: $($blcIdentitySites.Outside -join '; '))")
+$blcTagSites = $blcHookSites['UnsupportedRemovalTagPathForSelfTest']
+Assert-True ($blcHookFiles.Count -gt 50 -and $blcTagSites.Allowed -gt 0 -and $blcTagSites.Outside.Count -eq 0) (
+    'pane-fu: UnsupportedRemovalTagPathForSelfTest is set only in src/dotNet/WpfOptionsSelfTest*.cs ' +
+    "(files read $($blcHookFiles.Count), sets there $($blcTagSites.Allowed), elsewhere: $($blcTagSites.Outside -join '; '))")
 
 $blcProven = Get-MethodBody $blcInstallCode 'internal static string ProvenSha(CatalogInstallRecord record, string file)' @("`n        private ", "`n        internal ", "`n        public ")
 $blcNamed = Get-MethodBody $blcInstallCode 'public List<string> NamedIds()' @("`n        public ", "`n        private ", "`n        internal ")
