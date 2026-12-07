@@ -2563,6 +2563,26 @@ namespace DesktopAICompanion
             return ok;
         }
 
+        private static bool RefusalPanelInstalledVersion(StringBuilder sb, string root)
+        {
+            var probe = new ModulesPaneProbe(root, "refused-running-version");
+            probe.Installed("af-folder", "AgentFlow", "1.4.2");
+            probe.AdmittedIds["af-folder"] = "agentflow";
+            probe.Loaded["af-folder"].Id = "changed-after-load";
+            probe.Installed("agentflow", "Other", "2.0.0");
+            probe.AdmittedIds["agentflow"] = "other";
+            probe.Loaded["agentflow"].Id = "other";
+            probe.Catalog.Rejected.Add(new CatalogRejection
+            {
+                Kind = CatalogRejection.Module, Index = 0, Id = "agentflow", Name = "AgentFlow", Version = "1.5.0",
+                Rule = "description is 1049 characters, the limit is 1024",
+            });
+            probe.Build();
+            return Check(sb, "refusal-version: the panel shows the running version from the folder admitted under the refused catalog id",
+                probe.PanelRow("What this means") ==
+                    "Published wrong, not your install. AgentFlow keeps running v1.4.2; its update appears once the entry is fixed.");
+        }
+
         /// <summary>
         /// What the Modules pane says about the catalog (feature/catalog-insight, BUG-014), on panes built over the
         /// Update all probe's scratch install: a catalog that came back with a module entry REFUSED names that
@@ -2580,6 +2600,8 @@ namespace DesktopAICompanion
                 new System.Windows.Threading.DispatcherSynchronizationContext(System.Windows.Threading.Dispatcher.CurrentDispatcher));
             try
             {
+                ok &= RefusalPanelInstalledVersion(sb, root);
+
                 // ---- one module entry skipped: the amber panel, the row that says why, the rest still offered ----
                 var skipped = new ModulesPaneProbe(root, "skipped");
                 skipped.Installed("agentflow", "AgentFlow", "1.4.2");

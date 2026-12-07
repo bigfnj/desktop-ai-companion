@@ -119,6 +119,7 @@ namespace DesktopAICompanion
                     eggLabels.Count == 1 && eggLabels[0] == "Arrive as an egg");
 
                 ok &= PackMemberRowLegs(sb, pane, id, rows);
+                ok &= CompanionSettingReadbacks(sb, scratch);
 
                 // DRAWN, in both themes (N-shimeji-1106-15). The checks above read control properties, which cannot see a
                 // label coloured locally (black on the dark theme) or painted away by a template. Each switch row and the egg
@@ -157,6 +158,107 @@ namespace DesktopAICompanion
                 try { Directory.Delete(scratch, true); } catch { }
             }
             return ok;
+        }
+
+        private static bool CompanionSettingReadbacks(StringBuilder sb, string scratch)
+        {
+            const string id = "pane-readback";
+            const string name = "Tick Pet";
+            const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+            string file = Path.Combine(scratch, "readback.json");
+            LocalData previous = Program.MyData;
+            StartUp runtime = Program.Mainthread;
+            try
+            {
+                var data = new LocalData(new AppSettingsStore(file, null));
+                Program.MyData = data;
+                Program.Mainthread = null;
+                var display = System.Windows.Forms.Screen.PrimaryScreen;
+                var screens = new[] { display, display };
+                var pane = new Wpf.CompanionsPaneControl(() => screens);
+                Type type = pane.GetType();
+                var status = (TextBlock)type.GetField("_status", fields).GetValue(pane);
+                FrameworkElement Build(string method, params object[] args)
+                {
+                    return (FrameworkElement)type.GetMethod(method, fields).Invoke(pane, args);
+                }
+
+                var egg = (CheckBox)pane.BuildEggArrivalRow(id, name, true);
+                var row = new TickSettingRow { Key = TickTypeSwitches.Breeding, Label = "Breeding", DefaultOn = false };
+                var toggle = CheckBoxesIn(pane.BuildTickSwitchRows(id, name, new[] { row }))[0];
+                var stats = Activator.CreateInstance(type.GetNestedType("CompanionStats", BindingFlags.NonPublic), true);
+                stats.GetType().GetField("Sounds").SetValue(stats, 1);
+                var statsLine = (TextBlock)Build("BuildStatsLine", id, name, stats);
+                var sound = (System.Windows.Documents.Hyperlink)statsLine.Inlines.LastInline;
+                void ClickSound() { sound.RaiseEvent(new RoutedEventArgs(System.Windows.Documents.Hyperlink.ClickEvent)); }
+                var sizeRow = (Panel)Build("BuildSizeRow", id, name);
+                var slider = (Slider)sizeRow.Children[1];
+                bool pinSeeded = data.SetPetMonitor(id, 0);
+                var monitorRow = (Panel)Build("BuildMonitorRow", id, name);
+                var monitor = (ComboBox)monitorRow.Children[1];
+                bool sizeWas100 = slider.Value == 100;
+                bool screenWasFirst = monitor.SelectedIndex == 1;
+                bool eggWasOn = egg.IsChecked == true;
+                bool switchWasOff = toggle.IsChecked == false;
+                string eggStatus, switchStatus;
+
+                // Refuse replacement of the private settings file while still allowing the store to read it.
+                using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    egg.IsChecked = false;
+                    eggStatus = status.Text;
+                    toggle.IsChecked = true;
+                    switchStatus = status.Text;
+                }
+                ClickSound();
+                string soundStatus = status.Text;
+
+                // Another settings write lands after the slider was built. The requested 150%, initial 100%
+                // and stored 175% differ. A disconnected host cannot save the click.
+                bool sizeSeeded = data.SetPetScalePercent(id, 175);
+                slider.Value = 150;
+                string sizeStatus = status.Text;
+                bool sizeFollowedStore = slider.Value == 175;
+
+                // The card still offers screen 2, but the latest topology has only screen 1. A real,
+                // successful pin to screen 2 reads back as Any screen. No physical display is changed.
+                screens = new[] { display };
+                monitor.SelectedIndex = 2;
+                string screenStatus = status.Text;
+                bool monitorFollowedStore = monitor.SelectedIndex == 0 && data.GetPetMonitor(id, 2) == 1;
+
+                // If the store goes away there is no observed value to report.
+                Program.MyData = null;
+                toggle.IsChecked = true;
+                string switchMissing = status.Text;
+                ClickSound();
+                string soundMissing = status.Text;
+                slider.Value = 200;
+                string sizeMissing = status.Text;
+                monitor.SelectedIndex = 1;
+                string screenMissing = status.Text;
+
+                bool ok = Check(sb, "pane settings: egg arrival reports the current switch after a refused save",
+                    eggWasOn && egg.IsChecked == true && eggStatus == "Couldn't confirm the requested change to Arrive as an egg for Tick Pet. The current value is on.");
+                ok &= Check(sb, "pane settings: a type switch reports its current value or a failed save",
+                    switchWasOff && toggle.IsChecked == false && switchStatus == "Couldn't confirm the requested change to Breeding for Tick Pet. The current value is off."
+                    && switchMissing == "Couldn't save Breeding for Tick Pet.");
+                ok &= Check(sb, "pane settings: sound reports its current value or a failed save",
+                    soundStatus == "Couldn't confirm the requested change to the sound setting for Tick Pet. The current value is on."
+                    && soundMissing == "Couldn't save the sound setting for Tick Pet.");
+                ok &= Check(sb, "pane settings: size reports the newer effective percent or a failed save",
+                    sizeWas100 && sizeSeeded && sizeFollowedStore && sizeStatus == "Couldn't confirm the requested change to the size for Tick Pet. The current value is 175%."
+                    && sizeMissing == "Couldn't save the size for Tick Pet.");
+                ok &= Check(sb, "pane settings: screen reports the effective choice or a failed save",
+                    pinSeeded && screenWasFirst && monitorFollowedStore && screenStatus == "Couldn't confirm the requested change to the screen for Tick Pet. The current value is Any screen."
+                    && screenMissing == "Couldn't save the screen for Tick Pet.");
+                return ok;
+            }
+            finally
+            {
+                Program.MyData = previous;
+                Program.Mainthread = runtime;
+            }
         }
 
         /// <summary>

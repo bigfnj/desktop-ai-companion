@@ -143,8 +143,10 @@ namespace DesktopAICompanion
         public string Reason = "";
     }
 
+    internal enum CatalogFolderAccess { Hold, ConfirmRemoval, Remove }
+
     /// <summary>
-    /// A library folder HELD for the length of an operation (design amendment A3): opened by handle with
+    /// A library folder HELD for the length of an operation (design amendment A3): normally opened by handle with
     /// FILE_FLAG_BACKUP_SEMANTICS and FILE_FLAG_OPEN_REPARSE_POINT, sharing read and write but not delete, so it cannot be
     /// renamed, swapped or removed underneath the operation; refused when it is a link; required, by
     /// GetFinalPathNameByHandle, to sit directly under its parent's final path (the library root's, also held). Every file
@@ -173,6 +175,15 @@ namespace DesktopAICompanion
         /// must have. Never the caller's spelling, which can pass through a link that changes underneath (Codex B's
         /// round-one review: OpenRoot accepts a linked library root).</summary>
         internal string FinalPath { get; private set; }
+
+        internal string Identity { get { return _identity; } }
+
+        // Windows marks only an empty directory for deletion on this handle.
+        internal void RemoveIfEmpty()
+        {
+            int error = CatalogFiles.MarkForDeletion(_handle);
+            if (error != 0) throw new IOException("The companion folder could not be removed: " + CatalogFiles.Win32Message(error));
+        }
 
         public void Dispose()
         {
@@ -900,17 +911,17 @@ namespace DesktopAICompanion
 
         /// <summary>
         /// Hold the library folder <paramref name="id"/> for an operation (design amendment A3): the library root opened by
-        /// handle and held, then the folder opened by handle (the link itself, never its target, sharing read and write
-        /// but not delete), refused when it is a link or not a folder (NotAFile), and required by its final path to sit
+        /// handle and held, then the folder opened by handle (the link itself, never its target). Only the confirmation
+        /// handle shares delete. The folder is refused when it is a link or not a directory and its final path must sit
         /// directly under the root's final path (Unsafe otherwise). AlreadyAbsent when the root or the folder is not there.
         /// </summary>
-        internal static CatalogFolderOpen OpenFolder(string libraryRoot, string id)
+        internal static CatalogFolderOpen OpenFolder(string libraryRoot, string id, CatalogFolderAccess access = CatalogFolderAccess.Hold)
         {
             SafeFileHandle root;
             string rootFinal;
             CatalogFolderOpen refused = OpenRoot(libraryRoot, id, out root, out rootFinal);
             if (refused != null) return refused;
-            CatalogFolderOpen opened = OpenHeld(Path.Combine(libraryRoot, id), rootFinal, root);
+            CatalogFolderOpen opened = OpenHeld(Path.Combine(libraryRoot, id), rootFinal, root, access);
             if (opened.Folder == null) root.Dispose();
             return opened;
         }
@@ -951,14 +962,22 @@ namespace DesktopAICompanion
             return null;
         }
 
-        internal static CatalogFolderOpen OpenHeld(string path, string parentFinal, SafeFileHandle ownedParent)
+        internal static CatalogFolderOpen OpenHeld(string path, string parentFinal, SafeFileHandle ownedParent,
+            CatalogFolderAccess access = CatalogFolderAccess.Hold)
         {
-            SafeFileHandle handle = CreateFile(path, FileListDirectory | FileReadAttributes, ShareRead | ShareWrite, IntPtr.Zero, OpenExisting,
+            // Confirmation keeps the original object's identity alive while allowing its name to change.
+            // Removal holds the newly verified object against rename and can delete it by that handle.
+            uint rights = FileListDirectory | FileReadAttributes;
+            uint sharing = ShareRead | ShareWrite;
+            if (access == CatalogFolderAccess.ConfirmRemoval) sharing |= ShareDelete;
+            if (access == CatalogFolderAccess.Remove) rights |= Delete;
+            SafeFileHandle handle = CreateFile(path, rights, sharing, IntPtr.Zero, OpenExisting,
                 FileFlagOpenReparsePoint | FileFlagBackupSemantics, IntPtr.Zero);
-            return CheckHeld(path, parentFinal, ownedParent, handle);
+            return CheckHeld(path, parentFinal, ownedParent, handle, access != CatalogFolderAccess.Hold);
         }
 
-        private static CatalogFolderOpen CheckHeld(string path, string parentFinal, SafeFileHandle ownedParent, SafeFileHandle handle)
+        private static CatalogFolderOpen CheckHeld(string path, string parentFinal, SafeFileHandle ownedParent, SafeFileHandle handle,
+            bool requireFileId = false)
         {
             if (handle.IsInvalid)
             {
@@ -978,6 +997,11 @@ namespace DesktopAICompanion
             {
                 handle.Dispose();
                 return new CatalogFolderOpen { Result = CatalogActResult.NotAFile, Reason = LinkReason };
+            }
+            if (requireFileId && information.FileIndexHigh == 0 && information.FileIndexLow == 0)
+            {
+                handle.Dispose();
+                return new CatalogFolderOpen { Result = CatalogActResult.Unreadable, Reason = "The file system did not identify the companion folder" };
             }
             string final;
             string outside = ContainmentProblem(handle, parentFinal, out final);

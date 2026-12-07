@@ -2154,6 +2154,18 @@ namespace DesktopAICompanion.Plugins
             return "“" + typeId + "” was installed from the catalog; uninstall it in Options, Companions, which removes only the files the app can show it wrote.";
         }
 
+        private static void DeleteConfirmedTree(CatalogFolder current)
+        {
+            string unbound = current.Bind();
+            if (unbound != null) throw new IOException(unbound);
+            foreach (string child in Directory.GetFileSystemEntries(current.FinalPath))
+            {
+                if ((File.GetAttributes(child) & FileAttributes.Directory) != 0) Directory.Delete(child, true);
+                else File.Delete(child);
+            }
+            current.RemoveIfEmpty();
+        }
+
         /// <summary>
         /// The ONE delete of a whole companion folder (Codex B's round-two review): for a Studio-created or hand-placed
         /// companion only, decided and done under the companion library's lease (CatalogTickInstall.AcquireLease), so no
@@ -2169,7 +2181,7 @@ namespace DesktopAICompanion.Plugins
         /// <summary>The same, with <paramref name="beforeDelete"/> (the pane's: take the type's companions off the screen)
         /// called with the id under the lease, only once the folder is classified again and admitted, immediately before it
         /// is deleted: a busy or refused delete calls nothing (Codex B's review of d489e9b7).</summary>
-        internal static string DeletePlainFolder(string typeId, string libraryRoot, Action<string> beforeDelete)
+        internal static string DeletePlainFolder(string typeId, string libraryRoot, Action<string> beforeDelete, string confirmedIdentity = null)
         {
             string directory = CompanionProvenance.SafeLibraryDirectory(typeId, libraryRoot);
             IDisposable lease = CatalogTickInstall.AcquireLease(libraryRoot);
@@ -2178,6 +2190,19 @@ namespace DesktopAICompanion.Plugins
             {
                 string refusal = CatalogRefusal(typeId, libraryRoot);
                 if (refusal != null) return refusal;
+                if (confirmedIdentity != null)
+                {
+                    CatalogFolderOpen opened = CatalogFiles.OpenFolder(libraryRoot, typeId, CatalogFolderAccess.Remove);
+                    using (CatalogFolder current = opened.Folder)
+                    {
+                        if (current == null) return opened.Reason;
+                        if (!string.Equals(confirmedIdentity, current.Identity, StringComparison.Ordinal))
+                            return "the companion folder changed while you were deciding. Uninstall it again";
+                        beforeDelete?.Invoke(typeId);
+                        DeleteConfirmedTree(current);
+                        return null;
+                    }
+                }
                 if (beforeDelete != null) beforeDelete(typeId);
                 if (Directory.Exists(directory)) Directory.Delete(directory, true);
                 return null;

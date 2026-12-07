@@ -299,11 +299,16 @@ namespace DesktopAICompanion.Wpf
                            (updates > 0 ? "  " + Describe(updates, "with an update") : "");
         }
 
-        /// <summary>The running version of an installed module, or null: what the panel says keeps running.</summary>
-        private string InstalledVersion(string id)
+        /// <summary>The running version for a refused catalog id, using the same folder-to-id binding as the install cards.</summary>
+        private string InstalledVersion(string catalogId)
         {
-            ModuleInfo info = LoadedInfo(id);
-            return info != null ? info.Version : null;
+            foreach (string folder in EnumerateInstalledIds())
+            {
+                ModuleInfo info = LoadedInfo(folder);
+                if (info != null && string.Equals(CatalogIdOf(folder, info), catalogId, StringComparison.OrdinalIgnoreCase))
+                    return info.Version;
+            }
+            return null;
         }
 
         /// <summary>The catalog's refused entry for module <paramref name="id"/>, or null.</summary>

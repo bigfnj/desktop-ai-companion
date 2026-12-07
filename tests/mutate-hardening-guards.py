@@ -2308,8 +2308,8 @@ CASES = (
     (
         "UninstallPet contains the delete with an inline copy of the library rule again",
         PETSPANE,
-        b"                try { dir = CompanionProvenance.SafeLibraryDirectory(id); }\n",
-        b"                try { string root = Path.GetFullPath(AppPaths.LibraryPetsDirectory); dir = Path.GetFullPath(Path.Combine(root, id ?? \"\")); if (!dir.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(\"outside\"); }\n",
+        b"                try { CompanionProvenance.SafeLibraryDirectory(id, library); }\n",
+        b"                try { string root = Path.GetFullPath(library); string dir = Path.GetFullPath(Path.Combine(root, id ?? \"\")); if (!dir.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(\"outside\"); }\n",
         "through CompanionProvenance.SafeLibraryDirectory",
     ),
     # RA-276: Modules projects the live list again.
@@ -6906,6 +6906,15 @@ CASES = (
         "w11-options-ui-1: Uninstall removes every companion of the type through RemoveEveryPetOfType before the delete",
     ),
     (
+        "pane-fu: confirmed plain uninstall deletes the folder before its admitted callback",
+        COMPANION_HOST_CS,
+        b'                        beforeDelete?.Invoke(typeId);\n'
+        b'                        DeleteConfirmedTree(current);\n',
+        b'                        DeleteConfirmedTree(current);\n'
+        b'                        beforeDelete?.Invoke(typeId);\n',
+        "w11-options-ui-1: Uninstall removes every companion of the type through RemoveEveryPetOfType before the delete",
+    ),
+    (
         "bd-w11-options-ui-1: RemoveEveryPetOfType passes born companions over (N-bd-w10-host-1-01)",
         os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
         # Re-pointed by burndown/w14-host-1, which put ForgetInstalledEntry between the window walk and the return
@@ -8301,9 +8310,9 @@ CASES = (
     (
         'bl/c r12: the pane takes the companions off the screen before the delete is admitted',
         PETSPANE,
-        b'                string notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory, RemoveFromScreen);\n',
-        b'                RemoveFromScreen(id);\n'
-        b'                string notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory, RemoveFromScreen);\n',
+        b'                    notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, library, RemoveFromScreen, confirmed.Identity);\n',
+        b'                    RemoveFromScreen(id);\n'
+        b'                    notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, library, RemoveFromScreen, confirmed.Identity);\n',
         "w11-options-ui-1: Uninstall removes every companion of the type through RemoveEveryPetOfType before the delete",
     ),
     (
@@ -8326,7 +8335,7 @@ CASES = (
     (
         'bl/c r5: H2 the recursive delete runs without KindOf again after the question',
         PETSPANE,
-        b'            if (CatalogTickInstall.KindOf(id, AppPaths.LibraryPetsDirectory).Kind != CatalogKind.NotCatalog)\n            {\n                _status.Text = "\xe2\x80\x9c" + name + "\xe2\x80\x9d changed while you were deciding, so nothing was removed. Uninstall it again.";\n                Reload();\n                return;\n            }\n',
+        b'                    if (CatalogTickInstall.KindOf(id, library).Kind != CatalogKind.NotCatalog)\n                    {\n                        _status.Text = "\xe2\x80\x9c" + name + "\xe2\x80\x9d changed while you were deciding, so nothing was removed. Uninstall it again.";\n                        Reload();\n                        return;\n                    }\n',
         b'',
         'bl/c: uninstalling asks KindOf first and sends a catalog install to UninstallCatalogPet',
     ),
