@@ -2076,7 +2076,7 @@ $floorTable = @($floorAssignment[0].Right.FindAll({param($n) $n -is [Management.
 if ($floorTable.Count -ne 1) { throw 'Expected one host assertion-floor table.' }
 $hostFloorValues = @{}
 foreach ($pair in $floorTable[0].KeyValuePairs) { $hostFloorValues[$pair.Item1.Value] = $pair.Item2.Extent.Text }
-$requiredHostFloors = @{ '--pet-roster-selftest' = 5; '--startup-exit-selftest' = 6; '--fatal-exit-selftest' = 5 }
+$requiredHostFloors = @{ '--pet-roster-selftest' = 5; '--startup-exit-selftest' = 6; '--fatal-exit-selftest' = 14 }
 foreach ($selector in $requiredHostFloors.Keys) {
     $marker = 'dp-' + $selector.Substring(2) + '.txt'
     $floor = $requiredHostFloors[$selector]
@@ -10403,13 +10403,29 @@ Assert-True ($c25Program -cmatch 'static void Main\(string\[\] args\)\s*\{\s*Las
     $c25Crash -cmatch 'static void OnUnhandled\([^)]+\)\s*\{\s*Handle\(e == null \? null : e\.ExceptionObject as Exception, Console\.Error,\s*delegate \(string line\) \{ DiagnosticLog\.Write\(LogCategory\.App, "error", null, line\); \}, Environment\.Exit\);\s*\}' -and
     $c25Crash -cmatch 'try \{ if \(log != null\) log\([^\r\n]+\); \} catch \{ \}\s*RunExitStep\(\);\s*exit\(ExitCode\);') 'w2-hostrt-b C25: the subscribed unhandled event logs and enters the fatal step before exit'
 Assert-True ($c25Program -cmatch 'using \(ProcessIcon pi = new ProcessIcon\(\)\)\s*\{\s*RegisterFatalExit\(pi\.RemoveForFatalExit, StartReplacement\);\s*pi\.Display\(\);' -and
-    $c25Tray -cmatch 'void RemoveForFatalExit\(\)\s*\{\s*TrayIconPresence\.TryDeleteBehindWinForms\(ni\);\s*\}' -and
+    $c25Tray -cmatch 'void RemoveForFatalExit\(\)\s*\{\s*RemoveForFatalExitWithin\(FatalGateWaitMilliseconds\);\s*\}' -and
+    $c25Tray -cmatch 'bool RemoveForFatalExitWithin\(int gateWaitMilliseconds\)\s*\{[^{}]*\btry\s*\{[^{}]*\bTrayIconPresence\.TryDeleteBehindWinForms\(ni\);' -and
     $c25Shell -cmatch 'return Shell_NotifyIconW\(NimDelete, ref data\);' -and
     $c25Program -cmatch 'void RegisterFatalExit\(Action removeTray, Action<string> startReplacement\)\s*\{\s*LastChance\.RegisterExitStep\(delegate\s*\{\s*try \{ removeTray\(\); \}\s*catch \(Exception failure\) \{ LastChance\.ReportExitFailure\(failure\); \}\s*LaunchRequestedReplacement\(startReplacement\);\s*\}\);\s*\}' -and
     $c25Program -cmatch 'void RequestRestart\(string reopenPane = null\)\s*\{\s*Interlocked\.Exchange\(ref pendingRestart, new RestartRequest\(reopenPane\)\);\s*\}' -and
     $c25Program -cmatch 'void LaunchRequestedReplacement\(Action<string> startReplacement\)\s*\{\s*RestartRequest request = Interlocked\.Exchange\(ref pendingRestart, null\);\s*if \(request != null\) startReplacement\(request\.ReopenPane\);\s*\}' -and
     $c25Program -cmatch 'instanceLease\.Dispose\(\);\s*LaunchRequestedReplacement\(launchReplacement\);' -and
     $c25Program -cmatch 'void StartReplacement\(string reopenPane\)\s*\{\s*ProcessStartInfo info;\s*using \(Process self = Process\.GetCurrentProcess\(\)\)\s*info = ReplacementStartInfo\(Application\.ExecutablePath, reopenPane, self\.Id, StartTicksOf\(self\)\);\s*using \(Process replacement = Process\.Start\(info\)\)\s*\{\s*\}\s*\}') 'w2-hostrt-b C25: the live tray and predecessor-aware launcher supply the fatal step'
+
+# H4 (cross-family review of 2105ea92). --fatal-exit-selftest grades the mark, the bound, reentrancy and every flush and
+# submission path on a headless tray. These three are the parts a headless tray cannot reach: the native delete (no
+# shell icon exists) and the two repair paths, which return at once when the NotifyIcon field is null. Each asserts
+# the ORDER from the start of its member, so a check moved below the action it guards fails here.
+$h4Stops = @("`n        private ", "`n        internal ", "`n        public ")
+$h4Removal = Get-MethodBody $c25Tray 'internal bool RemoveForFatalExitWithin(int gateWaitMilliseconds)' $h4Stops
+Assert-True ($h4Removal -cmatch '\Ainternal bool RemoveForFatalExitWithin\(int gateWaitMilliseconds\)\s*\{\s*fatalRemoval = true;\s*bool gateTaken = false;\s*try\s*\{\s*System\.Threading\.Monitor\.TryEnter\(trayGate, gateWaitMilliseconds, ref gateTaken\);\s*TrayIconPresence\.TryDeleteBehindWinForms\(ni\);\s*\}\s*finally\s*\{\s*if \(gateTaken\) System\.Threading\.Monitor\.Exit\(trayGate\);\s*\}\s*return gateTaken;\s*\}') (
+    'w2-hostrt-b H4: fatal tray removal marks the tray, waits a bounded time for the gate and deletes whether or not it got it')
+$h4Reassert = Get-MethodBody $c25Tray 'private void ReassertIcon(string reason)' $h4Stops
+Assert-True ($h4Reassert -cmatch '\Aprivate void ReassertIcon\(string reason\)\s*\{\s*lock \(trayGate\)\s*\{\s*if \(fatalRemoval\) return;\s*NotifyIcon icon = ni;\s*if \(icon == null\) return;\s*try\s*\{[^{}]*?\bReassertSequence\(new NotifyIconVisibility\(icon\)\);\s*FlushPendingBalloon\(\);') (
+    'w2-hostrt-b H4: the tray re-add checks the fatal mark inside the gate before it re-adds or flushes')
+$h4Tick = Get-MethodBody $c25Tray 'private void PresenceTimer_Tick(object sender, EventArgs e)' $h4Stops
+Assert-True ($h4Tick -cmatch '\Aprivate void PresenceTimer_Tick\(object sender, EventArgs e\)\s*\{\s*presenceAttempt\+\+;\s*NotifyIcon icon = ni;\s*if \(icon == null \|\| fatalRemoval\) \{ StopPresenceVerification\(\); return; \}\s*bool\? present = TrayIconPresence\.TryIsPresent\(icon\);') (
+    'w2-hostrt-b H4: the presence timer stops on the fatal mark before it probes, flushes or repairs')
 
 $questionMenuC33 = Get-MethodBody $contextMenusCodeCore 'private void QuestionTray_Opening(object sender, System.ComponentModel.CancelEventArgs e)' $coreMemberStops
 Assert-True ($questionMenuC33 -match 'Text\s*=\s*"Answer: "\s*\+\s*TrayQuestionRules\.ShortQuestionText\(current\.Text\)\.Replace\("&", "&&"\)' -and

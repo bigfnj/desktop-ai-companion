@@ -4542,8 +4542,8 @@ CASES = (
     (
         "tray-questions: the icon's re-add promotes under the current tooltip",
         PROCESS_ICON_CS,
-        b"                TrayPromotion.PromoteOnce(Application.ExecutablePath, TrayDisplayName);\n                if (questionWaiting)",
-        b"                TrayPromotion.PromoteOnce(Application.ExecutablePath, icon.Text);\n                if (questionWaiting)",
+        b"                    TrayPromotion.PromoteOnce(Application.ExecutablePath, TrayDisplayName);\n                    if (questionWaiting)",
+        b"                    TrayPromotion.PromoteOnce(Application.ExecutablePath, icon.Text);\n                    if (questionWaiting)",
         "tray-questions: the icon's re-add",
     ),
     (
@@ -8745,13 +8745,13 @@ CASES += (
      "startup routes a fallback notice through the tray and flushes it after icon assignment"),
     ("w2-petload r3: the tray tries to flush a pending balloon before the icon is assigned",
      PROCESS_ICON_CS,
-     b"            assign();\n            FlushPendingBalloon();",
-     b"            FlushPendingBalloon();\n            assign();",
+     b"                assign();\n                FlushPendingBalloon();",
+     b"                FlushPendingBalloon();\n                assign();",
      "startup routes a fallback notice through the tray and flushes it after icon assignment"),
     ("w2-petload r3: a startup balloon is discarded while awaiting an icon",
      PROCESS_ICON_CS,
-     b"                pendingBalloon = Submit;\n                pendingStartup = startup;",
-     b"                pendingBalloon = null;\n                pendingStartup = startup;",
+     b"                    pendingBalloon = Submit;\n                    pendingStartup = startup;",
+     b"                    pendingBalloon = null;\n                    pendingStartup = startup;",
      "startup routes a fallback notice through the tray and flushes it after icon assignment"),
     ("w2-petload r3: the native tray sink reports submission without requesting a balloon",
      PROCESS_ICON_CS,
@@ -9063,6 +9063,44 @@ CASES += (
      b"TrayIconPresence.TryDeleteBehindWinForms(ni);",
      b"GC.KeepAlive(ni);",
      "w2-hostrt-b C25: the live tray and predecessor-aware launcher supply the fatal step"),
+)
+
+# H4 (cross-family review of 2105ea92). The parts of the fatal tray ordering a headless tray cannot reach; the
+# compiled guards are rows in mutate-selftest-guards.py on --fatal-exit-selftest. Each moves or conditions a guard
+# while leaving its statement in the file, so a check that only asked whether the statement exists would survive.
+CASES += (
+    ("w2-hostrt-b H4: the fatal step deletes the shell entry only when it took the gate",
+     PROCESS_ICON_CS,
+     b"                TrayIconPresence.TryDeleteBehindWinForms(ni);",
+     b"                if (gateTaken) TrayIconPresence.TryDeleteBehindWinForms(ni);",
+     "w2-hostrt-b H4: fatal tray removal marks the tray, waits a bounded time for the gate and deletes whether or not it got it"),
+    ("w2-hostrt-b H4: the tray re-add checks the fatal mark only after re-adding",
+     PROCESS_ICON_CS,
+     b"                if (fatalRemoval) return;\n                NotifyIcon icon = ni;\n                if (icon == null) return;\n"
+     b"                try\n                {\n"
+     b"                    // The re-add is an add: it goes out under the app's own name, never a question's tooltip, or a shell\n"
+     b"                    // restart while a question waited would file that tooltip as the icon's permanent name (app 1.6.0).\n"
+     b"                    icon.Text = TrayDisplayName;\n                    ReassertSequence(new NotifyIconVisibility(icon));\n",
+     b"                NotifyIcon icon = ni;\n                if (icon == null) return;\n"
+     b"                try\n                {\n"
+     b"                    // The re-add is an add: it goes out under the app's own name, never a question's tooltip, or a shell\n"
+     b"                    // restart while a question waited would file that tooltip as the icon's permanent name (app 1.6.0).\n"
+     b"                    icon.Text = TrayDisplayName;\n                    ReassertSequence(new NotifyIconVisibility(icon));\n"
+     b"                    if (fatalRemoval) return;\n",
+     "w2-hostrt-b H4: the tray re-add checks the fatal mark inside the gate before it re-adds or flushes"),
+    ("w2-hostrt-b H4: the presence timer probes and flushes before the fatal mark",
+     PROCESS_ICON_CS,
+     b"            if (icon == null || fatalRemoval) { StopPresenceVerification(); return; }\n\n"
+     b"            bool? present = TrayIconPresence.TryIsPresent(icon);\n            if (present == true) FlushPendingBalloon();\n",
+     b"            if (icon == null) { StopPresenceVerification(); return; }\n\n"
+     b"            bool? present = TrayIconPresence.TryIsPresent(icon);\n            if (present == true) FlushPendingBalloon();\n"
+     b"            if (fatalRemoval) { StopPresenceVerification(); return; }\n",
+     "w2-hostrt-b H4: the presence timer stops on the fatal mark before it probes, flushes or repairs"),
+    ("w2-hostrt-b H4: the gate grades the fatal selector against its old floor",
+     os.path.join(REPO, "tests", "Invoke-SelfTests.ps1"),
+     b"        '--fatal-exit-selftest' = 14\n",
+     b"        '--fatal-exit-selftest' = 5\n",
+     "Invoke-SelfTests.ps1 grades --fatal-exit-selftest using dp-fatal-exit-selftest.txt and a floor of 14"),
 )
 
 def repair_stranded_mutant():

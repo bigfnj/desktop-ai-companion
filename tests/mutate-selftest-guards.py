@@ -40363,8 +40363,8 @@ CASES += (
 CASES += (
     ("w2-petload r3: tray flushes the queued startup notice before assigning its icon",
      os.path.join(REPO, "src", "dotNet", "ProcessIcon.cs"),
-     b'            assign();\n            FlushPendingBalloon();\n',
-     b'            FlushPendingBalloon();\n            assign();\n',
+     b'                assign();\n                FlushPendingBalloon();\n',
+     b'                FlushPendingBalloon();\n                assign();\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-gallery-selftest", "dp-catalog-gallery-selftest.txt",
      "GALLERY_STARTUP_TRAY_DELIVERY"),
     ("w2-petload r3: startup repeats a saved-copy cause already submitted to the tray",
@@ -40617,12 +40617,14 @@ CASES += (
      b"            exit(ExitCode);",
      HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
      "C25_FATAL_AFTER_LOG"),
+    # A documented two-label owner since H4: C25_H4_FATAL_FLUSH runs ProcessIcon.RemoveForFatalExit through this same
+    # exit step, so skipping the removal leaves that tray unmarked and its queued notice is delivered.
     ("w2-hostrt-b C25: the tray removal is skipped",
      os.path.join(REPO, "src", "dotNet", "Program.cs"),
      b"                try { removeTray(); }",
      b"                try { GC.KeepAlive(removeTray); }",
      HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
-     "C25_TRAY_ONCE"),
+     ("C25_TRAY_ONCE", "C25_H4_FATAL_FLUSH")),
     ("w2-hostrt-b C25: the fatal step remains registered after its first attempt",
      os.path.join(REPO, "src", "dotNet", "LastChance.cs"),
      b"Interlocked.Exchange(ref exitStep, null)",
@@ -40647,6 +40649,52 @@ CASES += (
      b"if (request != null) startReplacement(null);",
      HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
      "C25_RESTART_HANDOFF"),
+)
+
+# H4 (cross-family review of 2105ea92): fatal tray removal against the queued startup notice. One guard per row; each
+# fails exactly its own label in --fatal-exit-selftest (FatalExitSelfTest.CheckFatalTray, headless tray only).
+H4_TRAY = os.path.join(REPO, "src", "dotNet", "ProcessIcon.cs")
+CASES += (
+    ("w2-hostrt-b H4: a flush after fatal removal delivers the queued notice", H4_TRAY,
+     b"if (pendingBalloon == null || disposed || fatalRemoval || balloonAvailability() != BalloonAvailability.Ready) return;",
+     b"if (pendingBalloon == null || disposed || balloonAvailability() != BalloonAvailability.Ready) return;",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt", "C25_H4_FATAL_FLUSH"),
+    ("w2-hostrt-b H4: a request after fatal removal is sent or queued", H4_TRAY,
+     b"if (disposed || fatalRemoval) return;",
+     b"if (disposed) return;",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt", "C25_H4_FATAL_REQUEST"),
+    ("w2-hostrt-b H4: a send that overlapped fatal removal is acknowledged", H4_TRAY,
+     b"                    if (fatalRemoval) return;\n                    try { onSubmitted(); }",
+     b"                    try { onSubmitted(); }",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt", "C25_H4_INFLIGHT_NO_ACK"),
+    ("w2-hostrt-b H4: the icon assignment adds the icon after fatal removal", H4_TRAY,
+     b"                if (fatalRemoval) return;\n                assign();",
+     b"                assign();",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt", "C25_H4_FATAL_ASSIGN"),
+    ("w2-hostrt-b H4: fatal removal waits for the tray gate without a bound", H4_TRAY,
+     b"System.Threading.Monitor.TryEnter(trayGate, gateWaitMilliseconds, ref gateTaken);",
+     b"System.Threading.Monitor.Enter(trayGate, ref gateTaken);",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt", "C25_H4_FATAL_BOUNDED"),
+    ("w2-hostrt-b H4: fatal removal marks the tray only after its gate wait", H4_TRAY,
+     b"            fatalRemoval = true;\n            bool gateTaken = false;\n            try\n            {\n"
+     b"                System.Threading.Monitor.TryEnter(trayGate, gateWaitMilliseconds, ref gateTaken);\n",
+     b"            bool gateTaken = false;\n            try\n            {\n"
+     b"                System.Threading.Monitor.TryEnter(trayGate, gateWaitMilliseconds, ref gateTaken);\n"
+     b"                fatalRemoval = true;\n",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt", "C25_H4_MARK_BEFORE_GATE"),
+    ("w2-hostrt-b H4: the fatal step treats a gate its own thread holds as busy", H4_TRAY,
+     b"                System.Threading.Monitor.TryEnter(trayGate, gateWaitMilliseconds, ref gateTaken);",
+     b"                if (System.Threading.Monitor.IsEntered(trayGate)) System.Threading.Thread.Sleep(gateWaitMilliseconds);\n"
+     b"                else System.Threading.Monitor.TryEnter(trayGate, gateWaitMilliseconds, ref gateTaken);",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt", "C25_H4_REENTRANT_GATE"),
+    # The reviewed defect itself: no mark at all. A documented five-label owner, because every guard above reads the mark;
+    # FATAL_BOUNDED and REENTRANT_GATE measure the gate wait, which this leaves alone.
+    ("w2-hostrt-b H4: fatal removal leaves the tray unmarked", H4_TRAY,
+     b"            fatalRemoval = true;\n            bool gateTaken = false;",
+     b"            fatalRemoval = false;\n            bool gateTaken = false;",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
+     ("C25_H4_FATAL_FLUSH", "C25_H4_FATAL_REQUEST", "C25_H4_FATAL_ASSIGN", "C25_H4_INFLIGHT_NO_ACK",
+      "C25_H4_MARK_BEFORE_GATE")),
 )
 
 CASES += (

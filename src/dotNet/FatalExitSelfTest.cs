@@ -52,6 +52,7 @@ namespace DesktopAICompanion
                 check("C25_RESTART_ONCE", CheckRestart());
                 check("C25_RESTART_HANDOFF", CheckRestartHandoff());
                 check("C25_FATAL_STEP_DIAGNOSTIC", loggedStepFailure);
+                CheckFatalTray(check);
             }
             catch (Exception ex)
             {
@@ -61,6 +62,180 @@ namespace DesktopAICompanion
             report.Add(passed ? "RESULT=PASS" : "RESULT=FAIL");
             File.WriteAllLines(Path.Combine(Path.GetTempPath(), "dp-fatal-exit-selftest.txt"), report);
             return passed ? 0 : 1;
+        }
+
+        private const string TrayNotice = "private fatal tray notice";
+
+        // H4 (cross-family review of 2105ea92): a queued startup notice against fatal tray removal. Every case uses the
+        // headless tray constructor the gallery fixture uses, so no shell icon or balloon exists, and each failing label
+        // names one guard in ProcessIcon (see its trayGate comment for the ordering these cases pin).
+        private static void CheckFatalTray(Action<string, bool> check)
+        {
+            int sends, acks;
+            // Controls: queued while waiting, delivered and acknowledged once when ready; nothing at all after Dispose.
+            check("C25_H4_HEALTHY_CONTROL", QueueThenReady(null, out sends, out acks) && sends == 1 && acks == 1);
+            check("C25_H4_DISPOSE_CONTROL", QueueThenReady(icon => icon.Dispose(), out sends, out acks) && sends == 0 && acks == 0);
+            // The reviewer's order, through the real fatal exit step: waiting, fatal removal, ready, two flushes.
+            check("C25_H4_FATAL_FLUSH", QueueThenReady(delegate(ProcessIcon icon)
+            {
+                Program.RegisterFatalExit(icon.RemoveForFatalExit, delegate { });
+                LastChance.RunExitStep();
+            }, out sends, out acks) && sends == 0 && acks == 0);
+            check("C25_H4_FATAL_REQUEST", RequestAfterFatal());
+            check("C25_H4_FATAL_ASSIGN", AssignAfterFatal());
+            bool bounded, unacknowledged;
+            InFlightSend(out bounded, out unacknowledged);
+            check("C25_H4_FATAL_BOUNDED", bounded);
+            check("C25_H4_INFLIGHT_NO_ACK", unacknowledged);
+            check("C25_H4_MARK_BEFORE_GATE", MarkBeforeGate());
+            check("C25_H4_REENTRANT_GATE", ReentrantGate());
+        }
+
+        // Queue a startup notice while the tray waits for its icon, run the step, then report Ready and flush twice.
+        // True when the notice started queued and unsent.
+        private static bool QueueThenReady(Action<ProcessIcon> step, out int sends, out int acks)
+        {
+            var state = ProcessIcon.BalloonAvailability.WaitingForIcon;
+            int sent = 0, acknowledged = 0;
+            bool queued;
+            using (var icon = new ProcessIcon(() => state, (title, text, click) => { sent++; return true; }))
+            {
+                icon.ShowStartupBalloon(TrayNotice, () => acknowledged++);
+                queued = sent == 0 && acknowledged == 0;
+                if (step != null) step(icon);
+                state = ProcessIcon.BalloonAvailability.Ready;
+                icon.FlushPendingBalloon();
+                icon.FlushPendingBalloon();
+            }
+            sends = sent;
+            acks = acknowledged;
+            return queued;
+        }
+
+        // After fatal removal a request is neither sent on a ready tray nor queued on a waiting one for a later flush.
+        private static bool RequestAfterFatal()
+        {
+            var state = ProcessIcon.BalloonAvailability.Ready;
+            int sent = 0, acknowledged = 0;
+            using (var icon = new ProcessIcon(() => state, (title, text, click) => { sent++; return true; }))
+            {
+                icon.RemoveForFatalExit();
+                icon.ShowStartupBalloon(TrayNotice, () => acknowledged++);
+                icon.ShowBalloon("private", TrayNotice, null);
+                state = ProcessIcon.BalloonAvailability.WaitingForIcon;
+                icon.ShowStartupBalloon(TrayNotice, () => acknowledged++);
+                state = ProcessIcon.BalloonAvailability.Ready;
+                icon.FlushPendingBalloon();
+            }
+            return sent == 0 && acknowledged == 0;
+        }
+
+        // After fatal removal the icon assignment (the shell ADD) does not run, so it cannot flush the queued notice either.
+        private static bool AssignAfterFatal()
+        {
+            var state = ProcessIcon.BalloonAvailability.WaitingForIcon;
+            int sent = 0, acknowledged = 0, assigned = 0;
+            using (var icon = new ProcessIcon(() => state, (title, text, click) => { sent++; return true; }))
+            {
+                icon.ShowStartupBalloon(TrayNotice, () => acknowledged++);
+                icon.RemoveForFatalExit();
+                icon.AssignTrayIcon(() => { assigned++; state = ProcessIcon.BalloonAvailability.Ready; });
+            }
+            return assigned == 0 && sent == 0 && acknowledged == 0;
+        }
+
+        // A send in progress when the fatal step starts: a stand-in UI thread holds the gate inside sendBalloon. The fatal
+        // step returns within its bound without the gate, and the send that completes afterwards is not acknowledged.
+        private static void InFlightSend(out bool bounded, out bool unacknowledged)
+        {
+            var state = ProcessIcon.BalloonAvailability.WaitingForIcon;
+            int sent = 0, acknowledged = 0;
+            long elapsed = -1;
+            using (var entered = new ManualResetEventSlim(false))
+            using (var release = new ManualResetEventSlim(false))
+            using (var icon = new ProcessIcon(() => state, (title, text, click) =>
+            {
+                Interlocked.Increment(ref sent);
+                entered.Set();
+                release.Wait(10000);
+                return true;
+            }))
+            {
+                icon.ShowStartupBalloon(TrayNotice, () => Interlocked.Increment(ref acknowledged));
+                state = ProcessIcon.BalloonAvailability.Ready;
+                var ui = new Thread(delegate() { icon.FlushPendingBalloon(); }) { IsBackground = true };
+                ui.Start();
+                bool sending = entered.Wait(5000);
+                var fatal = new Thread(delegate()
+                {
+                    Stopwatch watch = Stopwatch.StartNew();
+                    icon.RemoveForFatalExit();
+                    Interlocked.Exchange(ref elapsed, watch.ElapsedMilliseconds);
+                }) { IsBackground = true };
+                fatal.Start();
+                bool fatalReturned = fatal.Join(5000);
+                release.Set();
+                bool uiDone = ui.Join(10000);
+                bool fatalDone = fatal.Join(10000);
+                long took = Interlocked.Read(ref elapsed);
+                bounded = sending && fatalReturned && took >= 0 && took < 2000;
+                unacknowledged = sending && uiDone && fatalDone &&
+                    Volatile.Read(ref sent) == 1 && Volatile.Read(ref acknowledged) == 0;
+            }
+        }
+
+        // The mark is set before the fatal step waits for the gate. An in-flight send that waits to see it can return and
+        // release the gate while the fatal step, given a long bound here, is still waiting; the step then takes the gate.
+        private static bool MarkBeforeGate()
+        {
+            var state = ProcessIcon.BalloonAvailability.WaitingForIcon;
+            bool sawMark = false, taken = false;
+            ProcessIcon tray = null;
+            using (var entered = new ManualResetEventSlim(false))
+            using (var icon = new ProcessIcon(() => state, (title, text, click) =>
+            {
+                entered.Set();
+                Stopwatch watch = Stopwatch.StartNew();
+                while (!tray.FatalRemovalStarted && watch.ElapsedMilliseconds < 5000) Thread.Sleep(1);
+                sawMark = tray.FatalRemovalStarted;
+                return true;
+            }))
+            {
+                tray = icon;
+                icon.ShowStartupBalloon(TrayNotice, () => { });
+                state = ProcessIcon.BalloonAvailability.Ready;
+                var ui = new Thread(delegate() { icon.FlushPendingBalloon(); }) { IsBackground = true };
+                ui.Start();
+                bool sending = entered.Wait(5000);
+                var fatal = new Thread(delegate() { taken = icon.RemoveForFatalExitWithin(10000); }) { IsBackground = true };
+                fatal.Start();
+                bool uiDone = ui.Join(8000);
+                bool fatalDone = fatal.Join(12000);
+                return sending && uiDone && fatalDone && Volatile.Read(ref sawMark) && Volatile.Read(ref taken);
+            }
+        }
+
+        // A fatal exception raised on the UI thread inside the gate reaches the fatal step on that same thread. Monitor
+        // is reentrant, so the step takes the gate at once instead of waiting out its bound.
+        private static bool ReentrantGate()
+        {
+            var state = ProcessIcon.BalloonAvailability.Ready;
+            bool taken = false, sent = false;
+            long elapsed = -1;
+            ProcessIcon tray = null;
+            using (var icon = new ProcessIcon(() => state, (title, text, click) =>
+            {
+                Stopwatch watch = Stopwatch.StartNew();
+                taken = tray.RemoveForFatalExitWithin(ProcessIcon.FatalGateWaitMilliseconds);
+                elapsed = watch.ElapsedMilliseconds;
+                sent = true;
+                return true;
+            }))
+            {
+                tray = icon;
+                icon.ShowStartupBalloon(TrayNotice, () => { });
+            }
+            return sent && taken && elapsed >= 0 && elapsed < ProcessIcon.FatalGateWaitMilliseconds;
         }
 
         private static string HostIdentity(string dll)
