@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using System.Windows;
 using System.Windows.Controls;
 using DesktopAICompanion.Plugins;
 using DesktopAICompanion.Wpf;
@@ -71,7 +73,10 @@ namespace DesktopAICompanion
                 record.Released.Add("another-companion");
                 string recordPath = Path.Combine(neighbor, CatalogTickInstall.RecordFileName);
                 File.WriteAllBytes(recordPath, CatalogTickInstall.Serialize(record));
-                string expected = "Nothing was removed: the catalog record for " + sibling + " could not be read.";
+                // N-pane-uninstall-sibling-refusal-context-01: the selected companion, the sibling being checked and why, then
+                // the observed reason. Literal, so a change to the wording's one builder cannot move the expectation with it.
+                string expected = "Nothing was removed: before removing " + linkId + ", the app checks whether another catalog entry owns it, " +
+                    "and it could not check " + sibling + ": the catalog record for " + sibling + " could not be read.";
                 questions = 0;
                 removals = 0;
                 CompanionsPaneControl.AskSeam = delegate { questions++; return false; };
@@ -91,8 +96,53 @@ namespace DesktopAICompanion
                 };
                 status.Text = "";
                 if (madeLink) uninstall.Invoke(pane, new object[] { linkId, "Personal link" });
-                ok &= Check(sb, "catalog uninstall (pane): an unreadable sibling record explains the refusal before and after confirmation",
-                    madeLink && beforeQuestion && questions == 1 && heldRecord != null && removals == 0 && status.Text == expected &&
+                string afterQuestion = status.Text;
+                bool recordHeld = heldRecord != null;
+                heldRecord?.Dispose();
+                heldRecord = null;
+                ok &= Check(sb, "catalog uninstall (pane): an unreadable sibling record explains the refusal before and after confirmation (" +
+                    afterQuestion + ")",
+                    madeLink && beforeQuestion && questions == 1 && recordHeld && removals == 0 && afterQuestion == expected &&
+                    Directory.Exists(link) && File.ReadAllText(sentinel) == "link target");
+
+                // The sibling FOLDER held by another program, unshared, rather than its record: the same names and why, then
+                // the hold's own reason, before the question and when it first arises during it.
+                const string heldPrefix = "Nothing was removed: before removing " + linkId + ", the app checks whether another catalog entry owns it, " +
+                    "and it could not check " + sibling + ": ";
+                questions = 0;
+                removals = 0;
+                CompanionsPaneControl.AskSeam = delegate { questions++; return false; };
+                string heldBefore;
+                using (CatalogTickVariantSelfTest.HoldFolderUnshared(neighbor))
+                {
+                    status.Text = "";
+                    if (madeLink) uninstall.Invoke(pane, new object[] { linkId, "Personal link" });
+                    heldBefore = status.Text;
+                }
+                bool heldBeforeQuestion = questions == 0 && removals == 0;
+                Microsoft.Win32.SafeHandles.SafeFileHandle heldFolder = null;
+                CompanionsPaneControl.AskSeam = delegate
+                {
+                    questions++;
+                    heldFolder = CatalogTickVariantSelfTest.HoldFolderUnshared(neighbor);
+                    return true;
+                };
+                string heldAfter;
+                try
+                {
+                    status.Text = "";
+                    if (madeLink) uninstall.Invoke(pane, new object[] { linkId, "Personal link" });
+                    heldAfter = status.Text;
+                }
+                finally { heldFolder?.Dispose(); }
+                bool Named(string said)
+                {
+                    return said.StartsWith(heldPrefix, StringComparison.Ordinal) && said.Length > heldPrefix.Length + 1 &&
+                        said.EndsWith(".", StringComparison.Ordinal);
+                }
+                ok &= Check(sb, "catalog uninstall (pane): a sibling folder that cannot be held is refused naming the selected companion and the sibling, before and after confirmation (" +
+                    heldBefore + " | " + heldAfter + ")",
+                    madeLink && heldBeforeQuestion && Named(heldBefore) && questions == 1 && heldFolder != null && removals == 0 && Named(heldAfter) &&
                     Directory.Exists(link) && File.ReadAllText(sentinel) == "link target");
             }
             finally
@@ -105,6 +155,92 @@ namespace DesktopAICompanion
                 if (madeLink) Directory.Delete(link, false);
             }
             return ok;
+        }
+
+        internal const string StaleCardLabel =
+            "catalog uninstall (pane): a stale card whose folder is gone leaves the grid when its Uninstall is refused on a sibling check";
+
+        /// <summary>
+        /// N-pane-uninstall-missing-card-refresh-01. A plain library companion is painted as an Installed card with an Uninstall
+        /// button; its folder is then removed behind the pane, and a sibling catalog entry's record is held unshared so the
+        /// ownership check cannot conclude. The actual Uninstall button is clicked. The refusal used to return without listing
+        /// again, so the card of a companion that no longer exists stayed on screen. Required: the stale card is gone from the
+        /// grid, the status says nothing was removed and names the sibling whose record could not be read, nothing was asked
+        /// or taken off screen, and the sibling's record keeps its bytes.
+        /// </summary>
+        private static bool StaleCardRefusalLeg(StringBuilder sb, CompanionsPaneControl pane, TextBlock status, string previousLibrary,
+            byte[] bytes)
+        {
+            const string stale = "stale-companion", sibling = "stale-neighbor";
+            string library = Path.Combine(Path.GetDirectoryName(previousLibrary), "stale-library");
+            var oldAsk = CompanionsPaneControl.AskSeam;
+            var oldRemove = CompanionsPaneControl.RemoveFromScreenSeam;
+            Type paneType = typeof(CompanionsPaneControl);
+            bool ok;
+            try
+            {
+                string selected = Directory.CreateDirectory(Path.Combine(library, stale)).FullName;
+                string neighbor = Directory.CreateDirectory(Path.Combine(library, sibling)).FullName;
+                File.WriteAllBytes(Path.Combine(selected, "animations.xml"), bytes);
+                var record = new CatalogInstallRecord { Entry = sibling };
+                record.Released.Add("another-companion");
+                string recordPath = Path.Combine(neighbor, CatalogTickInstall.RecordFileName);
+                byte[] recordBytes = CatalogTickInstall.Serialize(record);
+                File.WriteAllBytes(recordPath, recordBytes);
+                AppPaths.LibraryOverrideForSelfTest = library;
+                int questions = 0, removals = 0;
+                CompanionsPaneControl.AskSeam = delegate { questions++; return false; };
+                CompanionsPaneControl.RemoveFromScreenSeam = delegate { removals++; };
+                var grid = (Panel)paneType.GetField("_grid", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pane);
+                paneType.GetMethod("Reload", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(pane, null);
+                List<Button> painted = UninstallButtonsIn(grid);
+                Directory.Delete(selected, true);
+                string said;
+                using (File.Open(recordPath, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    status.Text = "";
+                    if (painted.Count == 1)
+                        painted[0].RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    said = status.Text;
+                }
+                int left = UninstallButtonsIn(grid).Count;
+                ok = Check(sb, StaleCardLabel + " (" + painted.Count + " Uninstall card(s) painted, " + left + " after the click; asked " +
+                    questions + ", taken off screen " + removals + "; said '" + said + "')",
+                    painted.Count == 1 && left == 0 && questions == 0 && removals == 0 &&
+                    said.StartsWith("Nothing was removed: ", StringComparison.Ordinal) &&
+                    said.Contains(sibling, StringComparison.Ordinal) && said.Contains("could not be read", StringComparison.Ordinal) &&
+                    File.ReadAllBytes(recordPath).AsSpan().SequenceEqual(recordBytes));
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXC: " + StaleCardLabel + ": " + (ex.InnerException ?? ex).GetType().Name + ": " + (ex.InnerException ?? ex).Message);
+                ok = false;
+            }
+            finally
+            {
+                CompanionsPaneControl.AskSeam = oldAsk;
+                CompanionsPaneControl.RemoveFromScreenSeam = oldRemove;
+                AppPaths.LibraryOverrideForSelfTest = previousLibrary;
+                try { if (Directory.Exists(library)) Directory.Delete(library, true); }
+                catch (IOException ex) { sb.AppendLine("EXC: " + StaleCardLabel + " cleanup: " + ex.Message); ok = false; }
+                catch (UnauthorizedAccessException ex) { sb.AppendLine("EXC: " + StaleCardLabel + " cleanup: " + ex.Message); ok = false; }
+            }
+            return ok;
+        }
+
+        /// <summary>Every Button reading "Uninstall" under <paramref name="root"/>, by the logical tree.</summary>
+        private static List<Button> UninstallButtonsIn(DependencyObject root)
+        {
+            var found = new List<Button>();
+            if (root == null) return found;
+            var button = root as Button;
+            if (button != null && button.Content as string == "Uninstall") found.Add(button);
+            foreach (object child in LogicalTreeHelper.GetChildren(root))
+            {
+                var d = child as DependencyObject;
+                if (d != null) found.AddRange(UninstallButtonsIn(d));
+            }
+            return found;
         }
     }
 }

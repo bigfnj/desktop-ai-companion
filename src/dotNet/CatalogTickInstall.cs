@@ -1111,7 +1111,7 @@ namespace DesktopAICompanion
                     if (held.Folder == null)
                     {
                         if (refusal == null && held.Result != CatalogActResult.NotAFile && held.Result != CatalogActResult.AlreadyAbsent)
-                            refusal = held.Reason;
+                            refusal = SiblingCheckRefusal(id, other, held.Reason);
                         continue;
                     }
                     CatalogRecordRead read = ReadRecord(other, root);
@@ -1121,10 +1121,22 @@ namespace DesktopAICompanion
                         return other;
                     }
                     if (refusal == null && read.Status == CatalogRecordStatus.Unreadable)
-                        refusal = "the catalog record for " + other + " could not be read";
+                        refusal = SiblingCheckRefusal(id, other, "the catalog record for " + other + " could not be read");
                 }
             }
             return null;
+        }
+
+        /// <summary>
+        /// A removal refused because another library entry could not be checked (N-pane-uninstall-sibling-refusal-context-01).
+        /// The bare reason named only the other entry's read or sharing error, so a refusal for "catalog-neighbor is in use"
+        /// read as if the user had picked catalog-neighbor. This names the companion being removed, the entry whose
+        /// ownership of it was being checked and why the app checks, then gives the observed reason.
+        /// </summary>
+        internal static string SiblingCheckRefusal(string id, string sibling, string reason)
+        {
+            return "before removing " + id + ", the app checks whether another catalog entry owns it, and it could not check " +
+                sibling + ": " + reason;
         }
 
         private static bool RecordNamesFolder(CatalogRecordRead read, string id)

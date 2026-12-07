@@ -726,7 +726,7 @@ namespace DesktopAICompanion
         /// <summary>The folder at <paramref name="path"/> opened for reading and shared with no one, as another program can
         /// hold it (.NET opens no folder): until the handle is disposed, every open that reads it is refused with a sharing
         /// violation. Throws when it cannot be opened.</summary>
-        private static Microsoft.Win32.SafeHandles.SafeFileHandle HoldFolderUnshared(string path)
+        internal static Microsoft.Win32.SafeHandles.SafeFileHandle HoldFolderUnshared(string path)
         {
             const uint GenericRead = 0x80000000, OpenExisting = 3, BackupSemantics = 0x02000000;
             Microsoft.Win32.SafeHandles.SafeFileHandle handle = CreateFileForTest(path, GenericRead, 0, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);

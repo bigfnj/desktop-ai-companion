@@ -391,23 +391,20 @@ namespace DesktopAICompanion.Wpf
 
         internal static OptionsPane BuildPreferencesPane(IEnumerable<KeyValuePair<string, string>> devices,
             Func<IEnumerable<KeyValuePair<string, string>>> responders, Action<string> applyDevice,
-            Func<List<CompanionCountEntry>> onScreenMix = null)
+            Func<List<CompanionCountEntry>> onScreenMix = null,
+            Func<IEnumerable<KeyValuePair<string, string>>> loadedModules = null)
         {
             // Audio output devices for the picker (enumerated fresh each open; first entry = default device).
             // Display names are de-duplicated so the enum options are unique; each maps back to its GUID.
-            var deviceNames = new List<string>();
-            var nameToGuid = new Dictionary<string, string>(StringComparer.Ordinal);
-            var guidToName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (KeyValuePair<string, string> kv in devices)
-            {
-                string baseName = string.IsNullOrEmpty(kv.Value) ? kv.Key : kv.Value;
-                string display = baseName;
-                int suffix = 2;
-                while (nameToGuid.ContainsKey(display)) display = baseName + " (" + (suffix++) + ")";
-                deviceNames.Add(display);
-                nameToGuid[display] = kv.Key;
-                if (!guidToName.ContainsKey(kv.Key)) guidToName[kv.Key] = display;
-            }
+            // Rebuilt inside Load() as well, with the saved GUID, so a saved device that is not listed gets an
+            // entry of its own (N-settings-absent-choice-default-01); this first build is what the field starts with.
+            List<KeyValuePair<string, string>> deviceList = devices == null
+                ? new List<KeyValuePair<string, string>>() : devices.ToList();
+            List<string> deviceNames;
+            Dictionary<string, string> nameToGuid, guidToName;
+            BuildDeviceOptions(deviceList, null, out deviceNames, out nameToGuid, out guidToName);
+            var deviceField = new SettingField { Id = "audioDevice", Label = "Sound output device", Kind = SettingKind.Enum,
+                Options = deviceNames.ToArray(), Group = "Sound" };
 
             // "Trigger Speech": which installed module speaks the pet's first right-click. Built from the
             // live poke-responder registrations, so a freshly-installed module appears here with no base
@@ -464,7 +461,7 @@ namespace DesktopAICompanion.Wpf
                     // scale stays only as the internal fallback for pets without an override, so it's no longer
                     // a Preferences field.
                     new SettingField { Id = "volume", Label = "Volume (0-10, 0 = mute)", Kind = SettingKind.Int, Min = 0, Max = 10, Group = "Sound" },
-                    new SettingField { Id = "audioDevice", Label = "Sound output device", Kind = SettingKind.Enum, Options = deviceNames.ToArray(), Group = "Sound" },
+                    deviceField,
                     new SettingField { Id = "companionSounds", Label = "Play companion sounds (a companion's own sound effects)", Kind = SettingKind.Bool, Group = "Sound" },
                     new SettingField { Id = "notificationSounds", Label = "Play notification sounds (module chimes, e.g. reminders)", Kind = SettingKind.Bool, Group = "Sound" },
                     // Display-only (Info registers no reader, so it never comes back through Save). It is
@@ -524,7 +521,7 @@ namespace DesktopAICompanion.Wpf
                         d["questionHeadsUp"] = data.GetQuestionHeadsUp() ? "true" : "false";
                         string savedModule = data.GetTriggerSpeechModule("");
                         BuildTriggerSpeechOptions(out speechSourceLabels, out speechLabelToModule, out speechModuleToLabel,
-                            savedModule, responders);
+                            savedModule, responders, loadedModules);
                         speechField.Options = speechSourceLabels.ToArray();
                         string savedLabel;
                         d["triggerSpeech"] = shownModule = speechModuleToLabel.TryGetValue(savedModule ?? "", out savedLabel)
@@ -532,6 +529,12 @@ namespace DesktopAICompanion.Wpf
                             : TriggerSpeechDefaultLabel;
                         string savedGuid = data.GetAudioDeviceId();
                         if (string.IsNullOrEmpty(savedGuid)) savedGuid = Guid.Empty.ToString();
+                        // A saved device that is not listed now (unplugged, disabled) is shown as its own entry
+                        // rather than as the default device, so choosing the default is a change Apply saves
+                        // (N-settings-absent-choice-default-01). The stored GUID is still not cleared by an
+                        // Apply that leaves this field alone: the device may come back.
+                        BuildDeviceOptions(deviceList, savedGuid, out deviceNames, out nameToGuid, out guidToName);
+                        deviceField.Options = deviceNames.ToArray();
                         string curName;
                         d["audioDevice"] = shownDevice = guidToName.TryGetValue(savedGuid, out curName)
                             ? curName
@@ -563,12 +566,13 @@ namespace DesktopAICompanion.Wpf
                         // Options in place. Safe because Build() calls this before it reads Schema; if that
                         // order ever changed the dropdown would silently freeze at its construction-time list,
                         // which is why a source invariant pins it.
-                        BuildSpeakerOptions(out speakerLabels, out speakerLabelToType, out speakerTypeToLabel, onScreenMix);
-                        speakerField.Options = speakerLabels.ToArray();
-                        // An unset choice, or one whose pet is no longer out, both show the default label
-                        // WITHOUT clearing the stored id: that pet may come back and the preference should
-                        // survive the round trip.
+                        // A saved choice whose pet is no longer out is shown as its own entry, never as the
+                        // default label (N-settings-absent-choice-default-01): showing the default made choosing
+                        // the default identical to leaving the field alone, so it was never saved. The stored id
+                        // is still not cleared by an Apply that leaves this field alone: that pet may come back.
                         string savedSpeaker = data.GetDefaultSpeakingPet();
+                        BuildSpeakerOptions(out speakerLabels, out speakerLabelToType, out speakerTypeToLabel, onScreenMix, savedSpeaker);
+                        speakerField.Options = speakerLabels.ToArray();
                         string speakerLabel;
                         d["defaultSpeakingCompanion"] = shownSpeaker = speakerTypeToLabel.TryGetValue(savedSpeaker ?? "", out speakerLabel)
                             ? speakerLabel
@@ -762,16 +766,42 @@ namespace DesktopAICompanion.Wpf
         ///
         /// Rebuilt on every pane open rather than once at construction, which is only possible because
         /// PaneView.Build() calls Load() BEFORE it reads Schema -- see the invariant covering that order.
+        ///
+        /// A <paramref name="savedSpeaker"/> that is not on screen gets an entry of its own, labelled with
+        /// <see cref="SpeakerAbsentSuffix"/> and mapped to its type id, LAST, after the pets that are out
+        /// (N-settings-absent-choice-default-01).
         /// </summary>
         internal static void BuildSpeakerOptions(
             out List<string> labels,
             out Dictionary<string, string> labelToType,
-            out Dictionary<string, string> typeToLabel, Func<List<CompanionCountEntry>> onScreenMix = null)
+            out Dictionary<string, string> typeToLabel, Func<List<CompanionCountEntry>> onScreenMix = null,
+            string savedSpeaker = null)
         {
             labels = new List<string> { SpeakerDefaultLabel };
             labelToType = new Dictionary<string, string>(StringComparer.Ordinal) { { SpeakerDefaultLabel, "" } };
             typeToLabel = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { { "", SpeakerDefaultLabel } };
 
+            AddOnScreenSpeakers(labels, labelToType, typeToLabel, onScreenMix);
+            if (string.IsNullOrEmpty(savedSpeaker) || typeToLabel.ContainsKey(savedSpeaker)) return;
+            string absentName = null;
+            try { absentName = ContextMenus.TrayPetName(savedSpeaker); } catch { }
+            if (string.IsNullOrWhiteSpace(absentName)) absentName = savedSpeaker;
+            string absent = absentName + SpeakerAbsentSuffix;
+            if (labelToType.ContainsKey(absent)) absent = absentName + " (" + savedSpeaker + ")" + SpeakerAbsentSuffix;
+            int suffix = 2;
+            while (labelToType.ContainsKey(absent))
+                absent = absentName + " (" + savedSpeaker + ", " + suffix++ + ")" + SpeakerAbsentSuffix;
+            labels.Add(absent);
+            labelToType[absent] = savedSpeaker;
+            typeToLabel[savedSpeaker] = absent;
+        }
+
+        /// <summary>The words after a saved speaker's name while that pet is not on screen.</summary>
+        internal const string SpeakerAbsentSuffix = " (not on screen)";
+
+        private static void AddOnScreenSpeakers(List<string> labels, Dictionary<string, string> labelToType,
+            Dictionary<string, string> typeToLabel, Func<List<CompanionCountEntry>> onScreenMix)
+        {
             if (Program.Mainthread == null && onScreenMix == null) return;
             List<CompanionCountEntry> mix = null;
             try { mix = onScreenMix == null ? Program.Mainthread.OnScreenMix() : onScreenMix(); } catch { }
@@ -797,18 +827,59 @@ namespace DesktopAICompanion.Wpf
             }
         }
 
+        /// <summary>The label of a saved output device that is not among the devices listed now.</summary>
+        internal const string AbsentDeviceLabel = "Saved output device (not available now)";
+
+        /// <summary>
+        /// The "Sound output device" options: each listed device under a unique display name mapped to its GUID, in the
+        /// order listed (the first is the default device), and, when <paramref name="savedGuid"/> is a specific device
+        /// that is not listed, <see cref="AbsentDeviceLabel"/> LAST, mapped to that GUID (N-settings-absent-choice-default-01).
+        /// The default device's GUID (empty) never gets that entry: it is the fallback itself.
+        /// </summary>
+        internal static void BuildDeviceOptions(IList<KeyValuePair<string, string>> devices, string savedGuid,
+            out List<string> names, out Dictionary<string, string> nameToGuid, out Dictionary<string, string> guidToName)
+        {
+            names = new List<string>();
+            nameToGuid = new Dictionary<string, string>(StringComparer.Ordinal);
+            guidToName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, string> kv in devices)
+            {
+                string baseName = string.IsNullOrEmpty(kv.Value) ? kv.Key : kv.Value;
+                string display = baseName;
+                int suffix = 2;
+                while (nameToGuid.ContainsKey(display)) display = baseName + " (" + (suffix++) + ")";
+                names.Add(display);
+                nameToGuid[display] = kv.Key;
+                if (!guidToName.ContainsKey(kv.Key)) guidToName[kv.Key] = display;
+            }
+            Guid parsed;
+            if (string.IsNullOrEmpty(savedGuid) || guidToName.ContainsKey(savedGuid) ||
+                (Guid.TryParse(savedGuid, out parsed) && parsed == Guid.Empty)) return;
+            string absent = AbsentDeviceLabel;
+            int extra = 2;
+            while (nameToGuid.ContainsKey(absent)) absent = AbsentDeviceLabel + " (" + (extra++) + ")";
+            names.Add(absent);
+            nameToGuid[absent] = savedGuid;
+            guidToName[savedGuid] = absent;
+        }
+
         /// <summary>
         /// Build the "Trigger Speech" dropdown's options from the modules that actually registered a poke
         /// responder this run. The label shown is the module's own display name (from its ModuleInfo) where
         /// one is known, else its id; the stored value is always the module id, so a rename of the display
         /// name never invalidates a saved setting. Always includes <see cref="TriggerSpeechDefaultLabel"/>
-        /// first, mapping to "". A saved id with no responder keeps its own selectable label.
+        /// first, mapping to "". A saved id with no responder keeps its own selectable label: the module's name and
+        /// <see cref="TriggerSpeechSilentSuffix"/> when that module is loaded (installed, but it registered no responder),
+        /// else the id and " (not installed)" (F11(b) of N-hostrt-b-guard-followups-01: an installed module with no
+        /// responder was called not installed). <paramref name="loadedModules"/> is the loaded modules' id and display
+        /// name; null reads the running host's, which a self-test without one sees as none.
         /// </summary>
         internal static void BuildTriggerSpeechOptions(
             out List<string> labels,
             out Dictionary<string, string> labelToModule,
             out Dictionary<string, string> moduleToLabel, string savedModule = null,
-            Func<IEnumerable<KeyValuePair<string, string>>> responders = null)
+            Func<IEnumerable<KeyValuePair<string, string>>> responders = null,
+            Func<IEnumerable<KeyValuePair<string, string>>> loadedModules = null)
         {
             labels = new List<string> { TriggerSpeechDefaultLabel };
             labelToModule = new Dictionary<string, string>(StringComparer.Ordinal) { { TriggerSpeechDefaultLabel, "" } };
@@ -818,7 +889,10 @@ namespace DesktopAICompanion.Wpf
             if (!string.IsNullOrEmpty(savedModule) &&
                 !available.Any(pair => string.Equals(pair.Key, savedModule, StringComparison.OrdinalIgnoreCase)))
             {
-                string missing = savedModule + " (not installed)";
+                string loadedName = LoadedModuleName(savedModule, loadedModules);
+                string missing = loadedName != null
+                    ? loadedName + TriggerSpeechSilentSuffix
+                    : savedModule + " (not installed)";
                 labels.Add(missing);
                 labelToModule.Add(missing, savedModule);
                 moduleToLabel.Add(savedModule, missing);
@@ -837,6 +911,34 @@ namespace DesktopAICompanion.Wpf
                 labelToModule.Add(label, moduleId);
                 moduleToLabel.Add(moduleId, label);
             }
+        }
+
+        /// <summary>The words after a saved trigger module's name while it is loaded but registered no responder.</summary>
+        internal const string TriggerSpeechSilentSuffix = " (installed, does not answer a right-click)";
+
+        /// <summary>The display name of the loaded module <paramref name="moduleId"/> (its id when it has no name), or null
+        /// when no loaded module has that id. <paramref name="loadedModules"/> null reads the running host's modules.</summary>
+        private static string LoadedModuleName(string moduleId, Func<IEnumerable<KeyValuePair<string, string>>> loadedModules)
+        {
+            try
+            {
+                IEnumerable<KeyValuePair<string, string>> loaded = loadedModules != null ? loadedModules() : LoadedModuleNames();
+                foreach (KeyValuePair<string, string> pair in loaded ?? Enumerable.Empty<KeyValuePair<string, string>>())
+                    if (string.Equals(pair.Key, moduleId, StringComparison.OrdinalIgnoreCase))
+                        return string.IsNullOrWhiteSpace(pair.Value) ? pair.Key : pair.Value;
+            }
+            catch { /* a settings pane must open even if the host is mid-teardown */ }
+            return null;
+        }
+
+        private static IEnumerable<KeyValuePair<string, string>> LoadedModuleNames()
+        {
+            var names = new List<KeyValuePair<string, string>>();
+            if (Program.Mainthread == null) return names;
+            foreach (DesktopAICompanion.Modules.IModule m in Program.Mainthread.LoadedModules)
+                if (m != null && m.Info != null && !string.IsNullOrEmpty(m.Info.Id))
+                    names.Add(new KeyValuePair<string, string>(m.Info.Id, m.Info.Name));
+            return names;
         }
 
         private static IEnumerable<KeyValuePair<string, string>> TriggerSpeechResponders()

@@ -61,14 +61,17 @@ namespace DesktopAICompanion
                 var shown = pane.Load();
                 var speechField = pane.Schema.Single(f => f.Id == module);
                 var deviceField = pane.Schema.Single(f => f.Id == device);
+                // The on-screen pet, not the default and not the absent saved speaker's own entry.
                 string alternateSpeaker = pane.Schema.Single(f => f.Id == speaker).Options
-                    .Single(s => s != Wpf.OptionsShell.SpeakerDefaultLabel);
+                    .Single(s => s != Wpf.OptionsShell.SpeakerDefaultLabel &&
+                        !s.EndsWith(Wpf.OptionsShell.SpeakerAbsentSuffix, StringComparison.Ordinal));
                 string otherLabel = missingLabel + " (other-module)";
                 ok &= Check(sb, "V04 missing module is a selectable option even on a display-name collision",
                     speechField.Options.Count(s => s == missingLabel) == 1 && speechField.Options.Contains(otherLabel));
                 bool missingSelected = shown[module] == missingLabel;
-                if (shown[speaker] != Wpf.OptionsShell.SpeakerDefaultLabel || shown[device] != "System default" ||
-                    !deviceField.Options.Contains("Fixture output")) throw new InvalidDataException("Unexpected fixture options.");
+                // How the absent saved speaker and device are SHOWN is AbsentChoiceDefaultCase's to grade, one field
+                // each (N-settings-absent-choice-default-01), so this fixture does not stop on it.
+                if (!deviceField.Options.Contains("Fixture output")) throw new InvalidDataException("Unexpected fixture options.");
 
                 // The tray and Preferences share this LocalData. An unconditional stale module setter
                 // would write the old missing ID even when the new dropdown displays that ID correctly.
@@ -135,6 +138,256 @@ namespace DesktopAICompanion
                 try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
                 catch (IOException ex) { sb.AppendLine("EXC: preferences cleanup: " + ex.Message); ok = false; }
                 catch (UnauthorizedAccessException ex) { sb.AppendLine("EXC: preferences cleanup: " + ex.Message); ok = false; }
+            }
+            // Its own stores, after the shared fixture, so a throw above cannot skip it and it cannot skip a check above.
+            bool speakerCase = AbsentChoiceDefaultCase(sb, speakerField: true);
+            bool deviceCase = AbsentChoiceDefaultCase(sb, speakerField: false);
+            bool silentModule = TriggerSpeechWithoutResponderCase(sb);
+            bool copyLeg = CorruptPrimaryLeg(sb, copyFails: true);
+            bool deleteLeg = CorruptPrimaryLeg(sb, copyFails: false);
+            return ok && speakerCase && deviceCase && silentModule && copyLeg && deleteLeg;
+        }
+
+        internal const string CorruptCopyFailsLabel =
+            "settings recovery: an unreadable settings.json whose copy fails is left as it was, saves refuse while it stays unreadable, and resume once it is absent";
+        internal const string CorruptDeleteFailsLabel =
+            "settings recovery: an unreadable settings.json whose delete fails after its copy leaves both, saves refuse while it stays unreadable, and resume once it reads";
+
+        /// <summary>
+        /// F11(e) of N-hostrt-b-guard-followups-01, OBSERVED (lane setpane-1207): PreserveCorruptPrimary copies the unreadable
+        /// primary aside and then deletes it. Each leg makes one of the two steps fail on a private store with a good backup
+        /// beside it: the copy, by denying this user file creation in the folder (the lease file is made first, so the lock
+        /// still opens); the delete, by holding settings.json open for reading without delete sharing, as another program can.
+        /// Then the failure is lifted, a save is asked for while settings.json is still unreadable, and again once it is absent
+        /// (copy leg) or readable (delete leg). The label's detail records what each step left, the backup's state included,
+        /// which is recorded rather than asserted (see the lane report).
+        /// </summary>
+        private static bool CorruptPrimaryLeg(StringBuilder sb, bool copyFails)
+        {
+            string label = copyFails ? CorruptCopyFailsLabel : CorruptDeleteFailsLabel;
+            var scratch = Path.Combine(Path.GetTempPath(), "dp-pref-corrupt-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Combine(scratch, "settings.json");
+            var utf8 = new UTF8Encoding(false);
+            byte[] damaged = utf8.GetBytes("{ \"schemaVersion\": 2, \"volume\": ");
+            var deny = new System.Security.AccessControl.FileSystemAccessRule(
+                System.Security.Principal.WindowsIdentity.GetCurrent().User,
+                System.Security.AccessControl.FileSystemRights.CreateFiles,
+                System.Security.AccessControl.InheritanceFlags.None,
+                System.Security.AccessControl.PropagationFlags.None,
+                System.Security.AccessControl.AccessControlType.Deny);
+            bool denied = false;
+            FileStream holder = null;
+            void Allow()
+            {
+                if (!denied) return;
+                var info = new DirectoryInfo(scratch);
+                System.Security.AccessControl.DirectorySecurity acl = FileSystemAclExtensions.GetAccessControl(info);
+                acl.RemoveAccessRule(deny);
+                FileSystemAclExtensions.SetAccessControl(info, acl);
+                denied = false;
+            }
+            bool ok;
+            try
+            {
+                // A good backup, written by a real store elsewhere and copied in, so the leg can see what recovery does to it.
+                string donor = Path.Combine(Path.GetTempPath(), "dp-pref-donor-" + Guid.NewGuid().ToString("N"), "settings.json");
+                var donorData = new LocalData(new AppSettingsStore(donor, new string[0]));
+                if (!donorData.SetVolume(0.5)) throw new IOException("Could not write the donor settings.");
+                byte[] good = File.ReadAllBytes(donor);
+                Directory.Delete(Path.GetDirectoryName(donor), true);
+                Directory.CreateDirectory(scratch);
+                File.WriteAllBytes(path, damaged);
+                File.WriteAllBytes(path + ".bak", good);
+                File.WriteAllBytes(path + ".lock", new byte[0]);
+                if (copyFails)
+                {
+                    var info = new DirectoryInfo(scratch);
+                    System.Security.AccessControl.DirectorySecurity acl = FileSystemAclExtensions.GetAccessControl(info);
+                    acl.AddAccessRule(deny);
+                    FileSystemAclExtensions.SetAccessControl(info, acl);
+                    denied = true;
+                }
+                else holder = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+                var store = new AppSettingsStore(path, new string[0]);
+                var data = new LocalData(store);
+                double loadedVolume = data.GetVolume();
+                string[] copies = Directory.GetFiles(scratch, "settings.corrupt-*.json");
+                bool originalKept = File.Exists(path) && File.ReadAllBytes(path).AsSpan().SequenceEqual(damaged);
+                bool copyKept = copies.Length == 1 && File.ReadAllBytes(copies[0]).AsSpan().SequenceEqual(damaged);
+                string notice = data.SettingsRecoveryNotice ?? "";
+                bool noticeTrue = copyFails
+                    ? notice.Contains("A copy of the unreadable file could not be kept.", StringComparison.Ordinal)
+                    : copies.Length == 1 && notice.Contains("kept as " + copies[0], StringComparison.Ordinal);
+
+                if (copyFails) Allow();
+                else { holder.Dispose(); holder = null; }
+                bool savedUnreadable = data.SetVolume(0.7);
+                bool stillUnreadable = File.ReadAllBytes(path).AsSpan().SequenceEqual(damaged);
+
+                if (copyFails) File.Delete(path);
+                else File.WriteAllBytes(path, good);
+                bool savedAfter = data.SetVolume(0.7);
+                double reread = new LocalData(new AppSettingsStore(path, new string[0])).GetVolume();
+                string backup = !File.Exists(path + ".bak") ? "absent"
+                    : File.ReadAllBytes(path + ".bak").AsSpan().SequenceEqual(good) ? "the good backup"
+                    : File.ReadAllBytes(path + ".bak").AsSpan().SequenceEqual(damaged) ? "the unreadable primary's bytes" : "other bytes";
+                ok = Check(sb, label + " (loaded volume " + loadedVolume.ToString("0.0#", System.Globalization.CultureInfo.InvariantCulture) +
+                    "; primary kept " + originalKept + "; recovery copies " + copies.Length + (copyFails ? "" : ", same bytes " + copyKept) +
+                    "; notice true " + noticeTrue + "; LastRecoveryFile " + (store.LastRecoveryFile ?? "null") +
+                    "; load warning '" + (data.SettingsWarning ?? "") + "'; save while unreadable " + savedUnreadable +
+                    ", still unreadable " + stillUnreadable + "; save once " + (copyFails ? "absent " : "readable ") + savedAfter +
+                    ", reread volume " + reread.ToString("0.0#", System.Globalization.CultureInfo.InvariantCulture) +
+                    "; settings.json.bak now holds " + backup + ")",
+                    originalKept && (copyFails ? copies.Length == 0 : copyKept) && noticeTrue && !savedUnreadable && stillUnreadable &&
+                    savedAfter && Math.Abs(reread - 0.7) < 0.001);
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXC: " + label + ": " + ex.GetType().Name + ": " + ex.Message);
+                ok = false;
+            }
+            finally
+            {
+                holder?.Dispose();
+                try { Allow(); }
+                catch (Exception ex) { sb.AppendLine("EXC: " + label + " ACL restore: " + ex.Message); ok = false; }
+                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
+                catch (IOException ex) { sb.AppendLine("EXC: " + label + " cleanup: " + ex.Message); ok = false; }
+                catch (UnauthorizedAccessException ex) { sb.AppendLine("EXC: " + label + " cleanup: " + ex.Message); ok = false; }
+            }
+            return ok;
+        }
+
+        internal const string SilentModuleLabel =
+            "trigger speech: a saved module that is installed but has no responder is shown as installed and keeps its ID";
+        internal const string AbsentModuleLabel =
+            "trigger speech: a saved module that is not installed is shown as not installed and keeps its ID";
+
+        /// <summary>
+        /// F11(b) of N-hostrt-b-guard-followups-01. A saved trigger module with no registered responder was always shown as
+        /// "(not installed)", although a loaded module can register none. Two checks on one private store: a loaded module
+        /// without a responder, then a module that is not loaded at all. Each reads the label Load shows (and that it is
+        /// selectable) and the stored ID after an Apply that leaves the field as shown.
+        /// </summary>
+        private static bool TriggerSpeechWithoutResponderCase(StringBuilder sb)
+        {
+            const string module = "triggerSpeech";
+            const string silentId = "silent-module", silentName = "Silent Module", absentId = "gone-module";
+            var scratch = Path.Combine(Path.GetTempPath(), "dp-pref-silent-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Combine(scratch, "settings.json");
+            LocalData previous = Program.MyData;
+            string library = AppPaths.LibraryOverrideForSelfTest;
+            LocalData ReadDisk() { return new LocalData(new AppSettingsStore(path, new string[0])); }
+            bool ok = true;
+            try
+            {
+                Directory.CreateDirectory(scratch);
+                AppPaths.LibraryOverrideForSelfTest = scratch;
+                LocalData data = Program.MyData = ReadDisk();
+                var responders = new List<KeyValuePair<string, string>> {
+                    new KeyValuePair<string, string>("speaking-module", "Speaking Module") };
+                var loaded = new List<KeyValuePair<string, string>> {
+                    new KeyValuePair<string, string>("speaking-module", "Speaking Module"),
+                    new KeyValuePair<string, string>(silentId, silentName) };
+                var pane = Wpf.OptionsShell.BuildPreferencesPane(new KeyValuePair<string, string>[0], () => responders, null,
+                    () => new List<CompanionCountEntry>(), () => loaded);
+                foreach (bool installed in new[] { true, false })
+                {
+                    string id = installed ? silentId : absentId;
+                    string expected = installed ? silentName + Wpf.OptionsShell.TriggerSpeechSilentSuffix : absentId + " (not installed)";
+                    if (!data.SetTriggerSpeechModule("", id)) throw new IOException("Could not seed the saved module.");
+                    string shown = pane.Load()[module];
+                    bool listed = pane.Schema.Single(f => f.Id == module).Options.Contains(shown);
+                    bool saved = pane.Save(new Dictionary<string, string> { { module, shown } });
+                    string kept = ReadDisk().GetTriggerSpeechModule("");
+                    ok &= Check(sb, (installed ? SilentModuleLabel : AbsentModuleLabel) + " (shown '" + shown + "', kept '" + kept + "')",
+                        shown == expected && listed && saved && kept == id);
+                }
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXC: trigger speech without a responder: " + ex.GetType().Name + ": " + ex.Message);
+                ok = false;
+            }
+            finally
+            {
+                Program.MyData = previous;
+                AppPaths.LibraryOverrideForSelfTest = library;
+                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
+                catch (IOException ex) { sb.AppendLine("EXC: trigger speech cleanup: " + ex.Message); ok = false; }
+                catch (UnauthorizedAccessException ex) { sb.AppendLine("EXC: trigger speech cleanup: " + ex.Message); ok = false; }
+            }
+            return ok;
+        }
+
+        internal const string AbsentSpeakerDefaultLabel =
+            "absent choice: First companion on screen chosen over an absent saved speaker is saved";
+        internal const string AbsentDeviceDefaultLabel =
+            "absent choice: the default device chosen over an absent saved audio device is saved";
+
+        /// <summary>
+        /// N-settings-absent-choice-default-01. A saved speaker whose pet is not on screen, or a saved output device that
+        /// is not listed, used to be SHOWN as the default (First companion on screen, the first device), so choosing that
+        /// default posted exactly what Load had shown and the shown-value skip in Save dropped it: the absent choice stayed
+        /// stored and came back with its pet or device. One case per field, each on its own private store with only that
+        /// field's choice absent, so a regression in one field fails only its own label. Each asserts that the absent
+        /// choice is shown as a selectable entry of its own, that an Apply leaving the field as shown keeps the stored
+        /// value (the pet or device may return), and that choosing the default then stores "" (and, for the device, that
+        /// the runtime is told "").
+        /// </summary>
+        private static bool AbsentChoiceDefaultCase(StringBuilder sb, bool speakerField)
+        {
+            const string absentSpeaker = "absent-speaker";
+            const string absentAudio = "51111111-1111-1111-1111-111111111111";
+            string field = speakerField ? "defaultSpeakingCompanion" : "audioDevice";
+            string fallback = speakerField ? Wpf.OptionsShell.SpeakerDefaultLabel : "System default";
+            string absentValue = speakerField ? absentSpeaker : absentAudio;
+            string label = speakerField ? AbsentSpeakerDefaultLabel : AbsentDeviceDefaultLabel;
+            var scratch = Path.Combine(Path.GetTempPath(), "dp-pref-absent-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Combine(scratch, "settings.json");
+            LocalData previous = Program.MyData;
+            string library = AppPaths.LibraryOverrideForSelfTest;
+            LocalData ReadDisk() { return new LocalData(new AppSettingsStore(path, new string[0])); }
+            string Stored(LocalData from) { return speakerField ? from.GetDefaultSpeakingPet() : from.GetAudioDeviceId(); }
+            bool ok;
+            try
+            {
+                Directory.CreateDirectory(scratch);
+                AppPaths.LibraryOverrideForSelfTest = scratch;
+                LocalData data = Program.MyData = ReadDisk();
+                if (!(speakerField ? data.SetDefaultSpeakingPet(absentSpeaker) : data.SetAudioDeviceId(absentAudio)))
+                    throw new IOException("Could not seed the absent choice.");
+                var devices = new[] { new KeyValuePair<string, string>(Guid.Empty.ToString(), "System default"),
+                    new KeyValuePair<string, string>("21111111-1111-1111-1111-111111111111", "Fixture output") };
+                var audioChanges = new List<string>();
+                var pane = Wpf.OptionsShell.BuildPreferencesPane(devices, () => new List<KeyValuePair<string, string>>(),
+                    audioChanges.Add,
+                    () => new List<CompanionCountEntry> { new CompanionCountEntry { Id = "fixture-speaker", Count = 1 } });
+                string shown = pane.Load()[field];
+                bool listed = pane.Schema.Single(f => f.Id == field).Options.Contains(shown);
+                // Apply posts every field; this one left as Load showed it.
+                bool untouched = pane.Save(new Dictionary<string, string> { { field, shown } });
+                string kept = Stored(ReadDisk());
+                bool chosen = pane.Save(new Dictionary<string, string> { { field, fallback } });
+                string stored = Stored(ReadDisk());
+                bool told = speakerField || (audioChanges.Count == 1 && audioChanges[0] == "");
+                ok = Check(sb, label + " (shown '" + shown + "', kept '" + kept + "', stored '" + stored + "', runtime told " +
+                    audioChanges.Count + " time(s): '" + string.Join("', '", audioChanges) + "')",
+                    shown != fallback && listed && untouched && kept == absentValue && chosen && stored == "" && told);
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXC: " + label + ": " + ex.GetType().Name + ": " + ex.Message);
+                ok = false;
+            }
+            finally
+            {
+                Program.MyData = previous;
+                AppPaths.LibraryOverrideForSelfTest = library;
+                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
+                catch (IOException ex) { sb.AppendLine("EXC: " + label + " cleanup: " + ex.Message); ok = false; }
+                catch (UnauthorizedAccessException ex) { sb.AppendLine("EXC: " + label + " cleanup: " + ex.Message); ok = false; }
             }
             return ok;
         }
