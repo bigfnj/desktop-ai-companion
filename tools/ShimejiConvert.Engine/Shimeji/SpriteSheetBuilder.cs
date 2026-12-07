@@ -35,6 +35,21 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         public const string ImageLessFrameKey = "";
     }
 
+    /// <summary>A sprite refused by its declared size BEFORE it was decoded, because it needs more pixels than the
+    /// combined budget has left (N-tick-decode-pixel-budget-01).</summary>
+    internal sealed class SpritePixelBudgetException : IOException
+    {
+        internal SpritePixelBudgetException(string sprite, long pixels, long remaining)
+            : base("sprite '" + sprite + "' needs " + pixels + " pixels and the combined decoded sprite budget has " + remaining + " left, so it was not decoded")
+        {
+            Pixels = pixels;
+            Remaining = remaining;
+        }
+
+        internal long Pixels { get; private set; }
+        internal long Remaining { get; private set; }
+    }
+
     /// <summary>
     /// Composites a Shimeji skin's individual pose PNGs into ONE equal-cell sprite sheet in the exact shape
     /// the desktopPet engine slices (Xml.ReadImages): tilesx * tilesy equal cells, row-major 0-based indices.
@@ -190,6 +205,24 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         internal static bool Build(IList<ShimejiPose> poses, Func<string, Bitmap> load, bool alpha,
             long maximumDecodedFramePixels, out SpriteSheet sheet, out string error)
         {
+            return Build(poses, (image, remaining) => load(image), alpha, maximumDecodedFramePixels, out sheet, out error);
+        }
+
+        /// <summary>As <see cref="Build(IList{ShimejiPose}, Func{string, Bitmap}, bool, out SpriteSheet, out string)"/>,
+        /// with a loader told the pixels the combined budget has LEFT before it decodes each distinct image
+        /// (N-tick-decode-pixel-budget-01). A loader that can read the image's size before decoding it throws
+        /// <see cref="SpritePixelBudgetException"/> when the image needs more, and the candidate is never decoded; the
+        /// bundle path's <see cref="WebPLoader.ForDirectoryWithin"/> does. The count after each load below stays the
+        /// truth for a loader that cannot.</summary>
+        internal static bool Build(IList<ShimejiPose> poses, Func<string, long, Bitmap> loadWithin, bool alpha,
+            out SpriteSheet sheet, out string error)
+        {
+            return Build(poses, loadWithin, alpha, MaximumDecodedFramePixels, out sheet, out error);
+        }
+
+        internal static bool Build(IList<ShimejiPose> poses, Func<string, long, Bitmap> loadWithin, bool alpha,
+            long maximumDecodedFramePixels, out SpriteSheet sheet, out string error)
+        {
             sheet = null;
             error = null;
 
@@ -235,7 +268,14 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 {
                     if (images.ContainsKey(f.Image)) continue;
                     Bitmap bmp;
-                    try { bmp = load(f.Image); }
+                    try { bmp = loadWithin(f.Image, maximumDecodedFramePixels - retainedPixels); }
+                    catch (SpritePixelBudgetException over)
+                    {
+                        // Refused by its size before it was decoded: the same refusal the count below gives a decoded one.
+                        error = "sprite '" + f.Image + "' would exceed the combined decoded sprite limit of " +
+                            maximumDecodedFramePixels + " pixels (" + retainedPixels + " already loaded, " + over.Pixels + " in this sprite).";
+                        return false;
+                    }
                     catch (Exception ex) { error = "could not load sprite '" + f.Image + "': " + ex.Message; return false; }
                     if (bmp == null) { error = "sprite loader returned null for '" + f.Image + "'."; return false; }
                     images[f.Image] = bmp; // owned by the finally below, including on a budget refusal

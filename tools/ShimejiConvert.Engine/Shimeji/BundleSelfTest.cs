@@ -499,6 +499,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 try { if (Directory.Exists(fileLinkRoot)) Directory.Delete(fileLinkRoot, true); } catch { /* best-effort cleanup */ }
             }
 
+            CheckDecodeBudget(failures);
+
             var sb = new StringBuilder();
             sb.AppendLine("bundle self-test: manifest.json + animation.json -> ShimejiConfig -> accepted pet; one WebP through dwebp");
             foreach (string d in degraded) sb.AppendLine("  " + d);
@@ -512,6 +514,90 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             foreach (string f in failures) sb.AppendLine("  FAIL " + f);
             detail = sb.ToString();
             return false;
+        }
+
+        // ---- 8) THE BUNDLE LOADER CHECKS THE REMAINING COMBINED BUDGET BEFORE IT DECODES (N-tick-decode-pixel-budget-01) ----
+        // The compositor's combined budget (SpriteSheetBuilder.MaximumDecodedFramePixels) was checked only after each
+        // load, and the bundle loader had no size check of its own, so the sprite that crossed the budget was decoded in
+        // full first (a 16383-square WebP is about 256 Mi pixels, all of it under the cap). Every image below is
+        // admissible on its own; under the lowered budget the first two fit and the third crosses what is left. It must
+        // be refused by name UNDECODED: for a WebP, dwebp is never started for it; for dwebp's own PAM, the payload is
+        // never buffered; for an image WIC reads, its pixels are never copied. A per-image guard passes all three
+        // fixtures: no image is over any limit on its own. The WebP and WIC cases go through ConvertBundle, so a
+        // converter that hands the compositor the plain loader fails them too.
+        private static void CheckDecodeBudget(List<string> failures)
+        {
+            string root = Path.Combine(Path.GetTempPath(), "shimeji-decode-budget-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(root);
+                string error;
+
+                // Through BundleConverter.ConvertBundle, the way a bundle is converted: the synthetic bundle with its six
+                // sprites as the 4 x 4 WebP above (16 pixels each). The compositor loads /0000 and /0001 (32 pixels) and
+                // /0002 crosses what a budget of 40 has left (8).
+                string webpBundle = Path.Combine(root, "webp-bundle");
+                WriteSyntheticWebPBundle(webpBundle);
+                int launches = WebPLoader.DwebpLaunches, payloads = WebPLoader.PamPayloads;
+                ConversionResult converted = BundleConverter.ConvertBundle(webpBundle, null, 40, out error);
+                if (converted != null || error == null
+                    || !error.Contains("sprite '/0002.webp' would exceed the combined decoded sprite limit of 40 pixels (32 already loaded, 16 in this sprite)")
+                    || WebPLoader.DwebpLaunches - launches != 2 || WebPLoader.PamPayloads - payloads != 2)
+                    failures.Add("BUNDLE_DECODE_BUDGET: the WebP that crosses the remaining budget was decoded or not refused by name ("
+                        + (WebPLoader.DwebpLaunches - launches) + " dwebp launches; " + (error ?? "converted") + ")");
+
+                // At the limit all three fit: the check is the remaining budget, not a tighter one.
+                string webp = Path.Combine(root, "webp");
+                Directory.CreateDirectory(webp);
+                var poses = new List<ShimejiPose>();
+                foreach (string name in new[] { "a", "b", "c" })
+                {
+                    File.WriteAllBytes(Path.Combine(webp, name + ".webp"), TinyWebPWithAlpha);
+                    poses.Add(new ShimejiPose { Image = "/" + name + ".webp", AnchorX = 2, AnchorY = 4 });
+                }
+                SpriteSheet sheet;
+                if (!SpriteSheetBuilder.Build(poses, WebPLoader.ForDirectoryWithin(webp), true, 48, out sheet, out error))
+                    failures.Add("BUNDLE_DECODE_BOUNDARY: three 16-pixel WebP sprites were refused at a budget of 48 (" + error + ")");
+
+                // The same bundle with its PNG sprites, which WIC reads: 32 x 40 (1,280 pixels) each. A budget of 2,561 holds
+                // /0000 and /0001 (2,560) and /0002 crosses what is left (1).
+                string pngBundle = Path.Combine(root, "png-bundle");
+                WriteSyntheticBundle(pngBundle);
+                int wic = WebPLoader.WicDecodes;
+                converted = BundleConverter.ConvertBundle(pngBundle, null, 2561, out error);
+                if (converted != null || error == null
+                    || !error.Contains("sprite '/0002.png' would exceed the combined decoded sprite limit of 2561 pixels (2560 already loaded, 1280 in this sprite)")
+                    || WebPLoader.WicDecodes - wic != 2)
+                    failures.Add("BUNDLE_WIC_BUDGET: the WIC image that crosses the remaining budget was decoded or not refused by name ("
+                        + (WebPLoader.WicDecodes - wic) + " WIC decodes; " + (error ?? "converted") + ")");
+
+                // dwebp's PAM on its own: a header declaring 1024 x 1024 (1,048,576 pixels) ahead of its whole 4 MiB payload,
+                // read the way DwebpToPam reads dwebp's stdout. One pixel short of the declared size, it is refused while the
+                // buffer holds no more than the header bound; at the declared size, it is copied whole.
+                byte[] header = Encoding.ASCII.GetBytes("P7\nWIDTH 1024\nHEIGHT 1024\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n");
+                var pam = new byte[header.Length + 1024 * 1024 * 4];
+                Buffer.BlockCopy(header, 0, pam, 0, header.Length);
+                var refusedCopy = new MemoryStream();
+                bool pamRefused = false;
+                payloads = WebPLoader.PamPayloads;
+                try { WebPLoader.CopyPamWithinAsync(new MemoryStream(pam), refusedCopy, 1024 * 1024 - 1, "budget.webp").GetAwaiter().GetResult(); }
+                catch (SpritePixelBudgetException over) { pamRefused = over.Pixels == 1024 * 1024; }
+                if (!pamRefused || refusedCopy.Length > WebPLoader.MaxPamHeaderBytes || WebPLoader.PamPayloads != payloads)
+                    failures.Add("BUNDLE_PAM_BUDGET: dwebp's PAM past the remaining budget was buffered or not refused by its header ("
+                        + refusedCopy.Length + " bytes buffered)");
+                var wholeCopy = new MemoryStream();
+                WebPLoader.CopyPamWithinAsync(new MemoryStream(pam), wholeCopy, 1024 * 1024, "budget.webp").GetAwaiter().GetResult();
+                if (wholeCopy.Length != pam.Length)
+                    failures.Add("BUNDLE_PAM_BOUNDARY: a PAM at the remaining budget was not copied whole (" + wholeCopy.Length + " of " + pam.Length + " bytes)");
+            }
+            catch (Exception ex)
+            {
+                failures.Add("bundle decode budget fixture threw -- " + ex.Message);
+            }
+            finally
+            {
+                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { /* best-effort cleanup */ }
+            }
         }
 
         /// <summary>A directory link at <paramref name="link"/> to <paramref name="target"/>: a symbolic link where this
@@ -601,6 +687,18 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             for (int i = 0; i < colours.Length; i++)
                 WritePng(Path.Combine(spritesDir, string.Format("{0:D4}.png", i)), colours[i],
                     heights != null && i < heights.Length ? heights[i] : SpriteH);
+        }
+
+        /// <summary>The synthetic bundle with each of its six sprites as the 4 x 4 WebP above: the decode budget case.</summary>
+        private static void WriteSyntheticWebPBundle(string dir)
+        {
+            string spritesDir = Path.Combine(dir, "sprites");
+            Directory.CreateDirectory(spritesDir);
+            File.WriteAllText(Path.Combine(dir, "manifest.json"),
+                ManifestJson.Replace("\"filePattern\":\"%04d.png\"", "\"filePattern\":\"%04d.webp\""), new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(dir, "animation.json"), AnimationJson, new UTF8Encoding(false));
+            for (int i = 0; i < 6; i++)
+                File.WriteAllBytes(Path.Combine(spritesDir, string.Format("{0:D4}.webp", i)), TinyWebPWithAlpha);
         }
 
         /// <summary>The otherwise valid bundle used by the engine and executable refusal checks.</summary>

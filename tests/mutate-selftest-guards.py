@@ -27888,13 +27888,15 @@ CASES = (
     # refusal on purpose: a member no one grid holds now goes on pages of its own cell sizes (PagedComposite), and the
     # self-test 'paged-sheets' replaced the 26 x 768x768 refusal with an accepted paged member. The refusal that member
     # class still meets is TICK_SHEET_BUDGET (pages past the host's paged pixel budget); the case below deletes it the same
-    # way, and 'paged-sheets' must see its 43 x 768x768 member go unrefused by that name.
+    # way, and 'paged-sheets' must see its 42 x 768x768 member go unrefused by that name. (43 until lane studio-followups,
+    # N-tick-decode-pixel-budget-01: 43 such frames now cross the decode budget, which refuses the 43rd before decoding it,
+    # so the member that reaches the pages has 42 frames, 24,772,608 pixels, on 45 cells, 26,542,080.)
     ("bd-w7-converter-1: the paged sheets' budget refusal is deleted (N-audit-1106-163)",
      os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
      b"                if (pixels > DesktopAICompanion.CompanionXmlValidator.MaximumPagedPixels)\n",
      b"                if (pixels < 0)\n",
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL,
-     SHIMEJI, "tick-emitter/paged-sheets", "43 distinct 768x768 frames were not refused as TICK_SHEET_BUDGET"),
+     SHIMEJI, "tick-emitter/paged-sheets", "42 distinct 768x768 frames were not refused as TICK_SHEET_BUDGET"),
 
     # ---- burndown/w7-host-1 ----
     # Host entries of burn-down wave 7. "bd-w7-host-1:" for one --only.
@@ -37875,6 +37877,48 @@ CASES += (
      b"                if (farthestOutside >= MaximumAnchorOutsideFrame)\n",
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "classic-emitter",
      "classic source: an ImageAnchor at the edge of its range was refused"),
+    ("studio-followups: N-tick-decode-pixel-budget-01 the tick path decodes a frame past the remaining paged budget",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs"),
+     b"                    if (pixels > DesktopAICompanion.CompanionXmlValidator.MaximumPagedPixels - _framePixels)\n",
+     b"                    if (pixels < 0)\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/decode-budget",
+     "TICK_DECODE_BUDGET: the 43rd 768x768 frame was decoded or not refused by name past the remaining paged budget"),
+    ("studio-followups: N-tick-decode-pixel-budget-01 the bundle loader starts dwebp past the remaining budget",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Shimeji", "WebPLoader.cs"),
+     b"                    && (long)declaredWidth * declaredHeight > maximumPixels)\n",
+     b"                    && (long)declaredWidth * declaredHeight < 0)\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle",
+     "BUNDLE_DECODE_BUDGET: the WebP that crosses the remaining budget was decoded or not refused by name"),
+    ("studio-followups: N-tick-decode-pixel-budget-01 dwebp's PAM payload is buffered past the remaining budget",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Shimeji", "WebPLoader.cs"),
+     b"                if (header > 0 && (long)width * height > maximumPixels)\n",
+     b"                if (header > 0 && (long)width * height < 0)\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle",
+     "BUNDLE_PAM_BUDGET: dwebp's PAM past the remaining budget was buffered or not refused by its header"),
+    ("studio-followups: N-tick-decode-pixel-budget-01 the bundle loader copies WIC pixels past the remaining budget",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Shimeji", "WebPLoader.cs"),
+     b"            if (declared > maximumPixels) throw new SpritePixelBudgetException(name, declared, maximumPixels);\n",
+     b"            if (declared < 0) throw new SpritePixelBudgetException(name, declared, maximumPixels);\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle",
+     "BUNDLE_WIC_BUDGET: the WIC image that crosses the remaining budget was decoded or not refused by name"),
+    # The compositor must hand the loader what is LEFT of the budget: given the whole cap, both bundle loaders decode the
+    # crossing image and only the count after the load refuses it, so both of their cases fail and nothing else.
+    ("studio-followups: N-tick-decode-pixel-budget-01 the compositor tells the loader the whole cap, not what is left",
+     SPRITE_SHEET_BUILDER,
+     b"                    try { bmp = loadWithin(f.Image, maximumDecodedFramePixels - retainedPixels); }\n",
+     b"                    try { bmp = loadWithin(f.Image, long.MaxValue); }\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle",
+     ("BUNDLE_DECODE_BUDGET: the WebP that crosses the remaining budget was decoded or not refused by name",
+      "BUNDLE_WIC_BUDGET: the WIC image that crosses the remaining budget was decoded or not refused by name")),
+    # The converter must hand the compositor the budget-aware loader: given the plain one, ConvertBundle decodes the
+    # crossing sprite on both of its cases (the WebP and the WIC one) before the count refuses it.
+    ("studio-followups: N-tick-decode-pixel-budget-01 the bundle converter composites through the plain loader",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Shimeji", "BundleConverter.cs"),
+     b"            if (!SpriteSheetBuilder.Build(PetEmitter.PosesToComposite(config), WebPLoader.ForDirectoryWithin(spritesDir), true,\n",
+     b"            if (!SpriteSheetBuilder.Build(PetEmitter.PosesToComposite(config), load, true,\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle",
+     ("BUNDLE_DECODE_BUDGET: the WebP that crosses the remaining budget was decoded or not refused by name",
+      "BUNDLE_WIC_BUDGET: the WIC image that crosses the remaining budget was decoded or not refused by name")),
 )
 
 CASES += (

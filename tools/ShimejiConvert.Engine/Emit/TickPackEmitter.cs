@@ -20,6 +20,9 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
     /// support. Each pose retains its source image bounds inside a top-left-aligned sheet cell.</summary>
     public static class TickPackEmitter
     {
+        // How many sprite decodes ReadSprite has started in this process (N-tick-decode-pixel-budget-01), for the
+        // self-test that proves a candidate refused by its declared size was never one of them.
+        internal static int SpriteDecodes;
         private static readonly XNamespace Ns = "https://esheep.petrucci.ch/";
         private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
         private static readonly HashSet<string> Types = Set("Stay Move Animate Sequence Select Embedded");
@@ -525,6 +528,11 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             private readonly Dictionary<string, RootBehaviour> _roots = new Dictionary<string, RootBehaviour>(StringComparer.Ordinal);
             private readonly List<string> _rootOrder = new List<string>();
             private readonly List<Frame> _frames = new List<Frame>();
+            // The pixels of every frame in _frames, decoded so far (N-tick-decode-pixel-budget-01). Every frame takes a
+            // cell of its own size on a page or the one sheet, so a member whose frames need more than the host's paged
+            // budget is refused whatever comes next (TICK_SHEET_BUDGET, or the one sheet's 4096 px sides): AddFrame
+            // refuses the frame that would cross it by its PNG header, before decoding it.
+            private long _framePixels;
             // A paged member's frames by their tile (PagedComposite), null at an empty cell; null for a one-sheet member.
             private Frame[] _pagedFrames;
             private readonly Dictionary<string, int> _frameIds = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -1651,7 +1659,15 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
                     index = _frames.Count;
                     _frames.Add(new Frame { Image = "img/" + _member + "/" + relative, Path = path, X = x, Y = y,
                         Width = bitmap.Width, Height = bitmap.Height });
-                }, source, attribute);
+                    _framePixels += (long)bitmap.Width * bitmap.Height;
+                }, source, attribute, (width, height) =>
+                {
+                    long pixels = (long)width * height;
+                    if (pixels > DesktopAICompanion.CompanionXmlValidator.MaximumPagedPixels - _framePixels)
+                        Fail(source, "TICK_DECODE_BUDGET: sprite '" + relative + "' is " + width + " x " + height + " (" + pixels
+                            + " pixels), and this member's frames already need " + _framePixels + " of the host's paged budget of "
+                            + DesktopAICompanion.CompanionXmlValidator.MaximumPagedPixels + " pixels, so it was not decoded.");
+                });
                 _frameIds.Add(key, index);
                 return index;
             }
@@ -1674,12 +1690,27 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
 
             // GDI+ calls corrupt images "Parameter is not valid" (and sometimes OutOfMemoryException). Keep the
             // actual opened file in every decoding refusal, including zero-length poses and the compositor's reread.
-            private static void ReadSprite(string path, Action<Bitmap> use, ShimejiSourceElement source = null, string attribute = null)
+            // N-tick-decode-pixel-budget-01: admitDeclaredSize sees a PNG's IHDR size BEFORE GDI+ decodes it, and refuses by
+            // throwing. A file with no PNG header is decoded as before and judged by what it decodes to.
+            private static void ReadSprite(string path, Action<Bitmap> use, ShimejiSourceElement source = null, string attribute = null,
+                Action<int, int> admitDeclaredSize = null)
             {
                 try
                 {
                     using (var input = File.OpenRead(path))
-                    using (var bitmap = new Bitmap(input)) use(bitmap);
+                    {
+                        if (admitDeclaredSize != null)
+                        {
+                            var header = new byte[24];
+                            int length = input.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+                            input.Position = 0;
+                            int width, height;
+                            if (length == header.Length && DesktopAICompanion.CompanionXmlValidator.TryReadPngDimensions(header, out width, out height))
+                                admitDeclaredSize(width, height);
+                        }
+                        System.Threading.Interlocked.Increment(ref TickPackEmitter.SpriteDecodes);
+                        using (var bitmap = new Bitmap(input)) use(bitmap);
+                    }
                 }
                 catch (FileNotFoundException missing) when (source != null)
                 {
