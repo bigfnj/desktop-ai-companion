@@ -2084,6 +2084,16 @@ namespace DesktopAICompanion.Plugins
                                 + " Studio did not request a reload. Review these files before installing again.";
                             return false;
                         }
+                        // N-studio-replacement-copies-01: retention across both names. A verified replacement whose
+                        // displaced bytes are still under the GUID-named backup found every numbered name taken
+                        // (CatalogFiles.MaximumKept of them); the oldest numbered copy gives up its name to them, so a
+                        // type folder keeps at most MaximumKept copies, all numbered, and a successful replacement leaves
+                        // no backup. A conflict above keeps everything.
+                        if (!write.KeptUnverified && !keptFile.StartsWith(CatalogTickInstall.FileName + ".kept-", StringComparison.Ordinal))
+                        {
+                            CatalogDisplaced rotated = folder.KeepInOldestName(keptFile, CatalogTickInstall.FileName, observed.Hash);
+                            keptFile = rotated.Missing ? null : rotated.Name;
+                        }
                         return true;
                     }
                 }

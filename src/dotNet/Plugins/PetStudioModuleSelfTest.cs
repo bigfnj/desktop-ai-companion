@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Text;
 using DesktopAICompanion.Modules;
@@ -694,6 +695,36 @@ namespace DesktopAICompanion.Plugins
                 ok &= Check(sb, "studio host install: a held library lease refuses a new write",
                     other != null && !Apply("busy-pet", "would create while busy", null) && error == CatalogTickInstall.BusyText &&
                     !Directory.Exists(Path.Combine(library, "busy-pet")));
+
+            // N-studio-replacement-copies-01: retention across both names. Every numbered name is taken, the copy written
+            // earliest is kept-500 (not kept-1, so the choice is by age and not by number), and the next successful
+            // replacement must leave CatalogFiles.MaximumKept numbered copies and no GUID-named backup: its displaced bytes
+            // take kept-500's name. A second one takes the next oldest, kept-1, not the copy the first one just kept.
+            string fullDir = Path.Combine(library, "full"), fullXml = Path.Combine(fullDir, CatalogTickInstall.FileName);
+            bool fullCreated = Apply("full", "version 0", null);
+            var epoch = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
+            {
+                string copy = Path.Combine(fullDir, CatalogTickInstall.FileName + ".kept-" + n);
+                File.WriteAllText(copy, "kept " + n);
+                File.SetLastWriteTimeUtc(copy, n == 500 ? epoch.AddYears(-1) : epoch.AddMinutes(n));
+            }
+            bool firstReplaced = Apply("full", null, null) && Apply("full", "version 1", seen);
+            string firstKept = kept;
+            bool secondReplaced = Apply("full", null, null) && Apply("full", "version 2", seen);
+            string secondKept = kept;
+            string[] names = Directory.GetFiles(fullDir).Select(Path.GetFileName).ToArray();
+            int numbered = names.Count(f => f.StartsWith(CatalogTickInstall.FileName + ".kept-", StringComparison.Ordinal));
+            bool othersIntact = true;
+            for (int n = 2; n <= CatalogFiles.MaximumKept; n++)
+                if (n != 500 && File.ReadAllText(Path.Combine(fullDir, CatalogTickInstall.FileName + ".kept-" + n)) != "kept " + n) othersIntact = false;
+            ok &= Check(sb, "studio host install: a replacement past the kept-copy limit keeps MaximumKept numbered copies and no backup"
+                    + " (kept " + (firstKept ?? "nothing") + ", then " + (secondKept ?? "nothing") + "; " + numbered + " numbered of " + names.Length + " files)",
+                fullCreated && firstReplaced && secondReplaced && File.ReadAllText(fullXml) == "version 2"
+                && firstKept == CatalogTickInstall.FileName + ".kept-500" && secondKept == CatalogTickInstall.FileName + ".kept-1"
+                && File.ReadAllText(Path.Combine(fullDir, firstKept)) == "version 0"
+                && File.ReadAllText(Path.Combine(fullDir, secondKept)) == "version 1"
+                && numbered == CatalogFiles.MaximumKept && names.Length == CatalogFiles.MaximumKept + 1 && othersIntact);
             return ok;
         }
 

@@ -37919,6 +37919,13 @@ CASES += (
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle",
      ("BUNDLE_DECODE_BUDGET: the WebP that crosses the remaining budget was decoded or not refused by name",
       "BUNDLE_WIC_BUDGET: the WIC image that crosses the remaining budget was decoded or not refused by name")),
+    ("studio-followups: N-studio-replacement-copies-01 a replacement past the kept-copy limit leaves its GUID-named backup",
+     COMPANION_HOST,
+     b"                            CatalogDisplaced rotated = folder.KeepInOldestName(keptFile, CatalogTickInstall.FileName, observed.Hash);\n"
+     b"                            keptFile = rotated.Missing ? null : rotated.Name;\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host install: a replacement past the kept-copy limit keeps MaximumKept numbered copies and no backup"),
 )
 
 CASES += (

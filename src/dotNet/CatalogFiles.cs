@@ -483,6 +483,43 @@ namespace DesktopAICompanion
             return new CatalogDisplaced { Name = backupName };
         }
 
+        /// <summary>
+        /// N-studio-replacement-copies-01: for a caller that bounds its kept copies, the displaced bytes
+        /// <paramref name="backupName"/> (seen to hash to <paramref name="keepSha"/>) that <see cref="KeepAs"/> left under
+        /// the backup name because every numbered name of <paramref name="name"/> was taken. A caller that replaces the
+        /// same file again and again (Studio's Install) would otherwise add one GUID-named backup per replacement with no
+        /// bound. The numbered copy written EARLIEST (its last-write time, which a replace gives the bytes it installs and
+        /// a rename keeps; ties go to the lower number) is removed through the handle that proves its bytes, and the
+        /// displaced bytes are renamed to its name through theirs, so the folder keeps <see cref="CatalogFiles.MaximumKept"/>
+        /// numbered copies and no backup. When the oldest copy cannot be proved or removed (in use, changed, unreadable),
+        /// nothing is removed and the backup name is returned, as KeepAs returned it.
+        /// </summary>
+        internal CatalogDisplaced KeepInOldestName(string backupName, string name, string keepSha)
+        {
+            var unchanged = new CatalogDisplaced { Name = backupName };
+            string oldest = null;
+            long oldestWritten = long.MaxValue;
+            for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
+            {
+                string keptName = name + ".kept-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                long written;
+                if (CatalogFiles.TryWrittenAt(Join(keptName), FinalPath, out written) && written < oldestWritten)
+                {
+                    oldest = keptName;
+                    oldestWritten = written;
+                }
+            }
+            if (oldest == null) return unchanged;
+            CatalogFileObservation seen = Observe(oldest);
+            if (seen.State != CatalogFileState.Hashed) return unchanged;
+            if (RemoveIfUnchanged(oldest, seen.Hash).Result != CatalogActResult.Done) return unchanged;
+            CatalogAct renamed = RenameIfUnchanged(backupName, keepSha, oldest);
+            if (renamed.Result == CatalogActResult.Done) return new CatalogDisplaced { Name = oldest };
+            if (renamed.Result == CatalogActResult.AlreadyAbsent) return new CatalogDisplaced { Missing = true };
+            if (renamed.Result == CatalogActResult.Exists) return unchanged;
+            return new CatalogDisplaced { Name = backupName, Unverified = true, Unresolved = true, Reason = renamed.ToString() };
+        }
+
         /// <summary>A subfolder of this folder, held the same way and required to sit directly in it. The caller keeps this
         /// folder open while the child is in use.</summary>
         internal CatalogFolderOpen OpenChild(string name)
@@ -728,6 +765,25 @@ namespace DesktopAICompanion
         private static CatalogFileObservation OversizedFile(int maximumBytes)
         {
             return new CatalogFileObservation { State = CatalogFileState.Unreadable, TooLarge = true, Reason = "larger than " + maximumBytes + " bytes" };
+        }
+
+        /// <summary>The last-write time (UTC file time) of the plain file at <paramref name="path"/>, read through a handle
+        /// that asks for attributes only and shares everything, so nothing is read or held; false when it is absent, a folder
+        /// or a link, or not directly in <paramref name="folderFinal"/> (N-studio-replacement-copies-01).</summary>
+        internal static bool TryWrittenAt(string path, string folderFinal, out long writtenUtc)
+        {
+            writtenUtc = 0;
+            using (SafeFileHandle probe = CreateFile(path, FileReadAttributes, ShareRead | ShareWrite | ShareDelete, IntPtr.Zero, OpenExisting,
+                       FileFlagOpenReparsePoint | FileFlagBackupSemantics, IntPtr.Zero))
+            {
+                if (probe.IsInvalid) return false;
+                ByHandleFileInformation information;
+                if (!GetFileInformationByHandle(probe, out information)) return false;
+                if (((FileAttributes)information.FileAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return false;
+                if (ContainmentProblem(probe, folderFinal) != null) return false;
+                writtenUtc = ((long)(uint)information.LastWriteTime.dwHighDateTime << 32) | (uint)information.LastWriteTime.dwLowDateTime;
+                return true;
+            }
         }
 
         private static bool IsFolderOrLink(string path)
