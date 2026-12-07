@@ -143,7 +143,120 @@ namespace DesktopAICompanion
             bool speakerCase = AbsentChoiceDefaultCase(sb, speakerField: true);
             bool deviceCase = AbsentChoiceDefaultCase(sb, speakerField: false);
             bool silentModule = TriggerSpeechWithoutResponderCase(sb);
-            return ok && speakerCase && deviceCase && silentModule;
+            bool copyLeg = CorruptPrimaryLeg(sb, copyFails: true);
+            bool deleteLeg = CorruptPrimaryLeg(sb, copyFails: false);
+            return ok && speakerCase && deviceCase && silentModule && copyLeg && deleteLeg;
+        }
+
+        internal const string CorruptCopyFailsLabel =
+            "settings recovery: an unreadable settings.json whose copy fails is left as it was, saves refuse while it stays unreadable, and resume once it is absent";
+        internal const string CorruptDeleteFailsLabel =
+            "settings recovery: an unreadable settings.json whose delete fails after its copy leaves both, saves refuse while it stays unreadable, and resume once it reads";
+
+        /// <summary>
+        /// F11(e) of N-hostrt-b-guard-followups-01, OBSERVED (lane setpane-1207): PreserveCorruptPrimary copies the unreadable
+        /// primary aside and then deletes it. Each leg makes one of the two steps fail on a private store with a good backup
+        /// beside it: the copy, by denying this user file creation in the folder (the lease file is made first, so the lock
+        /// still opens); the delete, by holding settings.json open for reading without delete sharing, as another program can.
+        /// Then the failure is lifted, a save is asked for while settings.json is still unreadable, and again once it is absent
+        /// (copy leg) or readable (delete leg). The label's detail records what each step left, the backup's state included,
+        /// which is recorded rather than asserted (see the lane report).
+        /// </summary>
+        private static bool CorruptPrimaryLeg(StringBuilder sb, bool copyFails)
+        {
+            string label = copyFails ? CorruptCopyFailsLabel : CorruptDeleteFailsLabel;
+            var scratch = Path.Combine(Path.GetTempPath(), "dp-pref-corrupt-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Combine(scratch, "settings.json");
+            var utf8 = new UTF8Encoding(false);
+            byte[] damaged = utf8.GetBytes("{ \"schemaVersion\": 2, \"volume\": ");
+            var deny = new System.Security.AccessControl.FileSystemAccessRule(
+                System.Security.Principal.WindowsIdentity.GetCurrent().User,
+                System.Security.AccessControl.FileSystemRights.CreateFiles,
+                System.Security.AccessControl.InheritanceFlags.None,
+                System.Security.AccessControl.PropagationFlags.None,
+                System.Security.AccessControl.AccessControlType.Deny);
+            bool denied = false;
+            FileStream holder = null;
+            void Allow()
+            {
+                if (!denied) return;
+                var info = new DirectoryInfo(scratch);
+                System.Security.AccessControl.DirectorySecurity acl = FileSystemAclExtensions.GetAccessControl(info);
+                acl.RemoveAccessRule(deny);
+                FileSystemAclExtensions.SetAccessControl(info, acl);
+                denied = false;
+            }
+            bool ok;
+            try
+            {
+                // A good backup, written by a real store elsewhere and copied in, so the leg can see what recovery does to it.
+                string donor = Path.Combine(Path.GetTempPath(), "dp-pref-donor-" + Guid.NewGuid().ToString("N"), "settings.json");
+                var donorData = new LocalData(new AppSettingsStore(donor, new string[0]));
+                if (!donorData.SetVolume(0.5)) throw new IOException("Could not write the donor settings.");
+                byte[] good = File.ReadAllBytes(donor);
+                Directory.Delete(Path.GetDirectoryName(donor), true);
+                Directory.CreateDirectory(scratch);
+                File.WriteAllBytes(path, damaged);
+                File.WriteAllBytes(path + ".bak", good);
+                File.WriteAllBytes(path + ".lock", new byte[0]);
+                if (copyFails)
+                {
+                    var info = new DirectoryInfo(scratch);
+                    System.Security.AccessControl.DirectorySecurity acl = FileSystemAclExtensions.GetAccessControl(info);
+                    acl.AddAccessRule(deny);
+                    FileSystemAclExtensions.SetAccessControl(info, acl);
+                    denied = true;
+                }
+                else holder = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+                var store = new AppSettingsStore(path, new string[0]);
+                var data = new LocalData(store);
+                double loadedVolume = data.GetVolume();
+                string[] copies = Directory.GetFiles(scratch, "settings.corrupt-*.json");
+                bool originalKept = File.Exists(path) && File.ReadAllBytes(path).AsSpan().SequenceEqual(damaged);
+                bool copyKept = copies.Length == 1 && File.ReadAllBytes(copies[0]).AsSpan().SequenceEqual(damaged);
+                string notice = data.SettingsRecoveryNotice ?? "";
+                bool noticeTrue = copyFails
+                    ? notice.Contains("A copy of the unreadable file could not be kept.", StringComparison.Ordinal)
+                    : copies.Length == 1 && notice.Contains("kept as " + copies[0], StringComparison.Ordinal);
+
+                if (copyFails) Allow();
+                else { holder.Dispose(); holder = null; }
+                bool savedUnreadable = data.SetVolume(0.7);
+                bool stillUnreadable = File.ReadAllBytes(path).AsSpan().SequenceEqual(damaged);
+
+                if (copyFails) File.Delete(path);
+                else File.WriteAllBytes(path, good);
+                bool savedAfter = data.SetVolume(0.7);
+                double reread = new LocalData(new AppSettingsStore(path, new string[0])).GetVolume();
+                string backup = !File.Exists(path + ".bak") ? "absent"
+                    : File.ReadAllBytes(path + ".bak").AsSpan().SequenceEqual(good) ? "the good backup"
+                    : File.ReadAllBytes(path + ".bak").AsSpan().SequenceEqual(damaged) ? "the unreadable primary's bytes" : "other bytes";
+                ok = Check(sb, label + " (loaded volume " + loadedVolume.ToString("0.0#", System.Globalization.CultureInfo.InvariantCulture) +
+                    "; primary kept " + originalKept + "; recovery copies " + copies.Length + (copyFails ? "" : ", same bytes " + copyKept) +
+                    "; notice true " + noticeTrue + "; LastRecoveryFile " + (store.LastRecoveryFile ?? "null") +
+                    "; load warning '" + (data.SettingsWarning ?? "") + "'; save while unreadable " + savedUnreadable +
+                    ", still unreadable " + stillUnreadable + "; save once " + (copyFails ? "absent " : "readable ") + savedAfter +
+                    ", reread volume " + reread.ToString("0.0#", System.Globalization.CultureInfo.InvariantCulture) +
+                    "; settings.json.bak now holds " + backup + ")",
+                    originalKept && (copyFails ? copies.Length == 0 : copyKept) && noticeTrue && !savedUnreadable && stillUnreadable &&
+                    savedAfter && Math.Abs(reread - 0.7) < 0.001);
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXC: " + label + ": " + ex.GetType().Name + ": " + ex.Message);
+                ok = false;
+            }
+            finally
+            {
+                holder?.Dispose();
+                try { Allow(); }
+                catch (Exception ex) { sb.AppendLine("EXC: " + label + " ACL restore: " + ex.Message); ok = false; }
+                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
+                catch (IOException ex) { sb.AppendLine("EXC: " + label + " cleanup: " + ex.Message); ok = false; }
+                catch (UnauthorizedAccessException ex) { sb.AppendLine("EXC: " + label + " cleanup: " + ex.Message); ok = false; }
+            }
+            return ok;
         }
 
         internal const string SilentModuleLabel =
