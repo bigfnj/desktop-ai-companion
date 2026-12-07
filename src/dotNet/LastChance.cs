@@ -27,21 +27,44 @@ namespace DesktopAICompanion
         internal const string ProbeMessage = "last-chance probe";
 
         private static int _handling;
+        private static Action exitStep;
 
+        internal static void RegisterExitStep(Action action)
+        {
+            Interlocked.Exchange(ref exitStep, action);
+        }
+
+        internal static void RunExitStep()
+        {
+            Action action = Interlocked.Exchange(ref exitStep, null);
+            try { if (action != null) action(); }
+            catch (Exception failure) { ReportExitFailure(failure); }
+        }
+
+        internal static void ReportExitFailure(Exception failure)
+        {
+            string line = "Fatal shutdown: exit step failed";
+            try { line = "Fatal shutdown: " + failure.Message; } catch { }
+            try { Console.Error.WriteLine(line); } catch { }
+            try { DiagnosticLog.Write(LogCategory.App, "error", null, line); } catch { }
+        }
+
+        // Main installs the domain handler before initializing WinForms. If a handle already exists,
+        // WinForms can refuse the mode change; the domain subscription above that call still applies.
         internal static void Install()
         {
             AppDomain.CurrentDomain.UnhandledException += OnUnhandled;
             try { Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException); } catch (InvalidOperationException) { }
         }
 
-        private static void OnUnhandled(object sender, UnhandledExceptionEventArgs e)
+        internal static void OnUnhandled(object sender, UnhandledExceptionEventArgs e)
         {
             Handle(e == null ? null : e.ExceptionObject as Exception, Console.Error,
                 delegate (string line) { DiagnosticLog.Write(LogCategory.App, "error", null, line); }, Environment.Exit);
         }
 
         /// <summary>Say what ended the process and end it. A second exception while the first is being handled waits for
-        /// that exit rather than racing it. Internal, with its outputs as parameters, for the self-test.</summary>
+        /// that exit rather than racing it. OnUnhandled supplies the production outputs and process exit; tests can substitute them.</summary>
         internal static void Handle(Exception ex, TextWriter error, Action<string> log, Action<int> exit)
         {
             if (Interlocked.Exchange(ref _handling, 1) != 0)
@@ -52,6 +75,7 @@ namespace DesktopAICompanion
             string line = Describe(ex);
             try { if (error != null) { error.WriteLine(line); error.Flush(); } } catch { }
             try { if (log != null) log(line + (ex == null ? "" : Environment.NewLine + ex)); } catch { }
+            RunExitStep();
             exit(ExitCode);
         }
 

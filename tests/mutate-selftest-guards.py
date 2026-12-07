@@ -771,6 +771,13 @@ CASES = (
      CORETESTS_CSPROJ, CORETESTS_DLL,
      CORETESTS, None, "Settings corrupt-primary recovery"),
 
+    ("w2-hostrt-b: C22 Save replaces an unreadable primary",
+     APPSETTINGS_STORE,
+     b"            if (result == ReadResult.Unreadable) return false;\n",
+     b"",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
+     "Settings corrupt-primary recovery: C22_UNREADABLE_SAVE: each save must refuse and preserve both files for Load."),
+
     # The legacy-lookup loop compared every candidate against a file name the list never yields,
     # so it could not fail on the regression its own message named (F383).
     ("the legacy settings lookup trusts the current directory",
@@ -5891,17 +5898,9 @@ CASES = (
     # ladder reads as BROKEN (no verdict), never as a firing.
     ("deadcode: a security self-test section throws",
      SECURITY_SELFTEST,
-     b"        private static void CheckRestartLifecycle(\n"
-     b"            ref int failures,\n"
-     b"            TextWriter output)\n"
-     b"        {\n"
-     b"            var events = new List<string>();\n",
-     b"        private static void CheckRestartLifecycle(\n"
-     b"            ref int failures,\n"
-     b"            TextWriter output)\n"
-     b"        {\n"
-     b"            var events = new List<string>();\n"
-     b"            if (events.Count == 0) throw new InvalidOperationException(\"mutation: the section throws\");\n",
+     b"            CheckRestartRequests(ref failures, output);\n"
+     b"            CheckPokeArbitration(ref failures, output);\n",
+     b"            throw new InvalidOperationException(\"mutation: the section throws\");\n",
      HOST_CSPROJ, HOST_DLL,
      SECURITY, None, "CheckRestartLifecycle threw InvalidOperationException"),
 
@@ -36924,6 +36923,18 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--hardening-selftest", "dp-hardening-selftest.txt",
      "instance slots: a read-only slot lock file is reported as an unwritable data folder"),
+    ("w2-hostrt-b: C34 the first data-root lookup escapes the startup diagnostic",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b'            try { root = resolveRoot(); }\n'
+     b'            catch (Exception ex)\n'
+     b'            {\n'
+     b'                Exception cause = ex.GetBaseException();\n'
+     b'                ReportDataRootFault("(unresolvable)", cause.GetType().Name + ": " + cause.Message, report);\n'
+     b'                return null;\n'
+     b'            }\n',
+     b"            root = resolveRoot();\n",
+     HOST_CSPROJ, HOST_DLL, "--hardening-selftest", "dp-hardening-selftest.txt",
+     "C34 first root lookup reports startup diagnostic"),
     ("fbcore: F-B21 the footer refresh returns on a withdrawn offer before repainting again",
      os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs"),
      b"            await check().ConfigureAwait(true);\n"
@@ -40478,6 +40489,174 @@ CASES += (
      ("longpath-removal: FolderThere answers true for a module folder present past 260 characters and false for one absent",
       "longpath-removal: the launch settles a placement past 260 characters by what is there")),
 )
+
+PREFERENCES_SHELL = os.path.join(REPO, "src", "Portable", "Wpf", "OptionsShell.cs")
+CASES += (
+    ("w2-hostrt-b: speaker selection is posted even when unchanged", PREFERENCES_SHELL,
+     b'if (values.TryGetValue("defaultSpeakingCompanion", out s) && s != shownSpeaker)',
+     b'if (values.TryGetValue("defaultSpeakingCompanion", out s))',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "C21 unrelated Apply preserves the speaker"),
+    ("w2-hostrt-b: trigger module is posted even when unchanged", PREFERENCES_SHELL,
+     b'if (values.TryGetValue("triggerSpeech", out s) && s != shownModule)',
+     b'if (values.TryGetValue("triggerSpeech", out s))',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "C21 unrelated Apply preserves the trigger module"),
+    ("w2-hostrt-b: audio device is posted even when unchanged", PREFERENCES_SHELL,
+     b'&& s != shownDevice && nameToGuid.TryGetValue(s, out devGuid)',
+     b'&& nameToGuid.TryGetValue(s, out devGuid)',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "C21 unrelated Apply preserves the audio device"),
+    ("w2-hostrt-b: missing module is omitted from the dropdown", PREFERENCES_SHELL,
+     b'                labels.Add(missing);\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "V04 missing module is a selectable option even on a display-name collision"),
+    ("w2-hostrt-b: missing module displays the default label", PREFERENCES_SHELL,
+     b'd["triggerSpeech"] = shownModule = speechModuleToLabel.TryGetValue(savedModule ?? "", out savedLabel)',
+     b'd["triggerSpeech"] = shownModule = speechModuleToLabel.TryGetValue(savedModule ?? "", out savedLabel) && !string.Equals(savedLabel, savedModule + " (not installed)", StringComparison.Ordinal)',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "V04 Load selects the missing module and explicit Default clears its ID"),
+    ("w2-hostrt-b: successful Apply keeps the prior audio comparison point", PREFERENCES_SHELL,
+     b'                        shownDevice = nextDevice;\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "C21 successive Applies can explicitly change selections back"),
+)
+
+# Each row runs only the headless, handle-refusing probe of the real classic pet roster.
+C20_DESIGNER = os.path.join(REPO, "src", "dotNet", "FormCompanion.Designer.cs")
+CASES += (
+    ("w2-hostrt-b C20: a fault-closed pet retains its selectable slot", W2_STARTUP,
+     b"            DetachPet(pet);\n            bornPets.Remove(pet);",
+     b"            bornPets.Remove(pet);",
+     HOST_CSPROJ, HOST_DLL, "--pet-roster-selftest", "dp-pet-roster-selftest.txt", "C20_FAULT_ROSTER"),
+    ("w2-hostrt-b C20: disposal keeps the last layered frame", C20_DESIGNER,
+     b"                lastLayeredFrame = null;\n", b"",
+     HOST_CSPROJ, HOST_DLL, "--pet-roster-selftest", "dp-pet-roster-selftest.txt", "C20_BORROWED_FRAME"),
+    ("w2-hostrt-b C20: disposal keeps the already-pushed frame", C20_DESIGNER,
+     b"                _pushedFrame = null;\n", b"",
+     HOST_CSPROJ, HOST_DLL, "--pet-roster-selftest", "dp-pet-roster-selftest.txt", "C20_BORROWED_FRAME"),
+    ("w2-hostrt-b C20: disposal leaves the last extra type owner registered", W2_STARTUP,
+     b"                registry.Decrement(entry);",
+     b"                if (entry.RefCount > 1) registry.Decrement(entry);",
+     HOST_CSPROJ, HOST_DLL, "--pet-roster-selftest", "dp-pet-roster-selftest.txt", "C20_FAREWELL_OWNER"),
+    ("w2-hostrt-b C20: explicit removal starts the farewell before detaching the slot", W2_STARTUP,
+     b"            bool bSheepRemoved = DetachPet(sheep);\n            if (bSheepRemoved) BeginFarewell(sheep);",
+     b"            bool bSheepRemoved = Array.IndexOf(sheeps, sheep, 0, iSheeps) >= 0;\n"
+     b"            if (bSheepRemoved) { BeginFarewell(sheep); DetachPet(sheep); }",
+     HOST_CSPROJ, HOST_DLL, "--pet-roster-selftest", "dp-pet-roster-selftest.txt", "C20_EXPLICIT_REMOVE"),
+    ("w2-hostrt-b C20: shutdown leaves the last root pet alive", W2_STARTUP,
+     b"            while (iSheeps > 0)", b"            while (iSheeps > 1)",
+     HOST_CSPROJ, HOST_DLL, "--pet-roster-selftest", "dp-pet-roster-selftest.txt", "C20_SHUTDOWN_ROSTER"),
+)
+
+CASES += (
+    ("w2-hostrt-b C28 child right press reaches the poke",
+     os.path.join(REPO, "src", "dotNet", "FormCompanion.cs"),
+     b'                if (Name.IndexOf("child") >= 0) return;\n', b'',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest=classic-input", "dp-module-host-selftest.txt",
+     "C28 normal child press raises neither a poke nor a debug menu"),
+    ("w2-hostrt-b C28 right press drops the identity of the clicked root",
+     os.path.join(REPO, "src", "dotNet", "FormCompanion.cs"),
+     b'                ReportPoke(this);', b'                ReportPoke(null);',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest=classic-input", "dp-module-host-selftest.txt",
+     "C28 normal root press reports the clicked pet exactly once"),
+    ("w2-hostrt-b F9: a debug-active classic child opens the debug menu",
+     os.path.join(REPO, "src", "dotNet", "FormCompanion.cs"),
+     b'else if (e.Button == MouseButtons.Right && Name.IndexOf("child") < 0)',
+     b'else if (e.Button == MouseButtons.Right)',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest=classic-input", "dp-module-host-selftest.txt",
+     "C28 a debug-active classic child press opens no menu and raises no poke"),
+)
+
+CASES += (
+    ("w2-hostrt-b C30: show the Companions result without its Settings owner",
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b"                dialog.Owner = owner;", b"                dialog.Owner = null;",
+     HOST_CSPROJ, HOST_DLL, "--companion-result-dialog-selftest", "dp-wpf-options-selftest.txt",
+     "C30 result dialog belongs to its Settings window"),
+    ("w2-hostrt-b C30: assign a result dialog to a Settings window without a native handle",
+     os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
+     b"if (owner != null && new System.Windows.Interop.WindowInteropHelper(owner).Handle != IntPtr.Zero)",
+     b"if (owner != null)",
+     HOST_CSPROJ, HOST_DLL, "--companion-result-dialog-selftest", "dp-wpf-options-selftest.txt",
+     "C30 an uncreated Settings window leaves the result unowned"),
+)
+
+
+CASES += (
+    ("w2-hostrt-b C31: discard an orderly exit delivered during initialization",
+     os.path.join(REPO, "src", "dotNet", "ProcessIcon.cs"),
+     b"private void RequestOrderlyExit()\n        {\n            ExitRequested = true;",
+     b"private void RequestOrderlyExit()\n        {",
+     HOST_CSPROJ, HOST_DLL, "--startup-exit-selftest", "dp-startup-exit-selftest.txt",
+     "C31 delivered orderly exit skips startup actions and loop"),
+    ("w2-hostrt-b C31: discard a session end delivered during initialization",
+     os.path.join(REPO, "src", "dotNet", "ProcessIcon.cs"),
+     b"internal void RequestSessionEndExit()\n        {\n            ExitRequested = true;",
+     b"internal void RequestSessionEndExit()\n        {",
+     HOST_CSPROJ, HOST_DLL, "--startup-exit-selftest", "dp-startup-exit-selftest.txt",
+     "C31 delivered session end skips startup actions and loop"),
+    ("w2-hostrt-b C31: enter the main loop after the final setup received an exit",
+     W2_PROGRAM, b"if (!pi.ExitRequested) run(lifetime);", b"run(lifetime);",
+     HOST_CSPROJ, HOST_DLL, "--startup-exit-selftest", "dp-startup-exit-selftest.txt",
+     "C31 exit during final setup skips Run"),
+)
+
+CASES += (
+    ("w2-hostrt-b C25 F4: omit the fatal shutdown step from the diagnostic log",
+     os.path.join(REPO, "src", "dotNet", "LastChance.cs"),
+     b'            try { DiagnosticLog.Write(LogCategory.App, "error", null, line); } catch { }',
+     b'            // Omit this best-effort diagnostic write.',
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
+     "C25_FATAL_STEP_DIAGNOSTIC"),
+    ("w2-hostrt-b C25: the fatal step is omitted before exit",
+     os.path.join(REPO, "src", "dotNet", "LastChance.cs"),
+     b"            RunExitStep();\n            exit(ExitCode);",
+     b"            exit(ExitCode);",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
+     "C25_FATAL_AFTER_LOG"),
+    ("w2-hostrt-b C25: the tray removal is skipped",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b"                try { removeTray(); }",
+     b"                try { GC.KeepAlive(removeTray); }",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
+     "C25_TRAY_ONCE"),
+    ("w2-hostrt-b C25: the fatal step remains registered after its first attempt",
+     os.path.join(REPO, "src", "dotNet", "LastChance.cs"),
+     b"Interlocked.Exchange(ref exitStep, null)",
+     b"Interlocked.CompareExchange(ref exitStep, null, null)",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
+     "C25_TRAY_ONCE"),
+    ("w2-hostrt-b C25: a replacement starts without a request",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b"if (request != null) startReplacement(request.ReopenPane);",
+     b"startReplacement(request == null ? null : request.ReopenPane);",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
+     ("C25_RESTART_ONCE", "C25_RESTART_HANDOFF")),
+    ("w2-hostrt-b C25: the restart request is consumed twice",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b"if (request != null) startReplacement(request.ReopenPane);",
+     b"if (request != null && Interlocked.Exchange(ref pendingRestart, null) != null) startReplacement(request.ReopenPane);",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
+     ("C25_RESTART_ONCE", "C25_RESTART_HANDOFF")),
+    ("w2-hostrt-b C25: the claimant loses the captured reopen pane",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b"if (request != null) startReplacement(request.ReopenPane);",
+     b"if (request != null) startReplacement(null);",
+     HOST_CSPROJ, HOST_DLL, "--fatal-exit-selftest", "dp-fatal-exit-selftest.txt",
+     "C25_RESTART_HANDOFF"),
+)
+
+CASES += (
+    ("w2-hostrt-b C33: clip the tray label midway through a surrogate pair",
+     os.path.join(REPO, "src", "dotNet", "TrayQuestions.cs"),
+     b"DesktopAICompanion.ModuleKit.UnicodeTextProgress.TruncateAtCodePointBoundary(t, max - 1)",
+     b"t.Substring(0, max - 1)",
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "C33_TRAY_CODE_POINT"),
+)
+
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every

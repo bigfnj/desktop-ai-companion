@@ -443,6 +443,7 @@ namespace DesktopAICompanion
             Func<bool[]> scan = TickScanForSelfTest;
             if (scan == null && Program.Mainthread == null) return false;
             Screen[] screens = Screen.AllScreens;
+            // WinForms supplies a primary-screen fallback when monitor enumeration returns none.
             if (screens.Length == 0)
             {
                 NoteFullscreenStandDown("no screens reported");
@@ -930,6 +931,7 @@ namespace DesktopAICompanion
             get
             {
                 int count = Screen.AllScreens.Length;
+                // AllScreens has at least its primary-screen fallback; a stale DisplayIndex is still possible.
                 if (count <= 0) return 0;
                 if (DisplayIndex < 0 || DisplayIndex >= count) DisplayIndex = 0;
                 return DisplayIndex;
@@ -1204,7 +1206,7 @@ namespace DesktopAICompanion
                     try { Close(); } catch { }
                     return;
                 }
-                try { Play(); }
+                try { RespawnAfterTickFault(); }
                 catch (Exception again)
                 {
                     StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.error,
@@ -1214,6 +1216,9 @@ namespace DesktopAICompanion
                 }
             }
         }
+
+        // Normal recovery plays a new spawn, which can show a window. The headless fixture records it.
+        internal virtual void RespawnAfterTickFault() { Play(); }
 
             /// <summary>
             /// After an animation is over and after a new animation was selected, this function will play the selected animation.
@@ -2280,6 +2285,7 @@ namespace DesktopAICompanion
             try
             {
                 Screen[] screens = Screen.AllScreens;
+                // WinForms supplies a fallback screen; the separate scan below can still fail or change size.
                 if (screens.Length == 0) return false;
                 bool[] blocked = FullscreenScan.BlockedMonitors(
                     Program.Mainthread != null ? Program.Mainthread.SheepHandles() : null);
@@ -2354,6 +2360,7 @@ namespace DesktopAICompanion
         private void CheckFullScreen()
         {
             Screen[] screens = Screen.AllScreens;
+            // WinForms supplies a primary-screen fallback when monitor enumeration returns none.
             if (screens.Length == 0)
             {
                 // Each early exit below leaves this companion VISIBLE over whatever is fullscreen and
@@ -2809,12 +2816,13 @@ namespace DesktopAICompanion
             }
             else if (e.Button == MouseButtons.Right && !RightPressOpensDebugMenu())
             {
+                if (Name.IndexOf("child") >= 0) return;
                 // Poking the sheep (right-click) -> a fortune. Pass THIS pet: it is the one the user clicked,
                 // and the host cannot recover that afterwards (it used to fall back to the first pet on
                 // screen, so poking pet #5 was reported as pet #1).
-                if (Program.Mainthread != null) Program.Mainthread.OnPetPoked(this);
+                ReportPoke(this);
             }
-            else if (e.Button == MouseButtons.Right)
+            else if (e.Button == MouseButtons.Right && Name.IndexOf("child") < 0)
             {
                 ContextMenuStrip cm = new ContextMenuStrip();
                 cm.Items.Add("ID." + CurrentAnimation.ID + " - " + CurrentAnimation.Name).Enabled = false;
@@ -2905,6 +2913,14 @@ namespace DesktopAICompanion
             TAnimation animation;
             return Animations != null && Animations.SheepAnimations != null && Animations.SheepAnimations.TryGetValue(id, out animation)
                 ? animation.Name : "(missing)";
+        }
+
+        // The headless mouse fixture records the same dispatch that normally reaches the running host.
+        internal Action<FormCompanion> ReportPoke = ReportPokeToHost;
+
+        private static void ReportPokeToHost(FormCompanion pet)
+        {
+            if (Program.Mainthread != null) Program.Mainthread.OnPetPoked(pet);
         }
 
         /// <summary>The window self-test's stand-in for the debug window being open (which needs the running app). Null in

@@ -2447,6 +2447,7 @@ namespace DesktopAICompanion
                 // ---- lane feature/stale-pet-xml ----
                 // Which definition the default companion runs (ActiveCompanionSource, app 1.5.1).
                 CheckActiveCompanionSource(Check, sb);
+                CheckStartupDataRoot(Check);
 
                 Check("launch switches: a misspelled self-test is refused",
                     Program.FindUnknownSwitch(new[] { "--hardening-selftes" }) == "--hardening-selftes");
@@ -3626,6 +3627,63 @@ namespace DesktopAICompanion
             public DesktopAICompanion.Modules.ModuleInfo Info { get { return _info; } }
             public void Init(DesktopAICompanion.Modules.IHost host) { }
             public void Shutdown() { }
+        }
+
+        // Exercise the startup decision without opening a dialog, acquiring real slots or writing a probe.
+        private static void CheckStartupDataRoot(Action<string, bool> check)
+        {
+            const string path = "fixture-root", lookupFault = "C34 synthetic lookup failure", probeFault = "fixture lock is read-only";
+            const string dataCaption = "Data folder not writable";
+            void Exercise(string name, bool failLookup, bool haveSlot, bool writable,
+                string expectedSteps, string expectedCaption, string expectedDetail)
+            {
+                var steps = new System.Collections.Generic.List<string>();
+                string message = null, caption = null;
+                MessageBoxIcon icon = MessageBoxIcon.None;
+                using (var token = new MemoryStream())
+                {
+                    string Resolve()
+                    {
+                        steps.Add("resolve");
+                        if (failLookup) throw new TypeInitializationException("FixturePaths", new IOException(lookupFault));
+                        return path;
+                    }
+                    bool Probe(string root, out string fault)
+                    {
+                        steps.Add(root == path ? "probe" : "wrong root");
+                        fault = writable ? null : probeFault;
+                        return writable;
+                    }
+                    IDisposable lease = null;
+                    try
+                    {
+                        lease = Program.OpenStartupSlot(Resolve,
+                            root => { steps.Add(root == path ? "acquire" : "wrong root"); return haveSlot ? token : null; },
+                            Probe, (text, title, kind) => { steps.Add("report"); message = text; caption = title; icon = kind; });
+                    }
+                    catch (TypeInitializationException ex) when (ex.InnerException is IOException && ex.InnerException.Message == lookupFault)
+                    {
+                        steps.Add("uncaught");
+                    }
+                    if (lease != null) steps.Add("continue");
+                    bool expectedMessage = expectedCaption == null ? message == null :
+                        message != null && message.Contains(expectedDetail) &&
+                        (expectedCaption == dataCaption
+                            ? icon == MessageBoxIcon.Error && message.Contains(AppPaths.DataRootOverrideEnvironmentVariable) &&
+                              message.Contains(failLookup ? "(unresolvable)" : path)
+                            : icon == MessageBoxIcon.Information);
+                    check(name, string.Join(",", steps) == expectedSteps && caption == expectedCaption &&
+                        expectedMessage && object.ReferenceEquals(lease, haveSlot ? token : null));
+                }
+            }
+            Exercise("C34 first root lookup reports startup diagnostic", true, false, false,
+                "resolve,report", dataCaption, "IOException: " + lookupFault);
+            Exercise("C34 a normal launch acquires the resolved slot without probing", false, true, false,
+                "resolve,acquire,continue", null, null);
+            Exercise("C34 a refused slot reports the unwritable root and probe detail", false, false, false,
+                "resolve,acquire,probe,report", dataCaption, probeFault);
+            Exercise("C34 a writable refused slot reports the two-instance limit", false, false, true,
+                "resolve,acquire,probe,report", "Information", "Only 2 instances are allowed.");
         }
 
         private static void CheckActiveCompanionSource(Action<string, bool> check, StringBuilder sb)

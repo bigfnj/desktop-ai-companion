@@ -367,11 +367,17 @@ namespace DesktopAICompanion.Wpf
 
         /// <summary>What an operation did and left, in full (amendment A5): every file with its reason, in a dialog that
         /// scrolls and offers the whole text to the clipboard.</summary>
-        private static void Inform(string title, string text)
+        internal void Inform(string title, string text, Action<Window> showDialog = null)
         {
             Action<string, string> seam = InformSeam;
             if (seam != null) { seam(title, text); return; }
-            BuildLeftDialog(title, text).ShowDialog();
+            Window dialog = BuildLeftDialog(title, text);
+            Window owner = Window.GetWindow(this);
+            // WPF rejects an owner whose native window has not been created or has already closed.
+            if (owner != null && new System.Windows.Interop.WindowInteropHelper(owner).Handle != IntPtr.Zero)
+                dialog.Owner = owner;
+            if (showDialog == null) dialog.ShowDialog();
+            else showDialog(dialog);
         }
 
         /// <summary>The result dialog (amendment A5): the full text in a read-only box that scrolls, no cap on the list,

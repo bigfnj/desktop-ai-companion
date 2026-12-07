@@ -26,8 +26,13 @@ namespace DesktopAICompanion
 
         public static LocalData MyData;
         public static string InitialXmlOverride = "";
-        private static int restartRequested;
-        private static string restartReopenPane;
+        // A request may deliberately have no pane. Publish its payload in the same operation as the request.
+        private sealed class RestartRequest
+        {
+            internal readonly string ReopenPane;
+            internal RestartRequest(string reopenPane) { ReopenPane = reopenPane; }
+        }
+        private static RestartRequest pendingRestart;
         /// <summary>Parsed from <c>--reopen-options=&lt;pane&gt;</c> on this launch (set by the previous
         /// instance's <see cref="LaunchReplacement"/> after a module-install restart). Consumed once, after
         /// the tray/host are up, to reopen Settings on the same pane the user was just on.</summary>
@@ -46,9 +51,15 @@ namespace DesktopAICompanion
         [STAThread]
         static void Main(string[] args)
         {
-            // FIRST, before any window or dispatch: an exception no catch takes is logged and ends the process with a named
+            // Keep this first, before startup initializes WinForms or creates a handle:
+            // an exception no catch takes is logged and ends the process with a named
             // exit, never the runtime's own message and 0xE0434352 (N-bd-host-policy-1-07). See LastChance.
             LastChance.Install();
+            if (args != null && Array.IndexOf(args, FatalExitSelfTest.Flag) >= 0)
+            {
+                Environment.ExitCode = FatalExitSelfTest.Run(args);
+                return;
+            }
             if (args != null && Array.IndexOf(args, LastChance.SelfTestFlag) >= 0)
             {
                 LastChance.ThrowForSelfTest();
@@ -63,9 +74,19 @@ namespace DesktopAICompanion
                 Environment.Exit(2);
                 return;
             }
+            if (args != null && Array.IndexOf(args, StartUp.PetRosterSelfTestFlag) >= 0)
+            {
+                Environment.Exit(StartUp.RunPetRosterSelfTest() ? 0 : 1);
+                return;
+            }
             if (args != null && Array.IndexOf(args, Plugins.PetStudioModuleSelfTest.FilesFlag) >= 0)
             {
                 Environment.Exit(Plugins.PetStudioModuleSelfTest.RunFiles() ? 0 : 1);
+                return;
+            }
+            if (args != null && Array.IndexOf(args, WpfOptionsSelfTest.PreferencesSelectionFlag) >= 0)
+            {
+                Environment.Exit(WpfOptionsSelfTest.RunPreferencesSelection() ? 0 : 1);
                 return;
             }
             // net10 no longer reads DPI awareness from app.config's ApplicationConfigurationSection
@@ -119,6 +140,10 @@ namespace DesktopAICompanion
                         DesktopAICompanion.Plugins.ModuleConventionSelfTest.Run(conventionModuleId) ? 0 : 1);
                 }
             }
+            if (args != null && Array.IndexOf(args, Plugins.ModuleHostSelfTest.ClassicInputFlag) >= 0)
+            {
+                Environment.Exit(Plugins.ModuleHostSelfTest.RunClassicInput() ? 0 : 1);
+            }
             if (args != null && Array.IndexOf(args, "--module-host-selftest") >= 0)
             {
                 Environment.Exit(DesktopAICompanion.Plugins.ModuleHostSelfTest.Run() ? 0 : 1);
@@ -155,6 +180,8 @@ namespace DesktopAICompanion
             {
                 Environment.Exit(DesktopAICompanion.Plugins.PetStudioModuleSelfTest.Run() ? 0 : 1);
             }
+            if (args != null && Array.IndexOf(args, WpfOptionsSelfTest.ResultDialogFlag) >= 0)
+                Environment.Exit(WpfOptionsSelfTest.RunResultDialog() ? 0 : 1);
             // WPF settings shell (S5b): the schema renderer + Load/Save round-trip, headless on the STA thread.
             if (args != null && Array.IndexOf(args, "--wpf-options-selftest") >= 0)
             {
@@ -176,6 +203,10 @@ namespace DesktopAICompanion
                 Environment.Exit(DesktopAICompanion.DesktopWindows.SelfTest() ? 0 : 1);
             }
             // BUG-001 recovery wiring: the TaskbarCreated listener and the WM_CLOSE orderly exit.
+            if (args != null && Array.IndexOf(args, ProcessIcon.StartupExitTestFlag) >= 0)
+            {
+                Environment.Exit(ProcessIcon.StartupExitSelfTest() ? 0 : 1);
+            }
             if (args != null && Array.IndexOf(args, "--traywatcher-selftest") >= 0)
             {
                 Environment.Exit(DesktopAICompanion.ProcessIcon.SelfTest() ? 0 : 1);
@@ -314,36 +345,9 @@ namespace DesktopAICompanion
                 ResourceChurnSelfTestActive = true;
             }
 
-            IDisposable instanceLease = TryAcquireInstanceSlot();
-            if (instanceLease == null)
-            {
-                // Two facts hid behind one null (RA-247): both slots are held, or the data root cannot be
-                // written -- CrossSessionLock.TryAcquire answers null for a held mutex, a lock file it could
-                // not open in time AND an UnauthorizedAccessException from creating the directory. A portable
-                // copy unzipped into Program Files (the README says "unzip anywhere") was therefore told a
-                // second instance was running, with no instance running and no log to say otherwise, because
-                // the log lives in the very root that could not be written. The probe below asks the second
-                // question directly, so the message names the folder and what to do about it.
-                string dataRootFault;
-                if (!TryProbeDataRootWritable(out dataRootFault))
-                {
-                    MessageBox.Show(
-                        "DesktopAICompanion cannot write to its data folder, so it cannot start:\r\n" +
-                        SafeDataRoot() + "\r\n\r\n" + dataRootFault + "\r\n\r\n" +
-                        "A portable copy keeps its data beside the executable: move it to a folder you can " +
-                        "write to, or set " + AppPaths.DataRootOverrideEnvironmentVariable + " to one.",
-                        "Data folder not writable",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error);
-                    return;
-                }
-                MessageBox.Show(
-                    "Application is already running! Only 2 instances are allowed.",
-                    "Information",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Information);
-                return;
-            }
+            IDisposable instanceLease = OpenStartupSlot(() => AppPaths.DataRoot, TryAcquireInstanceSlot,
+                TryProbeDataRootWritable, (message, caption, icon) => MessageBox.Show(message, caption, MessageBoxButtons.OK, icon));
+            if (instanceLease == null) return;
             try
             {
                 // Rotate the diagnostic log before anything worth recording happens, and only once this
@@ -445,45 +449,39 @@ namespace DesktopAICompanion
                 // Show the system tray icon.
                 using (ProcessIcon pi = new ProcessIcon())
                 {
+                    RegisterFatalExit(pi.RemoveForFatalExit, StartReplacement);
                     pi.Display();
 
                     RuntimeResourceChurn resourceChurnRunner = null;
+                    System.Windows.Forms.Timer openTimer = null;
                     try
                     {
-                        Mainthread = new StartUp(pi);
-                        if (resourceChurn != null)
-                            resourceChurnRunner =
-                                new RuntimeResourceChurn(
-                                    Mainthread,
-                                    resourceChurn);
-
-                        // A restart-to-activate-a-module relaunch: reopen Settings once the message loop is
-                        // actually pumping (opening a modal dialog here, before Application.Run(), is not a
-                        // supported ordering) rather than synchronously, matching the Timer-deferred pattern
-                        // used elsewhere in this codebase for "run once the loop is up" work.
-                        if (!string.IsNullOrEmpty(ReopenOptionsPane))
-                        {
-                            string paneToOpen = ReopenOptionsPane;
-                            ReopenOptionsPane = null;
-                            var openTimer = new System.Windows.Forms.Timer { Interval = 1 };
-                            openTimer.Tick += delegate
+                        RunHostStartup(pi,
+                            delegate { Mainthread = new StartUp(pi); },
+                            delegate
                             {
-                                openTimer.Stop();
-                                openTimer.Dispose();
-                                DesktopAICompanion.Wpf.OptionsShell.Open(paneToOpen);
-                            };
-                            openTimer.Start();
-                        }
-
-                        // Make sure the application runs!
-                        // WITH a hidden main form: see AppLifetime. Without one, Restart Manager cannot
-                        // close the app for an installer, and the windows it does close leave the process
-                        // alive with no tray icon.
-                        using (var lifetime = new AppLifetime())
-                            Application.Run(lifetime);
+                                if (resourceChurn != null)
+                                    resourceChurnRunner = new RuntimeResourceChurn(Mainthread, resourceChurn);
+                                if (!string.IsNullOrEmpty(ReopenOptionsPane))
+                                {
+                                    string paneToOpen = ReopenOptionsPane;
+                                    ReopenOptionsPane = null;
+                                    openTimer = new System.Windows.Forms.Timer { Interval = 1 };
+                                    openTimer.Tick += delegate
+                                    {
+                                        openTimer.Stop();
+                                        openTimer.Dispose();
+                                        openTimer = null;
+                                        if (!pi.ExitRequested) DesktopAICompanion.Wpf.OptionsShell.Open(paneToOpen);
+                                    };
+                                    openTimer.Start();
+                                }
+                            },
+                            delegate(AppLifetime lifetime) { Application.Run(lifetime); });
                     }
                     finally
                     {
+                        if (openTimer != null) openTimer.Dispose();
                         if (resourceChurnRunner != null)
                             resourceChurnRunner.Dispose();
                         if (Mainthread != null) Mainthread.Dispose();
@@ -496,8 +494,22 @@ namespace DesktopAICompanion
             {
                 CompleteInstanceLifecycle(
                     instanceLease,
-                    ConsumeRestartRequest,
                     LaunchReplacement);
+            }
+        }
+
+        // Initialization and form creation may pump installer messages. A delivered exit must survive
+        // the return from the nested pump, even when Application.Exit had no outer loop to end.
+        internal static void RunHostStartup(ProcessIcon pi, Action initialize, Action prepare, Action<AppLifetime> run)
+        {
+            if (pi.ExitRequested) return;
+            initialize();
+            if (pi.ExitRequested) return;
+            using (var lifetime = new AppLifetime(pi.RequestSessionEndExit))
+            {
+                if (pi.ExitRequested) return;
+                prepare();
+                if (!pi.ExitRequested) run(lifetime);
             }
         }
 
@@ -508,13 +520,14 @@ namespace DesktopAICompanion
         {
             if (args == null) return null;
             string[] known = {
-                FactoryReset.Flag, "--pettyperegistry-selftest", "--hardening-selftest", "--audio-selftest",
-                "--module-host-selftest", "--fortunes-selftest", "--fortunes-engine-selftest",
+                StartUp.PetRosterSelfTestFlag, FactoryReset.Flag, "--pettyperegistry-selftest", "--hardening-selftest", "--audio-selftest",
+                "--module-host-selftest", Plugins.ModuleHostSelfTest.ClassicInputFlag, "--fortunes-selftest", "--fortunes-engine-selftest",
                 "--fortunes-smart-progress-selftest", "--aibrain-selftest", "--petstudio-selftest", Plugins.PetStudioModuleSelfTest.FilesFlag,
-                "--wpf-options-selftest", "--trayquestions-selftest", "--fullscreen-selftest",
-                "--desktopwindows-selftest", "--traywatcher-selftest", "--catalog-selftest", "--catalog-gallery-selftest", "--catalog-peer",
+                WpfOptionsSelfTest.PreferencesSelectionFlag,
+                WpfOptionsSelfTest.ResultDialogFlag, "--wpf-options-selftest", "--trayquestions-selftest", "--fullscreen-selftest",
+                "--desktopwindows-selftest", "--traywatcher-selftest", ProcessIcon.StartupExitTestFlag, "--catalog-selftest", "--catalog-gallery-selftest", "--catalog-peer",
                 "--online-selftest", "--security-selftest", "--resource-churn-selftest",
-                Shimeji.ParityRunCommand.Flag, Shimeji.ShimejiWindowSelfTest.Flag, LastChance.SelfTestFlag
+                Shimeji.ParityRunCommand.Flag, Shimeji.ShimejiWindowSelfTest.Flag, LastChance.SelfTestFlag, FatalExitSelfTest.Flag
             };
             foreach (string arg in args)
             {
@@ -589,13 +602,12 @@ namespace DesktopAICompanion
         /// same as a normal launch.</param>
         internal static void RequestRestart(string reopenPane = null)
         {
-            restartReopenPane = reopenPane;
-            Interlocked.Exchange(ref restartRequested, 1);
+            Interlocked.Exchange(ref pendingRestart, new RestartRequest(reopenPane));
         }
 
         /// <summary>The pane title threaded into the next <see cref="LaunchReplacement"/>'s
         /// <c>--reopen-options=</c> argument, for self-test verification only.</summary>
-        internal static string RestartReopenPaneForSelfTest { get { return restartReopenPane; } }
+        internal static string RestartReopenPaneForSelfTest { get { return Volatile.Read(ref pendingRestart)?.ReopenPane; } }
 
         internal static bool TryRequestRestartAfterSave(
             Func<bool> save,
@@ -611,37 +623,30 @@ namespace DesktopAICompanion
 
         internal static void CompleteInstanceLifecycle(
             IDisposable instanceLease,
-            Func<bool> consumeRestartRequest,
-            Action launchReplacement)
+            Action<string> launchReplacement)
         {
             if (instanceLease == null)
                 throw new ArgumentNullException("instanceLease");
-            if (consumeRestartRequest == null)
-                throw new ArgumentNullException("consumeRestartRequest");
             if (launchReplacement == null)
                 throw new ArgumentNullException("launchReplacement");
 
             instanceLease.Dispose();
-            if (consumeRestartRequest())
-                launchReplacement();
+            LaunchRequestedReplacement(launchReplacement);
         }
 
-        private static bool ConsumeRestartRequest()
+        // Once one thread claims this request, the other cannot repeat its launch. A fatal exit need not wait
+        // for an orderly launch already in flight; the OS might not have created that process yet.
+        private static void LaunchRequestedReplacement(Action<string> startReplacement)
         {
-            return Interlocked.Exchange(ref restartRequested, 0) != 0;
+            RestartRequest request = Interlocked.Exchange(ref pendingRestart, null);
+            if (request != null) startReplacement(request.ReopenPane);
         }
 
-        private static void LaunchReplacement()
+        private static void LaunchReplacement(string reopenPane)
         {
             try
             {
-                ProcessStartInfo info;
-                using (Process self = Process.GetCurrentProcess())
-                    info = ReplacementStartInfo(Application.ExecutablePath, restartReopenPane, self.Id, StartTicksOf(self));
-                using (Process replacement = Process.Start(info))
-                {
-                    // Release only our process handle. The replacement keeps running.
-                }
+                StartReplacement(reopenPane);
             }
             catch (Exception ex)
             {
@@ -654,11 +659,34 @@ namespace DesktopAICompanion
             }
         }
 
+        /// <summary>The fatal thread can own neither the instance lease nor the UI. Only the native tray removal
+        /// and a replacement already requested by this process belong here. A tray failure still permits restart.</summary>
+        internal static void RegisterFatalExit(Action removeTray, Action<string> startReplacement)
+        {
+            LastChance.RegisterExitStep(delegate
+            {
+                try { removeTray(); }
+                catch (Exception failure) { LastChance.ReportExitFailure(failure); }
+                LaunchRequestedReplacement(startReplacement);
+            });
+        }
+
+        private static void StartReplacement(string reopenPane)
+        {
+            ProcessStartInfo info;
+            using (Process self = Process.GetCurrentProcess())
+                info = ReplacementStartInfo(Application.ExecutablePath, reopenPane, self.Id, StartTicksOf(self));
+            using (Process replacement = Process.Start(info))
+            {
+                // Release only our process handle. The replacement keeps running.
+            }
+        }
+
         /// <summary>
         /// The replacement's start (N-audit-1201-F-C29): <c>--reopen-options=</c> as before, and
         /// <c>--replaces-process=&lt;pid&gt;:&lt;start ticks&gt;</c>, this process's id and its start time (UTC ticks, 0 when it
         /// could not be read). The replacement waits for this process to exit, bounded, before its launch-time module removals
-        /// and update swaps (StartUp.ApplyPendingModuleChanges): it was launched the moment the instance lease was released, so
+        /// and update swaps (StartUp.ApplyPendingModuleChanges): even on an orderly restart the instance lease can be released while
         /// a module DLL this process had loaded (a foreground thread a module left, a slow shutdown) could still block the
         /// Directory.Move the swap makes, and the update stayed staged with the reason in the log only. The start time keeps a
         /// reused process id from being waited for; with no start time (0) the replacement waits for nothing at all. Pure.
@@ -771,7 +799,12 @@ namespace DesktopAICompanion
         /// its file lease; null when it is held elsewhere or the data root cannot be written.</summary>
         internal static IDisposable TryAcquireInstanceSlot(int slot, int timeoutMilliseconds)
         {
-            string path = InstanceSlotPath(slot);
+            return TryAcquireInstanceSlot(AppPaths.DataRoot, slot, timeoutMilliseconds);
+        }
+
+        private static IDisposable TryAcquireInstanceSlot(string root, int slot, int timeoutMilliseconds)
+        {
+            string path = InstanceSlotPath(root, slot);
             IDisposable lease = CrossSessionLock.TryAcquire(
                 CrossSessionLock.BuildGlobalMutexName("Instance" + slot, path),
                 path,
@@ -808,7 +841,45 @@ namespace DesktopAICompanion
             }
         }
 
-        private static IDisposable TryAcquireInstanceSlot()
+        internal delegate bool DataRootProbe(string root, out string fault);
+
+        // A failed first lookup has no slot or log yet. Report it before attempting either.
+        internal static IDisposable OpenStartupSlot(Func<string> resolveRoot, Func<string, IDisposable> acquireSlot,
+            DataRootProbe probeWritable, Action<string, string, MessageBoxIcon> report)
+        {
+            string root;
+            try { root = resolveRoot(); }
+            catch (Exception ex)
+            {
+                Exception cause = ex.GetBaseException();
+                ReportDataRootFault("(unresolvable)", cause.GetType().Name + ": " + cause.Message, report);
+                return null;
+            }
+
+            IDisposable lease = acquireSlot(root);
+            if (lease != null) return lease;
+
+            // A refused slot can also mean its lock file or directory could not be written (RA-247).
+            string dataRootFault;
+            if (!probeWritable(root, out dataRootFault))
+            {
+                ReportDataRootFault(root, dataRootFault, report);
+                return null;
+            }
+            report("Application is already running! Only 2 instances are allowed.", "Information", MessageBoxIcon.Information);
+            return null;
+        }
+
+        private static void ReportDataRootFault(string root, string fault, Action<string, string, MessageBoxIcon> report)
+        {
+            report("DesktopAICompanion cannot write to its data folder, so it cannot start:\r\n" +
+                (root ?? "(unknown)") + "\r\n\r\n" + fault + "\r\n\r\n" +
+                "A portable copy keeps its data beside the executable: move it to a folder you can " +
+                "write to, or set " + AppPaths.DataRootOverrideEnvironmentVariable + " to one.",
+                "Data folder not writable", MessageBoxIcon.Error);
+        }
+
+        private static IDisposable TryAcquireInstanceSlot(string root)
         {
             // A held slot is a definite answer, so it is asked with no wait first (RA-250): the second
             // allowed instance used to sit for the whole 1000 ms lease timeout on slot 1, which a live
@@ -817,10 +888,10 @@ namespace DesktopAICompanion
             // a transient failure to open a free slot's lock file, so a slot that answered "held" at once
             // is retried at length only when neither slot could be taken immediately, which is the refusal
             // path or a transient, never the second instance's normal start.
-            IDisposable lease = TryAcquireInstanceSlot(1, 0) ?? TryAcquireInstanceSlot(2, 0);
+            IDisposable lease = TryAcquireInstanceSlot(root, 1, 0) ?? TryAcquireInstanceSlot(root, 2, 0);
             if (lease != null) return lease;
-            lease = TryAcquireInstanceSlot(1, InstanceSlotTimeoutMilliseconds);
-            return lease ?? TryAcquireInstanceSlot(2, InstanceSlotTimeoutMilliseconds);
+            lease = TryAcquireInstanceSlot(root, 1, InstanceSlotTimeoutMilliseconds);
+            return lease ?? TryAcquireInstanceSlot(root, 2, InstanceSlotTimeoutMilliseconds);
         }
 
         /// <summary>
@@ -894,12 +965,6 @@ namespace DesktopAICompanion
                 fault = ex.GetType().Name + ": " + ex.Message;
                 return false;
             }
-        }
-
-        private static string SafeDataRoot()
-        {
-            try { return AppPaths.DataRoot ?? "(unknown)"; }
-            catch (Exception ex) { return "(unresolvable: " + ex.Message + ")"; }
         }
 
         // ONE Main. The #else branch that sat here was the upstream Store build's entry point: it named a

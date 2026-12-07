@@ -1,0 +1,212 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace DesktopAICompanion
+{
+    public partial class FormCompanion
+    {
+        // No form in this fixture may acquire a native window, even if a future engine change tries to show it.
+        internal sealed class RosterProbe : FormCompanion
+        {
+            internal static bool WindowRequested;
+            internal int Respawns;
+            internal bool RefuseRespawn;
+
+            internal RosterProbe(Animations animations, Xml xml) : base(animations, xml) { }
+            protected override void CreateHandle()
+            {
+                WindowRequested = true;
+                throw new InvalidOperationException("The roster fixture tried to create a window.");
+            }
+            internal override void RespawnAfterTickFault()
+            {
+                Respawns++;
+                if (RefuseRespawn) throw new InvalidOperationException("Synthetic recovery failure.");
+            }
+            internal void Borrow(Image frame)
+            {
+                RenderCurrentFrame(frame);
+                // A real layered-window push caches this borrowed frame. Seed it without opening a window.
+                _pushedFrame = frame;
+            }
+            internal Image LastPushedFrame { get { return _pushedFrame; } }
+            internal void AlreadyPlayingFarewell() { CurrentAnimation.ID = Animations.AnimationKill = 1; }
+        }
+    }
+
+    public sealed partial class StartUp
+    {
+        internal const string PetRosterSelfTestFlag = "--pet-roster-selftest";
+
+        // Initializes the ordinary roster fields without starting the tray, modules, or a timer.
+        private StartUp() { }
+
+        internal static bool RunPetRosterSelfTest()
+        {
+            var output = new StringBuilder();
+            bool passed = true;
+            void Check(string label, Func<bool> exercise)
+            {
+                bool ok = false;
+                try { ok = exercise() && !FormCompanion.RosterProbe.WindowRequested; }
+                catch (Exception ex) { output.AppendLine(ex.ToString()); }
+                output.AppendLine((ok ? "PASS: " : "FAIL: ") + label);
+                passed &= ok;
+            }
+
+            string root = Path.Combine(Path.GetTempPath(), "pet-roster-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            LocalData saved = Program.MyData;
+            try
+            {
+                using (var hash = SHA256.Create())
+                using (var stream = File.OpenRead(typeof(StartUp).Assembly.Location))
+                    output.AppendLine("ROSTER_HOST_SHA256=" + BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "").ToLowerInvariant());
+
+                var store = new AppSettingsStore(Path.Combine(root, "settings.json"), new string[0]);
+                Program.MyData = new LocalData(store);
+
+                Check("C20_FAULT_ROSTER", delegate
+                {
+                    var host = new StartUp();
+                    using (var xml = ProbeXml())
+                    using (var animations = new Animations(xml))
+                    using (var broken = new FormCompanion.RosterProbe(animations, xml))
+                    using (var other = new FormCompanion.RosterProbe(animations, xml))
+                    using (var defaultPet = new FormCompanion.RosterProbe(animations, xml))
+                    {
+                        var extra = host.registry.Add("fixture-extra", xml, animations);
+                        host.AdmitPet(broken, extra);
+                        host.AdmitPet(other, extra);
+                        host.AdmitPet(defaultPet, null);
+                        host.PersistMix();
+                        var savedMix = Program.MyData.GetPetMix();
+                        // No frame sequence was supplied. NextStep throws inside the actual classic timer catch.
+                        bool first = !broken.StepForSelfTest() && !broken.IsDisposed && host.iSheeps == 3;
+                        bool second = !broken.StepForSelfTest() && !broken.IsDisposed && host.iSheeps == 3;
+                        bool third = !broken.StepForSelfTest() && broken.IsDisposed && broken.Respawns == 2;
+                        // The default pet fails its first recovery, reaching the second close site in that catch.
+                        defaultPet.RefuseRespawn = true;
+                        bool recovery = !defaultPet.StepForSelfTest() && defaultPet.IsDisposed && defaultPet.Respawns == 1;
+                        var live = host.OnScreenMix();
+                        return first && second && third && recovery && host.iSheeps == 1 &&
+                            live.Count == 1 && live[0].Id == extra.Id && live[0].Count == 1 &&
+                            ReferenceEquals(host.DefaultSpeaker(), other) && !other.Visible &&
+                            AppSettingsDocument.PetMixEquals(savedMix, new LocalData(store).GetPetMix());
+                    }
+                });
+                Check("C20_BORROWED_FRAME", delegate
+                {
+                    using (var xml = ProbeXml())
+                    using (var animations = new Animations(xml))
+                    using (var a = new FormCompanion.RosterProbe(animations, xml))
+                    using (var b = new FormCompanion.RosterProbe(animations, xml))
+                    {
+                        Bitmap frame = xml.GetSpriteFrame(0, false);
+                        a.Borrow(frame);
+                        b.Borrow(frame);
+                        bool both = ReferenceEquals(a.TickFrameForSelfTest, frame) && ReferenceEquals(b.TickFrameForSelfTest, frame) &&
+                            ReferenceEquals(a.LastPushedFrame, frame) && ReferenceEquals(b.LastPushedFrame, frame);
+                        a.Close();
+                        return both && a.TickFrameForSelfTest == null && a.LastPushedFrame == null &&
+                            ReferenceEquals(b.TickFrameForSelfTest, frame) && ReferenceEquals(b.LastPushedFrame, frame) &&
+                            frame.GetPixel(0, 0).ToArgb() == Color.Coral.ToArgb();
+                    }
+                });
+                Check("C20_FAREWELL_OWNER", delegate
+                {
+                    var host = new StartUp();
+                    using (var xml = ProbeXml())
+                    using (var animations = new Animations(xml))
+                    using (var a = new FormCompanion.RosterProbe(animations, xml))
+                    using (var b = new FormCompanion.RosterProbe(animations, xml))
+                    {
+                        var extra = host.registry.Add("fixture-farewell", xml, animations, true);
+                        host.AdmitPet(a, extra);
+                        host.AdmitPet(b, extra);
+                        host.bornPets.Add(a);
+                        int releases = 0;
+                        host.registry.EntryDisposed = ignored => releases++;
+                        a.AlreadyPlayingFarewell();
+                        bool retired = host.KillSheep(a) && !a.IsDisposed && extra.RefCount == 2 &&
+                            host.OnScreenMix().Count == 0 && !host.KillSheep(a);
+                        a.Close();
+                        a.Dispose();
+                        bool survived = extra.RefCount == 1 && !host.bornPets.Contains(a) &&
+                            extra.Xml.GetSpriteFrame(0, false).GetPixel(0, 0).ToArgb() == Color.Coral.ToArgb();
+                        host.RetireTickPet(b);
+                        return retired && survived && extra.RefCount == 0 && releases == 1 &&
+                            extra.Xml == null && host.iSheeps == 0;
+                    }
+                });
+                Check("C20_EXPLICIT_REMOVE", delegate
+                {
+                    var host = new StartUp();
+                    using (var xml = ProbeXml())
+                    using (var animations = new Animations(xml))
+                    using (var first = new FormCompanion.RosterProbe(animations, xml))
+                    using (var second = new FormCompanion.RosterProbe(animations, xml))
+                    {
+                        bool? detachedAtFirstClose = null;
+                        first.Disposed += delegate
+                        {
+                            // Kill can call both Close and Dispose. A second notification must not replace the first.
+                            if (!detachedAtFirstClose.HasValue)
+                                detachedAtFirstClose = host.iSheeps == 1 && ReferenceEquals(host.sheeps[0], second);
+                        };
+                        host.AdmitPet(first, null);
+                        host.AdmitPet(second, null);
+                        host.PersistMix();
+                        bool removed = host.KillSheep(first);
+                        var mix = new LocalData(store).GetPetMix();
+                        bool durable = mix.Count == 1 && mix[0].Count == 1 && string.IsNullOrEmpty(mix[0].Id);
+                        host.reloadInProgress = true;
+                        host.KillSheep(second);
+                        return removed && detachedAtFirstClose == true && durable && !host.KillSheep(first) &&
+                            AppSettingsDocument.PetMixEquals(mix, new LocalData(store).GetPetMix());
+                    }
+                });
+                Check("C20_SHUTDOWN_ROSTER", delegate
+                {
+                    var host = new StartUp();
+                    using (var xml = ProbeXml())
+                    using (var animations = new Animations(xml))
+                    using (var a = new FormCompanion.RosterProbe(animations, xml))
+                    using (var b = new FormCompanion.RosterProbe(animations, xml))
+                    {
+                        host.AdmitPet(a, null);
+                        host.AdmitPet(b, null);
+                        host.PersistMix();
+                        var before = new LocalData(store).GetPetMix();
+                        host.shuttingDown = true;
+                        host.RetireAllPets();
+                        return a.IsDisposed && b.IsDisposed && host.iSheeps == 0 && before.Count == 1 &&
+                            before[0].Count == 2 && AppSettingsDocument.PetMixEquals(before, new LocalData(store).GetPetMix());
+                    }
+                });
+            }
+            catch (Exception ex) { passed = false; output.AppendLine("EXC: " + ex); }
+            finally
+            {
+                Program.MyData = saved;
+                Directory.Delete(root, true);
+            }
+            output.AppendLine(passed ? "RESULT=PASS" : "RESULT=FAIL");
+            File.WriteAllText(Path.Combine(Path.GetTempPath(), "dp-pet-roster-selftest.txt"), output.ToString());
+            Console.Write(output.ToString());
+            return passed;
+        }
+
+        private static Xml ProbeXml()
+        {
+            var frame = new Bitmap(2, 2);
+            frame.SetPixel(0, 0, Color.Coral);
+            return new Xml(new List<Bitmap> { frame }, 2, 2, true);
+        }
+    }
+}

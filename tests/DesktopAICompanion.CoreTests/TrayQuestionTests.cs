@@ -14,6 +14,19 @@ namespace DesktopAICompanion
     /// </summary>
     internal static partial class Program
     {
+        private static void TestTrayMenuQuestionText()
+        {
+            string prefix = new string('a', 46);
+            const string face = "\U0001F642";
+            AssertTrue(TrayQuestionRules.ShortQuestionText(prefix + face + "tail") == prefix + "\u2026",
+                "C33_TRAY_CODE_POINT: clipping a two-unit character must keep its halves together.");
+            AssertTrue(TrayQuestionRules.ShortQuestionText("  " + prefix + face + "  ") == prefix + face,
+                "C33_TRAY_FITS: a complete pair within the label budget must remain intact.");
+            AssertTrue(TrayQuestionRules.ShortQuestionText(prefix + "  more") == prefix + "\u2026" &&
+                TrayQuestionRules.ShortQuestionText(null) == "",
+                "C33_TRAY_TRIM: trim the label and its retained prefix.");
+        }
+
         private static readonly DateTimeOffset TrayEpoch = new DateTimeOffset(2026, 12, 1, 16, 0, 0, TimeSpan.Zero);
 
         /// <summary>A card that records what the arbiter asks of it. Throws from Show while <see cref="Fails"/>, the way the

@@ -195,15 +195,6 @@ Assert-True (
     $formPetSource.Contains('DesktopGeometry.TryScaleWindowRelativeX(')
 ) 'window following rejects collapsed rectangles and uses safe relative scaling'
 
-# A poke must be attributed to the pet the user actually clicked. Only FormCompanion knows which one that is, and
-# the host cannot recover it afterwards -- it falls back to the first pet on screen, so dropping `this` here
-# silently reports a poke on pet #5 as a poke on pet #1. Invisible while every speaker broadcasts through
-# SayAll, and wrong the instant anything reacts per pet, which is exactly where this is heading.
-Assert-True (
-    $formPetSource.Contains('OnPetPoked(this)') -and
-    -not ($formPetSource -match 'OnPetPoked\(\s*\)')
-) 'a poke is attributed to the pet that was actually clicked'
-
 Assert-True (
     # S4b: the AI-brain tray items (Ask / Enable-Disable) moved out of the base with the AI-brain module,
     # so the base context menu no longer carries any AI tray label. The Test Speech item stays.
@@ -1969,6 +1960,18 @@ $hardeningOwnSource = Get-Content -LiteralPath $MyInvocation.MyCommand.Path -Raw
 # Line-start calls only, which excludes this file's own `function Assert-True` definition and the one
 # comment that names it. The pattern is written mid-line on purpose so it cannot match itself.
 $assertSiteCount = ([regex]::Matches($hardeningOwnSource, '(?m)^[ \t]*Assert-True')).Count
+# Doc-count drift is tolerated only because it is the final assertion. Read command nodes so
+# quoted examples and comments cannot stand in for the check, or hide a later call.
+$hardeningAssertions = @($MyInvocation.MyCommand.ScriptBlock.Ast.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Assert-True'
+}, $true))
+$docCountAssertions = @($hardeningAssertions | Where-Object {
+    $_.CommandElements.Count -gt 1 -and
+        $_.CommandElements[1].Extent.Text -ceq '([int] $documentedInvariants.Groups[1].Value -eq $assertSiteCount)'
+})
+Assert-True ($docCountAssertions.Count -eq 1 -and $docCountAssertions[0] -eq $hardeningAssertions[-1]) (
+    'runtime-hardening-selftest.ps1 checks the documented source-invariant count after every other assertion')
 $selfTestsSource = Get-Content -LiteralPath (Join-Path $testsRoot 'Invoke-SelfTests.ps1') -Raw
 # The separate per-flag grading floors can contain the same keys. Count only the executable manifest.
 $flagTokens = $null
@@ -1981,6 +1984,173 @@ if ($flagErrors.Count -or $declaredFlags.Count -ne 1) { throw 'Expected one top-
 $flagTables = @($declaredFlags[0].Right.FindAll({ param($node) $node -is [Management.Automation.Language.HashtableAst] }, $false))
 if ($flagTables.Count -ne 1) { throw 'Expected one literal self-test flag table.' }
 $selfTestFlagCount = $flagTables[0].KeyValuePairs.Count
+
+# Every host selector needs an aggregate entry, a registered parent, or a named reason to run separately.
+# Inline switches live in Program.cs. Other src files can declare their selector with a string constant.
+# Read actual tokens so comments, examples and argument fixtures (such as --module-selftest=fixture) do not enroll a mode.
+$hostSelectors = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+$selectorTokens = [regex]@'
+(?xs)
+    // [^\r\n]* | /\* .*? (?: \*/ | \z )
+  | (?<quotes>"{3,})(?!").*?\k<quotes>
+  | (?:(?<declaration>\bconst\s+string\s+\w+\s*=\s*)|(?<argument>\b(?:Array\.IndexOf\(\s*args\s*,\s*|arg\.StartsWith\(\s*)))?@?"(?<selector>--[a-zA-Z0-9_-]+(?:=[a-zA-Z0-9_-]*)?)"
+  | @\$?"(?:""|[^"])*" | "(?:\\.|[^"\\\r\n])*" | '(?:\\.|[^'\\\r\n])*'
+'@
+foreach ($file in @(Get-TrackedFiles -GitArguments 'ls-files','-co','--exclude-standard','--','src/*.cs')) {
+    $isProgram = $file -ceq 'src/dotNet/Program.cs'
+    $text = [IO.File]::ReadAllText((Join-Path $repoRoot $file))
+    if (!$text.Contains('"--') -or (!$isProgram -and $text -notmatch '\bconst\s+string\b')) { continue }
+    if ($isProgram) {
+        $known = [regex]::Matches($text, '(?ms)^[ \t]*string\[\]\s+known\s*=\s*\{.*?^[ \t]*\};')
+        if ($known.Count -ne 1) { throw 'Expected one fixed known-switch list in Program.cs.' }
+    }
+    foreach ($token in $selectorTokens.Matches($text)) {
+        if (!$token.Groups['selector'].Success) { continue }
+        $fromKnown = $isProgram -and $token.Index -ge $known[0].Index -and $token.Index -lt ($known[0].Index + $known[0].Length)
+        if ($token.Groups['declaration'].Success -or $fromKnown -or ($isProgram -and $token.Groups['argument'].Success)) {
+            [void]$hostSelectors.Add($token.Groups['selector'].Value)
+        }
+    }
+}
+$registeredSelectors = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+foreach ($pair in $flagTables[0].KeyValuePairs) {
+    $registeredSelectors.Add($pair.Item1.Value, $pair.Item2.Extent.Text)
+}
+$nestedHostSelectors = @{
+    '--preferences-selection-selftest' = '--wpf-options-selftest'       # PreferencesSelectionChecks
+    '--companion-result-dialog-selftest' = '--wpf-options-selftest'    # ResultDialogHasSettingsOwner
+    '--module-host-selftest=classic-input' = '--module-host-selftest'  # CheckClassicInput
+}
+$separateHostSelectors = @{
+    '--petstudio-files-selftest' = 'Studio mutation rows run its isolated module file and permission checks.'
+    '--last-chance-selftest'     = 'The hardening self-test grades its fatal child and exit 70.'
+    '--catalog-peer'             = 'The catalog self-test supplies the peer operation, library, argument and output.'
+    '--catalog-gallery-selftest' = 'Gallery mutation rows run this strict mode; the catalog self-test runs its checks without a file link.'
+    '--module-selftest='         = 'Test-ModuleSelfTests.ps1 supplies a module ID and grades the loaded module.'
+    '--online-selftest'          = 'An explicit live catalog fetch and download.'
+    '--resource-churn-selftest'  = 'runtime-resource-soak.ps1 configures and grades the normal host during the soak.'
+    '--factory-reset'            = 'Installer operation that clears product data.'
+    '--shimeji-parity-run'       = 'Scenario tool requiring input paths, trace output and converter.'
+    '--catalog-parse-file='      = 'AppCatalogParser.ps1 supplies an explicit input file.'
+    '--keep-scratch'             = 'Modifier accepted only alongside the Shimeji window test.'
+    '--reopen-options='          = 'Normal restart argument carrying an options pane.'
+    '--replaces-process='        = 'Normal restart argument carrying the preceding process identity.'
+}
+foreach ($selector in $hostSelectors | Sort-Object) {
+    if ($nestedHostSelectors.Keys -ccontains $selector -or $separateHostSelectors.Keys -ccontains $selector) { continue }
+    Assert-True ($registeredSelectors.ContainsKey($selector)) "Invoke-SelfTests.ps1 registers host selector $selector"
+}
+# The preferences guard below already proves its narrow mode and its stock WPF suite call the same checks.
+# For the other two nested checks, look for a verdict-accumulating call inside the registered parent's Run method.
+$nestedCheckCalls = @{
+    '--companion-result-dialog-selftest' = @('src/dotNet/WpfOptionsSelfTest.cs', 'ResultDialogHasSettingsOwner')
+    '--module-host-selftest=classic-input' = @('src/dotNet/Plugins/ModuleHostSelfTest.cs', 'CheckClassicInput')
+}
+foreach ($selector in $nestedHostSelectors.Keys) {
+    $parentSelector = $nestedHostSelectors[$selector]
+    $owned = $registeredSelectors.ContainsKey($parentSelector)
+    if ($nestedCheckCalls.ContainsKey($selector)) {
+        $file, $method = $nestedCheckCalls[$selector]
+        $parentCode = $selectorTokens.Replace([IO.File]::ReadAllText((Join-Path $repoRoot $file)), ' ')
+        $parentBody = Get-MethodBody $parentCode 'public static bool Run()'
+        $calls = [regex]::Matches($parentBody, '(?m)^[ \t]*ok\s*&=\s*' + $method + '\(sb\);')
+        $owned = $owned -and $calls.Count -eq 1
+        if ($owned) {
+            # Run's try block is one level inside the method. An extra conditional block is not its normal route.
+            $beforeCall = $parentBody.Substring(0, $calls[0].Index)
+            $depth = [regex]::Matches($beforeCall, '\{').Count - [regex]::Matches($beforeCall, '\}').Count
+            $owned = $depth -eq 2 -and $beforeCall -cmatch '(?:;|\btry\s*\{)\s*$'
+        }
+    }
+    Assert-True ($owned) "$selector is covered by registered parent $parentSelector"
+}
+
+# Check the actual table used by Get-HostSelfTestFloorFailure, independently of selector occurrences elsewhere.
+$floorFunction = $runnerSyntax.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+    $n.Name -ceq 'Get-HostSelfTestFloorFailure'}, $false)
+$floorAssignment = @($floorFunction.Body.EndBlock.Statements | Where-Object {
+    $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -ceq '$floors'
+})
+if ($floorAssignment.Count -ne 1) { throw 'Expected one host assertion-floor assignment.' }
+$floorTable = @($floorAssignment[0].Right.FindAll({param($n) $n -is [Management.Automation.Language.HashtableAst]}, $false))
+if ($floorTable.Count -ne 1) { throw 'Expected one host assertion-floor table.' }
+$hostFloorValues = @{}
+foreach ($pair in $floorTable[0].KeyValuePairs) { $hostFloorValues[$pair.Item1.Value] = $pair.Item2.Extent.Text }
+$requiredHostFloors = @{ '--pet-roster-selftest' = 5; '--startup-exit-selftest' = 6; '--fatal-exit-selftest' = 5 }
+foreach ($selector in $requiredHostFloors.Keys) {
+    $marker = 'dp-' + $selector.Substring(2) + '.txt'
+    $floor = $requiredHostFloors[$selector]
+    Assert-True ($registeredSelectors[$selector] -ceq "'$marker'" -and $hostFloorValues[$selector] -ceq "$floor") (
+        "Invoke-SelfTests.ps1 grades $selector using $marker and a floor of $floor")
+}
+
+# These directly registered fixtures must leave the user's desktop alone even when a check fails.
+# ProcessIcon.Display makes the tray icon visible. The startup fixture exercises its exit behavior without it.
+$hostFixtureSources = [ordered]@{
+    '--pet-roster-selftest' = 'src/dotNet/StartUp.PetRosterSelfTest.cs'
+    '--startup-exit-selftest' = 'src/dotNet/ProcessIcon.StartupExitSelfTest.cs'
+    '--fatal-exit-selftest' = 'src/dotNet/FatalExitSelfTest.cs'
+}
+$showOrActivate = '\b(?:Show|ShowDialog|Display|Activate|Focus|BringToFront|SetForegroundWindow)\s*\('
+$makeVisible = '\b(?:Visible|ShowInTaskbar|ShowActivated)\s*=(?!=)\s*(?!false\b)\S'
+foreach ($selector in $hostFixtureSources.Keys) {
+    $source = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot $hostFixtureSources[$selector])))
+    $code = $source -replace '(?s)/\*.*?\*/', ' '
+    Assert-True ($code -cnotmatch $showOrActivate -and $code -cnotmatch $makeVisible) (
+        "host self-test $selector avoids window display, tray visibility and focus changes")
+}
+
+$startupFixture = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot $hostFixtureSources['--startup-exit-selftest'])))
+$aboutHook = 'Wpf\.OptionsShell\.ShowAboutForSelfTest'
+$aboutSetup = 'var\s+(?<previous>\w+)\s*=\s*' + $aboutHook + '\s*;\s*try\s*\{\s*' + $aboutHook + '\s*=\s*delegate\b'
+$aboutCall = '\}\s*;\s*Wpf\.OptionsShell\.OpenAbout\s*\([^;]*\)\s*;\s*\}\s*finally\s*\{\s*'
+$aboutRestore = $aboutHook + '\s*=\s*\k<previous>\s*;'
+Assert-True ([regex]::Matches($startupFixture, $aboutHook + '\s*=(?!=)').Count -eq 2 -and
+    [regex]::Matches($startupFixture, 'Wpf\.OptionsShell\.OpenAbout\s*\(').Count -eq 1 -and
+    $startupFixture -cmatch ('(?s)' + $aboutSetup + '.*?' + $aboutCall + $aboutRestore)) (
+    'host self-test --startup-exit-selftest intercepts OpenAbout before the call and restores the saved hook in finally')
+
+# The production watcher is a discoverable top-level HWND. The fixture only needs direct messages to its WndProc.
+$watcherCode = Remove-LineComments $processIconSource
+$watcherStops = @("`n            private ", "`n            internal ", "`n            public ")
+$messageWatcher = Get-MethodBody $watcherCode 'internal static TaskbarWatcher CreateMessageOnlyForSelfTest(' $watcherStops
+$watcherConstructor = Get-MethodBody $watcherCode 'int messageId, CreateParams fixtureWindow)' $watcherStops
+Assert-True ($startupFixture -cnotmatch '\bnew\s+TaskbarWatcher\s*\(' -and
+    $startupFixture -cmatch 'using\s*\(var watcher = TaskbarWatcher\.CreateMessageOnlyForSelfTest\(icon\.RequestOrderlyExit,\s*icon\.RequestSessionEndExit\)\)' -and
+    $messageWatcher -cmatch 'return new TaskbarWatcher\(null,\s*orderlyExit,\s*sessionEnd,\s*0,\s*new CreateParams\s*\{\s*Parent = new IntPtr\(-3\)\s*\}\s*\);' -and
+    $watcherConstructor -cmatch '(?s)var p = fixtureWindow \?\? new CreateParams\b.*?\bCreateHandle\(p\);') (
+    'host self-test --startup-exit-selftest delivers direct messages to a message-only watcher')
+
+# The hard deadline belongs to this fixture process. Keep the recorded failure before its one ordinary exit.
+$markerLiterals = @('"RESULT="', '"PASS"', '"FAIL"', '"dp-startup-exit-selftest.txt"')
+$watchdogCode = $selectorTokens.Replace([IO.File]::ReadAllText((Join-Path $repoRoot $hostFixtureSources['--startup-exit-selftest'])), {
+    param($token)
+    if ($markerLiterals -ccontains $token.Value) { return $token.Value }
+    return ' '
+})
+$exitCase = Get-MethodBody $watchdogCode 'private static bool ExitCase('
+$writeMarker = Get-MethodBody $watchdogCode 'private static void WriteStartupExitMarker('
+$markerWrite = '\{\s*report\.AppendLine\s*\(\s*"RESULT="\s*\+\s*\(\s*ok\s*\?\s*"PASS"\s*:\s*"FAIL"\s*\)\s*\)\s*;\s*' +
+    'File\.WriteAllText\s*\(\s*Path\.Combine\s*\(\s*Path\.GetTempPath\(\)\s*,\s*"dp-startup-exit-selftest\.txt"\s*\)\s*,\s*report\.ToString\(\)\s*\)\s*;\s*\}\s*$'
+$lateBranch = [regex]::Matches($exitCase, '\bbool\s+late\s*=\s*!\s*thread\.Join\(5000\)\s*;\s*if\s*\(late\)\s*\{')
+$stallPattern = '\bif\s*\(\s*!\s*thread\.Join\(1500\)\s*\)\s*\{\s*try\s*\{\s*report\.AppendLine\(\s*\)\s*;\s*' +
+    'TrayAssert\(report,\s*label,\s*false\)\s*;\s*WriteStartupExitMarker\(report,\s*false\)\s*;\s*\}\s*' +
+    'finally\s*\{\s*Environment\.Exit\(1\)\s*;\s*\}\s*return\s+false\s*;\s*\}\s*\}'
+$stallBranch = [regex]::Matches($exitCase, $stallPattern)
+$inLateBranch = $false
+if ($lateBranch.Count -eq 1 -and $stallBranch.Count -eq 1) {
+    $sinceLate = $lateBranch[0].Index + $lateBranch[0].Length
+    if ($stallBranch[0].Index -ge $sinceLate) {
+        $between = $exitCase.Substring($sinceLate, $stallBranch[0].Index - $sinceLate)
+        $inLateBranch = [regex]::Matches($between, '\{').Count -eq [regex]::Matches($between, '\}').Count -and
+            $between -cmatch ';\s*$' -and $between -cnotmatch '\b(?:return|goto)\b'
+    }
+}
+Assert-True ($inLateBranch -and $writeMarker -cmatch $markerWrite -and
+    [regex]::Matches($watchdogCode, '\bEnvironment\s*\.\s*Exit\s*\(').Count -eq 1 -and
+    $watchdogCode -cnotmatch '\bEnvironment\s*\.\s*FailFast\b') (
+    'host self-test --startup-exit-selftest records the wedged case and failed marker before its only ordinary exit')
+
 $smokeSource = Get-Content -LiteralPath (Join-Path $repoRoot 'SMOKETEST.md') -Raw
 $readmeSource = Get-Content -LiteralPath (Join-Path $repoRoot 'Readme.md') -Raw
 
@@ -2042,6 +2212,13 @@ foreach ($docPair in @(@{ Name = 'SMOKETEST.md'; Text = $smokeSource },
         "$($docPair.Name)'s self-test count matches Invoke-SelfTests.ps1" +
         $(if ([int] $documentedSelfTests.Groups[1].Value -ne $selfTestFlagCount) {
             " -- it says $($documentedSelfTests.Groups[1].Value), the table has $selfTestFlagCount" } else { '' }))
+}
+
+# Check the reverse direction after the documented count, which diagnoses a newly added, undocumented flag.
+foreach ($selector in @($registeredSelectors.Keys) + @($nestedHostSelectors.Keys) + @($separateHostSelectors.Keys)) {
+    $owners = [int]($registeredSelectors.ContainsKey($selector)) + [int]($nestedHostSelectors.Keys -ccontains $selector) +
+        [int]($separateHostSelectors.Keys -ccontains $selector)
+    Assert-True ($hostSelectors.Contains($selector) -and $owners -eq 1) "the host declares $selector and gives it one test disposition"
 }
 
 # "Reset to default settings" must both WRITE the defaults and APPLY the ones that have a live
@@ -4688,20 +4865,25 @@ Assert-True ($logStartAt -ge 0 -and $migrateAt -gt $logStartAt -and $settingsLoa
 # (RA-247): CrossSessionLock answers one null for a held slot, a lock file it could not open and a directory it
 # could not create, so a portable copy in a read-only folder was told a second copy was running. The CONDITION
 # is asserted literally, not only the call's presence: a guard disabled in place leaves the call text standing.
-$leaseAt = $mainBodyCore.IndexOf('IDisposable instanceLease = TryAcquireInstanceSlot();')
-$probeAt = $mainBodyCore.IndexOf('if (!TryProbeDataRootWritable(out dataRootFault))')
-$runningAt = $mainBodyCore.IndexOf('Application is already running!')
-Assert-True ($leaseAt -ge 0 -and $probeAt -gt $leaseAt -and $runningAt -gt $probeAt) (
+$slotDecision = Get-MethodBody $programCodeCore 'internal static IDisposable OpenStartupSlot(' $coreMemberStops
+$mainUsesDecision = $mainBodyCore -cmatch 'IDisposable instanceLease = OpenStartupSlot\(\(\) => AppPaths\.DataRoot, TryAcquireInstanceSlot,\s*TryProbeDataRootWritable,.*?\);\s*if \(instanceLease == null\) return;'
+$lookupAt = $slotDecision.IndexOf('try { root = resolveRoot(); }')
+$leaseAt = $slotDecision.IndexOf('IDisposable lease = acquireSlot(root);')
+$acceptedAt = $slotDecision.IndexOf('if (lease != null) return lease;')
+$probeAt = $slotDecision.IndexOf('if (!probeWritable(root, out dataRootFault))')
+$runningAt = $slotDecision.IndexOf('Application is already running!')
+Assert-True ($mainUsesDecision -and $lookupAt -ge 0 -and $leaseAt -gt $lookupAt -and $acceptedAt -gt $leaseAt -and
+    $probeAt -gt $acceptedAt -and $runningAt -gt $probeAt) (
     'a refused instance slot probes the data root for writability before it is reported as a running instance')
 
 # Both slots are probed with NO wait before either is retried for the lease timeout (RA-250): a held mutex is a
 # definite answer, and the second allowed instance used to wait the whole 1000 ms on slot 1 before slot 2 was
 # tried. The patient attempts stay, for a transient failure to open a free slot's lock file.
-$slotBodyCore = Get-MethodBody $programCodeCore 'private static IDisposable TryAcquireInstanceSlot()' $coreMemberStops
+$slotBodyCore = Get-MethodBody $programCodeCore 'private static IDisposable TryAcquireInstanceSlot(string root)' $coreMemberStops
 Assert-True (
     $slotBodyCore.Length -gt 0 -and
-    $slotBodyCore.IndexOf('TryAcquireInstanceSlot(1, 0) ?? TryAcquireInstanceSlot(2, 0)') -ge 0 -and
-    $slotBodyCore.IndexOf('TryAcquireInstanceSlot(1, 0)') -lt $slotBodyCore.IndexOf('TryAcquireInstanceSlot(1, InstanceSlotTimeoutMilliseconds)')
+    $slotBodyCore.IndexOf('TryAcquireInstanceSlot(root, 1, 0) ?? TryAcquireInstanceSlot(root, 2, 0)') -ge 0 -and
+    $slotBodyCore.IndexOf('TryAcquireInstanceSlot(root, 1, 0)') -lt $slotBodyCore.IndexOf('TryAcquireInstanceSlot(root, 1, InstanceSlotTimeoutMilliseconds)')
 ) 'both instance slots are probed with no wait before either is retried for the lease timeout, so a second instance does not wait on the first'
 
 # The factory reset takes both slots before its first wipe and refuses a running instance (RA-245), and removes
@@ -4723,7 +4905,7 @@ Assert-True (
 
 # A tick that throws is LOGGED, never shown in a modal box, and the pet respawns or is removed (RA-234). The
 # catch used to show "Fatal Error" over the desktop, leave that pet's timer off for the session and write
-# nothing anywhere. ORDER inside the catch: the log line, then Play(). WITNESS for the absence: the file still
+# nothing anywhere. The catch logs before recovery, whose default calls Play(). WITNESS for the absence: the file still
 # opens message boxes elsewhere (the local-XML drop path), so the pattern is one this check can see.
 $formPetCodeCore = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\FormCompanion.cs') -Raw)
 $tickBodyCore = Get-MethodBody $formPetCodeCore 'private void Timer1_Tick(object sender, EventArgs e)' $coreMemberStops
@@ -4733,7 +4915,9 @@ Assert-True ($tickBodyCore.Length -gt 0 -and $tickCatchCore.Length -gt 0 -and $f
     'Timer1_Tick and its catch were located, and the file still has a message box elsewhere (WITNESS for the absence below)')
 Assert-True (
     $tickCatchCore -cmatch 'StartUp\.AddDebugInfo\(StartUp\.DEBUG_TYPE\.error,\s*"tick failed: "' -and
-    $tickCatchCore.IndexOf('"tick failed: "') -lt $tickCatchCore.IndexOf('Play();') -and
+    $tickCatchCore.IndexOf('"tick failed: "') -lt $tickCatchCore.IndexOf('if (isChild || _tickFaults >= MaximumTickFaults)') -and
+    $tickCatchCore -cmatch 'try \{ Close\(\); \} catch \{ \}\s*return;\s*\}\s*try \{ RespawnAfterTickFault\(\); \}\s*catch \(Exception again\)' -and
+    $formPetCodeCore -cmatch 'internal virtual void RespawnAfterTickFault\(\)\s*\{\s*Play\(\);\s*\}' -and
     $tickCatchCore -cnotmatch 'MessageBox\.Show'
 ) 'a tick that throws is logged, never shown in a modal box, before the pet respawns or is removed'
 
@@ -9831,7 +10015,7 @@ $rtMenus = $rtOpenSources['dotNet/ContextMenus.cs']
 $rtMethodEnd = @("`n        }")
 $rtTraySettings = Get-MethodBody $rtMenus 'void Options_Click(' $rtMethodEnd
 $rtTrayAbout = Get-MethodBody $rtMenus 'void About_Click(' $rtMethodEnd
-$rtRestart = 'openTimer\.Tick\s*\+=\s*delegate\s*\{\s*openTimer\.Stop\(\);\s*openTimer\.Dispose\(\);\s*DesktopAICompanion\.Wpf\.OptionsShell\.Open\(paneToOpen\);\s*\};'
+$rtRestart = 'openTimer\.Tick\s*\+=\s*delegate\s*\{\s*openTimer\.Stop\(\);\s*openTimer\.Dispose\(\);\s*openTimer = null;\s*if \(!pi\.ExitRequested\) DesktopAICompanion\.Wpf\.OptionsShell\.Open\(paneToOpen\);\s*\};'
 $rtBalloonOpen = 'delegate\s*\{\s*DesktopAICompanion\.Wpf\.OptionsShell\.Open\("{0}"\);\s*\}'
 $rtShowBalloon = Get-MethodBody $trayAvailabilityCode 'public void ShowBalloon(' $trayAvailabilityStops
 $rtRequestBalloon = Get-MethodBody $trayAvailabilityCode 'private void RequestBalloon(' $trayAvailabilityStops
@@ -9927,6 +10111,13 @@ foreach ($choice in $rtCardChoices) {
     Assert-True ($body -cmatch ($writeRead + '\s*if \(!saved \|\| stored != wanted\)\s*\{\s*_status\.Text = "Couldn''t save "[^\r\n]*;\s*syncing = true;\s*try \{ box\.IsChecked = stored; \}\s*finally \{ syncing = false; \}\s*return;')) (
         'w2-hostrt-a: a refused ' + $choice.Name + ' save restores the stored checkbox before success')
 }
+
+$saveMerged = [regex]::Match($settingsStoreCodeCore, '(?ms)^        private bool SaveMerged\(.*?^        \}').Value
+$primaryRead = $saveMerged.IndexOf('ReadResult result = TryRead(_filePath, out existing, out changed);')
+$unreadableRefusal = $saveMerged.IndexOf('if (result == ReadResult.Unreadable) return false;')
+$firstSaveWork = [regex]::Match($saveMerged, '\b(?:settings\.Normalize|Clone|MergeChangedFields|SaveCore)\(')
+Assert-True ($primaryRead -ge 0 -and $unreadableRefusal -gt $primaryRead -and $firstSaveWork.Success -and
+    $unreadableRefusal -lt $firstSaveWork.Index) 'F-C22: SaveMerged refuses an unreadable primary before changing settings'
 
 $intentMerge = [regex]::Match($settingsStoreCodeCore, '(?ms)^        private static void MergeChangedFields\(.*?^        \}').Value
 $intentBranches = [regex]::Matches($intentMerge, '(?m)^            if \(all \|\| ([^\r\n]+)\)\r?\n                target\.(\w+) =')
@@ -10029,6 +10220,23 @@ Assert-True ($traySpeechSave -cmatch 'if \(data != null && save\(data\)\) return
 ) 'w2-hostrt-a: a refused tray speech save reports the existing diagnostic'
 Assert-True ($traySpeechReset -cmatch 'SavePetSpeech\(data =>\s*\{\s*using \(LocalData\.Batch batch = data\.BeginBatch\(reapplyUnchanged: true\)\)\s*\{\s*foreach \(string key in data\.TriggerSpeechPetIds\(\)\)\s*if \(!data\.SetTriggerSpeechModule\(key, ""\)\) return false;\s*return data\.SetTriggerSpeechModule\("", ""\) && batch\.Commit\(\);'
 ) 'w2-hostrt-a: resetting tray speech reports any refused setting or commit'
+
+# ---- marathon-1201 lane w2-hostrt-b: Preferences selections ----
+# Save may roll a batch back. Only a successful commit advances the displayed comparison points.
+$prefsSource = Remove-LineComments $optionsShellSource
+Assert-True ($prefsSource -cmatch ('if\s*\(ok\)\s*ok\s*&=\s*batch\.Commit\(\);\s*\}\s*if\s*\(ok\)\s*\{\s*' +
+    'shownSpeaker\s*=\s*nextSpeaker;\s*shownModule\s*=\s*nextModule;\s*shownDevice\s*=\s*nextDevice;\s*\}')) (
+    'preferences advances the three displayed choices only after the batch commits successfully')
+
+# The narrow mutation route must exit with the same fixture's result before Windows UI setup.
+$preferencesProgram = Remove-LineComments $programSource
+$preferencesDispatch = [regex]::Match($preferencesProgram,
+    'if\s*\(args\s*!=\s*null\s*&&\s*Array\.IndexOf\(args,\s*WpfOptionsSelfTest\.PreferencesSelectionFlag\)\s*>=\s*0\)\s*\{\s*Environment\.Exit\(WpfOptionsSelfTest\.RunPreferencesSelection\(\)\s*\?\s*0\s*:\s*1\);\s*return;\s*\}')
+$firstUi = $preferencesProgram.IndexOf('Application.SetHighDpiMode(')
+$fullOptionsTest = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\WpfOptionsSelfTest.cs') -Raw)
+Assert-True ($preferencesDispatch.Success -and $firstUi -ge $preferencesDispatch.Index + $preferencesDispatch.Length -and
+    $fullOptionsTest -cmatch '(?m)^\s*ok\s*&=\s*PreferencesSelectionChecks\(sb\);') (
+    'the headless preferences selector exits before UI startup and the stock WPF suite grades the same checks')
 
 # ---- marathon-1201 lane w2-hostmods ----
 # ONE SUMMARY PER MEMBER in the module host's sources (N-audit-1201-F-C11). AdmittedIdOf carried AdmitForSelfTest's summary
@@ -10149,6 +10357,89 @@ Assert-True ($w2r2Publish -cmatch 'PublishStaged\(folder, attempt, reviewedRemov
     " -- lease at $w2r3LeaseAt, refusal at $w2r3RefuseAt, publication at $w2r2PublishAt, removal at $w2r2UnmarkAt" +
     "; placement lease at $w2r5LeaseAt, refusal at $w2r5RefuseAt, intent at $w2r6IntentAt, removal at $w2r5CancelAt, move at $w2r5PlaceAt" +
     ", update hands over $w2r4PublicationHands, placement hands over $w2r4PlacementHands, refusal checked $w2r5Refuses")
+
+# The headless probe calls AdmitPet with real forms. Pin the two installed paths that hand it those forms.
+$c20Add = Get-MethodBody $w2r2StartUpSource 'private FormCompanion AddSheepCore(' $w2r2Stops
+$c20Born = Get-MethodBody $w2r2StartUpSource 'private FormCompanion OpenBornTickPet(' $w2r2Stops
+$c20Admit = Get-MethodBody $w2r2StartUpSource 'private void AdmitPet(' $w2r2Stops
+Assert-True ($c20Add -cmatch 'if \(newSheep == null\)\s*\{[^{}]*return null;\s*\}\s*AdmitPet\(newSheep, entry\);' -and
+    $c20Born -cmatch 'bornPets\.Add\(pet\);\s*AdmitPet\(pet, entry\);\s*return pet;' -and
+    $c20Admit -cmatch 'sheeps\[iSheeps\+\+\] = pet;\s*if \(entry != null\)\s*\{\s*petEntries\.Add\(pet, entry\);\s*registry\.Increment\(entry\);\s*\}\s*pet\.Disposed \+= RosterPetDisposed;') (
+    'w2-hostrt-b C20: classic and tick roots and births register disposal for default and extra pets')
+
+# Either Kill or Close can dispose synchronously. Registry ownership continues until disposal.
+$c20Tick = Get-MethodBody $w2r2StartUpSource 'private void RetireTickPet(' $w2r2Stops
+$c20Shutdown = Get-MethodBody $w2r2StartUpSource 'public void KillSheeps()' $w2r2Stops
+$c20RetireAll = Get-MethodBody $w2r2StartUpSource 'private void RetireAllPets()' $w2r2Stops
+$c20Farewell = Get-MethodBody $w2r2StartUpSource 'private void BeginFarewell(' $w2r2Stops
+Assert-True ($c20Tick -cmatch 'if \(pet == null\) return;\s*DetachPet\(pet\);\s*try \{ if \(!pet\.IsDisposed\) pet\.Close\(\); \}' -and
+    $c20Shutdown.IndexOf('shuttingDown = true;') -ge 0 -and
+    $c20Shutdown.IndexOf('if (iSheeps > 0)') -gt $c20Shutdown.IndexOf('shuttingDown = true;') -and
+    $c20Shutdown -cmatch 'if \(iSheeps > 0\)\s*\{\s*RetireAllPets\(\);' -and
+    $c20RetireAll -cmatch 'while \(iSheeps > 0\)\s*\{\s*FormCompanion pet = sheeps\[0\];\s*DetachPet\(pet\);\s*BeginFarewell\(pet\);' -and
+    $c20Farewell -cmatch 'retiringPets\.Add\(pet\);\s*pet\.Kill\(\);') (
+    'w2-hostrt-b C20: tick retirement and shutdown detach before a synchronous close or farewell')
+
+# Only the mouse handler knows which pet received the click. Scope both checks to its normal right-button branch.
+$rtMouseDown = Get-MethodBody $formPetCodeCore 'private void PictureBox1_MouseDown(object sender, MouseEventArgs e)' $coreMemberStops
+$rtNormalRight = [regex]::Match($rtMouseDown, '(?s)else if \(e\.Button == MouseButtons\.Right && !RightPressOpensDebugMenu\(\)\)\s*\{([^}]+)\}').Groups[1].Value
+$rtPokeDispatch = [regex]::Match($rtNormalRight, '^\s*if \(Name\.IndexOf\("child"\) >= 0\) return;\s*ReportPoke\(([^();]+)\);\s*$')
+Assert-True ($rtPokeDispatch.Groups[1].Value -ceq 'this' -and
+    $formPetCodeCore -cnotmatch 'OnPetPoked\(\s*\)') (
+    'a poke is attributed to the pet that was actually clicked')
+Assert-True ($rtPokeDispatch.Success -and
+    $formPetCodeCore -cmatch 'ReportPoke = ReportPokeToHost;' -and
+    $formPetCodeCore -cmatch 'ReportPokeToHost\(FormCompanion pet\)\s*\{\s*if \(Program\.Mainthread != null\) Program\.Mainthread\.OnPetPoked\(pet\);') (
+    'w2-hostrt-b C28: the normal right branch rejects child effects before forwarding the clicked pet')
+
+# The headless child enters OnUnhandled directly. Check the actual subscription and the two resources
+# supplied only on the normal launch path, which this fixture deliberately never creates.
+$c25Crash = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot 'src/dotNet/LastChance.cs')))
+$c25Program = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot 'src/dotNet/Program.cs')))
+$c25Tray = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot 'src/dotNet/ProcessIcon.cs')))
+$c25Shell = Remove-LineComments ([IO.File]::ReadAllText((Join-Path $repoRoot 'src/dotNet/TrayIconPresence.cs')))
+Assert-True ($c25Program -cmatch 'static void Main\(string\[\] args\)\s*\{\s*LastChance\.Install\(\);' -and
+    $c25Crash -cmatch 'static void Install\(\)\s*\{\s*AppDomain\.CurrentDomain\.UnhandledException \+= OnUnhandled;' -and
+    $c25Crash -cmatch 'static void OnUnhandled\([^)]+\)\s*\{\s*Handle\(e == null \? null : e\.ExceptionObject as Exception, Console\.Error,\s*delegate \(string line\) \{ DiagnosticLog\.Write\(LogCategory\.App, "error", null, line\); \}, Environment\.Exit\);\s*\}' -and
+    $c25Crash -cmatch 'try \{ if \(log != null\) log\([^\r\n]+\); \} catch \{ \}\s*RunExitStep\(\);\s*exit\(ExitCode\);') 'w2-hostrt-b C25: the subscribed unhandled event logs and enters the fatal step before exit'
+Assert-True ($c25Program -cmatch 'using \(ProcessIcon pi = new ProcessIcon\(\)\)\s*\{\s*RegisterFatalExit\(pi\.RemoveForFatalExit, StartReplacement\);\s*pi\.Display\(\);' -and
+    $c25Tray -cmatch 'void RemoveForFatalExit\(\)\s*\{\s*TrayIconPresence\.TryDeleteBehindWinForms\(ni\);\s*\}' -and
+    $c25Shell -cmatch 'return Shell_NotifyIconW\(NimDelete, ref data\);' -and
+    $c25Program -cmatch 'void RegisterFatalExit\(Action removeTray, Action<string> startReplacement\)\s*\{\s*LastChance\.RegisterExitStep\(delegate\s*\{\s*try \{ removeTray\(\); \}\s*catch \(Exception failure\) \{ LastChance\.ReportExitFailure\(failure\); \}\s*LaunchRequestedReplacement\(startReplacement\);\s*\}\);\s*\}' -and
+    $c25Program -cmatch 'void RequestRestart\(string reopenPane = null\)\s*\{\s*Interlocked\.Exchange\(ref pendingRestart, new RestartRequest\(reopenPane\)\);\s*\}' -and
+    $c25Program -cmatch 'void LaunchRequestedReplacement\(Action<string> startReplacement\)\s*\{\s*RestartRequest request = Interlocked\.Exchange\(ref pendingRestart, null\);\s*if \(request != null\) startReplacement\(request\.ReopenPane\);\s*\}' -and
+    $c25Program -cmatch 'instanceLease\.Dispose\(\);\s*LaunchRequestedReplacement\(launchReplacement\);' -and
+    $c25Program -cmatch 'void StartReplacement\(string reopenPane\)\s*\{\s*ProcessStartInfo info;\s*using \(Process self = Process\.GetCurrentProcess\(\)\)\s*info = ReplacementStartInfo\(Application\.ExecutablePath, reopenPane, self\.Id, StartTicksOf\(self\)\);\s*using \(Process replacement = Process\.Start\(info\)\)\s*\{\s*\}\s*\}') 'w2-hostrt-b C25: the live tray and predecessor-aware launcher supply the fatal step'
+
+$questionMenuC33 = Get-MethodBody $contextMenusCodeCore 'private void QuestionTray_Opening(object sender, System.ComponentModel.CancelEventArgs e)' $coreMemberStops
+Assert-True ($questionMenuC33 -match 'Text\s*=\s*"Answer: "\s*\+\s*TrayQuestionRules\.ShortQuestionText\(current\.Text\)\.Replace\("&", "&&"\)' -and
+    $questionMenuC33 -match 'string line\s*=\s*u\.EndedLocal\.ToString\([^;]+?\+\s*TrayQuestionRules\.ShortQuestionText\(u\.Text\)\s*\+' -and
+    $questionMenuC33.Contains('Text = line.Replace("&", "&&")')) 'w2-hostrt-b C33: Answer and No answer render the bounded tray question'
+
+# Both session-ending sources must close WPF windows on their UI thread before stopping the WinForms loop.
+$exitStops = @("`n        private ", "`n        internal ", "`n        public ", "`n        protected ")
+$iconExitCode = Remove-LineComments $processIconSource
+$displayForExit = Get-MethodBody $iconExitCode 'public void Display()' $exitStops
+$sessionEndExit = Get-MethodBody $iconExitCode 'internal void RequestSessionEndExit()' $exitStops
+Assert-True ($displayForExit -cmatch 'new TaskbarWatcher\(\s*ReassertIcon,\s*RequestOrderlyExit,\s*RequestSessionEndExit\);' -and
+    $sessionEndExit -cmatch 'if \(main != null\) main\.RemoveTrayIconForSessionEnd\(\);' -and
+    $sessionEndExit -cmatch 'try\s*\{\s*Wpf\.OptionsShell\.CloseOpenWindow\(\);\s*\}\s*finally\s*\{\s*try\s*\{\s*Application\.Exit\(\);') 'w2-hostrt-b C24: tray session end closes open WPF windows before exit'
+$lifetimeCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\AppLifetime.cs') -Raw)
+$lifetimeCtor = Get-MethodBody $lifetimeCode 'internal AppLifetime(MethodInvoker sessionEnd)' $exitStops
+$lifetimeEvent = Get-MethodBody $lifetimeCode 'internal void OnSessionEnding(' $exitStops
+$startupExitCode = Remove-LineComments $programSource
+$startupPhases = Get-MethodBody $startupExitCode 'internal static void RunHostStartup(' $exitStops
+Assert-True ($startupPhases -cmatch 'new AppLifetime\(pi\.RequestSessionEndExit\)' -and
+    $lifetimeCtor -cmatch 'this\.sessionEnd = sessionEnd;' -and
+    $lifetimeCtor -cmatch 'CreateHandle\(\);\s*Microsoft\.Win32\.SystemEvents\.SessionEnding \+= OnSessionEnding;' -and
+    $lifetimeEvent -cmatch 'if \(!IsHandleCreated\) return;\s*if \([^()\r\n]+\) BeginInvoke\(sessionEnd\);\s*else sessionEnd\(\);') 'w2-hostrt-b C24: SystemEvents dispatches complete session end to the form owner'
+Assert-True ($lifetimeCode -cmatch 'private readonly int ownerThreadId;' -and
+    $lifetimeCtor -cmatch 'ownerThreadId = Environment\.CurrentManagedThreadId;[\s\S]*?CreateHandle\(\);\s*Microsoft\.Win32\.SystemEvents\.SessionEnding \+= OnSessionEnding;' -and
+    $lifetimeEvent -cmatch 'if \(!IsHandleCreated\) return;\s*if \(Environment\.CurrentManagedThreadId != ownerThreadId\) BeginInvoke\(') "w2-hostrt-b C24: session end compares the caller with the constructor's UI thread"
+$startupMainExit = Get-MethodBody $startupExitCode 'static void Main(string[] args)' $exitStops
+Assert-True ($startupMainExit -cmatch 'RunHostStartup\(pi,\s*delegate\s*\{\s*Mainthread = new StartUp\(pi\);\s*\},' -and
+    $startupMainExit -cmatch 'delegate\(AppLifetime lifetime\)\s*\{\s*Application\.Run\(lifetime\);\s*\}\);' -and
+    $startupMainExit -cmatch 'finally\s*\{\s*if \(openTimer != null\) openTimer\.Dispose\(\);[\s\S]+?if \(Mainthread != null\) Mainthread\.Dispose\(\);') 'w2-hostrt-b C31: normal startup uses the guarded main loop and cleans up on return'
 
 # LAST, and deliberately: this is the one assertion a BRANCH is expected to fail. Adding a source
 # invariant changes the count here, while SMOKETEST.md is updated at the merge -- so any branch that

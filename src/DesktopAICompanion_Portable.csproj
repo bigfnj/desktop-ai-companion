@@ -148,6 +148,7 @@
     <Compile Include="Portable\Wpf\ModulesPaneControl.cs" />
     <Compile Include="Portable\Wpf\CompanionBlurbs.cs" />
     <Compile Include="dotNet\ProcessIcon.cs" />
+    <Compile Include="dotNet\ProcessIcon.StartupExitSelfTest.cs" />
     <Compile Include="LocalData\AnimationXML.cs" />
     <Compile Include="Portable\WebLinks.cs" />
     <Compile Include="Portable\AppPaths.cs" />
@@ -160,6 +161,7 @@
       <DependentUpon>Resources.resx</DependentUpon>
     </Compile>
     <Compile Include="dotNet\StartUp.cs" />
+    <Compile Include="dotNet\StartUp.PetRosterSelfTest.cs" />
     <Compile Include="dotNet\RuntimeGeometry.cs" />
     <Compile Include="dotNet\SpriteBounds.cs" />
     <Compile Include="dotNet\FullscreenScan.cs" />
@@ -236,6 +238,7 @@
     </Compile>
     <Compile Include="dotNet\Program.cs" />
     <Compile Include="dotNet\LastChance.cs" />
+    <Compile Include="dotNet\FatalExitSelfTest.cs" />
     <Compile Include="Properties\AssemblyInfoPortable.cs" />
     <Compile Include="Tools\XmlToDot.cs" />
     <Compile Include="dotNet\Xml.cs" />

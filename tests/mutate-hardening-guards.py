@@ -3028,16 +3028,16 @@ CASES = (
     (
         "an unwritable data root reads as a running instance again",
         PROGRAM,
-        b"                if (!TryProbeDataRootWritable(out dataRootFault))\n",
-        b"                if (false && !TryProbeDataRootWritable(out dataRootFault))\n",
+        b"            if (!probeWritable(root, out dataRootFault))\n",
+        b"            if (false && !probeWritable(root, out dataRootFault))\n",
         "probes the data root for writability before it is reported",
     ),
     # RA-250: slot 1 is waited on for the whole lease timeout before slot 2 is tried, the shape as it shipped.
     (
         "the second instance waits out slot 1's lease timeout again",
         PROGRAM,
-        b"            IDisposable lease = TryAcquireInstanceSlot(1, 0) ?? TryAcquireInstanceSlot(2, 0);\n",
-        b"            IDisposable lease = TryAcquireInstanceSlot(1, InstanceSlotTimeoutMilliseconds) ?? TryAcquireInstanceSlot(2, 0);\n",
+        b"            IDisposable lease = TryAcquireInstanceSlot(root, 1, 0) ?? TryAcquireInstanceSlot(root, 2, 0);\n",
+        b"            IDisposable lease = TryAcquireInstanceSlot(root, 1, InstanceSlotTimeoutMilliseconds) ?? TryAcquireInstanceSlot(root, 2, 0);\n",
         "probed with no wait before either is retried",
     ),
     # RA-245: the refusal is disabled in place, so the wipe runs under a live instance again.
@@ -3134,6 +3134,11 @@ CASES = (
         b"        /// <summary>Stacked.</summary>\n        /// <summary>Tick faults this pet has logged this session; the third removes it (see Timer1_Tick's catch).</summary>\n        private int _tickFaults;",
         "no <summary> block is stacked over another",
     ),
+    ("w2-hostrt-b: C22 Save normalizes before refusing an unreadable primary",
+     APP_SETTINGS_CS,
+     b"            if (result == ReadResult.Unreadable) return false;\n\n            settings.Normalize();",
+     b"            settings.Normalize();\n            if (result == ReadResult.Unreadable) return false;",
+     "F-C22: SaveMerged refuses an unreadable primary before changing settings"),
     # RA-225: the settings store's literal drifts from the validator's, and (separately) the catalog grows its
     # own literal back.
     (
@@ -8706,6 +8711,29 @@ CASES = (
      b'            if (directoryBytes > maximumDirectoryBytes) throw MetadataLimit(maximumDirectoryBytes);\n',
      b'',
      "w2-studio R5: the ZIP checks use independently decoded end records and the record reader bounds its physical span"),
+    ("w2-hostrt-b: preferences wrongly advances displayed choices after a failed batch",
+     OPTIONS_SHELL,
+     b'                    if (ok)\n                    {\n                        shownSpeaker = nextSpeaker;',
+     b'                    if (!ok)\n                    {\n                        shownSpeaker = nextSpeaker;',
+     "preferences advances the three displayed choices only after the batch commits successfully"),
+    ("w2-hostrt-b: preferences selector ignores its only argument",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b'Array.IndexOf(args, WpfOptionsSelfTest.PreferencesSelectionFlag) >= 0',
+     b'Array.IndexOf(args, WpfOptionsSelfTest.PreferencesSelectionFlag) > 0',
+     "the headless preferences selector exits before UI startup and the stock WPF suite grades the same checks"),
+    ("w2-hostrt-b: preferences stock suite ignores the selection fixture verdict",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.cs"),
+     b'ok &= PreferencesSelectionChecks(sb);',
+     b'PreferencesSelectionChecks(sb);',
+     "the headless preferences selector exits before UI startup and the stock WPF suite grades the same checks"),
+    ("w2-hostrt-b C33: the Answer tray item bypasses the bounded question",
+     os.path.join(REPO, "src", "dotNet", "ContextMenus.cs"),
+     b"TrayQuestionRules.ShortQuestionText(current.Text)", b"current.Text",
+     "w2-hostrt-b C33: Answer and No answer render the bounded tray question"),
+    ("w2-hostrt-b C33: the No answer tray item bypasses the bounded question",
+     os.path.join(REPO, "src", "dotNet", "ContextMenus.cs"),
+     b"TrayQuestionRules.ShortQuestionText(u.Text)", b"u.Text",
+     "w2-hostrt-b C33: Answer and No answer render the bounded tray question"),
 )
 
 
@@ -8838,6 +8866,131 @@ CASES += (
 )
 
 
+CASES += (
+    ("w2-hostrt-b C20: the ordinary spawn tracks only extra pets", STARTUP,
+     b"            AdmitPet(newSheep, entry);", b"            if (entry != null) AdmitPet(newSheep, entry);",
+     "w2-hostrt-b C20: classic and tick roots and births register disposal for default and extra pets"),
+    ("w2-hostrt-b C20: a tick birth skips its roster registration", STARTUP,
+     b"            bornPets.Add(pet);\n            AdmitPet(pet, entry);", b"            bornPets.Add(pet);",
+     "w2-hostrt-b C20: classic and tick roots and births register disposal for default and extra pets"),
+    ("w2-hostrt-b C20: only extras subscribe to disposal", STARTUP,
+     b"            pet.Disposed += RosterPetDisposed;", b"            if (entry != null) pet.Disposed += RosterPetDisposed;",
+     "w2-hostrt-b C20: classic and tick roots and births register disposal for default and extra pets"),
+    ("w2-hostrt-b C20: shutdown immediately forgets all live slots", STARTUP,
+     b"                RetireAllPets();", b"                iSheeps = 0;",
+     "w2-hostrt-b C20: tick retirement and shutdown detach before a synchronous close or farewell"),
+    ("w2-hostrt-b C20: a tick retirement waits for disposal to detach", STARTUP,
+     b"            DetachPet(pet);\n            try { if (!pet.IsDisposed) pet.Close(); }",
+     b"            try { if (!pet.IsDisposed) pet.Close(); }",
+     "w2-hostrt-b C20: tick retirement and shutdown detach before a synchronous close or farewell"),
+)
+
+CASES += (
+    ("w2-hostrt-b integration: the clicked pet dispatches its owner instead of itself",
+     os.path.join(REPO, "src", "dotNet", "FormCompanion.cs"),
+     b"                ReportPoke(this);", b"                ReportPoke(Owner as FormCompanion);",
+     "a poke is attributed to the pet that was actually clicked"),
+    ("w2-hostrt-b integration: the default tick recovery leaves the pet stopped",
+     os.path.join(REPO, "src", "dotNet", "FormCompanion.cs"),
+     b"internal virtual void RespawnAfterTickFault() { Play(); }",
+     b"internal virtual void RespawnAfterTickFault() { }",
+     "a tick that throws is logged, never shown in a modal box, before the pet respawns or is removed"),
+    (
+        "w2-hostrt-b F2: omit the --pet-roster-selftest registration",
+        SELFTESTS,
+        b"    '--pet-roster-selftest'              = 'dp-pet-roster-selftest.txt'\n",
+        b"",
+        "Invoke-SelfTests.ps1 registers host selector --pet-roster-selftest",
+    ),
+    (
+        "w2-hostrt-b F2: omit the --startup-exit-selftest registration",
+        SELFTESTS,
+        b"    '--startup-exit-selftest'            = 'dp-startup-exit-selftest.txt'\n",
+        b"",
+        "Invoke-SelfTests.ps1 registers host selector --startup-exit-selftest",
+    ),
+    (
+        "w2-hostrt-b F2: omit the --fatal-exit-selftest registration",
+        SELFTESTS,
+        b"    '--fatal-exit-selftest'              = 'dp-fatal-exit-selftest.txt'\n",
+        b"",
+        "Invoke-SelfTests.ps1 registers host selector --fatal-exit-selftest",
+    ),
+    ("w2-hostrt-b F2: the startup fixture creates a top-level watcher",
+     os.path.join(REPO, "src", "dotNet", "ProcessIcon.StartupExitSelfTest.cs"),
+     b"TaskbarWatcher.CreateMessageOnlyForSelfTest(icon.RequestOrderlyExit, icon.RequestSessionEndExit)",
+     b"new TaskbarWatcher(null, icon.RequestOrderlyExit, icon.RequestSessionEndExit)",
+     "host self-test --startup-exit-selftest delivers direct messages to a message-only watcher"),
+    (
+        "w2-hostrt-b F2: lower the pet roster marker assertion floor",
+        SELFTESTS,
+        b"        '--pet-roster-selftest' = 5\n",
+        b"        '--pet-roster-selftest' = 4\n",
+        "Invoke-SelfTests.ps1 grades --pet-roster-selftest using dp-pet-roster-selftest.txt and a floor of 5",
+    ),
+    (
+        "w2-hostrt-b F2: drop the result dialog check from its registered WPF parent",
+        os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.cs"),
+        b'                ok &= ResultDialogHasSettingsOwner(sb);\n',
+        b'                ok &= true;\n',
+        "--companion-result-dialog-selftest is covered by registered parent --wpf-options-selftest",
+    ),
+    (
+        "w2-hostrt-b F2: leave a stale census exemption for a removed modifier",
+        os.path.join(REPO, "src", "dotNet", "Shimeji", "ShimejiWindowSelfTest.cs"),
+        b'public const string KeepScratchFlag = "--keep-scratch";',
+        b'public const string KeepScratchFlag = "fixture";',
+        "the host declares --keep-scratch and gives it one test disposition",
+    ),
+    (
+        "w2-hostrt-b F2: report success when the startup watchdog cannot recover its STA",
+        os.path.join(REPO, "src", "dotNet", "ProcessIcon.StartupExitSelfTest.cs"),
+        b'finally { Environment.Exit(1); }',
+        b'finally { Environment.Exit(0); }',
+        "host self-test --startup-exit-selftest records the wedged case and failed marker before its only ordinary exit",
+    ),
+    ("w2-hostrt-b F2: the startup fixture explicitly shows a window",
+     os.path.join(REPO, "src", "dotNet", "ProcessIcon.StartupExitSelfTest.cs"),
+     b"passed = MeasureSessionEnd(icon, lifetime, window, true, report);",
+     b"window.Show();\n                                passed = MeasureSessionEnd(icon, lifetime, window, true, report);",
+     "host self-test --startup-exit-selftest avoids window display, tray visibility and focus changes"),
+    ("w2-hostrt-b F2: the startup fixture drops the About display hook",
+     os.path.join(REPO, "src", "dotNet", "ProcessIcon.StartupExitSelfTest.cs"),
+     b"Wpf.OptionsShell.ShowAboutForSelfTest = delegate(System.Windows.Window window)",
+     b"Func<System.Windows.Window, bool?> unusedShow = delegate(System.Windows.Window window)",
+     "host self-test --startup-exit-selftest intercepts OpenAbout before the call and restores the saved hook in finally"),
+    ("w2-hostrt-b F1: another assertion follows the documented source count",
+     HARDENING,
+     b"Write-Host 'PASS: runtime hardening source invariants.'",
+     b"Assert-True ($true) 'post-count ordering witness'\nWrite-Host 'PASS: runtime hardening source invariants.'",
+     "runtime-hardening-selftest.ps1 checks the documented source-invariant count after every other assertion"),
+    ("w2-hostrt-b C28 production dispatch forgets which pet was clicked",
+     os.path.join(REPO, "src", "dotNet", "FormCompanion.cs"),
+     b'Program.Mainthread.OnPetPoked(pet);', b'Program.Mainthread.OnPetPoked(null);',
+     "w2-hostrt-b C28: the normal right branch rejects child effects before forwarding the clicked pet"),
+)
+
+CASES += (
+    ("w2-hostrt-b C24: begin WinForms exit before closing the WPF windows",
+     PROCESS_ICON_CS,
+     b"try { Wpf.OptionsShell.CloseOpenWindow(); }\n            finally { try { Application.Exit(); } catch { } }",
+     b"try { Application.Exit(); }\n            finally { try { Wpf.OptionsShell.CloseOpenWindow(); } catch { } }",
+     "w2-hostrt-b C24: tray session end closes open WPF windows before exit"),
+    ("w2-hostrt-b C24: post only Application.Exit on the SystemEvents worker route",
+     os.path.join(REPO, "src", "dotNet", "AppLifetime.cs"),
+     b"if (Environment.CurrentManagedThreadId != ownerThreadId) BeginInvoke(sessionEnd);",
+     b"if (Environment.CurrentManagedThreadId != ownerThreadId) BeginInvoke((MethodInvoker)Application.Exit);",
+     "w2-hostrt-b C24: SystemEvents dispatches complete session end to the form owner"),
+    ("w2-hostrt-b C24: infer the session-ending caller from a disappearing handle",
+     os.path.join(REPO, "src", "dotNet", "AppLifetime.cs"),
+     b"if (Environment.CurrentManagedThreadId != ownerThreadId)", b"if (InvokeRequired)",
+     "w2-hostrt-b C24: session end compares the caller with the constructor's UI thread"),
+    ("w2-hostrt-b C31: leave the guarded production loop callback inert",
+     PROGRAM, b"delegate(AppLifetime lifetime) { Application.Run(lifetime); }",
+     b"delegate(AppLifetime lifetime) { if (false) Application.Run(lifetime); }",
+     "w2-hostrt-b C31: normal startup uses the guarded main loop and cleans up on return"),
+)
+
 # The ONE baseline failure a branch is allowed to carry, and the reason it is safe to score
 # against. The self-test compares SMOKETEST.md's "N source invariants" figure to its own
 # assertion count, so a branch that ADDS an assertion cannot be green until the doc is updated --
@@ -8883,6 +9036,34 @@ def line_ending_variant(base, old, new):
     if base.count(crlf_old) == 1:
         return crlf_old, crlf_new
     return old, new
+
+CASES += (
+    ("w2-hostrt-b C25: the application does not subscribe to unhandled faults",
+     os.path.join(REPO, "src", "dotNet", "LastChance.cs"),
+     b"AppDomain.CurrentDomain.UnhandledException += OnUnhandled;",
+     b"GC.KeepAlive(typeof(LastChance));",
+     "w2-hostrt-b C25: the subscribed unhandled event logs and enters the fatal step before exit"),
+    ("w2-hostrt-b C25: the event discards its exception",
+     os.path.join(REPO, "src", "dotNet", "LastChance.cs"),
+     b"e == null ? null : e.ExceptionObject as Exception, Console.Error,",
+     b"null, Console.Error,",
+     "w2-hostrt-b C25: the subscribed unhandled event logs and enters the fatal step before exit"),
+    ("w2-hostrt-b C25: fatal startup wires the orderly dialog launcher",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b"RegisterFatalExit(pi.RemoveForFatalExit, StartReplacement);",
+     b"RegisterFatalExit(pi.RemoveForFatalExit, LaunchReplacement);",
+     "w2-hostrt-b C25: the live tray and predecessor-aware launcher supply the fatal step"),
+    ("w2-hostrt-b C25: normal shutdown consumes a different request from the fatal path",
+     os.path.join(REPO, "src", "dotNet", "Program.cs"),
+     b"LaunchRequestedReplacement(launchReplacement);",
+     b"launchReplacement(null);",
+     "w2-hostrt-b C25: the live tray and predecessor-aware launcher supply the fatal step"),
+    ("w2-hostrt-b C25: the live tray adapter skips shell removal",
+     os.path.join(REPO, "src", "dotNet", "ProcessIcon.cs"),
+     b"TrayIconPresence.TryDeleteBehindWinForms(ni);",
+     b"GC.KeepAlive(ni);",
+     "w2-hostrt-b C25: the live tray and predecessor-aware launcher supply the fatal step"),
+)
 
 def repair_stranded_mutant():
     """Put back a mutant a hard-killed run left (N-bd-w6-tests-harness-1-01). Returns None to go on, or the exit code to

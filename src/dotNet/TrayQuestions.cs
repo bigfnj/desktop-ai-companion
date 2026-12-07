@@ -97,6 +97,14 @@ namespace DesktopAICompanion
 
     internal static class TrayQuestionRules
     {
+        /// <summary>The question's text shortened for a menu row: a menu is one line, and the card has the rest.</summary>
+        internal static string ShortQuestionText(string text, int max = 48)
+        {
+            string t = (text ?? "").Trim();
+            if (max <= 0) return "";
+            return t.Length <= max ? t : DesktopAICompanion.ModuleKit.UnicodeTextProgress.TruncateAtCodePointBoundary(t, max - 1).TrimEnd() + "…";
+        }
+
         internal const int MaxKey = 64;
         internal const int MaxTitle = 64;
         internal const int MaxText = 240;

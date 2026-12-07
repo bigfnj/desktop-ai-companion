@@ -17,6 +17,8 @@
             {
                 // The bitmap is borrowed from Xml's shared sprite store.
                 pictureBox1.Image = null;
+                lastLayeredFrame = null;
+                _pushedFrame = null;
             }
             if (disposing && _debugMenu != null)
             {

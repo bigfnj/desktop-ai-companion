@@ -35,9 +35,13 @@ namespace DesktopAICompanion
     internal sealed class AppLifetime : Form
     {
         private bool subscribed;
+        private readonly MethodInvoker sessionEnd;
+        private readonly int ownerThreadId;
 
-        internal AppLifetime()
+        internal AppLifetime(MethodInvoker sessionEnd)
         {
+            this.sessionEnd = sessionEnd;
+            ownerThreadId = Environment.CurrentManagedThreadId;
             // A message-only-ish window: no chrome, no taskbar button, nothing to alt-tab to. It still has
             // an HWND and is still top-level, which is what matters.
             FormBorderStyle = FormBorderStyle.None;
@@ -48,6 +52,8 @@ namespace DesktopAICompanion
             Height = 1;
             Text = "DesktopAICompanion";
 
+            // Establish the UI owner before a SystemEvents worker can deliver its first callback.
+            CreateHandle();
             Microsoft.Win32.SystemEvents.SessionEnding += OnSessionEnding;
             subscribed = true;
         }
@@ -63,14 +69,16 @@ namespace DesktopAICompanion
         /// <summary>
         /// Windows, or an installer's Restart Manager, is asking the app to close. Say yes and mean it.
         /// </summary>
-        private void OnSessionEnding(object sender, Microsoft.Win32.SessionEndingEventArgs e)
+        internal void OnSessionEnding(object sender, Microsoft.Win32.SessionEndingEventArgs e)
         {
             // Never set e.Cancel. Refusing does not keep the app usefully alive; it makes the installer give
             // up and tell the user to close things by hand, which is the bug being fixed.
             try
             {
-                if (IsHandleCreated && InvokeRequired) BeginInvoke((MethodInvoker)Application.Exit);
-                else Application.Exit();
+                if (!IsHandleCreated) return;
+                // The HWND may disappear during teardown. Its absence cannot identify a caller as the UI thread.
+                if (Environment.CurrentManagedThreadId != ownerThreadId) BeginInvoke(sessionEnd);
+                else sessionEnd();
             }
             catch
             {

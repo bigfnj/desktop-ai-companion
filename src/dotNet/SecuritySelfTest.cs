@@ -1604,20 +1604,22 @@ namespace DesktopAICompanion
             ref int failures,
             TextWriter output)
         {
+            CheckRestartRequests(ref failures, output);
+            CheckPokeArbitration(ref failures, output);
+        }
+
+        internal static void CheckRestartRequests(ref int failures, TextWriter output)
+        {
             var events = new List<string>();
+            Program.RequestRestart("Modules");
             Program.CompleteInstanceLifecycle(
-                new CallbackDisposable(delegate { events.Add("lease"); }),
-                delegate
+                new CallbackDisposable(delegate
                 {
-                    events.Add("consume");
-                    return true;
-                },
-                delegate { events.Add("launch"); });
+                    events.Add(Program.RestartReopenPaneForSelfTest == "Modules" ? "lease before claim" : "lease after claim");
+                }),
+                delegate(string pane) { events.Add("launch " + pane); });
             Check(
-                events.Count == 3 &&
-                events[0] == "lease" &&
-                events[1] == "consume" &&
-                events[2] == "launch",
+                events.Count == 2 && events[0] == "lease before claim" && events[1] == "launch Modules",
                 "restart launches only after the instance lease is released",
                 ref failures,
                 output);
@@ -1625,7 +1627,6 @@ namespace DesktopAICompanion
             bool launchedWithoutRequest = false;
             Program.CompleteInstanceLifecycle(
                 new CallbackDisposable(delegate { }),
-                delegate { return false; },
                 delegate { launchedWithoutRequest = true; });
             Check(
                 !launchedWithoutRequest,
@@ -1636,11 +1637,10 @@ namespace DesktopAICompanion
             bool requestedAfterFailedSave = false;
             bool saveAccepted = Program.TryRequestRestartAfterSave(
                 delegate { return false; },
-                delegate { requestedAfterFailedSave = true; });
+                delegate { requestedAfterFailedSave = true; Program.RequestRestart(); });
             bool launchedAfterFailedSave = false;
             Program.CompleteInstanceLifecycle(
                 new CallbackDisposable(delegate { }),
-                delegate { return requestedAfterFailedSave; },
                 delegate { launchedAfterFailedSave = true; });
             Check(
                 !saveAccepted &&
@@ -1663,8 +1663,6 @@ namespace DesktopAICompanion
                 "a plain restart request clears any previous reopen-pane payload",
                 ref failures,
                 output);
-
-            CheckPokeArbitration(ref failures, output);
         }
 
         /// <summary>
