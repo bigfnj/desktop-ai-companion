@@ -9255,6 +9255,19 @@ CASES += (
      "Invoke-SelfTests.ps1 grades --fatal-exit-selftest using dp-fatal-exit-selftest.txt and a floor of 16"),
 )
 
+# ---- lane setpane-1207 (marathon-1201) ---- N-companions-check-read-paint-await-01: the exact edit the entry names, an
+# await between the Check's membership read and its paint, which the order-only form of the guard passed.
+CASES += (
+    ("setpane-1207: the Check awaits between its membership read and the paint",
+     PETSPANE,
+     b"                List<CatalogCompanion> newPets = DiffNew();\n"
+     b"                RenderAvailable(newPets);\n",
+     b"                List<CatalogCompanion> newPets = DiffNew();\n"
+     b"                await Task.Delay(1000);\n"
+     b"                RenderAvailable(newPets);\n",
+     "and paints it as the next statement with nothing awaited between"),
+)
+
 def repair_stranded_mutant():
     """Put back a mutant a hard-killed run left (N-bd-w6-tests-harness-1-01). Returns None to go on, or the exit code to
     stop with: 2 when the record cannot be acted on, or when the file it put back is one this process already imported,

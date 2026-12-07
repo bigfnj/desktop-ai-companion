@@ -3022,16 +3022,24 @@ Assert-True (
 # while DiffNew ran in between), that statement ENDS before the one DiffNew read, and the paint follows the read. What
 # it cannot see: membership read some other way than DiffNew (a helper that snapshots the local ids), or DiffNew reached
 # through another method called before the await.
+# N-companions-check-read-paint-await-01 (lane setpane-1207): "the paint follows the read" accepted anything between them,
+# an `await Task.Delay(1000);` included, and that await yields the dispatcher exactly as the scan's did. The paint must now
+# be the STATEMENT RIGHT AFTER the read, only whitespace between, and the one paint in the handler. Adjacency rather than
+# "no await token", because a pumped wait (.Wait(), Dispatcher.Invoke, DoEvents) yields the dispatcher too. Folded into
+# this assertion, not a new one, so the documented invariant count does not move on a lane branch; the last number in the
+# label (adjacent read-then-paint matches, then paints in the handler) says which clause failed.
 $checkScan = [regex]::Matches($companionsCheckBody, 'List<StalePet>\s+stalePets\s*=\s*await\s+Task\s*\.Run\(\s*delegate\s*\{\s*return\s+DiffStale\(fetched\);\s*\}\s*,\s*_netCts\.Token\s*\)\s*\.ConfigureAwait\(true\)\s*;')
 $checkScanEnd = -1
 if ($checkScan.Count -eq 1) { $checkScanEnd = $checkScan[0].Index + $checkScan[0].Length }
 $checkRead = $companionsCheckBody.IndexOf('List<CatalogCompanion> newPets = DiffNew();')
 $checkPaint = $companionsCheckBody.IndexOf('RenderAvailable(newPets);')
+$checkReadPaint = [regex]::Matches($companionsCheckBody, 'List<CatalogCompanion> newPets = DiffNew\(\);\s*RenderAvailable\(newPets\);').Count
+$checkPaints = [regex]::Matches($companionsCheckBody, 'RenderAvailable\(').Count
 Assert-True (
     $checkScan.Count -eq 1 -and $checkScanEnd -gt 0 -and
     [regex]::Matches($companionsCheckBody, 'DiffStale\(').Count -eq 1 -and [regex]::Matches($companionsCheckBody, 'DiffNew\(').Count -eq 1 -and
-    $checkRead -gt $checkScanEnd -and $checkPaint -gt $checkRead
-) "the Companions Check reads Available membership only after its staleness diff has been awaited, when it paints ($($checkScan.Count), $checkScanEnd, $checkRead, $checkPaint)"
+    $checkRead -gt $checkScanEnd -and $checkPaint -gt $checkRead -and $checkReadPaint -eq 1 -and $checkPaints -eq 1
+) "the Companions Check reads Available membership only after its staleness diff has been awaited, when it paints, and paints it as the next statement with nothing awaited between ($($checkScan.Count), $checkScanEnd, $checkRead, $checkPaint, read-then-paint $checkReadPaint, paints $checkPaints)"
 
 # Every writer of a pet file invalidates the per-id caches through the one call (F249, F336): Companion
 # Studio's install and uninstall through the host, and the pane's uninstall, beside the download that
