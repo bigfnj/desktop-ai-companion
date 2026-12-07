@@ -967,6 +967,46 @@ namespace DesktopAICompanion.Plugins
                 && settleReloads.Count == 0 && Definition(settleDir) == settleDraft && Backups(settleDir) == 0 && Numbered(settleDir) == 0
                 && settleForgotten.Contains("settle-cache") && settlePrimed == "Old Hare" && settleAfter == "New Hare");
 
+            // Codex F's review of 1bd6e115: the replace succeeds, then another writer puts a third version in the canonical
+            // file and the displaced bytes go, so the read-back finds neither the draft nor a kept name: a Conflict with
+            // TargetWritten false. The canonical file changed all the same, so the cached name goes; the install fails and
+            // requests no reload.
+            string thirdDir = Path.Combine(library, "third-cache");
+            string thirdVersion = "<animations><header><petname>Third Hare</petname></header></animations>";
+            bool thirdCreated = Apply("third-cache", "<animations><header><petname>Old Hare</petname></header></animations>", null);
+            string thirdPrimed = CompanionCatalog.DisplayNameForId("third-cache", library, bundled);
+            var thirdForgotten = new List<string>();
+            var thirdReloads = new List<string>();
+            Action<string> thirdListen = forgottenId => thirdForgotten.Add(forgottenId);
+            bool thirdInspected = false, thirdInstalled = true;
+            CompanionCatalog.Forgotten += thirdListen;
+            try
+            {
+                var thirdWriter = new CatalogWriteHooks
+                {
+                    AfterReplace = target =>
+                    {
+                        File.WriteAllText(target, thirdVersion);
+                        foreach (string b in Directory.GetFiles(thirdDir, "*.replaced")) File.Delete(b);
+                    }
+                };
+                thirdInspected = Apply("third-cache", null, null);
+                thirdInstalled = CompanionManagerBridge.InstallInspectedBytes(bundled, library, "third-cache",
+                    Encoding.UTF8.GetBytes("<animations><header><petname>New Hare</petname></header></animations>"), seen, thirdReloads.Add,
+                    out kept, out error, thirdWriter);
+            }
+            finally
+            {
+                CompanionCatalog.Forgotten -= thirdListen;
+            }
+            string thirdAfter = CompanionCatalog.DisplayNameForId("third-cache", library, bundled);
+            ok &= Check(sb, "studio host install: a replace whose read-back found a third version and no displaced file clears the cached name and requests no reload ("
+                    + thirdPrimed + ", then " + thirdAfter + ")",
+                thirdCreated && thirdInspected && !thirdInstalled && kept == null && error != null
+                && error.Contains("Conflict") && error.Contains("does not read back as the bytes written")
+                && thirdReloads.Count == 0 && Definition(thirdDir) == thirdVersion && Backups(thirdDir) == 0 && Numbered(thirdDir) == 0
+                && thirdForgotten.Contains("third-cache") && thirdPrimed == "Old Hare" && thirdAfter == "Third Hare");
+
             // Codex F's review of 93a95ee9: a vacancy the rotation observes itself costs no archive. All 999 names are
             // taken and listed by the scan; then another writer removes the oldest, kept-1, at its own evaluation (before its
             // observation), between its observation and its re-time read (round 4b), or between that read and its removal.
@@ -1047,17 +1087,31 @@ namespace DesktopAICompanion.Plugins
             // writer may have freed a name too.
             string lastBackup = "." + CatalogTickInstall.FileName + "." + Guid.NewGuid().ToString("N") + ".replaced";
             string lastWrote = "Your draft was written to 'moved/" + CatalogTickInstall.FileName + "'. ";
-            string renamedOutside = CatalogFiles.Act(CatalogActResult.Unsafe, null, lastBackup + " was renamed outside " + library).ToString();
+            // The reasons are the ones RenameIfUnchanged gives (Codex F's review of 1bd6e115): the final path could not be read,
+            // or it reads back as another path than the one asked for.
+            string requestedKept = Path.Combine(library, "moved", CatalogTickInstall.FileName + ".kept-3");
+            string landedElsewhere = Path.Combine(library, "elsewhere", CatalogTickInstall.FileName + ".kept-3");
+            string unreadReason = CatalogFiles.RenamedElsewhereReason(lastBackup, null, requestedKept);
+            string elsewhereReason = CatalogFiles.RenamedElsewhereReason(lastBackup, landedElsewhere, requestedKept);
+            string renamedUnread = CatalogFiles.Act(CatalogActResult.Unsafe, null, unreadReason).ToString();
+            string renamedElsewhere = CatalogFiles.Act(CatalogActResult.Unsafe, null, elsewhereReason).ToString();
             string unplaced = CompanionManagerBridge.RotationFailureText(lastWrote, lastBackup,
-                new CatalogDisplaced { Name = lastBackup, Unverified = true, Unresolved = true, Reason = renamedOutside });
+                new CatalogDisplaced { Name = lastBackup, Unverified = true, Unresolved = true, Reason = renamedUnread });
             string unplacedEvicted = CompanionManagerBridge.RotationFailureText(lastWrote, lastBackup,
-                new CatalogDisplaced { Name = lastBackup, Unverified = true, Unresolved = true, Evicted = CatalogTickInstall.FileName + ".kept-7", Reason = renamedOutside });
+                new CatalogDisplaced { Name = lastBackup, Unverified = true, Unresolved = true, Evicted = CatalogTickInstall.FileName + ".kept-7", Reason = renamedElsewhere });
             ok &= Check(sb, "studio host install: an unverified rotation names the backup as last verified there, and any removal as the host's own",
                 unplaced != null && unplaced.StartsWith(lastWrote, StringComparison.Ordinal) && unplaced.Contains("The host removed no numbered copy")
                 && unplaced.Contains("was last verified as '" + lastBackup + "'") && !unplaced.Contains("was kept as")
-                && unplaced.Contains(renamedOutside) && unplaced.Contains("did not request a reload")
+                && unplaced.Contains(renamedUnread) && unplaced.Contains("did not request a reload")
                 && unplacedEvicted != null && unplacedEvicted.Contains("the host removed the kept copy '" + CatalogTickInstall.FileName + ".kept-7'")
                 && unplacedEvicted.Contains("was last verified as '" + lastBackup + "'") && !unplacedEvicted.Contains("was kept as"));
+            // The exact reasons, and Studio's text carrying each verbatim: nothing claims the bytes left the folder.
+            ok &= Check(sb, "studio host install: a rename whose final path could not be read or differs says only that",
+                unreadReason == lastBackup + " was renamed, but its final location could not be read"
+                && elsewhereReason == lastBackup + " was renamed, but its final path reads " + landedElsewhere + ", not " + requestedKept
+                && renamedUnread == "Unsafe: " + unreadReason && renamedElsewhere == "Unsafe: " + elsewhereReason
+                && unplaced != null && unplaced.Contains("(" + renamedUnread + ")") && !unplaced.Contains("renamed outside")
+                && unplacedEvicted != null && unplacedEvicted.Contains("(" + renamedElsewhere + ")") && !unplacedEvicted.Contains("renamed outside"));
             return ok;
         }
 

@@ -277,9 +277,11 @@ namespace DesktopAICompanion
                     return CatalogFiles.Act(CatalogActResult.Changed, now, name + " holds other bytes than the app expected (" + now + ")");
                 string unbound = Bind();
                 if (unbound != null) return CatalogFiles.Act(CatalogActResult.Unsafe, now, name + " was not renamed: " + unbound);
-                int error = CatalogFiles.RenameHandle(handle, FinalPath, newName);
+                string landed;
+                int error = CatalogFiles.RenameHandle(handle, FinalPath, newName, out landed);
                 if (CatalogFiles.IsExists(error)) return CatalogFiles.Act(CatalogActResult.Exists, now, newName + " already exists");
-                if (error == CatalogFiles.RenamedElsewhere) return CatalogFiles.Act(CatalogActResult.Unsafe, now, name + " was renamed outside " + FinalPath);
+                if (error == CatalogFiles.RenamedElsewhere)
+                    return CatalogFiles.Act(CatalogActResult.Unsafe, now, CatalogFiles.RenamedElsewhereReason(name, landed, Join(newName)));
                 if (error != 0) return CatalogFiles.Act(CatalogActResult.Unreadable, now, name + " could not be renamed: " + CatalogFiles.Win32Message(error));
             }
             return CatalogFiles.Act(CatalogActResult.Done, null, "");
@@ -866,15 +868,9 @@ namespace DesktopAICompanion
 
         /// <summary>The last-write time (UTC file time) of the plain file at <paramref name="path"/>, read through a handle
         /// that asks for attributes only and shares everything, so nothing is read or held; false when it is absent, a folder
-        /// or a link, or not directly in <paramref name="folderFinal"/> (N-studio-replacement-copies-01).</summary>
-        internal static bool TryWrittenAt(string path, string folderFinal, out long writtenUtc)
-        {
-            bool absent;
-            return TryWrittenAt(path, folderFinal, out writtenUtc, out absent);
-        }
-
-        /// <summary>As above; <paramref name="absent"/> is true only when the open failed because no file has that name
-        /// (ERROR_FILE_NOT_FOUND), never for a link, a folder, an unreadable name or one outside the folder.</summary>
+        /// or a link, or not directly in <paramref name="folderFinal"/> (N-studio-replacement-copies-01).
+        /// <paramref name="absent"/> is true only when the open failed because no file has that name (ERROR_FILE_NOT_FOUND),
+        /// never for a link, a folder, an unreadable name or one outside the folder.</summary>
         internal static bool TryWrittenAt(string path, string folderFinal, out long writtenUtc, out bool absent)
         {
             writtenUtc = 0;
@@ -1396,6 +1392,15 @@ namespace DesktopAICompanion
         /// </summary>
         internal static int RenameHandle(SafeFileHandle handle, string folderFinal, string newName)
         {
+            string ignored;
+            return RenameHandle(handle, folderFinal, newName, out ignored);
+        }
+
+        /// <summary>As above; <paramref name="landed"/> is the renamed file's final path as read back after the rename, null
+        /// when the rename failed or that path could not be read.</summary>
+        internal static int RenameHandle(SafeFileHandle handle, string folderFinal, string newName, out string landed)
+        {
+            landed = null;
             CheckName(newName);
             string target = folderFinal + "\\" + newName;
             int nameOffset = IntPtr.Size == 8 ? 20 : 12;
@@ -1412,8 +1417,17 @@ namespace DesktopAICompanion
                 if (!SetFileInformationByHandle(handle, FileRenameInfoClass, buffer, (uint)size)) return Marshal.GetLastWin32Error();
             }
             finally { Marshal.FreeHGlobal(buffer); }
-            string final = FinalPathOf(handle);
-            return final != null && string.Equals(final, target, StringComparison.OrdinalIgnoreCase) ? 0 : RenamedElsewhere;
+            landed = FinalPathOf(handle);
+            return landed != null && string.Equals(landed, target, StringComparison.OrdinalIgnoreCase) ? 0 : RenamedElsewhere;
+        }
+
+        /// <summary>The reason given for <see cref="RenamedElsewhere"/>, saying only what is known (Codex F's review of
+        /// 1bd6e115): the rename completed, and the final path read back afterwards either could not be read
+        /// (<paramref name="landed"/> null) or is not <paramref name="requested"/>.</summary>
+        internal static string RenamedElsewhereReason(string name, string landed, string requested)
+        {
+            if (landed == null) return name + " was renamed, but its final location could not be read";
+            return name + " was renamed, but its final path reads " + landed + ", not " + requested;
         }
 
         internal static bool IsExists(int error)

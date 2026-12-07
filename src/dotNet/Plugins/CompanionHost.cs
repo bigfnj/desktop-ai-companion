@@ -2097,6 +2097,11 @@ namespace DesktopAICompanion.Plugins
                         // The target read back as the draft even when the displaced bytes then went unaccounted for (a
                         // Conflict with no kept name), so the caller's cache must still go (Codex F's review of 93a95ee9).
                         draftWritten = write.Result == CatalogActResult.Done || write.TargetWritten;
+                        // A replace whose read-back found other bytes than the draft (a third version) still changed the
+                        // canonical file, so the cached name is wrong whatever became of the draft. Nothing else reports it
+                        // when the displaced bytes are gone too (no kept name), so it is forgotten here (Codex F's review of
+                        // 1bd6e115). The install still fails and nothing reloads.
+                        if (write.Result == CatalogActResult.Conflict && !write.TargetWritten) CompanionCatalog.Forget(typeId);
                         if (write.Result != CatalogActResult.Done) { error = "'" + typeId + "': " + write; return false; }
                         // An external editor can change the target after the last check and before File.Replace.
                         // Check what the replace actually displaced before reloading the companion.

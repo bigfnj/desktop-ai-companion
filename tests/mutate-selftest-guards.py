@@ -38065,6 +38065,21 @@ CASES += (
      b"                if (goneAtRetime) continue;\n",
      HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
      "studio host rotation: a copy gone at its re-time read takes the displaced bytes, evicts nothing and keeps the 998 others"),
+    # Round 5 (Codex F's review of 1bd6e115). A replace whose read-back found a third version and whose displaced bytes are
+    # gone reports no kept name and TargetWritten false: without its own Forget the cached name stays.
+    ("studio-followups: N-studio-replacement-copies-01 r5 a replace whose read-back found a third version keeps the cached name",
+     COMPANION_HOST,
+     b"                        if (write.Result == CatalogActResult.Conflict && !write.TargetWritten) CompanionCatalog.Forget(typeId);\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host install: a replace whose read-back found a third version and no displaced file clears the cached name and requests no reload"),
+    # The round 4 reason put back for a final path that could not be read: it claimed the bytes left the folder.
+    ("studio-followups: N-studio-replacement-copies-01 r5 a rename whose final path was not read says it landed outside the folder",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b'            if (landed == null) return name + " was renamed, but its final location could not be read";\n',
+     b'            if (landed == null) return name + " was renamed outside " + Path.GetDirectoryName(requested);\n',
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host install: a rename whose final path could not be read or differs says only that"),
 )
 
 CASES += (
