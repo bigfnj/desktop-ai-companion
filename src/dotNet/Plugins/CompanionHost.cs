@@ -2149,13 +2149,22 @@ namespace DesktopAICompanion.Plugins
         /// only the files the app can show it wrote, may remove it. Null for a Studio-created or hand-placed companion.</summary>
         internal static string CatalogRefusal(string typeId, string libraryRoot)
         {
-            CatalogEntryKind kind = CatalogTickInstall.KindOf(typeId, libraryRoot);
+            return CatalogRefusalForKind(typeId, CatalogTickInstall.KindOf(typeId, libraryRoot));
+        }
+
+        private static string CatalogRefusalForKind(string typeId, CatalogEntryKind kind)
+        {
             if (kind.Kind == CatalogKind.NotCatalog) return null;
             return "“" + typeId + "” was installed from the catalog; uninstall it in Options, Companions, which removes only the files the app can show it wrote.";
         }
 
         private static void DeleteConfirmedTree(CatalogFolder current)
         {
+            if (current.IsDirectoryLink)
+            {
+                current.RemoveIfEmpty();
+                return;
+            }
             string unbound = current.Bind();
             if (unbound != null) throw new IOException(unbound);
             foreach (string child in Directory.GetFileSystemEntries(current.FinalPath))
@@ -2188,21 +2197,30 @@ namespace DesktopAICompanion.Plugins
             if (lease == null) return CatalogTickInstall.BusyText;
             using (lease)
             {
-                string refusal = CatalogRefusal(typeId, libraryRoot);
-                if (refusal != null) return refusal;
                 if (confirmedIdentity != null)
                 {
+                    CatalogEntryKind kind = CatalogTickInstall.KindOfRemovalEntry(typeId, libraryRoot, CatalogFolderAccess.InspectRemoval,
+                        out string inspectionFailure, out string classifiedIdentity);
+                    if (inspectionFailure != null) return inspectionFailure;
+                    string catalogRefusal = CatalogRefusalForKind(typeId, kind);
+                    if (catalogRefusal != null) return catalogRefusal;
                     CatalogFolderOpen opened = CatalogFiles.OpenFolder(libraryRoot, typeId, CatalogFolderAccess.Remove);
                     using (CatalogFolder current = opened.Folder)
                     {
                         if (current == null) return opened.Reason;
                         if (!string.Equals(confirmedIdentity, current.Identity, StringComparison.Ordinal))
-                            return "the companion folder changed while you were deciding. Uninstall it again";
+                            return CatalogFolder.IsLinkIdentity(confirmedIdentity)
+                                ? "the companion link changed while you were deciding. Uninstall it again"
+                                : "the companion folder changed while you were deciding. Uninstall it again";
+                        if (!string.Equals(classifiedIdentity, current.Identity, StringComparison.Ordinal))
+                            return "the companion folder changed while its catalog ownership was being checked. Uninstall it again";
                         beforeDelete?.Invoke(typeId);
                         DeleteConfirmedTree(current);
                         return null;
                     }
                 }
+                string refusal = CatalogRefusal(typeId, libraryRoot);
+                if (refusal != null) return refusal;
                 if (beforeDelete != null) beforeDelete(typeId);
                 if (Directory.Exists(directory)) Directory.Delete(directory, true);
                 return null;

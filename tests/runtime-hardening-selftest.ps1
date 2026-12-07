@@ -2462,11 +2462,13 @@ $soundClickStart = $companionsPaneCodeHost.IndexOf('soundLink.Click += delegate'
 $soundClickEnd = $companionsPaneCodeHost.IndexOf('line.Inlines.Add(soundLink);', [Math]::Max($soundClickStart, 0))
 Assert-True ($soundClickStart -ge 0 -and $soundClickEnd -gt $soundClickStart) 'the per-companion sound toggle handler was located'
 $soundClick = $companionsPaneCodeHost.Substring($soundClickStart, $soundClickEnd - $soundClickStart)
-$soundReadBack = $soundClick.IndexOf('Program.MyData.IsPetSoundEnabled(addId)')
+$soundReadBack = $soundClick.IndexOf('data.IsPetSoundEnabled(addId)')
 $soundFollow = $soundClick.IndexOf('enabled = stored;')
 $soundText = $soundClick.IndexOf('soundRun.Text = enabled')
 Assert-True (
-    $soundReadBack -ge 0 -and $soundFollow -gt $soundReadBack -and $soundText -gt $soundFollow -and
+    $companionsPaneCodeHost.Contains('ReadSettings { get; set; } = () => Program.MyData;') -and
+    $soundClick.Contains('LocalData data = ReadSettings();') -and $soundReadBack -ge 0 -and
+    $soundFollow -gt $soundReadBack -and $soundText -gt $soundFollow -and
     $soundClick -cnotmatch 'enabled = !enabled;'
 ) 'the sound link reads the store back and then shows what the store holds, never the click that failed'
 $sizeRowBody = Get-MethodBody $companionsPaneCodeHost 'private FrameworkElement BuildSizeRow(string addId, string displayName)' `
@@ -7784,14 +7786,15 @@ $w11HostCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoo
 $w11Plain = Get-MethodBody $w11HostCode 'internal static string DeletePlainFolder(string typeId, string libraryRoot, Action<string> beforeDelete, string confirmedIdentity = null)' @("`n        public ", "`n        private ", "`n        internal ", "`n        ///")
 $w11Delete = $w11Uninstall.IndexOf('CompanionManagerBridge.DeletePlainFolder(id, library, RemoveFromScreen, confirmed.Identity);', [StringComparison]::Ordinal)
 $w11Refused = $w11Plain.IndexOf('if (refusal != null) return refusal;', [StringComparison]::Ordinal)
+$w11ConfirmedRefused = $w11Plain.IndexOf('if (catalogRefusal != null) return catalogRefusal;', [StringComparison]::Ordinal)
 $w11Removal = $w11Plain.IndexOf('beforeDelete?.Invoke(typeId);', [StringComparison]::Ordinal)
 $w11FolderGone = $w11Plain.IndexOf('DeleteConfirmedTree(current);', [StringComparison]::Ordinal)
 $w11OtherRemoval = $w11Plain.IndexOf('if (beforeDelete != null) beforeDelete(typeId);', [StringComparison]::Ordinal)
 $w11OtherFolderGone = $w11Plain.IndexOf('if (Directory.Exists(directory)) Directory.Delete(directory, true);', [StringComparison]::Ordinal)
 $w11OldLoop = '                for (int i = 0; i < onScreen; i++)'
 Assert-True ($w11Delete -ge 0 -and $w11Screen -cmatch 'Program\.Mainthread\.RemoveEveryPetOfType\(id\);' -and
-    $w11Refused -ge 0 -and $w11Removal -gt $w11Refused -and $w11FolderGone -gt $w11Removal -and
-    $w11OtherRemoval -gt $w11Refused -and $w11OtherFolderGone -gt $w11OtherRemoval -and
+    $w11ConfirmedRefused -ge 0 -and $w11Removal -gt $w11ConfirmedRefused -and $w11FolderGone -gt $w11Removal -and
+    $w11Refused -ge 0 -and $w11OtherRemoval -gt $w11Refused -and $w11OtherFolderGone -gt $w11OtherRemoval -and
     $w11Uninstall -cnotmatch 'RemoveEveryPetOfType\(|RemoveFromScreen\(' -and
     $w11Uninstall -cnotmatch 'RemoveOnePet\(' -and $w11Uninstall -cnotmatch 'i < onScreen' -and $w11OldLoop -cmatch 'i < onScreen') (
     "w11-options-ui-1: Uninstall removes every companion of the type through RemoveEveryPetOfType before the delete, and only once the delete is admitted, with no counted RemoveOnePet loop (WITNESS: the old loop matches; delete call at $w11Delete, refusal at $w11Refused, removal at $w11Removal, folder deleted at $w11FolderGone)")
@@ -9625,17 +9628,24 @@ Assert-True ($blcFetch -cnotmatch $blcQuestion -and $blcFetch -cnotmatch $blcOwn
     $blcUninstall.Contains($blcPlainQuestion) -and $blcAskBody -cmatch $blcQuestion -and
     $blcOldWrite -cmatch $blcOwnWrite) (
     "bl/c: the catalog download asks no question of its own before the plan exists, and writes nothing itself (WITNESS: UninstallPet's question and the old classic write match)")
-$blcKind = 'CatalogTickInstall.KindOf(id, AppPaths.LibraryPetsDirectory).Kind != CatalogKind.NotCatalog'
+$blcKind = 'CatalogEntryKind initial = CatalogTickInstall.KindOfRemovalEntry(id, library, out string refusal);'
+$blcInitialGate = & $blcAt $blcUninstall 'if (initial.Kind != CatalogKind.NotCatalog)'
 $blcKind1 = & $blcAt $blcUninstall $blcKind
 $blcBranch = & $blcAt $blcUninstall 'UninstallCatalogPet(id, name);'
 $blcShow = & $blcAt $blcUninstall $blcPlainQuestion
-$blcKind2 = & $blcAt $blcUninstall 'CatalogTickInstall.KindOf(id, library).Kind != CatalogKind.NotCatalog'
+$blcKind2 = & $blcAt $blcUninstall 'CatalogTickInstall.KindOfRemovalEntry(id, library, out refusal)?.Kind != CatalogKind.NotCatalog'
 $blcDelete = & $blcAt $blcUninstall 'CompanionManagerBridge.DeletePlainFolder(id, library, RemoveFromScreen, confirmed.Identity);'
 $blcBranchReturns = $blcBranch -ge 0 -and $blcShow -gt $blcBranch -and $blcUninstall.Substring($blcBranch, $blcShow - $blcBranch) -cmatch '(?s)^UninstallCatalogPet\(id, name\);\s*return;'
-Assert-True ($blcKind1 -ge 0 -and $blcBranch -gt $blcKind1 -and $blcBranchReturns -and $blcKind2 -gt $blcShow -and
+Assert-True ($blcKind1 -ge 0 -and $blcInitialGate -gt $blcKind1 -and $blcBranch -gt $blcInitialGate -and $blcBranchReturns -and $blcKind2 -gt $blcShow -and
     (& $blcReturnsBetween $blcUninstall $blcKind2 $blcDelete) -and $blcDelete -gt $blcKind2) (
     "bl/c: uninstalling asks KindOf first and sends a catalog install to UninstallCatalogPet, and master's recursive delete runs only after KindOf again " +
     "(kind $blcKind1, branch $blcBranch, question $blcShow, kind again $blcKind2, delete $blcDelete)")
+$blcCapture = & $blcAt $blcUninstall 'CatalogFolderOpen opened = CatalogFiles.OpenFolder(library, id, CatalogFolderAccess.ConfirmRemoval);'
+$blcHeld = & $blcAt $blcUninstall 'using (CatalogFolder confirmed = opened.Folder)'
+$blcFirstAsk = [regex]::Match($blcUninstall, '\bAsk\s*\(\s*"Uninstall companion"\s*\)\s*\(')
+Assert-True ($blcCapture -ge 0 -and $blcHeld -gt $blcCapture -and $blcFirstAsk.Success -and
+    $blcFirstAsk.Index -gt $blcHeld -and $blcDelete -gt $blcFirstAsk.Index) (
+    'pane-fu: plain uninstall holds the confirmed folder before the first question and passes its identity to deletion')
 $blcOwnDelete = 'Directory\.Delete\(|File\.Delete\('
 $blcHostCode = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\Plugins\CompanionHost.cs') -Raw)
 $blcDeletePlain = Get-MethodBody $blcHostCode 'internal static string DeletePlainFolder(string typeId, string libraryRoot, Action<string> beforeDelete, string confirmedIdentity = null)' @("`n        public ", "`n        private ", "`n        internal ", "`n        ///")
@@ -9870,7 +9880,8 @@ Assert-True ($rtBuiltIn -cmatch 'bool saved = data\.SetNotificationSoundPath\(""
 $rtSoundChoice = Get-MethodBody $modalSource 'internal static string ApplyNotificationSoundChoice(' $rtMethodEnd
 Assert-True ($rtSoundChoice -cmatch 'bool persisted = data\.SetNotificationSoundPath\(path\);\s*string saved = data\.GetNotificationSoundPath\(\);\s*if \(!persisted \|\| !string\.Equals\(saved, \(path \?\? ""\)\.Trim\(\), StringComparison\.OrdinalIgnoreCase\)\)\s*return "[^"]*couldn''t be saved\.";' ) (
     'w2-hostrt-a: the notification sound choice reports a refused save even when its normalized path matches')
-Assert-True ($soundClick -cmatch 'saved = Program\.Mainthread != null && Program\.Mainthread\.SetPetSound\(addId, wanted\);' -and
+Assert-True ($companionsPaneCodeHost -cmatch 'SavePetSound \{ get; set; \} =\s*\(id, enabled\) => Program\.Mainthread != null && Program\.Mainthread\.SetPetSound\(id, enabled\);' -and
+    $soundClick -cmatch 'saved = SavePetSound\(addId, wanted\);' -and
     $soundClick -cmatch '_status\.Text = !saved \|\| stored != wanted\s*\? UnconfirmedSetting\("the sound setting", displayName, observed\)') (
     'w2-hostrt-a: the per-pet sound link reports refusal even when the stored toggle matches')
 Assert-True ($monitorRowBody -cmatch 'saved = Program\.MyData\.SetPetMonitor\(addId, choice\);' -and

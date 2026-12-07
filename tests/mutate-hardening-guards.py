@@ -6915,6 +6915,14 @@ CASES = (
         "w11-options-ui-1: Uninstall removes every companion of the type through RemoveEveryPetOfType before the delete",
     ),
     (
+        "pane-fu: plain uninstall asks an extra question before opening the folder",
+        PETSPANE,
+        b'                CatalogFolderOpen opened = CatalogFiles.OpenFolder(library, id, CatalogFolderAccess.ConfirmRemoval);\n',
+        b'                if (!Ask("Uninstall companion")("Continue to the uninstall confirmation?")) return;\n'
+        b'                CatalogFolderOpen opened = CatalogFiles.OpenFolder(library, id, CatalogFolderAccess.ConfirmRemoval);\n',
+        "pane-fu: plain uninstall holds the confirmed folder before the first question and passes its identity to deletion",
+    ),
+    (
         "bd-w11-options-ui-1: RemoveEveryPetOfType passes born companions over (N-bd-w10-host-1-01)",
         os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
         # Re-pointed by burndown/w14-host-1, which put ForgetInstalledEntry between the window walk and the return
@@ -8271,8 +8279,8 @@ CASES = (
         "bl/c: a failed member removal still deletes the main member's folder (review 3)",
         PETSPANE,
         # Re-pointed by marathon-1201's tick lane, round two: H2, the catalog branch falls through to master's recursive delete.
-        b'                UninstallCatalogPet(id, name);\n                return;\n',
-        b'                UninstallCatalogPet(id, name);\n',
+        b'                    UninstallCatalogPet(id, name);\n                    return;\n',
+        b'                    UninstallCatalogPet(id, name);\n',
         'bl/c: uninstalling asks KindOf first and sends a catalog install to UninstallCatalogPet',
     ),
     (
@@ -8335,8 +8343,8 @@ CASES = (
     (
         'bl/c r5: H2 the recursive delete runs without KindOf again after the question',
         PETSPANE,
-        b'                    if (CatalogTickInstall.KindOf(id, library).Kind != CatalogKind.NotCatalog)\n                    {\n                        _status.Text = "\xe2\x80\x9c" + name + "\xe2\x80\x9d changed while you were deciding, so nothing was removed. Uninstall it again.";\n                        Reload();\n                        return;\n                    }\n',
-        b'',
+        b'if (CatalogTickInstall.KindOfRemovalEntry(id, library, out refusal)?.Kind != CatalogKind.NotCatalog)',
+        b'if (true)',
         'bl/c: uninstalling asks KindOf first and sends a catalog install to UninstallCatalogPet',
     ),
     (

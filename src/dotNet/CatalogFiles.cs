@@ -143,7 +143,7 @@ namespace DesktopAICompanion
         public string Reason = "";
     }
 
-    internal enum CatalogFolderAccess { Hold, ConfirmRemoval, Remove }
+    internal enum CatalogFolderAccess { Hold, ProbeRemoval, InspectRemoval, ConfirmRemoval, Remove }
 
     /// <summary>
     /// A library folder HELD for the length of an operation (design amendment A3): normally opened by handle with
@@ -159,8 +159,9 @@ namespace DesktopAICompanion
         private SafeFileHandle _parent;
         private readonly string _identity;
 
-        internal CatalogFolder(string path, string finalPath, SafeFileHandle handle, SafeFileHandle ownedParent, string identity)
+        internal CatalogFolder(string path, string finalPath, SafeFileHandle handle, SafeFileHandle ownedParent, string identity, bool directoryLink)
         {
+            IsDirectoryLink = directoryLink;
             Path = path;
             FinalPath = finalPath;
             _handle = handle;
@@ -176,9 +177,12 @@ namespace DesktopAICompanion
         /// round-one review: OpenRoot accepts a linked library root).</summary>
         internal string FinalPath { get; private set; }
 
-        internal string Identity { get { return _identity; } }
+        private const string LinkIdentityPrefix = "link:";
+        internal bool IsDirectoryLink { get; }
+        internal string Identity { get { return IsDirectoryLink ? LinkIdentityPrefix + _identity : _identity; } }
+        internal static bool IsLinkIdentity(string identity) => identity.StartsWith(LinkIdentityPrefix, StringComparison.Ordinal);
 
-        // Windows marks only an empty directory for deletion on this handle.
+        // The handle names either an empty directory or the link object itself.
         internal void RemoveIfEmpty()
         {
             int error = CatalogFiles.MarkForDeletion(_handle);
@@ -538,9 +542,13 @@ namespace DesktopAICompanion
         private const uint FileFlagSequentialScan = 0x08000000;
         private const int FileRenameInfoClass = 3;
         private const int FileDispositionInfoClass = 4;
+        private const int FileAttributeTagInfoClass = 9;
+        private const uint MountPointTag = 0xA0000003;
+        private const uint SymbolicLinkTag = 0xA000000C;
 
         private const int ErrorFileNotFound = 2;
         private const int ErrorPathNotFound = 3;
+        private const int ErrorAccessDenied = 5;
         private const int ErrorSharingViolation = 32;
         private const int ErrorLockViolation = 33;
         private const int ErrorFileExists = 80;
@@ -627,6 +635,13 @@ namespace DesktopAICompanion
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        private struct FileAttributeTagInfo
+        {
+            internal FileAttributes Attributes;
+            internal uint Tag;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         private struct FileDispositionInfo
         {
             [MarshalAs(UnmanagedType.U1)]
@@ -645,6 +660,9 @@ namespace DesktopAICompanion
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetFileInformationByHandle(SafeFileHandle file, out ByHandleFileInformation information);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int informationClass, out FileAttributeTagInfo info, uint size);
 
         [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern uint GetFinalPathNameByHandle(SafeFileHandle file, [Out] char[] path, uint length, uint flags);
@@ -912,7 +930,8 @@ namespace DesktopAICompanion
         /// <summary>
         /// Hold the library folder <paramref name="id"/> for an operation (design amendment A3): the library root opened by
         /// handle and held, then the folder opened by handle (the link itself, never its target). Only the confirmation
-        /// handle shares delete. The folder is refused when it is a link or not a directory and its final path must sit
+        /// handle shares delete. Hold refuses links. Removal admits directory junctions and symbolic links by handle.
+        /// Every admitted entry's final path must sit
         /// directly under the root's final path (Unsafe otherwise). AlreadyAbsent when the root or the folder is not there.
         /// </summary>
         internal static CatalogFolderOpen OpenFolder(string libraryRoot, string id, CatalogFolderAccess access = CatalogFolderAccess.Hold)
@@ -967,17 +986,27 @@ namespace DesktopAICompanion
         {
             // Confirmation keeps the original object's identity alive while allowing its name to change.
             // Removal holds the newly verified object against rename and can delete it by that handle.
+            // An attributes-only open is exempt from share accounting. Inspection must hold the name against replacement.
             uint rights = FileListDirectory | FileReadAttributes;
+            if (access == CatalogFolderAccess.ConfirmRemoval || access == CatalogFolderAccess.Remove) rights = FileReadAttributes;
             uint sharing = ShareRead | ShareWrite;
             if (access == CatalogFolderAccess.ConfirmRemoval) sharing |= ShareDelete;
             if (access == CatalogFolderAccess.Remove) rights |= Delete;
+            if (access == CatalogFolderAccess.Remove || access == CatalogFolderAccess.InspectRemoval) sharing = ShareRead;
             SafeFileHandle handle = CreateFile(path, rights, sharing, IntPtr.Zero, OpenExisting,
                 FileFlagOpenReparsePoint | FileFlagBackupSemantics, IntPtr.Zero);
-            return CheckHeld(path, parentFinal, ownedParent, handle, access != CatalogFolderAccess.Hold);
+            if (access == CatalogFolderAccess.ProbeRemoval && handle.IsInvalid && Marshal.GetLastWin32Error() == ErrorAccessDenied)
+            {
+                // A readable record at a known name can identify the companion even when its folder cannot be listed.
+                handle.Dispose();
+                handle = CreateFile(path, FileTraverse | FileReadAttributes, sharing, IntPtr.Zero, OpenExisting,
+                    FileFlagOpenReparsePoint | FileFlagBackupSemantics, IntPtr.Zero);
+            }
+            return CheckHeld(path, parentFinal, ownedParent, handle, access);
         }
 
         private static CatalogFolderOpen CheckHeld(string path, string parentFinal, SafeFileHandle ownedParent, SafeFileHandle handle,
-            bool requireFileId = false)
+            CatalogFolderAccess access = CatalogFolderAccess.Hold)
         {
             if (handle.IsInvalid)
             {
@@ -993,15 +1022,32 @@ namespace DesktopAICompanion
                 return new CatalogFolderOpen { Result = CatalogActResult.Unreadable, Reason = Win32Message(error) };
             }
             FileAttributes attributes = (FileAttributes)information.FileAttributes;
-            if ((attributes & FileAttributes.ReparsePoint) != 0 || (attributes & FileAttributes.Directory) == 0)
+            bool directoryLink = (attributes & FileAttributes.ReparsePoint) != 0;
+            if ((attributes & FileAttributes.Directory) == 0 || (directoryLink && access == CatalogFolderAccess.Hold))
             {
                 handle.Dispose();
                 return new CatalogFolderOpen { Result = CatalogActResult.NotAFile, Reason = LinkReason };
             }
-            if (requireFileId && information.FileIndexHigh == 0 && information.FileIndexLow == 0)
+            if (directoryLink)
+            {
+                if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfoClass, out FileAttributeTagInfo tag,
+                    (uint)Marshal.SizeOf<FileAttributeTagInfo>()))
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    handle.Dispose();
+                    return new CatalogFolderOpen { Result = CatalogActResult.Unreadable, Reason = Win32Message(error) };
+                }
+                if (tag.Tag != MountPointTag && tag.Tag != SymbolicLinkTag)
+                {
+                    handle.Dispose();
+                    return new CatalogFolderOpen { Result = CatalogActResult.Unsafe, Reason = "the companion folder has an unsupported reparse tag" };
+                }
+            }
+            if (access != CatalogFolderAccess.Hold && access != CatalogFolderAccess.ProbeRemoval &&
+                information.FileIndexHigh == 0 && information.FileIndexLow == 0)
             {
                 handle.Dispose();
-                return new CatalogFolderOpen { Result = CatalogActResult.Unreadable, Reason = "The file system did not identify the companion folder" };
+                return new CatalogFolderOpen { Result = CatalogActResult.Unreadable, Reason = "the file system did not identify the companion folder" };
             }
             string final;
             string outside = ContainmentProblem(handle, parentFinal, out final);
@@ -1013,7 +1059,7 @@ namespace DesktopAICompanion
             return new CatalogFolderOpen
             {
                 Result = CatalogActResult.Done,
-                Folder = new CatalogFolder(path, final, handle, ownedParent, IdentityOf(information)),
+                Folder = new CatalogFolder(path, final, handle, ownedParent, IdentityOf(information), directoryLink),
             };
         }
 

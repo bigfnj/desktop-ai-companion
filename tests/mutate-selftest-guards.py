@@ -34975,15 +34975,17 @@ CASES += (
      b'            uint rights = FileReadAttributes;\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
-     # Measured (marathon-1201 w2-catalog round 4, r4-hist-34557): a 4-label owner. An attributes-only open meets no
-     # share check, so a member folder another program holds unshared opens anyway (R6's stop and round 4's in-use stop
-     # both claim its file as the app's to remove next), and the round-3 held entry folder can be moved under the
-     # temporaries' survey.
+     # Measured in marathon-1201 pane-followups-codexe/runs/x1: seven labels. The attributes-only open bypasses
+     # the share check in the rename, held-folder survey and two stopped-removal cases. Omitting the list right
+     # also changes what uninstall, cancel and pack-member discovery report about a folder they cannot list.
      (
         'catalog install: a held folder cannot be renamed during a callback, and the write lands in it',
         'catalog install: R6 a stop whose member folder cannot be opened claims none of its files',
-        "catalog install: F-C45 the temporaries' surveys read each one through the held entry folder",
+        "catalog install: F-C45 the temporaries' surveys read each one through the held entry folder, which cannot be moved meanwhile",
         'catalog install: F-C45 a stop reports a member folder another program holds as in use, not as unreadable',
+        'catalog install: R11 an uninstall of a companion with no record whose folder could not be listed says what was observed, never a damaged record',
+        'catalog install: R11 a cancel over a folder with no record that could not be listed says what was observed, never a damaged record',
+        "catalog install: R11 a folder whose pack's other folder could not be listed says that listing failed, never that it holds the app's record files",
      )),
     # Codex B's review of 6b9dfbf8 (lanes/broker/REVIEW-tick-correction.md): a kept copy is named only where its rename
     # proved it, and an unaccounted-for backup is never a success. "bl/c r4 fix2:" for one --only.
@@ -35356,7 +35358,9 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      ('catalog uninstall (pane): R4 a plain uninstall refused as busy leaves the companions on the screen; admitted, it takes them off before the folder goes',
-      'catalog uninstall (pane): a plain folder replacement after confirmation stays on disk and on screen')),
+      'catalog uninstall (pane): a plain folder replacement after confirmation stays on disk and on screen',
+      'catalog uninstall (pane): removing a personal junction keeps its target and files',
+      'catalog uninstall (pane): a replacement junction to the same target stays on disk and on screen')),
     # ---- lane bl/c r11 ----
     # Codex B's review of d489e9b7 (marathon-1201 tick round four): a stopped uninstall or cancel lists every planned
     # removal it never reached, as the app's own file left for the retry. "bl/c r11:" for one --only.
@@ -40427,7 +40431,8 @@ CASES += (
      b"if (!string.Equals(confirmedIdentity, current.Identity, StringComparison.Ordinal))",
      b"if (string.IsNullOrEmpty(confirmedIdentity))",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "catalog uninstall (pane): a plain folder replacement after confirmation stays on disk and on screen"),
+     ("catalog uninstall (pane): a plain folder replacement after confirmation stays on disk and on screen",
+      "catalog uninstall (pane): a replacement junction to the same target stays on disk and on screen")),
     ("pane-fu: the refusal panel passes the catalog id to the folder lookup",
      W2_PANE,
      b"                ModuleInfo info = LoadedInfo(folder);\n",
@@ -40475,6 +40480,54 @@ CASES += (
      b"\"Couldn't save the screen for \" + displayName + \"; it is unchanged.\"",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "pane settings: screen reports the effective choice or a failed save"),
+    ("pane-fu: r2 personal directory link removal is refused",
+     COMPANION_HOST,
+     b"                current.RemoveIfEmpty();\n                return;",
+     b"                throw new IOException(\"The personal directory link was refused.\");",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): removing a personal junction keeps its target and files"),
+    ("pane-fu: r2 linked catalog member refusal omits its owner",
+     W2_CATALOG_INSTALL,
+     b"\"this link belongs to the catalog entry \" + owner + \". Review that entry in Companions\"",
+     b"\"this link belongs to a catalog entry. Review Companions\"",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): a junction named by another catalog record is kept and names its owner"),
+    ("pane-fu: r2 sound treats a readback exception as a failed save",
+     W2_CATALOG_PANE,
+     b"observed = stored ? \"on\" : \"off\";\n                        }\n                    }\n                    catch { }",
+     b"observed = stored ? \"on\" : \"off\";\n                        }\n                    }\n                    catch { saved = false; }",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "pane settings: sound stays saved when its readback throws"),
+    ("pane-fu: r2 size treats a readback exception as a failed save",
+     W2_CATALOG_PANE,
+     b"observed = storedPercent + \"%\";\n                    }\n                }\n                catch { }",
+     b"observed = storedPercent + \"%\";\n                    }\n                }\n                catch { saved = false; }",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "pane settings: size stays saved when its readback throws"),
+    ("pane-fu: r2 screen treats a readback exception as a failed save",
+     W2_CATALOG_PANE,
+     b"observed = storedChoice < 0 ? \"Any screen\" : \"screen \" + (storedChoice + 1);\n                        }\n                    }\n                }\n                catch { }",
+     b"observed = storedChoice < 0 ? \"Any screen\" : \"screen \" + (storedChoice + 1);\n                        }\n                    }\n                }\n                catch { saved = false; }",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "pane settings: screen stays saved when its readback throws"),
+    ("pane-fu: r2 the replaced link refusal loses its reason",
+     COMPANION_HOST,
+     b"? \"the companion link changed while you were deciding. Uninstall it again\"",
+     b"? \"the companion link changed. Uninstall it again\"",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): a replacement junction to the same target stays on disk and on screen"),
+    ("pane-fu: r2 a missing recorded member loses its owner",
+     W2_CATALOG_INSTALL,
+     b"if (entry == null) return new CatalogEntryKind { Kind = CatalogKind.Member, Entry = owner };",
+     b"if (entry == null) return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id };",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): an absent recorded member still refers to its catalog entry"),
+    ("pane-fu: r2 catalog recovery tests the wrong first-open error",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b"if (access == CatalogFolderAccess.ProbeRemoval && handle.IsInvalid && Marshal.GetLastWin32Error() == ErrorAccessDenied)",
+     b"if (access == CatalogFolderAccess.ProbeRemoval && handle.IsInvalid && Marshal.GetLastWin32Error() == ErrorPathNotFound)",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): a readable catalog record in an unlistable folder still shows its conflict details"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

@@ -252,6 +252,41 @@ namespace DesktopAICompanion
                 ok &= Check(sb, "pane settings: screen reports the effective choice or a failed save",
                     pinSeeded && screenWasFirst && monitorFollowedStore && screenStatus == "Couldn't confirm the requested change to the screen for Tick Pet. The current value is Any screen."
                     && screenMissing == "Couldn't save the screen for Tick Pet.");
+
+                // Let all three gestures persist to the private file, then fail only the pane's readback.
+                Program.MyData = data;
+                pane.SavePetSound = data.SetPetSoundEnabled;
+                pane.SavePetSize = data.SetPetScalePercent;
+                int readAttempts = 0;
+                pane.ReadSettings = () =>
+                {
+                    readAttempts++;
+                    throw new IOException("Settings readback unavailable for this test.");
+                };
+                bool soundWasEnabled = data.IsPetSoundEnabled(id);
+                ClickSound();
+                string savedSound = status.Text;
+                bool soundReadThrew = readAttempts == 1;
+                readAttempts = 0;
+                slider.Value = 225;
+                string savedSize = status.Text;
+                bool sizeReadThrew = readAttempts == 1;
+                readAttempts = 0;
+                monitor.SelectedIndex = 0; // Clear the persisted pin to screen 2.
+                string savedScreen = status.Text;
+
+                var reopened = new LocalData(new AppSettingsStore(file, null));
+                var soundText = (System.Windows.Documents.Run)sound.Inlines.FirstInline;
+                ok &= Check(sb, "pane settings: sound stays saved when its readback throws",
+                    soundWasEnabled && soundReadThrew && !reopened.IsPetSoundEnabled(id) && soundText.Text == "sound off"
+                    && savedSound == "Saved the sound setting for Tick Pet. Couldn't verify its current value.");
+                ok &= Check(sb, "pane settings: size stays saved when its readback throws",
+                    sizeReadThrew && reopened.GetEffectivePetScalePercent(id) == 225 && slider.Value == 225
+                    && ((TextBlock)sizeRow.Children[2]).Text == "225%"
+                    && savedSize == "Saved the size for Tick Pet. Couldn't verify its current value.");
+                ok &= Check(sb, "pane settings: screen stays saved when its readback throws",
+                    monitorFollowedStore && readAttempts == 1 && reopened.GetPetMonitor(id, 2) == -1 && monitor.SelectedIndex == 0
+                    && savedScreen == "Saved the screen for Tick Pet. Couldn't verify its current value.");
                 return ok;
             }
             finally
