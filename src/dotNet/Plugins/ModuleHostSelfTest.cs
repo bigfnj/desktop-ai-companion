@@ -2,6 +2,8 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using DesktopAICompanion.Modules;
 
@@ -4900,28 +4902,74 @@ namespace DesktopAICompanion.Plugins
             internal PlacementStopped(string step) : base("the process stops at " + step) { }
         }
 
+        private sealed class PrivateDaclSnapshot
+        {
+            internal readonly byte[] Raw;
+            internal readonly string Sddl;
+            internal readonly ControlFlags Flags;
+            internal readonly ControlFlags ComparedFlags;
+            internal readonly string OrderedAces;
+            internal readonly int AceCount;
+
+            internal PrivateDaclSnapshot(string path)
+                : this(FileSystemAclExtensions.GetAccessControl(new DirectoryInfo(path), AccessControlSections.Access)
+                    .GetSecurityDescriptorBinaryForm()) { }
+
+            internal PrivateDaclSnapshot(byte[] raw)
+            {
+                Raw = raw;
+                var descriptor = new RawSecurityDescriptor(Raw, 0);
+                Sddl = descriptor.GetSddlForm(AccessControlSections.Access);
+                Flags = descriptor.ControlFlags;
+                ComparedFlags = Flags & ~ControlFlags.DiscretionaryAclAutoInherited;
+                RawAcl acl = descriptor.DiscretionaryAcl;
+                if (acl == null) return; // A null DACL differs from an empty list of ACEs.
+                AceCount = acl.Count;
+                // Keep the ACL header (including its revision) and each ACE in the order present in these input bytes.
+                var binary = new byte[acl.BinaryLength];
+                acl.GetBinaryForm(binary, 0);
+                OrderedAces = Convert.ToBase64String(binary);
+            }
+
+            internal bool IsRestored(PrivateDaclSnapshot other)
+            {
+                return ComparedFlags == other.ComparedFlags && OrderedAces == other.OrderedAces;
+            }
+        }
+
+        private static bool ReadBackPrivateDacls(StringBuilder report, List<string> paths, List<PrivateDaclSnapshot> before)
+        {
+            bool restored = true;
+            for (int i = 0; i < paths.Count; i++)
+            {
+                var after = new PrivateDaclSnapshot(paths[i]);
+                bool same = before[i].IsRestored(after);
+                if (!System.Linq.Enumerable.SequenceEqual(before[i].Raw, after.Raw))
+                    report.AppendLine("NOTE: private-dacl-readback folder " + i + " (" + Path.GetFileName(paths[i]) +
+                        "), restored " + same + ", before flags " + before[i].Flags + ", SDDL " + before[i].Sddl +
+                        "; after flags " + after.Flags + ", SDDL " + after.Sddl);
+                restored &= same;
+            }
+            return restored;
+        }
+
         /// <summary>
         /// Marathon 1201 round 8: runs <paramref name="body"/> while this account is denied <paramref name="rights"/> on a folder
         /// the self-test made under its own scratch, inherited by what is in it when <paramref name="inherited"/>, then puts the
-        /// folder's DACL back from its own Access-section SDDL in a finally. Answers "applied False (...)" when the deny could
-        /// not be set (the body is not run), else whether that folder's DACL, and each of <paramref name="alsoCompared"/>'s,
-        /// reads back byte for byte as before. Never used outside a scratch folder. When the body throws, the DACL is put back
-        /// and compared as well, and a DACL that does not read back as before is named in the exception that goes on.
+        /// folder's DACL back from its own Access-section SDDL after a return or a throw. Answers "applied False (...)" when
+        /// the deny could not be set (the body is not run). Otherwise it compares the Access-section DACL as DirectorySecurity
+        /// reads it, including its ACL bytes and control flags. That managed read can canonicalize ACE order or merge compatible
+        /// entries. Only SE_DACL_AUTO_INHERITED is masked because Windows can set it on put-back. A raw change records both SDDLs.
+        /// An unequal DACL on a throwing path is named in the exception. Only for the self-test's scratch folders.
         /// </summary>
-        private static string UnderPrivateDeny(string folder, System.Security.AccessControl.FileSystemRights rights, bool inherited,
+        private static string UnderPrivateDeny(StringBuilder report, string folder, System.Security.AccessControl.FileSystemRights rights, bool inherited,
             Action body, params string[] alsoCompared)
         {
             const System.Security.AccessControl.AccessControlSections access = System.Security.AccessControl.AccessControlSections.Access;
             var info = new DirectoryInfo(folder);
-            string sddl = FileSystemAclExtensions.GetAccessControl(info, access).GetSecurityDescriptorSddlForm(access);
             var compared = new List<string> { folder };
             compared.AddRange(alsoCompared);
-            Func<string> bytes = delegate
-            {
-                return string.Join("|", compared.ConvertAll(path => Convert.ToBase64String(
-                    FileSystemAclExtensions.GetAccessControl(new DirectoryInfo(path), access).GetSecurityDescriptorBinaryForm())));
-            };
-            string before = bytes();
+            List<PrivateDaclSnapshot> before = compared.ConvertAll(path => new PrivateDaclSnapshot(path));
             try
             {
                 System.Security.AccessControl.DirectorySecurity denied = FileSystemAclExtensions.GetAccessControl(info, access);
@@ -4936,7 +4984,7 @@ namespace DesktopAICompanion.Plugins
             Action putBack = delegate
             {
                 System.Security.AccessControl.DirectorySecurity restore = FileSystemAclExtensions.GetAccessControl(info, access);
-                restore.SetSecurityDescriptorSddlForm(sddl, access);
+                restore.SetSecurityDescriptorSddlForm(before[0].Sddl, access);
                 FileSystemAclExtensions.SetAccessControl(info, restore);
             };
             // Round 9 (Codex C's note on a39e2fcd): the comparison runs on the throwing path too. Until then a body that threw
@@ -4946,13 +4994,127 @@ namespace DesktopAICompanion.Plugins
             catch (Exception ex)
             {
                 putBack();
-                if (bytes() != before)
+                if (!ReadBackPrivateDacls(report, compared, before))
                     throw new InvalidOperationException("a scratch folder's DACL did not read back as before once the body threw (" +
                         ex.GetType().Name + ": " + ex.Message + ")", ex);
                 throw;
             }
             putBack();
-            return "applied True, restored " + (bytes() == before);
+            return "applied True, restored " + ReadBackPrivateDacls(report, compared, before);
+        }
+
+        private static bool CheckPrivateDaclFlags(StringBuilder sb)
+        {
+            // Feed raw descriptors directly: a DirectorySecurity constructed from SDDL can normalize away an input difference.
+            PrivateDaclSnapshot Snapshot(string daclFlags)
+            {
+                var descriptor = new RawSecurityDescriptor("D:" + daclFlags + "(A;;FA;;;SY)");
+                var raw = new byte[descriptor.BinaryLength];
+                descriptor.GetBinaryForm(raw, 0);
+                return new PrivateDaclSnapshot(raw);
+            }
+
+            var plain = Snapshot("");
+            var autoInherited = Snapshot("AI");
+            var protectedAcl = Snapshot("P");
+            var inheritRequired = Snapshot("AR");
+            bool inputs = plain.AceCount == 1 && plain.OrderedAces == autoInherited.OrderedAces &&
+                plain.OrderedAces == protectedAcl.OrderedAces && plain.OrderedAces == inheritRequired.OrderedAces &&
+                (plain.Flags ^ autoInherited.Flags) == ControlFlags.DiscretionaryAclAutoInherited &&
+                (plain.Flags ^ protectedAcl.Flags) == ControlFlags.DiscretionaryAclProtected &&
+                (plain.Flags ^ inheritRequired.Flags) == ControlFlags.DiscretionaryAclAutoInheritRequired;
+            bool aiEqual = plain.IsRestored(autoInherited) && autoInherited.IsRestored(plain);
+            bool protectedDifferent = !plain.IsRestored(protectedAcl) && !protectedAcl.IsRestored(plain);
+            bool requiredDifferent = !plain.IsRestored(inheritRequired) && !inheritRequired.IsRestored(plain);
+            sb.AppendLine("NOTE: private-dacl-readback synthetic descriptors (base64): plain " + Convert.ToBase64String(plain.Raw) +
+                ", AI " + Convert.ToBase64String(autoInherited.Raw) + ", P " + Convert.ToBase64String(protectedAcl.Raw) +
+                ", AR " + Convert.ToBase64String(inheritRequired.Raw) + "; expected ACE and flag differences " + inputs +
+                ", AI equal " + aiEqual + ", P different " + protectedDifferent + ", AR different " + requiredDifferent);
+            return Check(sb, "private-dacl-readback: only the auto-inherited flag is ignored in otherwise identical descriptors",
+                inputs && aiEqual && protectedDifferent && requiredDifferent);
+        }
+
+        private static bool CheckPrivateDaclReadback(StringBuilder sb, string root)
+        {
+            const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+            var witnessParent = new DirectoryInfo(Path.Combine(root, "dacl-witness-parent"));
+            if (witnessParent.Exists) throw new IOException("The private DACL witness parent already exists.");
+            var parentAccess = new DirectorySecurity();
+            using (var account = WindowsIdentity.GetCurrent())
+            {
+                parentAccess.SetAccessRuleProtection(true, false);
+                parentAccess.AddAccessRule(new FileSystemAccessRule(account.User, FileSystemRights.FullControl, inherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+                FileSystemAclExtensions.Create(witnessParent, parentAccess);
+                DirectorySecurity actual = FileSystemAclExtensions.GetAccessControl(witnessParent, AccessControlSections.Access);
+                var explicitRules = actual.GetAccessRules(true, false, typeof(SecurityIdentifier));
+                var rule = explicitRules.Count == 1 ? explicitRules[0] as FileSystemAccessRule : null;
+                bool setup = actual.AreAccessRulesProtected && rule != null && !rule.IsInherited &&
+                    rule.IdentityReference.Equals(account.User) && rule.AccessControlType == AccessControlType.Allow &&
+                    rule.FileSystemRights == FileSystemRights.FullControl && rule.InheritanceFlags == inherit &&
+                    rule.PropagationFlags == PropagationFlags.None;
+                bool ok = Check(sb, "private-dacl-readback: the witness parent has its protected explicit access rule", setup);
+                string marker = witnessParent.CreateSubdirectory("witness-marker").FullName;
+                var before = new PrivateDaclSnapshot(marker);
+                string outcome = UnderPrivateDeny(sb, marker, FileSystemRights.ListDirectory, false, delegate { });
+                var after = new PrivateDaclSnapshot(marker);
+                bool rawChanged = !System.Linq.Enumerable.SequenceEqual(before.Raw, after.Raw);
+                if (!setup || !rawChanged || outcome.StartsWith("applied False", StringComparison.Ordinal))
+                    sb.AppendLine("NOTE: DEGRADED: private-dacl-readback witness: witness-marker, protected parent " + setup +
+                        ", raw bytes changed " + rawChanged + ", " + outcome);
+                else
+                    ok &= Check(sb, "private-dacl-readback: WITNESS a changed raw DACL with the same access entries is restored",
+                        outcome == "applied True, restored True" && before.OrderedAces == after.OrderedAces &&
+                        (before.Flags & ControlFlags.DiscretionaryAclAutoInherited) == 0 &&
+                        (before.Flags ^ after.Flags) == ControlFlags.DiscretionaryAclAutoInherited);
+
+                // Leave one harmless extra ACE on a separately compared private folder. Null SID is never a logon identity.
+                var extra = witnessParent.CreateSubdirectory("extra-ace");
+                var extraBefore = new PrivateDaclSnapshot(extra.FullName);
+                int noteStart = sb.Length;
+                bool extraWriteAttempted = false;
+                try
+                {
+                    string negative = UnderPrivateDeny(sb, marker, FileSystemRights.ListDirectory, false, delegate
+                    {
+                        DirectorySecurity change = FileSystemAclExtensions.GetAccessControl(extra, AccessControlSections.Access);
+                        change.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.NullSid, null),
+                            FileSystemRights.ReadExtendedAttributes, AccessControlType.Deny));
+                        extraWriteAttempted = true;
+                        FileSystemAclExtensions.SetAccessControl(extra, change);
+                    }, extra.FullName);
+                    if (negative.StartsWith("applied False", StringComparison.Ordinal))
+                    {
+                        sb.AppendLine("NOTE: DEGRADED: private-dacl-readback extra-ace: " + negative +
+                            "; the extra-entry control was not exercised");
+                        return ok;
+                    }
+                    var extraAfter = new PrivateDaclSnapshot(extra.FullName);
+                    string notes = sb.ToString(noteStart, sb.Length - noteStart);
+                    const string leafNote = "NOTE: private-dacl-readback folder 1 (extra-ace), restored ";
+                    string[] leafLines = Array.FindAll(notes.Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries),
+                        line => line.StartsWith(leafNote, StringComparison.Ordinal));
+                    string detail = ", before flags " + extraBefore.Flags + ", SDDL " + extraBefore.Sddl +
+                        "; after flags " + extraAfter.Flags + ", SDDL " + extraAfter.Sddl;
+                    bool rendered = leafLines.Length == 1 && leafLines[0].EndsWith(detail, StringComparison.Ordinal);
+                    bool leafRefused = rendered && leafLines[0] == leafNote + "False" + detail;
+                    sb.AppendLine("NOTE: private-dacl-readback extra-ace control: before " + extraBefore.AceCount +
+                        " entries, after " + extraAfter.AceCount + ", both SDDLs rendered " + rendered +
+                        ", extra-ace reported unrestored " + leafRefused);
+                    ok &= Check(sb, "private-dacl-readback: an extra access entry on a compared folder is not restored",
+                        extraAfter.AceCount == extraBefore.AceCount + 1 && leafRefused && negative == "applied True, restored False");
+                }
+                finally
+                {
+                    if (extraWriteAttempted)
+                    {
+                        DirectorySecurity restore = FileSystemAclExtensions.GetAccessControl(extra, AccessControlSections.Access);
+                        restore.SetSecurityDescriptorSddlForm(extraBefore.Sddl, AccessControlSections.Access);
+                        FileSystemAclExtensions.SetAccessControl(extra, restore);
+                    }
+                }
+                return ok;
+            }
         }
 
         // What each placement-unlisted case reads when its deny applied and everything went as designed (round 8's strings).
@@ -5010,13 +5172,23 @@ namespace DesktopAICompanion.Plugins
         /// the intent cannot be read is refused with every file as it was; the readable control keeps the receipt and finishes.
         /// (6) Round 8, the review's point: a placed module's folder a start cannot look at (a private deny on a scratch modules
         /// folder) is not taken for one never moved in. (7) The coverage it asked for: a marker folder a start cannot list, with
-        /// no placement record and with one, keeps every uninstall marked with the right reason; both deny cases put the
-        /// folder's DACL back byte for byte (UnderPrivateDeny).
+        /// no placement record and with one, keeps every uninstall marked with the right reason. Both deny cases restore the
+        /// scratch folder's DACL and compare it as DirectorySecurity reads it, masking only the auto-inherited control flag.
         /// </summary>
         private static bool PlacementKeepsWhatItFinds(StringBuilder sb)
         {
             string root = SelfTestScratch.Create("module-placement-round5");
             bool ok = true;
+            try
+            {
+                ok &= CheckPrivateDaclFlags(sb);
+                ok &= CheckPrivateDaclReadback(sb, root);
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (private DACL readback controls): " + ex.GetType().Name + ": " + ex.Message);
+            }
             try
             {
                 // A start's removals, without a grants record.
@@ -5386,7 +5558,7 @@ namespace DesktopAICompanion.Plugins
                 // replacement whose receipt went and whose intent stayed (its delete failed), then a start while this account is
                 // denied the modules folder's listing and its children's attributes, so Directory.Exists answers false for the
                 // module that is there. Start N restores nothing and keeps the intent, the replacement and its data as they were;
-                // start N+1, with the DACL back byte for byte, settles it as placed and keeps the module.
+                // start N+1, with the DACL restored, settles it as placed and keeps the module.
                 string deniedStop = stopAt(probeDenied, "placed");
                 File.Delete(ModuleRemovalTarget.ReceiptPath(probeDenied.Marker, "demo"));
                 string deniedBefore = left(probeDenied);
@@ -5394,7 +5566,7 @@ namespace DesktopAICompanion.Plugins
                 var deniedLog = new List<string>();
                 bool existsUnderDeny = true;
                 IReadOnlyList<string> deniedLeft = null;
-                string deniedAcl = UnderPrivateDeny(probeDenied.Modules,
+                string deniedAcl = UnderPrivateDeny(sb, probeDenied.Modules,
                     System.Security.AccessControl.FileSystemRights.ReadData | System.Security.AccessControl.FileSystemRights.ReadAttributes, true,
                     delegate
                     {
@@ -5423,7 +5595,7 @@ namespace DesktopAICompanion.Plugins
                 // (7) ROUND 8, THE COVERAGE THE REVIEW ASKED FOR: a start that cannot list the folder the marker is in (this account
                 // denied that folder's listing only, so the marker still reads and writes by name), with no placement record and
                 // with one a finished replacement left. Both uninstalls wait, keep their modules, and say the records could not
-                // be looked for; with the DACL back byte for byte, the next start finishes both and settles the record.
+                // be looked for; with the DACL restored, the next start finishes both and settles the record.
                 var unlistedNone = new RemovalGrantFixture(root, "unlisted-none");
                 string unlistedStop = stopAt(unlistedOne, "placed");
                 Func<RemovalGrantFixture, string> unlisted = delegate (RemovalGrantFixture f)
@@ -5440,7 +5612,7 @@ namespace DesktopAICompanion.Plugins
                             ", demo " + left(f) + ", demo.dll " + ReadOr(Path.Combine(f.Modules, "demo", "demo.dll"));
                     };
                     IReadOnlyList<string> waiting = null;
-                    string acl = UnderPrivateDeny(Path.GetDirectoryName(Path.GetFullPath(f.Marker)),
+                    string acl = UnderPrivateDeny(sb, Path.GetDirectoryName(Path.GetFullPath(f.Marker)),
                         System.Security.AccessControl.FileSystemRights.ListDirectory, false, delegate { waiting = f.Start(); });
                     if (acl.StartsWith("applied False", StringComparison.Ordinal)) return acl;
                     string reason;

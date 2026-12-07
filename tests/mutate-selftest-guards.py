@@ -40391,6 +40391,35 @@ CASES += (
      "Delayed startup notice generation: A superseded callback must leave both files untouched until the current generation delivers."),
 )
 
+# The private DACL readback self-test distinguishes an auto-inheritance flag change from a changed access entry.
+CASES += (
+    ("ci-dacl-readback: a changed auto-inheritance flag fails the private DACL roundtrip",
+     MODULE_HOST_SELFTEST,
+     b"return ComparedFlags == other.ComparedFlags && OrderedAces == other.OrderedAces;",
+     b"return System.Linq.Enumerable.SequenceEqual(Raw, other.Raw);",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("private-dacl-readback: WITNESS a changed raw DACL with the same access entries is restored",
+      "private-dacl-readback: only the auto-inherited flag is ignored in otherwise identical descriptors")),
+    ("ci-dacl-readback: the private comparison overlooks an extra access entry",
+     MODULE_HOST_SELFTEST,
+     b"return ComparedFlags == other.ComparedFlags && OrderedAces == other.OrderedAces;",
+     b"return ComparedFlags == other.ComparedFlags;",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "private-dacl-readback: an extra access entry on a compared folder is not restored"),
+    ("ci-dacl-readback: the private comparison ignores every descriptor control flag",
+     MODULE_HOST_SELFTEST,
+     b"ComparedFlags = Flags & ~ControlFlags.DiscretionaryAclAutoInherited;",
+     b"ComparedFlags = ControlFlags.None;",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "private-dacl-readback: only the auto-inherited flag is ignored in otherwise identical descriptors"),
+    ("ci-dacl-readback: the witness parent inherits the ordinary directory permissions",
+     MODULE_HOST_SELFTEST,
+     b"FileSystemAclExtensions.Create(witnessParent, parentAccess);",
+     b"witnessParent.Create();",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "private-dacl-readback: the witness parent has its protected explicit access rule"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this
