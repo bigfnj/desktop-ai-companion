@@ -442,9 +442,34 @@ namespace DesktopAICompanion
                 string lockedMain = Path.Combine(lockedDir, "animations.xml");
                 string note = Path.Combine(lockedDir, "my-notes.txt");
                 TickInstallOutcome interrupted = runTo(lockedCancel, "commit");
-                bool listedStop = false;
+                bool listedStop = false, longStopShown = false;
                 if (!interrupted.Complete && File.Exists(lockedMain))
                 {
+                    // Fail the pending cancel's record write before it creates its temporary. The private entry has no
+                    // other files to list yet, so this click isolates the length of the status from the list in the dialog.
+                    const string reason = "The storage provider could not create the temporary catalog record because its " +
+                        "synchronization service paused the write while it was checking the destination. Keep the companion " +
+                        "library open and retry the cancellation after the provider has finished checking the destination";
+                    string expectedStatus = "Nothing more was removed: " + reason + ".";
+                    reload.Invoke(pane, null);
+                    var previousTempPath = CatalogFiles.TempPathSeam;
+                    bool injected = false;
+                    try
+                    {
+                        CatalogFiles.TempPathSeam = (folder, name) =>
+                        {
+                            if (string.Equals(Path.GetFileName(folder), lockedCancel, StringComparison.OrdinalIgnoreCase) &&
+                                name.StartsWith("." + CatalogTickInstall.RecordFileName + ".", StringComparison.Ordinal))
+                            {
+                                injected = true;
+                                throw new IOException(reason);
+                            }
+                            return previousTempPath == null ? Path.Combine(folder, name) : previousTempPath(folder, name);
+                        };
+                        longStopShown = clickCancelCard(lockedCancel) && injected && expectedStatus.Length > 200 && status.Text == expectedStatus;
+                    }
+                    finally { CatalogFiles.TempPathSeam = previousTempPath; }
+
                     File.WriteAllText(note, "owner's note");
                     reload.Invoke(pane, null);
                     string heldReason = "in use by another program; try again when it is closed";
@@ -461,6 +486,7 @@ namespace DesktopAICompanion
                         File.Exists(note) && File.ReadAllText(note) == "owner's note";
                 }
                 ok &= Check(sb, "catalog uninstall (pane): a stopped cancel keeps the retained-file list in the dialog and the error in status", listedStop);
+                ok &= Check(sb, "catalog uninstall (pane): a stopped cancel shows its complete error line past 200 characters", longStopShown);
 
                 // N-audit-1201-F-C45, round 2: a folder holding nothing but a stopped record write's temporary files, with no
                 // record, has a card that says what it is and offers their removal, which takes them and the folder.

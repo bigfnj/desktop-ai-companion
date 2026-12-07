@@ -2086,8 +2086,8 @@ namespace DesktopAICompanion
                 string name = listed.Path.Substring(id.Length + 1);
                 int separator = name.IndexOf('\\');
                 bool topFile = separator < 0 && !listed.Folder && listed.Reason.Length == 0;
-                // A child in the listing establishes that its top-level name is occupied. The missing-row
-                // fallback must not schedule that name even when the recorded file was a stamp or a helper.
+                // A top-level entry that is not a plain file, including a link, occupies its name. A listed child
+                // also proves its top-level name is present. Neither belongs in the missing-row fallback.
                 if (!topFile)
                 {
                     string top = separator < 0 ? name : name.Substring(0, separator);
@@ -2405,9 +2405,12 @@ namespace DesktopAICompanion
                 if (plan.SetAsideFile == null)
                 {
                     // Round 10 (R9-1): the reason only; the answer's opening says what the app did not do.
+                    string readFailure = plan.Record.Status == CatalogRecordStatus.Absent
+                        ? "the app found no install record, and " + plan.RecordProblem
+                        : "the record of what the app installed for " + display + " could not be read (" + plan.RecordProblem + ")";
                     outcome.Refusal = plan.Record.RecordNameNotAFile || plan.StandInNotAFile
                         ? RecordProblemWithoutFile(plan)
-                        : "the record of what the app installed for " + display + " could not be read (" + plan.RecordProblem + ")";
+                        : readFailure;
                     return null;
                 }
                 // The question is asked outside the lease; the yes is bound to the damage as it was seen (the record's

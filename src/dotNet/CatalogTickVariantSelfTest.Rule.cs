@@ -3092,6 +3092,41 @@ namespace DesktopAICompanion
                 if (isLink(linked)) Directory.Delete(linked, false);
                 junctions.Remove(linked);
 
+                // Replace a recorded stamp with a junction to a private target outside the test library.
+                reset();
+                string stampLink = Path.Combine(mainDir, CatalogTickInstall.StampFileName);
+                string stampEntry = EntryId + "/" + CatalogTickInstall.StampFileName;
+                string stampShown = EntryId + "\\" + CatalogTickInstall.StampFileName;
+                CatalogRecordRead stampProof = CatalogTickInstall.ReadRecord(EntryId, library);
+                bool stampRecorded = stampProof.Status == CatalogRecordStatus.Valid && File.Exists(stampLink) &&
+                    stampProof.Record.Written.Exists(row => row.File == stampEntry &&
+                        string.Equals(row.Sha256, CompanionProvenance.HashFile(stampLink), StringComparison.OrdinalIgnoreCase));
+                File.Delete(stampLink);
+                string stampTarget = Path.Combine(outside, "recorded-stamp-target");
+                Directory.CreateDirectory(stampTarget);
+                string targetNote = Path.Combine(stampTarget, "note.bin");
+                byte[] noteBytes = { 0, 127, 128, 255 };
+                File.WriteAllBytes(targetNote, noteBytes);
+                junctions.Add(stampLink);
+                bool stampLinked = MakeJunction(stampLink, stampTarget);
+                Func<bool> stampIntact = delegate
+                {
+                    return isLink(stampLink) && File.Exists(targetNote) &&
+                        Convert.ToBase64String(File.ReadAllBytes(targetNote)) == Convert.ToBase64String(noteBytes);
+                };
+                string stampQuestion = "";
+                TickInstallOutcome firstStamp = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library,
+                    q => { stampQuestion = q; return true; }, null);
+                bool intactAfterFirst = stampIntact();
+                TickInstallOutcome secondStamp = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+                check("catalog-followups: two uninstalls leave a junction at the recorded stamp path and its target bytes intact",
+                      stampRecorded && stampLinked && stampQuestion.Contains("- " + stampShown + " (") &&
+                      firstStamp.Complete && firstStamp.Tombstone && lists(firstStamp.Left, stampShown, CatalogLeftReason.Link) &&
+                      intactAfterFirst && secondStamp.Complete && secondStamp.Tombstone &&
+                      lists(secondStamp.Left, stampShown, CatalogLeftReason.Link) && stampIntact());
+                if (isLink(stampLink)) Directory.Delete(stampLink, false);
+                junctions.Remove(stampLink);
+
                 // ---- F-C45: a record copy the uninstall's recovery kept is listed once --------------------------------------------
                 // An update whose record replace displaced another writer's record crashed (A7 (h)); then an uninstall. Its
                 // recovery keeps the displaced record as catalog.install.json.kept-1 and marks the conflict, and the uninstall
@@ -3768,7 +3803,7 @@ namespace DesktopAICompanion
                     if (card == null || card.Reason != expected) aCard.Add(name + ": " + (card == null ? "no card" : card.State + " (" + card.Reason + ")"));
                     string refusal = CatalogTickInstall.RefusalText("Tick pet", aOut);
                     bool kept = b64(path) == before;
-                    string expectedRefusal = "the record of what the app installed for Tick pet could not be read (" + expected + ")";
+                    string expectedRefusal = "the app found no install record, and " + expected;
                     if (aConsent != null || asked || aOut.Refusal != expectedRefusal ||
                         !refusal.EndsWith(expectedRefusal + ".", StringComparison.Ordinal) || !kept)
                         aRefusal.Add(name + ": " + (asked ? "asked; " : "") + refusal + (kept ? "" : "; the file changed"));
@@ -4342,6 +4377,31 @@ namespace DesktopAICompanion
                       CatalogTickInstall.ReadRecord(EntryId, library).Status == CatalogRecordStatus.Valid && File.Exists(conflictMarker) &&
                       unverifiedText.Contains("the record was replaced, but the app could not verify the result") &&
                       !unverifiedText.Contains("another writer"));
+
+                // A readable valid record replaced the fresh bytes after the write and before the guard read them back.
+                reset();
+                byte[] otherRecord = File.ReadAllBytes(recordFile);
+                File.WriteAllText(recordFile, "{ original damage");
+                TickInstallPlan mismatchPlan = plan(f.Variant);
+                var mismatchOut = new TickInstallOutcome();
+                bool sawFreshRecord = false;
+                CatalogTickInstall.SetAsideSeams = new CatalogSeams { Fault = delegate (string step)
+                {
+                    if (step != "replace:after:" + CatalogTickInstall.RecordFileName) return;
+                    var intent = (JsonObject)JsonNode.Parse(File.ReadAllText(Path.Combine(mainDir, CatalogTickInstall.IntentFileName)));
+                    string intendedHash = intent["newSha256"].GetValue<string>();
+                    sawFreshRecord = CompanionProvenance.HashBytes(File.ReadAllBytes(recordFile)) == intendedHash &&
+                        CompanionProvenance.HashBytes(otherRecord) != intendedHash;
+                    File.WriteAllBytes(recordFile, otherRecord);
+                } };
+                CatalogConsent mismatchConsent;
+                try { mismatchConsent = CatalogTickInstall.Ask(ref mismatchPlan, delegate { return plan(f.Variant); }, library, "Tick pet", yes, mismatchOut); }
+                finally { CatalogTickInstall.SetAsideSeams = null; }
+                string mismatchText = CatalogTickInstall.RefusalText("Tick pet", mismatchOut);
+                check("catalog-followups: a replacement that reads back as different readable bytes reports verification failure (" + mismatchText + ")",
+                      sawFreshRecord && mismatchConsent == null && b64(recordFile) == Convert.ToBase64String(otherRecord) &&
+                      mismatchText.Contains("the record was replaced, but the app could not verify the result (") &&
+                      mismatchText.Contains("catalog.install.json does not read back as the bytes written"));
 
                 var backupProblems = new List<string>();
                 foreach (bool holdBackup in new[] { false, true })
