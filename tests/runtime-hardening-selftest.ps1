@@ -3747,8 +3747,10 @@ Assert-True ($ciReleaseTest.Count -eq 1 -and
     [regex]::Matches($ciReleaseTest[0], $ciForeach + ($ciDispatch -join '\r?\n') + '\r?$').Count -eq 1) (
     'release.yml passes the inherited environment switch only to the module self-tests in its script loop')
 
-# Inspect direct destinations and the module runner's literal-bound variable. Command aliases,
-# splats, wildcard paths and arbitrary computed names are outside this source check.
+# Inspect direct destinations and the module runner's literal-bound variable. This source check
+# omits provider-qualified Environment:: paths, Rename/Copy/Move-Item destinations in Env:,
+# typed or multiple-assignment left sides, indirect .NET calls, command aliases, splats,
+# wildcard paths and arbitrary computed names.
 $ciPolicyName = 'DESKTOP_AI_COMPANION_(?:DATA_ROOT|SELFTEST_NO_REAL_INPUT)'
 function Test-CiPolicyName($Expression, $NameBinding) {
     if ($Expression -is [Management.Automation.Language.StringConstantExpressionAst]) {
@@ -3862,7 +3864,9 @@ function Test-CiTemplateHomePolicy($Syntax) {
             $node.Expression.VariablePath.UserPath -eq 'templateHomeEnvironment' -and
             $node.Member -is [Management.Automation.Language.StringConstantExpressionAst] -and $node.Member.Value -eq 'Add'
     }, $true))
-    if ($homeAssignments.Count -ne 1 -or $homeAssignments[0].Left.Extent.Text -ne '$templateHomeEnvironment' -or
+    if ($homeAssignments.Count -ne 1 -or
+        $homeAssignments[0] -isnot [Management.Automation.Language.AssignmentStatementAst] -or
+        $homeAssignments[0].Left.Extent.Text -ne '$templateHomeEnvironment' -or
         $homeAssignments[0].Operator -ne 'Equals' -or
         $homeAssignments[0].Right -isnot [Management.Automation.Language.CommandExpressionAst]) { return $false }
     $table = $homeAssignments[0].Right.Expression
@@ -3904,6 +3908,40 @@ function Test-CiTemplateHomePolicy($Syntax) {
     return $setupStatements -contains $savedRead -and $setupStatements -contains $setFromHome -and
         $restoreCalls -contains $setFromSaved
 }
+
+# Parse these variants of the same valid setup and restore loops. The fixture never runs.
+$ciTemplateLoops = @'
+function Invoke-TemplateDotnetNew {
+    $saved = @{}
+    foreach ($name in $templateHomeEnvironment.Keys) {
+        $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        [Environment]::SetEnvironmentVariable($name, $templateHomeEnvironment[$name], 'Process')
+    }
+    foreach ($name in $saved.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process')
+    }
+}
+'@
+$ciLiteralHome = '$templateHomeEnvironment = @{ EXAMPLE_HOME = "fixture" }'
+$ciAddHome = '$templateHomeEnvironment.Add("EXAMPLE_HOME", "fixture")'
+$ciHomeCandidatesOk = $true
+foreach ($case in @(
+    @{ Source = $ciLiteralHome; Expected = $true }
+    @{ Source = $ciAddHome; Expected = $false }
+    @{ Source = $ciLiteralHome + [Environment]::NewLine + $ciAddHome; Expected = $false }
+)) {
+    $parseErrors = $null
+    $syntax = [Management.Automation.Language.Parser]::ParseInput(
+        ($case.Source + [Environment]::NewLine + $ciTemplateLoops), [ref]$null, [ref]$parseErrors)
+    try {
+        $accepted = Test-CiTemplateHomePolicy $syntax
+        if ($parseErrors.Count -ne 0 -or $accepted -isnot [bool] -or $accepted -ne $case.Expected) { $ciHomeCandidatesOk = $false }
+    } catch {
+        Write-Host "Template home candidate '$($case.Source)' raised $($_.Exception.Message)"
+        $ciHomeCandidatesOk = $false
+    }
+}
+Assert-True $ciHomeCandidatesOk 'The template home policy audit returns a Boolean for a literal assignment, a lone Add call and both together'
 
 $ciSwitch = @($runnerSyntax.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -ceq 'UseCiInheritedEnvironment' })
 $ciTop = $runnerSyntax.EndBlock.Statements
