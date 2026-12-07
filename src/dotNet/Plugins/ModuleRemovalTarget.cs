@@ -13,6 +13,10 @@ namespace DesktopAICompanion.Plugins
     // ancestors and the install directory in place while removing its contents.
     internal static class ModuleRemovalTarget
     {
+        // Reserved DOS device stems (CON, NUL, COM1 and the like) are not refused here, by decision (marathon 1201, the long-path
+        // lane's review): a removal acts on the literal folder name that enumeration or the marker gave it, and since the opens
+        // below take the long form (N-host-module-staging-long-path-01) they open exactly that literal folder. A plain open of
+        // such a name could resolve to the device instead. The update side's ModuleUpdateDirectories.IsValidName does refuse them.
         internal static void RequireFolderName(string name)
         {
             if (string.IsNullOrWhiteSpace(name) || name == "." || name == ".." ||

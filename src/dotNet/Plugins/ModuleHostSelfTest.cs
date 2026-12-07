@@ -180,6 +180,7 @@ namespace DesktopAICompanion.Plugins
                 // ---- marathon-1201 lane longpath ----
                 ok &= LongStagingPathsOpen(sb, scratch);
                 ok &= LongRemovalPathsOpen(sb, scratch);
+                ok &= ShortFolderSpellings(sb);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
             finally
@@ -6029,17 +6030,74 @@ namespace DesktopAICompanion.Plugins
         }
 
         /// <summary>What GetFinalPathNameByHandleW answers with flags 0, as ModuleUpdateDirectories.FinalPath and
-        /// ModuleRemovalTarget.FinalPath call it, for a folder opened by exactly <paramref name="spelling"/>.</summary>
-        private static string FinalSpelling(string spelling)
+        /// ModuleRemovalTarget.FinalPath call it, for a folder opened by exactly <paramref name="spelling"/> (attributes only, every
+        /// sharing mode, the product's reparse-point and backup-semantics flags); null, with <paramref name="error"/> saying why,
+        /// when the open or the name failed. The buffer grows as theirs does, so a name the product accepts is not refused here.</summary>
+        private static string FinalSpelling(string spelling, out string error)
         {
-            using (var handle = CreateFileW(spelling, 0x80, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero))
+            error = null;
+            using (var handle = CreateFileW(spelling, 0x80, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3, 0x00200000 | 0x02000000, IntPtr.Zero))
             {
-                if (handle.IsInvalid) return "<open failed " + System.Runtime.InteropServices.Marshal.GetLastWin32Error() + ">";
-                var buffer = new StringBuilder(1024);
+                if (handle.IsInvalid) { error = "open failed, error " + System.Runtime.InteropServices.Marshal.GetLastWin32Error(); return null; }
+                var buffer = new StringBuilder(512);
                 uint count = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
-                if (count == 0 || count >= buffer.Capacity) return "<no final name " + System.Runtime.InteropServices.Marshal.GetLastWin32Error() + ">";
-                return Path.TrimEndingDirectorySeparator(buffer.ToString(0, (int)count));
+                if (count >= buffer.Capacity)
+                {
+                    buffer.EnsureCapacity(checked((int)count + 1));
+                    count = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
+                }
+                if (count == 0) { error = "no final name, error " + System.Runtime.InteropServices.Marshal.GetLastWin32Error(); return null; }
+                if (count >= buffer.Capacity) { error = "the final name did not fit in " + buffer.Capacity + " characters"; return null; }
+                return Path.TrimEndingDirectorySeparator(buffer.ToString());
             }
+        }
+
+        /// <summary>
+        /// What the fix leaves alone: RequireDirectChild and RequireInstalledChild compare FinalPath answers, and the uninstall
+        /// receipt binds the modules folder's FinalPath, so a receipt an earlier build wrote after a plain open must still match
+        /// once the folder is opened by its long form. Compared on a short ordinary folder that does not depend on TEMP (the
+        /// cold review's first finding: under a deep TEMP a scratch folder is not short): the system directory. It is safe to
+        /// use because the open asks for its attributes only, with every sharing mode, so nothing in it is changed or held.
+        /// The plain input must be ordinary (fully qualified, no \\ prefix, under 260 characters, a folder that is not a link),
+        /// the other must be the extended spelling and differ from it, and both opens must succeed before the two final names
+        /// are compared exactly. When no such folder can be had, the comparison says DEGRADED and why, and does not fail.
+        /// </summary>
+        private static bool ShortFolderSpellings(StringBuilder sb)
+        {
+            string longPrefix = @"\\?\";
+            string plain = Path.TrimEndingDirectorySeparator(Environment.SystemDirectory ?? "");
+            string unusable = null;
+            if (plain.Length == 0) unusable = "the system directory is not known";
+            else if (!Path.IsPathFullyQualified(plain) || plain.StartsWith(@"\\", StringComparison.Ordinal))
+                unusable = "the system directory is not an ordinary drive path";
+            else if (plain.Length >= 260) unusable = "the system directory is " + plain.Length + " characters";
+            else
+            {
+                try
+                {
+                    FileAttributes attributes = File.GetAttributes(plain);
+                    if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                        unusable = "the system directory is not an ordinary folder (" + attributes + ")";
+                }
+                catch (Exception ex) { unusable = "the system directory's attributes could not be read (" + ex.GetType().Name + ")"; }
+            }
+            if (unusable != null)
+            {
+                sb.AppendLine("NOTE: DEGRADED: longpath-spelling: a plain and a long-form open were not compared, because " + unusable);
+                return true;
+            }
+            string extended = DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(plain);
+            string plainError, extendedError;
+            string plainFinal = FinalSpelling(plain, out plainError);
+            string extendedFinal = FinalSpelling(extended, out extendedError);
+            return Check(sb, "longpath-spelling: a plain open and a long-form open of one short ordinary folder give the same final name (inputs " +
+                plain.Length + " and " + extended.Length + " characters; final names " + (plainFinal != null ? plainFinal.Length.ToString() : plainError) +
+                " and " + (extendedFinal != null ? extendedFinal.Length.ToString() : extendedError) + ", same " +
+                string.Equals(plainFinal, extendedFinal, StringComparison.Ordinal) + ")",
+                !plain.StartsWith(@"\\", StringComparison.Ordinal) && plain.Length < 260 &&
+                extended.StartsWith(longPrefix, StringComparison.Ordinal) && !string.Equals(plain, extended, StringComparison.Ordinal) &&
+                plainFinal != null && extendedFinal != null && plainFinal.StartsWith(longPrefix, StringComparison.Ordinal) &&
+                string.Equals(plainFinal, extendedFinal, StringComparison.Ordinal));
         }
 
         /// <summary>"true" or "false", or the exception the check threw, so one site's failure stays its own label's.</summary>
@@ -6054,19 +6112,28 @@ namespace DesktopAICompanion.Plugins
         /// handed CreateFileW the plain path and the apphost declares no longPathAware, so the open answered ERROR_PATH_NOT_FOUND
         /// and PrepareAttemptDirectory threw "The staging directory could not be verified." for the folder it had just made (the
         /// placement case's round 5 at a TEMP of 121 characters). Two shapes: a staging root at 250 characters with its folders
-        /// past 260 (the shape seen), and a staging root itself past 260. The lengths are measured, printed and WITNESSed.
+        /// past 260 (the shape seen), and a staging root itself past 260. The lengths are measured, printed and WITNESSed, the
+        /// short root's too, so the two shapes stay distinct; a TEMP too deep for a short root says DEGRADED instead.
         /// </summary>
         private static bool LongStagingPathsOpen(StringBuilder sb, string scratch)
         {
             const string folder = "longpath-module";
             string test = Directory.CreateDirectory(Path.Combine(scratch, "lp-stage")).FullName;
-            string root = Directory.CreateDirectory(PaddedPath(Path.Combine(test, "a"), 250)).FullName;
+            string shortBase = Path.Combine(test, "a");
+            string root = Directory.CreateDirectory(PaddedPath(shortBase, 250)).FullName;
             int stagedLength = Path.Combine(root, folder + ".staged").Length;
             int attemptLength = Path.Combine(root, folder + "." + Guid.Empty.ToString("N") + PendingModuleUpdates.AttemptSuffix).Length;
             sb.AppendLine("  longpath-staging: TEMP " + Path.GetTempPath().Length + " characters, staging root " + root.Length +
                 ", staged folder " + stagedLength + ", attempt folder " + attemptLength);
             bool ok = Check(sb, "longpath-staging: WITNESS the staged and attempt folders measured past 260 characters (" + stagedLength + ", " +
                 attemptLength + ")", stagedLength > 260 && attemptLength > 260);
+            // Impossible only when the root's own folder is already 260 or more before any padding: then TEMP decided it.
+            if (shortBase.Length >= 260)
+                sb.AppendLine("NOTE: DEGRADED: longpath-staging: the staging root cannot be under 260 characters at this TEMP (" + shortBase.Length +
+                    " before padding), so the long folders under a short root were not exercised apart from the long root's case");
+            else
+                ok &= Check(sb, "longpath-staging: WITNESS the staging root under those folders measured under 260 characters (" + root.Length + ")",
+                    root.Length < 260);
             string stagedOutcome = Outcome(delegate
             {
                 string staged = PendingModuleUpdates.PrepareStagingDirectory(folder, root);
@@ -6093,19 +6160,18 @@ namespace DesktopAICompanion.Plugins
             ok &= Check(sb, "longpath-staging: under a staging root itself past 260 characters both folders are made and Present answers true (" +
                 deepOutcome + ")", deepOutcome == "true");
 
-            // What the fix leaves alone: RequireDirectChild over FinalPath, and the uninstall receipt's binding over FinalPath.
-            // GetFinalPathNameByHandleW gives one long-form spelling whether the folder was opened plain or long, so a receipt an
-            // earlier build bound still matches; and a leaf past 260 characters answers directly under its parent's answer.
+            // RequireDirectChild compares FinalPath(parent) with GetDirectoryName(FinalPath(leaf)): a leaf past 260 characters, opened
+            // by its long form as Present now opens it, answers directly under its parent's answer. (The plain-versus-long spelling
+            // comparison is ShortFolderSpellings, on a folder whose length does not depend on TEMP.)
             string leaf = Directory.CreateDirectory(Path.Combine(root, folder + ".staged")).FullName;
-            string plain = FinalSpelling(test);
-            string viaLong = FinalSpelling(DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(test));
-            string leafFinal = FinalSpelling(DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(leaf));
-            string parentFinal = FinalSpelling(DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(root));
+            string leafError, parentError;
+            string leafFinal = FinalSpelling(DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(leaf), out leafError);
+            string parentFinal = FinalSpelling(DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(root), out parentError);
             string longPrefix = @"\\?\";
-            ok &= Check(sb, "longpath-spelling: the final name is one long-form spelling for a plain and a long-form open, and a leaf past 260 " +
-                "characters answers under its parent's (plain " + plain.Length + ", long " + viaLong.Length + ", same " + (plain == viaLong) +
-                "; leaf " + leafFinal.Length + ", parent " + parentFinal.Length + ")",
-                plain == viaLong && plain.StartsWith(longPrefix, StringComparison.Ordinal) &&
+            ok &= Check(sb, "longpath-spelling: a leaf past 260 characters answers directly under its parent's final name, both opened by their long form (leaf " +
+                (leafFinal != null ? leafFinal.Length.ToString() : leafError) + ", parent " +
+                (parentFinal != null ? parentFinal.Length.ToString() : parentError) + ")",
+                leafFinal != null && parentFinal != null && leafFinal.Length > 260 &&
                 leafFinal.StartsWith(longPrefix, StringComparison.Ordinal) && parentFinal.StartsWith(longPrefix, StringComparison.Ordinal) &&
                 string.Equals(Path.GetDirectoryName(leafFinal), parentFinal, StringComparison.Ordinal));
             return ok;
@@ -6116,12 +6182,14 @@ namespace DesktopAICompanion.Plugins
         /// handed CreateFileW the plain path too, so a module folder path of 260 characters or more could not be opened for its
         /// removal, and FolderThere's "not found" came back as 3 and threw. The modules folder sits at 250 characters with the
         /// module folders past 260, so each site's cases fail alone; a last removal runs under a modules folder itself past 260.
+        /// The short modules folder is WITNESSed under 260, or DEGRADED when TEMP is too deep for one, so the shapes stay distinct.
         /// </summary>
         private static bool LongRemovalPathsOpen(StringBuilder sb, string scratch)
         {
             const string present = "longpath-removal-module", absent = "longpath-absent-module";
             string test = Directory.CreateDirectory(Path.Combine(scratch, "lp-remove")).FullName;
-            string root = Directory.CreateDirectory(PaddedPath(Path.Combine(test, "a"), 250)).FullName;
+            string shortBase = Path.Combine(test, "a");
+            string root = Directory.CreateDirectory(PaddedPath(shortBase, 250)).FullName;
             InstallRemovalFixture(root, present);
             string install = Path.Combine(root, present);
             int absentLength = Path.Combine(root, absent).Length;
@@ -6129,6 +6197,13 @@ namespace DesktopAICompanion.Plugins
                 ", module folder " + install.Length + ", absent folder " + absentLength);
             bool ok = Check(sb, "longpath-removal: WITNESS the module folders measured past 260 characters (" + install.Length + ", " +
                 absentLength + ")", install.Length > 260 && absentLength > 260);
+            // Impossible only when the modules folder's own folder is already 260 or more before any padding: then TEMP decided it.
+            if (shortBase.Length >= 260)
+                sb.AppendLine("NOTE: DEGRADED: longpath-removal: the modules folder cannot be under 260 characters at this TEMP (" + shortBase.Length +
+                    " before padding), so the long module folders under a short modules folder were not exercised apart from the long one's case");
+            else
+                ok &= Check(sb, "longpath-removal: WITNESS the modules folder above them measured under 260 characters (" + root.Length + ")",
+                    root.Length < 260);
             string there = Outcome(() => ModuleRemovalTarget.FolderThere(root, present));
             string notThere = Outcome(() => ModuleRemovalTarget.FolderThere(root, absent));
             ok &= Check(sb, "longpath-removal: FolderThere answers true for a module folder present past 260 characters and false for one absent (" +
