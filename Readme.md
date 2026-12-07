@@ -401,21 +401,20 @@ into them), and which frames are the sheet's blank tile — so "it shows nothing
 bug. It validates with the host's *own* parser, so its verdict is what the app will actually do, and it
 previews the companion on your real desktop without installing or saving it.
 
-When the companion is ready, **Install** adds it to your library under the id you give it. An id that is built
-in, bundled with the app or owned by a catalog install is refused by name, so pick another. If your library
-already has a companion with that id, Studio asks before replacing it and keeps the previous `animations.xml`
-in its folder. Installing from the editor needs Desktop AI Companion 1.16.0 or later; an older app asks you to
-update it, and saving the companion to a file still works.
+With Companion Studio 1.6.4 or later, **Install** adds the companion to your library under the id you give it.
+An id that is built in, bundled with the app or owned by a catalog install is refused by name, so pick another.
+If your library already has a companion with that id, Studio asks before replacing it. A successful replacement
+keeps the previous `animations.xml` in that folder. Installing from the editor needs Desktop AI Companion 1.16.0 or later.
+On an earlier supported app, Studio asks you to update and you can still save the companion to a file.
 
-It also **imports Shimeji skins**. Point it at a skin folder or a `.zip`, in either the classic desktop
-format (an `actions.xml`/`behaviors.xml` config plus PNG sprites — American spelling, which is what the
-parser matches on) or the newer Android bundle format
-(a JSON manifest plus WebP sprites), and it converts the skin to a Desktop AI Companion companion, maps its behaviours
-onto the app's own action model, keeps the artwork's per-pixel transparency, shows an honest report of
-what could not be carried over, then previews it. A skin you **Convert** opens in the editor and installs with
-**Install** as above, so it also needs 1.16.0 or later. A skin laid out as a pack can instead be brought in with
-**Import all as a pack**, and **Install pack** then installs all of its characters together. Install pack does
-not use the new install path, so on earlier versions of the app it works as it did before.
+Studio also **imports Shimeji skins** from a folder or a `.zip`. It reads the classic desktop format
+(for example, `actions.xml` with `behaviors.xml` or `behaviours.xml` and PNG sprites) and the Android bundle
+format (a JSON manifest and WebP sprites). It maps behaviours onto the app's action model, keeps the artwork's
+per-pixel transparency and reports what could not be carried over. **Convert** opens the result in the editor,
+where you can preview it on your desktop or save it. Installing that individual companion from the editor
+needs app 1.16.0 or later. For a skin laid out as a pack, **Import all as a pack** opens the pack report.
+For an accepted pack, **Install pack** tries each member and reports which were installed if it stops partway.
+Pack installation also works on earlier supported apps.
 
 ### ⏰ Reminder (optional module)
 <img align="left" width="66" src="Companions/blue_sheep/icon.png" alt="Ben the blue sheep">

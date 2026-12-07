@@ -8824,8 +8824,18 @@ Decisions a later reader could take for defects:
   Recorded; a damaged record, leftovers of the record family, an unresolved replace or the conflict marker are Damaged;
   a folder another entry's record names (installed, planned, written or released) is a Member and its uninstall routes
   to that entry; a folder of a pack whose other folders hold a damaged record family is Damaged (an orphan); a stamp is
-  Legacy. Only what none of that touches is NotCatalog: Studio-created and hand-placed pets, which keep master's yes/no
-  and recursive delete byte for byte. The module API's UninstallType refuses anything else (CatalogRefusal).
+  Legacy. Only what none of that touches is NotCatalog: Studio-created and hand-placed pets use personal-folder
+  confirmation and removal. The app rechecks ownership and folder identity. Removing an eligible library link keeps
+  its target and files. The module API's UninstallType refuses anything else (CatalogRefusal).
+- An inactive library helper can still appear on the Installed list when it has an edited, regular `animations.xml`
+  with no pack metadata. If no stamp, local record or other evidence identifies it, and its owner's record cannot be
+  read at any of the removal checks, the app treats it as a personal folder. Confirming Uninstall can then remove
+  that whole folder, including the edited files, while the owner's surviving record still names the helper. A
+  readable owner record routes removal to the owning entry. The stricter check for links and missing entries still
+  refuses when ownership cannot be established. The lead accepted this inherited behavior because requiring every
+  other catalog record to be readable would block ordinary personal-folder uninstalls (DECISIONS 627(5)). At dfad8a53,
+  CatalogTickInstall.cs:1176, :1204 reads owner evidence and handles an absent stamp. CompanionsPaneControl.cs:1842,
+  :1851 rechecks ownership and passes the confirmed folder identity to removal.
 - REMOVAL TAKES NO CONSENT AND DELETES ONLY PROVEN FILES: each row's file is removed through the handle that proves it
   still holds the row's hash (CatalogFiles.RemoveIfUnchanged), everything else is listed with one of twelve reasons
   (`CatalogTickInstall.LeftText`), and folders go only when empty. A file edited after the plan is kept, its folder
