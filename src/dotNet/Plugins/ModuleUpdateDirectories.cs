@@ -72,10 +72,15 @@ namespace DesktopAICompanion.Plugins
             return Path.TrimEndingDirectorySeparator(path.ToString());
         }
 
+        // The long form (N-host-module-staging-long-path-01): the apphost declares no longPathAware, so a plain path of 260
+        // characters or more answered ERROR_PATH_NOT_FOUND and read as absent, and a folder Directory.CreateDirectory had
+        // just made "could not be verified". Callers pass full paths (Child, HoldRoot, GetFullPath), and HoldParent's
+        // GetDirectoryName walk keeps them full. FinalPath answers the \\?\ spelling however the handle was opened, so the
+        // comparisons over it are unchanged.
         private static SafeFileHandle OpenPlainDirectory(string path)
         {
-            var handle = CreateFileW(path, TraverseAndReadAttributes, FileShare.ReadWrite, IntPtr.Zero,
-                3, OpenReparsePoint | BackupSemantics, IntPtr.Zero);
+            var handle = CreateFileW(DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(path), TraverseAndReadAttributes,
+                FileShare.ReadWrite, IntPtr.Zero, 3, OpenReparsePoint | BackupSemantics, IntPtr.Zero);
             try
             {
                 if (handle.IsInvalid)
