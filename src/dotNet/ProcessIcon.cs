@@ -20,9 +20,47 @@ namespace DesktopAICompanion
         private bool pendingStartup;
         private bool disposed;
 
+        // Fatal tray shutdown (H4, cross-family review of 2105ea92). LastChance runs the fatal exit step on the faulting
+        // thread while the UI thread keeps running, so a presence repair could re-add the icon after the native removal,
+        // flush the queued startup notice and record it as delivered, and the notice would not show on the next launch.
+        // The ordering:
+        //   1. RemoveForFatalExitWithin sets fatalRemoval FIRST, before it waits for anything.
+        //   2. It then waits for trayGate for at most FatalGateWaitMilliseconds and deletes the shell entry whether or
+        //      not it got the gate, so a hung or unavailable UI thread cannot keep the fatal worker from exiting.
+        //   3. Every UI path that adds the icon, flushes or submits a balloon enters trayGate and checks fatalRemoval
+        //      before acting: AssignTrayIcon, FlushPendingBalloon, RequestBalloon and ReassertIcon. The presence timer
+        //      checks it before it probes. A shell add already inside the gate when the fatal step starts completes
+        //      before the delete, unless the gate wait runs out.
+        //   4. Submit checks fatalRemoval again after sendBalloon returns, so a send still in progress when the fatal
+        //      step began is never acknowledged, whether or not the gate wait ran out.
+        // Monitor is reentrant: a fatal exception raised on the UI thread while it holds the gate reaches the fatal step on
+        // that same thread, which takes the gate at once instead of waiting out the bound.
+        private readonly object trayGate = new object();
+        private volatile bool fatalRemoval;
+        internal const int FatalGateWaitMilliseconds = 250;
+
+        internal bool FatalRemovalStarted { get { return fatalRemoval; } }
+
         internal void RemoveForFatalExit()
         {
-            TrayIconPresence.TryDeleteBehindWinForms(ni);
+            RemoveForFatalExitWithin(FatalGateWaitMilliseconds);
+        }
+
+        // Returns whether the gate was taken. Only the fatal-exit self-test passes a bound of its own.
+        internal bool RemoveForFatalExitWithin(int gateWaitMilliseconds)
+        {
+            fatalRemoval = true;
+            bool gateTaken = false;
+            try
+            {
+                System.Threading.Monitor.TryEnter(trayGate, gateWaitMilliseconds, ref gateTaken);
+                TrayIconPresence.TryDeleteBehindWinForms(ni);
+            }
+            finally
+            {
+                if (gateTaken) System.Threading.Monitor.Exit(trayGate);
+            }
+            return gateTaken;
         }
 
         ContextMenus menus;
@@ -141,7 +179,8 @@ namespace DesktopAICompanion
                 // that triggers the ADD, and cannot be broken by a later change to Display()'s ordering.
                 ni.Text = TrayDisplayName;
                 AssignTrayIcon(() => ni.Icon = replacement);
-                if (oldIcon != null) oldIcon.Dispose();
+                // After fatal removal AssignTrayIcon skips the assignment, and the icon still assigned stays usable.
+                if (oldIcon != null && !ReferenceEquals(oldIcon, ni.Icon)) oldIcon.Dispose();
 				ContextMenus.UpdateIcon(ni.Icon, petName, aboutAuthor, aboutTitle, aboutVersion, aboutInfo);
 			}
 			catch(Exception)
@@ -157,7 +196,7 @@ namespace DesktopAICompanion
                     Icon oldIcon = ni.Icon;
                     ni.Text = TrayDisplayName;
                     AssignTrayIcon(() => ni.Icon = replacement);
-                    if (oldIcon != null) oldIcon.Dispose();
+                    if (oldIcon != null && !ReferenceEquals(oldIcon, ni.Icon)) oldIcon.Dispose();
                     ContextMenus.UpdateIcon(ni.Icon, petName, aboutAuthor, aboutTitle, aboutVersion, aboutInfo);
                 }
                 catch (Exception) { } // probably thread error.
@@ -205,8 +244,13 @@ namespace DesktopAICompanion
 
         internal void AssignTrayIcon(Action assign)
         {
-            assign();
-            FlushPendingBalloon();
+            lock (trayGate)
+            {
+                // Assigning the first icon is the shell ADD. After fatal removal nothing adds it again (see trayGate).
+                if (fatalRemoval) return;
+                assign();
+                FlushPendingBalloon();
+            }
         }
 
         private BalloonAvailability GetBalloonAvailability()
@@ -217,13 +261,18 @@ namespace DesktopAICompanion
                 ? BalloonAvailability.Ready : BalloonAvailability.WaitingForIcon;
         }
 
-        private void FlushPendingBalloon()
+        // Internal for the fatal-exit self-test, which flushes a headless tray directly.
+        internal void FlushPendingBalloon()
         {
-            if (pendingBalloon == null || disposed || balloonAvailability() != BalloonAvailability.Ready) return;
-            Action show = pendingBalloon;
-            pendingBalloon = null;
-            pendingStartup = false;
-            show();
+            lock (trayGate)
+            {
+                // After fatal removal the queued notice stays unsubmitted, so it shows on the next launch (see trayGate).
+                if (pendingBalloon == null || disposed || fatalRemoval || balloonAvailability() != BalloonAvailability.Ready) return;
+                Action show = pendingBalloon;
+                pendingBalloon = null;
+                pendingStartup = false;
+                show();
+            }
         }
 
         /// <summary>Show a notification with its one-shot click action.</summary>
@@ -235,35 +284,40 @@ namespace DesktopAICompanion
 
         private void RequestBalloon(string title, string text, Action onClicked, bool startup, Action onSubmitted)
         {
-            if (disposed) return;
-            BalloonAvailability availability = balloonAvailability();
-            if (availability == BalloonAvailability.Hidden) return;
-            // Before the first icon, a startup failure takes precedence over routine notifications.
-            // Within each priority, the latest request owns the text, click action and acknowledgement.
-            if (!startup && pendingStartup)
+            lock (trayGate)
             {
-                FlushPendingBalloon();
-                return;
-            }
-            void Submit()
-            {
-                if (!sendBalloon(title, text, onClicked) || onSubmitted == null) return;
-                try { onSubmitted(); }
-                catch (Exception ex)
+                if (disposed || fatalRemoval) return;
+                BalloonAvailability availability = balloonAvailability();
+                if (availability == BalloonAvailability.Hidden) return;
+                // Before the first icon, a startup failure takes precedence over routine notifications.
+                // Within each priority, the latest request owns the text, click action and acknowledgement.
+                if (!startup && pendingStartup)
                 {
-                    StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.error,
-                        "Could not record the submitted startup notification: " + ex.GetType().Name);
+                    FlushPendingBalloon();
+                    return;
                 }
+                void Submit()
+                {
+                    if (!sendBalloon(title, text, onClicked) || onSubmitted == null) return;
+                    // Read again after the send: a send that overlapped the fatal removal is never acknowledged.
+                    if (fatalRemoval) return;
+                    try { onSubmitted(); }
+                    catch (Exception ex)
+                    {
+                        StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.error,
+                            "Could not record the submitted startup notification: " + ex.GetType().Name);
+                    }
+                }
+                if (availability == BalloonAvailability.WaitingForIcon)
+                {
+                    pendingBalloon = Submit;
+                    pendingStartup = startup;
+                    return;
+                }
+                pendingBalloon = null;
+                pendingStartup = false;
+                Submit();
             }
-            if (availability == BalloonAvailability.WaitingForIcon)
-            {
-                pendingBalloon = Submit;
-                pendingStartup = startup;
-                return;
-            }
-            pendingBalloon = null;
-            pendingStartup = false;
-            Submit();
         }
 
         private bool SendNativeBalloon(string title, string text, Action onClicked)
@@ -392,29 +446,35 @@ namespace DesktopAICompanion
         /// </summary>
         private void ReassertIcon(string reason)
         {
-            NotifyIcon icon = ni;
-            if (icon == null) return;
-            try
+            lock (trayGate)
             {
-                // The re-add is an add: it goes out under the app's own name, never a question's tooltip, or a shell
-                // restart while a question waited would file that tooltip as the icon's permanent name (app 1.6.0).
-                icon.Text = TrayDisplayName;
-                ReassertSequence(new NotifyIconVisibility(icon));
-                FlushPendingBalloon();
-                // A fresh shell can file a brand new registry entry, and a new entry has no IsPromoted
-                // value -- the very case PromoteOnce exists for -- so the once-per-process guard has to
-                // be lifted or the icon stays buried in the overflow flyout.
-                TrayPromotion.AllowRetry();
-                TrayPromotion.PromoteOnce(Application.ExecutablePath, TrayDisplayName);
-                if (questionWaiting) SetQuestionWaiting(true);
-                StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.info, "tray icon re-added (" + reason + ")");
-            }
-            catch (Exception ex)
-            {
-                // Never throw out of a broadcast handler: it runs on the UI pump and the shell does not
-                // care, but an escaping exception would take the app down.
-                StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.error,
-                    "tray icon re-add failed: " + ex.GetType().Name);
+                // Checked first, inside the gate: a re-add after fatal removal would put the icon back for a process
+                // that is exiting, and its flush would submit the queued notice (see trayGate).
+                if (fatalRemoval) return;
+                NotifyIcon icon = ni;
+                if (icon == null) return;
+                try
+                {
+                    // The re-add is an add: it goes out under the app's own name, never a question's tooltip, or a shell
+                    // restart while a question waited would file that tooltip as the icon's permanent name (app 1.6.0).
+                    icon.Text = TrayDisplayName;
+                    ReassertSequence(new NotifyIconVisibility(icon));
+                    FlushPendingBalloon();
+                    // A fresh shell can file a brand new registry entry, and a new entry has no IsPromoted
+                    // value -- the very case PromoteOnce exists for -- so the once-per-process guard has to
+                    // be lifted or the icon stays buried in the overflow flyout.
+                    TrayPromotion.AllowRetry();
+                    TrayPromotion.PromoteOnce(Application.ExecutablePath, TrayDisplayName);
+                    if (questionWaiting) SetQuestionWaiting(true);
+                    StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.info, "tray icon re-added (" + reason + ")");
+                }
+                catch (Exception ex)
+                {
+                    // Never throw out of a broadcast handler: it runs on the UI pump and the shell does not
+                    // care, but an escaping exception would take the app down.
+                    StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.error,
+                        "tray icon re-add failed: " + ex.GetType().Name);
+                }
             }
         }
 
@@ -1037,7 +1097,9 @@ namespace DesktopAICompanion
         {
             presenceAttempt++;
             NotifyIcon icon = ni;
-            if (icon == null) { StopPresenceVerification(); return; }
+            // Fatal removal ends the schedule before any probe: the deleted icon would read as missing, and the log would
+            // claim a re-add the gate refuses and later a recovery that never happened (see trayGate).
+            if (icon == null || fatalRemoval) { StopPresenceVerification(); return; }
 
             bool? present = TrayIconPresence.TryIsPresent(icon);
             if (present == true) FlushPendingBalloon();
