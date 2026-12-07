@@ -76,8 +76,18 @@ namespace DesktopAICompanion.Wpf
         private RemoteCatalog _lastCatalog;
         private CancellationTokenSource _netCts;
 
-        public CompanionsPaneControl()
+        private readonly Func<Screen[]> _screens;
+        internal Func<string, bool, bool> SavePetSound { get; set; } =
+            (id, enabled) => Program.Mainthread != null && Program.Mainthread.SetPetSound(id, enabled);
+        internal Func<string, int, bool> SavePetSize { get; set; } =
+            (id, percent) => Program.Mainthread != null && Program.Mainthread.SetPetScalePercent(id, percent);
+        internal Func<LocalData> ReadSettings { get; set; } = () => Program.MyData;
+
+        public CompanionsPaneControl() : this(() => Screen.AllScreens) { }
+
+        internal CompanionsPaneControl(Func<Screen[]> screens)
         {
+            _screens = screens;
             _pets = new CompanionsController(Program.Mainthread as ICompanionRuntime);
 
             var root = new DockPanel { LastChildFill = true };
@@ -635,7 +645,7 @@ namespace DesktopAICompanion.Wpf
                 bool stored = Program.MyData.GetArriveAsEgg(addId);
                 if (!saved || stored != wanted)
                 {
-                    _status.Text = "Couldn't save " + label + " for " + displayName + "; it is unchanged.";
+                    _status.Text = UnconfirmedSetting(label, displayName, stored ? "on" : "off");
                     syncing = true;
                     try { box.IsChecked = stored; }
                     finally { syncing = false; }
@@ -682,7 +692,7 @@ namespace DesktopAICompanion.Wpf
                     bool stored = Shimeji.TickTypeSwitches.IsOn(Shimeji.LocalDataSwitchStore.Instance, addId, r);
                     if (!saved || stored != wanted)
                     {
-                        _status.Text = "Couldn't save " + r.Label + " for " + displayName + "; it is unchanged.";
+                        _status.Text = UnconfirmedSetting(r.Label, displayName, Program.MyData == null ? null : (stored ? "on" : "off"));
                         syncing = true;
                         try { box.IsChecked = stored; }
                         finally { syncing = false; }
@@ -776,26 +786,47 @@ namespace DesktopAICompanion.Wpf
                     bool wanted = !enabled;
                     bool saved = false;
                     bool stored = enabled;
+                    string observed = null;
                     try
                     {
-                        saved = Program.Mainthread != null && Program.Mainthread.SetPetSound(addId, wanted);
-                        if (Program.MyData != null) stored = Program.MyData.IsPetSoundEnabled(addId);
+                        saved = SavePetSound(addId, wanted);
+                        LocalData data = ReadSettings();
+                        if (data != null)
+                        {
+                            stored = data.IsPetSoundEnabled(addId);
+                            observed = stored ? "on" : "off";
+                        }
                     }
-                    catch { saved = false; }
-                    // The link follows the STORE, not the click (F363). It used to flip before the write
-                    // and stay flipped when the write failed, so the card read "sound off" for a pet that
-                    // kept making sounds, the status line saying "unchanged" beside it was the transient
-                    // one, and the next click "changed" it back to the value it had never left.
-                    enabled = stored;
+                    catch { } // A failed read leaves a completed save intact.
+                    if (saved && observed == null)
+                    {
+                        enabled = wanted;
+                        _status.Text = SavedWithoutReadback("the sound setting", displayName);
+                    }
+                    else
+                    {
+                        enabled = stored;
+                        _status.Text = !saved || stored != wanted
+                            ? UnconfirmedSetting("the sound setting", displayName, observed)
+                            : displayName + (enabled ? " sounds on." : " sounds muted.");
+                    }
                     soundRun.Text = enabled ? "sound on" : "sound off";
-                    _status.Text = !saved || stored != wanted
-                        ? "Couldn't save the sound setting for " + displayName + "; it is unchanged."
-                        : displayName + (enabled ? " sounds on." : " sounds muted.");
                 };
                 line.Inlines.Add(soundLink);
             }
 
             return line;
+        }
+
+        private static string UnconfirmedSetting(string setting, string displayName, string current)
+        {
+            if (current == null) return "Couldn't save " + setting + " for " + displayName + ".";
+            return "Couldn't confirm the requested change to " + setting + " for " + displayName + ". The current value is " + current + ".";
+        }
+
+        private static string SavedWithoutReadback(string setting, string displayName)
+        {
+            return "Saved " + setting + " for " + displayName + ". Couldn't verify its current value.";
         }
 
         // A per-pet size slider (25%..400%, snapping to 25% steps). Persisted immediately; like the old size
@@ -852,16 +883,27 @@ namespace DesktopAICompanion.Wpf
             {
                 bool saved = false;
                 int storedPercent = startPercent;
+                string observed = null;
                 try
                 {
-                    saved = Program.Mainthread != null && Program.Mainthread.SetPetScalePercent(addId, pendingPercent);
-                    if (Program.MyData != null)
-                        storedPercent = Program.MyData.GetEffectivePetScalePercent(addId);
+                    saved = SavePetSize(addId, pendingPercent);
+                    LocalData data = ReadSettings();
+                    if (data != null)
+                    {
+                        storedPercent = data.GetEffectivePetScalePercent(addId);
+                        observed = storedPercent + "%";
+                    }
                 }
-                catch { saved = false; }
+                catch { } // A failed read leaves a completed save intact.
+                if (saved && observed == null)
+                {
+                    storeTookIt = false; // Keep ValueChanged from overwriting the unverified status.
+                    _status.Text = SavedWithoutReadback("the size", displayName);
+                    return;
+                }
                 storeTookIt = saved && storedPercent == pendingPercent;
                 if (storeTookIt) return;
-                _status.Text = "Couldn't save the size for " + displayName + "; it is unchanged.";
+                _status.Text = UnconfirmedSetting("the size", displayName, observed);
                 // ...and the thumb and readout follow the store too (F363): a slider left at the value
                 // that was not saved is a control disagreeing with the status line beside it, and the
                 // status line is the transient one.
@@ -924,7 +966,7 @@ namespace DesktopAICompanion.Wpf
         /// </summary>
         private FrameworkElement BuildMonitorRow(string addId, string displayName)
         {
-            Screen[] screens = Screen.AllScreens;
+            Screen[] screens = _screens();
             if (screens.Length < 2) return null;
 
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
@@ -961,18 +1003,29 @@ namespace DesktopAICompanion.Wpf
                 // read-back also accounts for a choice normalized against the current display list.
                 bool saved = false;
                 int storedChoice = pinned;
+                string observed = null;
                 try
                 {
                     if (Program.MyData != null)
                     {
                         saved = Program.MyData.SetPetMonitor(addId, choice);
-                        storedChoice = Program.MyData.GetPetMonitor(addId, System.Windows.Forms.Screen.AllScreens.Length);
+                        LocalData data = ReadSettings();
+                        if (data != null)
+                        {
+                            storedChoice = data.GetPetMonitor(addId, _screens().Length);
+                            observed = storedChoice < 0 ? "Any screen" : "screen " + (storedChoice + 1);
+                        }
                     }
                 }
-                catch { saved = false; }
+                catch { } // A failed read leaves a completed save intact.
+                if (saved && observed == null)
+                {
+                    _status.Text = SavedWithoutReadback("the screen", displayName);
+                    return;
+                }
                 if (!saved || storedChoice != choice)
                 {
-                    _status.Text = "Couldn't save the screen for " + displayName + "; it is unchanged.";
+                    _status.Text = UnconfirmedSetting("the screen", displayName, observed);
                     // The combo follows the store (F363): it showed the pin that did not take.
                     syncingBox = true;
                     try { box.SelectedIndex = storedChoice >= 0 ? storedChoice + 1 : 0; }
@@ -1133,12 +1186,12 @@ namespace DesktopAICompanion.Wpf
                     Margin = new Thickness(0, 2, 0, 0),
                 });
             }
-            // An earlier download of this entry that did not finish (its record is still open): Download finishes it.
-            if (CatalogTickInstall.HasPending(pet.Id, AppPaths.LibraryPetsDirectory))
+            string recordStatus = AvailableRecordStatus(CatalogTickInstall.ReadRecord(pet.Id, AppPaths.LibraryPetsDirectory));
+            if (recordStatus != null)
             {
                 sp.Children.Add(new TextBlock
                 {
-                    Text = "An earlier download did not finish; Download finishes it.",
+                    Text = recordStatus,
                     TextWrapping = TextWrapping.Wrap,
                     FontSize = 10,
                     Foreground = Brushes.OrangeRed,
@@ -1158,6 +1211,21 @@ namespace DesktopAICompanion.Wpf
 
             card.Child = sp;
             return card;
+        }
+
+        private static string AvailableRecordStatus(CatalogRecordRead read)
+        {
+            if (read.Status == CatalogRecordStatus.Unreadable) return "The app could not read its installation record.";
+            if (read.Status == CatalogRecordStatus.Invalid) return "The app's installation record is damaged.";
+            if (read.Conflict) return "There is a conflict in the catalog installation.";
+            switch (read.Record?.Pending?.Operation)
+            {
+                case "install": return "An earlier download did not finish.";
+                case "update": return "An earlier update did not finish.";
+                case "uninstall": return "An earlier uninstall did not finish.";
+                case "cancel": return "The app did not finish cleaning up after a cancellation.";
+                default: return null;
+            }
         }
 
         // Download size for the catalog cards. Deliberately coarse: this is a "how big is this" hint before
@@ -1699,53 +1767,57 @@ namespace DesktopAICompanion.Wpf
             // A catalog-installed companion goes by the proven-files rule (N-shipped-shimeji-tick-01, design 2.2): the app
             // removes only files it can show it wrote and lists everything else, through ONE call that also routes a pack
             // member to its main entry and refuses to guess for a damaged record. Studio-created and hand-placed companions
-            // (KindOf NotCatalog) keep the uninstall below, unchanged.
-            if (CatalogTickInstall.KindOf(id, AppPaths.LibraryPetsDirectory).Kind != CatalogKind.NotCatalog)
-            {
-                UninstallCatalogPet(id, name);
-                return;
-            }
-            string plainQuestion = "Uninstall “" + name + "”? This deletes it from your companion library.";
-            Func<string, string, bool> plainSeam = AskSeam;
-            if (plainSeam != null ? !plainSeam("Uninstall companion", plainQuestion) :
-                MessageBox.Show(plainQuestion, "Uninstall companion", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
-                return;
-            // The question took time: a folder that became a catalog install meanwhile (a record appeared, a download
-            // finished) is never deleted whole. It is looked at again and left for the next Uninstall.
-            if (CatalogTickInstall.KindOf(id, AppPaths.LibraryPetsDirectory).Kind != CatalogKind.NotCatalog)
-            {
-                _status.Text = "“" + name + "” changed while you were deciding, so nothing was removed. Uninstall it again.";
-                Reload();
-                return;
-            }
+            // (KindOf NotCatalog) use their own confirmation. A personal link is classified without opening its target.
+            bool linked = false;
             try
             {
-                // Contained by the ONE library containment rule (RA-315). This was the last inline copy of the
-                // three F337 folded into CompanionProvenance.SafeLibraryDirectory, so a hardening applied there
-                // (a reserved device name, a trailing dot) reached the install and download paths and not the
-                // delete, which kept accepting what they refused. It throws InvalidDataException with the reason.
-                string dir;
-                try { dir = CompanionProvenance.SafeLibraryDirectory(id); }
+                string library = AppPaths.LibraryPetsDirectory;
+                try { CompanionProvenance.SafeLibraryDirectory(id, library); }
                 catch (InvalidDataException ex)
                 {
                     _status.Text = "Refused: " + ex.Message;
                     return;
                 }
-                // EVERY companion of this type goes before its folder does, the ones born this session included
-                // (N-bd-w10-host-1-01). This called RemoveOnePet once per pet the card counted, and that count is
-                // OnScreenMix's, which leaves born companions out, so a hatchling of the type kept running from the
-                // deleted folder until exit; a count taken when the card was built also missed a pet added from the
-                // tray since. StartUp selects by the windows' own registry entries instead. And only once the delete is
-                // admitted (Codex B's review of d489e9b7): DeletePlainFolder calls RemoveFromScreen under the library's lease,
-                // after the folder is classified again and before anything is deleted, so a busy or refused delete leaves the
-                // companions running and their registry entry in place.
-                // The folder goes through the one locked delete (Codex B's round-two review): decided again under the
-                // library's lease, so a catalog install another instance is writing is never deleted whole.
-                string notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory, RemoveFromScreen);
+                CatalogEntryKind initial = CatalogTickInstall.KindOfRemovalEntry(id, library, out string refusal);
+                if (refusal != null)
+                {
+                    _status.Text = "Nothing was removed: " + refusal + ".";
+                    return;
+                }
+                if (initial.Kind != CatalogKind.NotCatalog)
+                {
+                    UninstallCatalogPet(id, name);
+                    return;
+                }
+                string notDeleted;
+                CatalogFolderOpen opened = CatalogFiles.OpenFolder(library, id, CatalogFolderAccess.ConfirmRemoval);
+                using (CatalogFolder confirmed = opened.Folder)
+                {
+                    if (confirmed == null)
+                    {
+                        _status.Text = "Nothing was removed: " + opened.Reason + ".";
+                        if (opened.Result == CatalogActResult.AlreadyAbsent) Reload();
+                        return;
+                    }
+                    linked = confirmed.IsDirectoryLink;
+                    string plainQuestion = linked ? "Remove the link to “" + name + "” from your companion library? Its target folder and files will be kept."
+                        : "Uninstall “" + name + "”? This deletes it from your companion library.";
+                    if (!Ask("Uninstall companion")(plainQuestion)) return;
+                    if (CatalogTickInstall.KindOfRemovalEntry(id, library, out refusal)?.Kind != CatalogKind.NotCatalog)
+                    {
+                        _status.Text = refusal != null
+                            ? "Nothing was removed: " + refusal + "."
+                            : "“" + name + "” changed while you were deciding, so nothing was removed. Uninstall it again.";
+                        if (!linked && refusal == null) Reload();
+                        return;
+                    }
+                    // The bridge checks this folder's identity under the library lease before taking any companion off screen.
+                    notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, library, RemoveFromScreen, confirmed.Identity);
+                }
                 if (notDeleted != null)
                 {
                     _status.Text = "Nothing was removed: " + notDeleted + ".";
-                    Reload();
+                    if (!linked) Reload();
                     return;
                 }
                 // The file is gone, so the name, icon and counts cached under this id are for a pet that no
@@ -1753,7 +1825,11 @@ namespace DesktopAICompanion.Wpf
                 CompanionCatalog.Forget(id);
                 _status.Text = "Uninstalled " + name + ".";
             }
-            catch (Exception ex) { _status.Text = "Couldn't uninstall: " + ex.Message; }
+            catch (Exception ex)
+            {
+                _status.Text = "Couldn't uninstall: " + ex.Message;
+                if (linked) return;
+            }
             Reload();
             // Mirror the download path: an uninstalled catalog pet (one that isn't also bundled) re-appears
             // under "available for download" immediately, instead of only after the next "Check for new companions".

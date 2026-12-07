@@ -1051,6 +1051,84 @@ namespace DesktopAICompanion
             return KindOfRead(id, libraryRoot, ReadRecord(id, libraryRoot));
         }
 
+        /// <summary>Classify an uninstall selection without opening children through a link. The initial probe also
+        /// admits ordinary catalog folders that support shared reads but cannot supply a persistent file id.</summary>
+        internal static CatalogEntryKind KindOfRemovalEntry(string id, string libraryRoot, out string refusal)
+        {
+            return KindOfRemovalEntry(id, libraryRoot, CatalogFolderAccess.ProbeRemoval, out refusal, out _);
+        }
+
+        internal static CatalogEntryKind KindOfRemovalEntry(string id, string libraryRoot, CatalogFolderAccess access,
+            out string refusal, out string classifiedIdentity)
+        {
+            refusal = null;
+            classifiedIdentity = null;
+            CatalogFolderOpen opened = CatalogFiles.OpenFolder(libraryRoot, id, access);
+            using (CatalogFolder entry = opened.Folder)
+            {
+                if (entry == null && (opened.Result != CatalogActResult.AlreadyAbsent || access != CatalogFolderAccess.ProbeRemoval))
+                {
+                    refusal = opened.Reason;
+                    return null;
+                }
+                string root = libraryRoot;
+                if (entry != null)
+                {
+                    classifiedIdentity = entry.Identity;
+                    root = Path.GetDirectoryName(entry.FinalPath);
+                    if (!entry.IsDirectoryLink) return KindOf(id, root);
+                }
+                // An absent member can still be named in its pack's record. A link can only be claimed by
+                // another entry; looking for a record or pack header inside the link would inspect its target.
+                string owner;
+                try { owner = OtherRemovalRecord(id, root, out refusal); }
+                catch (DirectoryNotFoundException) when (entry == null) { owner = null; }
+                if (owner != null)
+                {
+                    if (entry == null) return new CatalogEntryKind { Kind = CatalogKind.Member, Entry = owner };
+                    refusal = "this link belongs to the catalog entry " + owner + ". Review that entry in Companions";
+                    return null;
+                }
+                if (refusal != null) return null;
+                return new CatalogEntryKind { Kind = CatalogKind.NotCatalog, Entry = id };
+            }
+        }
+
+        private static string OtherRemovalRecord(string id, string root, out string refusal)
+        {
+            refusal = null;
+            foreach (string sibling in Directory.EnumerateDirectories(root))
+            {
+                string other = Path.GetFileName(sibling);
+                if (!SecureDownload.IsSafeId(other) || string.Equals(other, id, StringComparison.OrdinalIgnoreCase)) continue;
+                CatalogFolderOpen held = CatalogFiles.OpenFolder(root, other);
+                using (held.Folder)
+                {
+                    if (held.Folder == null)
+                    {
+                        if (refusal == null && held.Result != CatalogActResult.NotAFile && held.Result != CatalogActResult.AlreadyAbsent)
+                            refusal = held.Reason;
+                        continue;
+                    }
+                    CatalogRecordRead read = ReadRecord(other, root);
+                    if (RecordNamesFolder(read, id))
+                    {
+                        refusal = null;
+                        return other;
+                    }
+                    if (refusal == null && read.Status == CatalogRecordStatus.Unreadable)
+                        refusal = "the catalog record for " + other + " could not be read";
+                }
+            }
+            return null;
+        }
+
+        private static bool RecordNamesFolder(CatalogRecordRead read, string id)
+        {
+            return read.Status == CatalogRecordStatus.Valid &&
+                read.Record.NamedIds().Exists(named => string.Equals(named, id, StringComparison.OrdinalIgnoreCase));
+        }
+
         /// <summary><see cref="KindOf"/> from a read of the folder's own record the caller already made, so what it
         /// decides and what the caller says of that record come from ONE read (N-audit-1201-F-C36, round 5: the removal
         /// survey and Show what stays each read the record again, and a record that changed in between gave a heading and
@@ -1090,10 +1168,8 @@ namespace DesktopAICompanion
             {
                 if (string.Equals(other, id, StringComparison.OrdinalIgnoreCase)) continue;
                 CatalogRecordRead read = ReadRecord(other, libraryRoot);
-                if (read.Status != CatalogRecordStatus.Valid) continue;
-                foreach (string named in read.Record.NamedIds())
-                    if (string.Equals(named, id, StringComparison.OrdinalIgnoreCase))
-                        return new CatalogEntryKind { Kind = CatalogKind.Member, Entry = other };
+                if (RecordNamesFolder(read, id))
+                    return new CatalogEntryKind { Kind = CatalogKind.Member, Entry = other };
             }
 
             PackHeaderFacts facts = CompanionCatalog.ReadPackFacts(MemberPath(libraryRoot, id, FileName));

@@ -699,7 +699,7 @@ namespace DesktopAICompanion
 
         /// <summary>A junction at <paramref name="link"/> to <paramref name="target"/>, by mklink /J (.NET has no junction
         /// API; cmd.exe by its full path, as ShimejiWindowSelfTest's copy).</summary>
-        private static bool MakeJunction(string link, string target)
+        internal static bool MakeJunction(string link, string target)
         {
             try
             {

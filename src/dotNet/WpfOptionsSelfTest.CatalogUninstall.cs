@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -858,6 +860,42 @@ namespace DesktopAICompanion
                     plainKind && screenedWhileBusy == 0 && keptWhileBusy && busyStatus.IndexOf("Nothing was removed", StringComparison.Ordinal) == 0 &&
                     screened.Count == 1 && screened[0] == plain + ":present" && !Directory.Exists(plainDir));
 
+                // Keep both ordinary folders in this leg's private library. Their main files have the
+                // same bytes: confirming a folder cannot be reduced to confirming the companion XML.
+                string originalDir = plainDir + "-confirmed";
+                created.Add(originalDir);
+                Directory.CreateDirectory(plainDir);
+                File.WriteAllBytes(Path.Combine(plainDir, "animations.xml"), bytes);
+                int confirmations = 0, removalCallbacks = 0;
+                var oldAsk = DesktopAICompanion.Wpf.CompanionsPaneControl.AskSeam;
+                var oldRemove = DesktopAICompanion.Wpf.CompanionsPaneControl.RemoveFromScreenSeam;
+                try
+                {
+                    DesktopAICompanion.Wpf.CompanionsPaneControl.AskSeam = delegate
+                    {
+                        confirmations++;
+                        Directory.Move(plainDir, originalDir);
+                        Directory.CreateDirectory(plainDir);
+                        File.WriteAllBytes(Path.Combine(plainDir, "animations.xml"), bytes);
+                        return true;
+                    };
+                    DesktopAICompanion.Wpf.CompanionsPaneControl.RemoveFromScreenSeam = delegate
+                    {
+                        removalCallbacks++;
+                        throw new InvalidOperationException("The replacement reached removal.");
+                    };
+                    uninstall.Invoke(pane, new object[] { plain, "Plain" });
+                    ok &= Check(sb, "catalog uninstall (pane): a plain folder replacement after confirmation stays on disk and on screen (" +
+                        status.Text + ")", confirmations == 1 && removalCallbacks == 0 &&
+                        File.Exists(Path.Combine(originalDir, "animations.xml")) && File.Exists(Path.Combine(plainDir, "animations.xml")) &&
+                        status.Text.Contains("the companion folder changed while you were deciding", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    DesktopAICompanion.Wpf.CompanionsPaneControl.AskSeam = oldAsk;
+                    DesktopAICompanion.Wpf.CompanionsPaneControl.RemoveFromScreenSeam = oldRemove;
+                }
+
                 // Item 10 through the pane: removing an unfinished download whose record is damaged removes nothing and says so.
                 string damagedDir = Path.Combine(library, damaged);
                 Directory.CreateDirectory(damagedDir);
@@ -893,6 +931,11 @@ namespace DesktopAICompanion
                     (installedTomb ?? "installed") + "; " + (tombCard == null ? "no card" : string.Join(", ", tombButtons.ToArray())) + ")",
                     installedTomb == null && tombCard != null && tombButtons.Contains("Clear") && tombButtons.Contains("Show what was kept") &&
                     File.Exists(Path.Combine(tombDir, "notes.txt")) && !File.Exists(Path.Combine(tombDir, "animations.xml")));
+                ok &= AvailableCatalogCardLegs(sb, pane, library, created, runTo);
+                ok &= PersonalDirectoryLinkLegs(sb, pane, status, uninstall, library, bytes);
+                ok &= RemovalRefusalLegs(sb, pane, status, uninstall, library, bytes);
+                ok &= Check(sb, "catalog uninstall (pane): a readable catalog record in an unlistable folder still shows its conflict details",
+                    KnownRecordWithoutListing(pane, uninstall, library, install, informed));
             }
             catch (Exception ex)
             {
@@ -908,6 +951,219 @@ namespace DesktopAICompanion
                 bool gone = true;
                 foreach (string dir in created) if (Directory.Exists(dir)) gone = false;
                 ok &= Check(sb, "catalog uninstall (pane): the legs' library folders were removed", gone);
+            }
+            return ok;
+        }
+
+        private static bool KnownRecordWithoutListing(Wpf.CompanionsPaneControl pane, MethodInfo uninstall, string library,
+            Func<string, string> install, List<string> informed)
+        {
+            const string id = "dp-wpf-cat-readable-record";
+            if (install(id) != null) return false;
+            var folder = new DirectoryInfo(Path.Combine(library, id));
+            File.WriteAllText(Path.Combine(folder.FullName, CatalogTickInstall.ConflictFileName), "private fixture");
+            using (var identity = WindowsIdentity.GetCurrent())
+            {
+                var denyListing = new FileSystemAccessRule(identity.User, FileSystemRights.ListDirectory,
+                    InheritanceFlags.None, PropagationFlags.None, AccessControlType.Deny);
+                var acl = folder.GetAccessControl(AccessControlSections.Access);
+                acl.AddAccessRule(denyListing);
+                var oldAsk = Wpf.CompanionsPaneControl.AskSeam;
+                int asked = 0;
+                folder.SetAccessControl(acl);
+                try
+                {
+                    bool listingDenied = false;
+                    try { Directory.GetFileSystemEntries(folder.FullName); }
+                    catch (UnauthorizedAccessException) { listingDenied = true; }
+                    CatalogRecordRead before = CatalogTickInstall.ReadRecord(id, library);
+                    Wpf.CompanionsPaneControl.AskSeam = delegate { asked++; return false; };
+                    informed.Clear();
+                    uninstall.Invoke(pane, new object[] { id, "Restricted pet" });
+                    CatalogRecordRead after = CatalogTickInstall.ReadRecord(id, library);
+                    return listingDenied && before.Status == CatalogRecordStatus.Valid && before.Conflict && before.Record.Installed != null &&
+                        after.Status == CatalogRecordStatus.Valid && after.Conflict && after.Sha == before.Sha && asked == 0 &&
+                        informed.Count == 1 && informed[0].StartsWith("“Restricted pet” was not uninstalled. Its record of what the app installed " +
+                            "reads whole, but an interrupted replace left it in conflict.", StringComparison.Ordinal);
+                }
+                finally
+                {
+                    Wpf.CompanionsPaneControl.AskSeam = oldAsk;
+                    var restore = folder.GetAccessControl(AccessControlSections.Access);
+                    restore.RemoveAccessRuleSpecific(denyListing);
+                    folder.SetAccessControl(restore);
+                }
+            }
+        }
+
+        private static bool PersonalDirectoryLinkLegs(StringBuilder sb, Wpf.CompanionsPaneControl pane, TextBlock status,
+            MethodInfo uninstall, string previousLibrary, byte[] bytes)
+        {
+            const string id = "personal-link", owner = "catalog-owner";
+            string scratch = Path.GetDirectoryName(previousLibrary);
+            string library = Path.Combine(scratch, "link-library");
+            string target = Path.Combine(scratch, "link-target");
+            string link = Path.Combine(library, id), moved = Path.Combine(scratch, "original-link");
+            string sentinel = Path.Combine(target, "keep.txt");
+            Directory.CreateDirectory(library);
+            Directory.CreateDirectory(target);
+            File.WriteAllText(sentinel, "personal files");
+            File.WriteAllBytes(Path.Combine(target, "animations.xml"), bytes);
+            // Following this link to classify its contents would see a damaged catalog record and refuse the personal link.
+            File.WriteAllText(Path.Combine(target, CatalogTickInstall.RecordFileName), "{ damaged target record");
+            var record = new CatalogInstallRecord { Entry = owner };
+            record.Released.Add("a-different-companion");
+            string ownerDir = Directory.CreateDirectory(Path.Combine(library, owner)).FullName;
+            string ownerRecord = Path.Combine(ownerDir, CatalogTickInstall.RecordFileName);
+            File.WriteAllBytes(ownerRecord, CatalogTickInstall.Serialize(record));
+            var oldAsk = Wpf.CompanionsPaneControl.AskSeam;
+            var oldRemove = Wpf.CompanionsPaneControl.RemoveFromScreenSeam;
+            bool ok = true;
+            try
+            {
+                AppPaths.LibraryOverrideForSelfTest = library;
+                bool made = CatalogTickVariantSelfTest.MakeJunction(link, target);
+                ok &= UnknownRemovalTagLeg(sb, pane, status, uninstall, library, id, sentinel, made);
+                int asked = 0, removals = 0;
+                bool linkQuestion = false;
+                Wpf.CompanionsPaneControl.AskSeam = delegate (string title, string question)
+                {
+                    asked++;
+                    linkQuestion = title == "Uninstall companion" && question.Contains("Its target folder and files will be kept.");
+                    return linkQuestion;
+                };
+                Wpf.CompanionsPaneControl.RemoveFromScreenSeam = delegate { removals++; };
+                if (made) uninstall.Invoke(pane, new object[] { id, "Personal" });
+                ok &= Check(sb, "catalog uninstall (pane): removing a personal junction keeps its target and files",
+                    made && asked == 1 && linkQuestion && removals == 1 && !Directory.Exists(link) &&
+                    File.Exists(sentinel) && File.ReadAllText(sentinel) == "personal files" && status.Text == "Uninstalled Personal.");
+
+                // Give this leg a fresh link even if the previous leg's production change refused the original.
+                if (Directory.Exists(link)) Directory.Delete(link, false);
+                made = CatalogTickVariantSelfTest.MakeJunction(link, target);
+                asked = 0;
+                removals = 0;
+                bool replaced = false;
+                Wpf.CompanionsPaneControl.AskSeam = delegate
+                {
+                    asked++;
+                    Directory.Move(link, moved);
+                    replaced = CatalogTickVariantSelfTest.MakeJunction(link, target);
+                    return replaced;
+                };
+                Wpf.CompanionsPaneControl.RemoveFromScreenSeam = delegate
+                {
+                    removals++;
+                    throw new InvalidOperationException("The replacement link reached removal.");
+                };
+                if (made) uninstall.Invoke(pane, new object[] { id, "Personal" });
+                ok &= Check(sb, "catalog uninstall (pane): a replacement junction to the same target stays on disk and on screen",
+                    made && replaced && asked == 1 && removals == 0 && Directory.Exists(link) && Directory.Exists(moved) &&
+                    File.Exists(sentinel) && status.Text == "Nothing was removed: the companion link changed while you were deciding. Uninstall it again.");
+
+                if (!Directory.Exists(link)) made = CatalogTickVariantSelfTest.MakeJunction(link, target);
+                record.Released.Add(id);
+                File.WriteAllBytes(ownerRecord, CatalogTickInstall.Serialize(record));
+                asked = 0;
+                removals = 0;
+                Wpf.CompanionsPaneControl.AskSeam = delegate { asked++; return false; };
+                if (made) uninstall.Invoke(pane, new object[] { id, "Personal" });
+                ok &= Check(sb, "catalog uninstall (pane): a junction named by another catalog record is kept and names its owner",
+                    made && asked == 0 && removals == 0 && Directory.Exists(link) && File.Exists(sentinel) &&
+                    status.Text.Contains("this link belongs to the catalog entry " + owner));
+
+                CatalogEntryKind missing = CatalogTickInstall.KindOfRemovalEntry("a-different-companion", library, out string refusal);
+                CatalogEntryKind unowned = CatalogTickInstall.KindOfRemovalEntry("unowned-absent", library, out string unownedRefusal);
+                ok &= Check(sb, "catalog uninstall (pane): an absent recorded member still refers to its catalog entry",
+                    refusal == null && missing?.Kind == CatalogKind.Member && missing.Entry == owner &&
+                    unownedRefusal == null && unowned?.Kind == CatalogKind.NotCatalog);
+            }
+            finally
+            {
+                AppPaths.LibraryOverrideForSelfTest = previousLibrary;
+                Wpf.CompanionsPaneControl.AskSeam = oldAsk;
+                Wpf.CompanionsPaneControl.RemoveFromScreenSeam = oldRemove;
+                if (Directory.Exists(link)) Directory.Delete(link, false);
+                if (Directory.Exists(moved)) Directory.Delete(moved, false);
+            }
+            return ok;
+        }
+
+        private static bool AvailableCatalogCardLegs(StringBuilder sb, Wpf.CompanionsPaneControl pane, string library,
+            List<string> created, Func<string, string, TickInstallOutcome> runTo)
+        {
+            const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+            Type paneType = pane.GetType();
+            var catalog = new RemoteCatalog();
+            paneType.GetField("_lastCatalog", fields).SetValue(pane, catalog);
+            MethodInfo diff = paneType.GetMethod("DiffNew", fields), render = paneType.GetMethod("RenderAvailable", fields);
+            var grid = (Panel)paneType.GetField("_availableGrid", fields).GetValue(pane);
+
+            void RenderEntry(string entryId)
+            {
+                catalog.Pets.Clear();
+                catalog.Pets.Add(new CatalogCompanion { Id = entryId, Name = entryId });
+                render.Invoke(pane, new object[] { diff.Invoke(pane, null) });
+            }
+
+            bool CardSays(string entryId, string state, string expected, bool fixtureReady = true)
+            {
+                RenderEntry(entryId);
+                UIElement card = grid.Children.Count == 1 ? grid.Children[0] : null;
+                List<string> lines = TextOf(card);
+                lines.Remove(entryId);
+                lines.Remove(Wpf.CompanionBlurbs.For(entryId));
+                return Check(sb, "available catalog card: " + state + " (" + string.Join(" | ", lines) + ")",
+                    fixtureReady && card != null && ButtonsIn(card).Contains("Download") &&
+                    (expected == null ? lines.Count == 0 : lines.Count == 1 && lines[0] == expected));
+            }
+
+            const string id = "dp-wpf-cat-available-record";
+            string directory = Path.Combine(library, id), recordFile = Path.Combine(directory, CatalogTickInstall.RecordFileName);
+            created.Add(directory);
+            Directory.CreateDirectory(directory);
+            bool ok = CardSays(id, "no record", null);
+            var record = new CatalogInstallRecord { Entry = id, Pending = new CatalogPending { Operation = "install" } };
+            File.WriteAllBytes(recordFile, CatalogTickInstall.Serialize(record));
+            ok &= CardSays(id, "unfinished install", "An earlier download did not finish.");
+            record.Pending.Operation = "update";
+            File.WriteAllBytes(recordFile, CatalogTickInstall.Serialize(record));
+            ok &= CardSays(id, "unfinished update", "An earlier update did not finish.");
+            File.Delete(recordFile);
+            string marker = Path.Combine(directory, CatalogTickInstall.ConflictFileName);
+            File.WriteAllText(marker, "conflict");
+            ok &= CardSays(id, "conflict", "There is a conflict in the catalog installation.");
+            File.Delete(marker);
+            File.WriteAllText(recordFile, "{");
+            ok &= CardSays(id, "damaged record", "The app's installation record is damaged.");
+            using (new FileStream(recordFile, FileMode.Open, FileAccess.Read, FileShare.None))
+                ok &= CardSays(id, "unreadable record", "The app could not read its installation record.");
+
+            // Start with a real main file. Stop the removal at the stamp, after the main file goes:
+            // DiffNew must now offer the companion and RenderAvailable must show the pending removal on its card.
+            foreach (string operation in new[] { "uninstall", "cancel" })
+            {
+                bool cancel = operation == "cancel";
+                string entry = "dp-wpf-cat-available-" + operation;
+                TickInstallOutcome setup = runTo(entry, cancel ? "commit" : null);
+                string main = Path.Combine(library, entry, CatalogTickInstall.FileName);
+                RenderEntry(entry);
+                bool installed = File.Exists(main) && grid.Children.Count == 0 && (cancel ? setup.Error != null : setup.Complete);
+                const string stop = "stopped at the stamp after removing the main file";
+                var seams = new CatalogSeams
+                {
+                    BeforeAct = (action, file) =>
+                    {
+                        if (action == "remove" && file == entry + "/" + CatalogTickInstall.StampFileName)
+                            throw new IOException(stop);
+                    },
+                };
+                TickInstallOutcome removal = cancel
+                    ? CatalogTickInstall.Cancel(entry, CatalogTickInstall.CardToken(entry, library), library, seams)
+                    : CatalogTickInstall.Uninstall(entry, entry, library, question => true, seams);
+                ok &= CardSays(entry, "unfinished " + operation, cancel
+                    ? "The app did not finish cleaning up after a cancellation." : "An earlier uninstall did not finish.",
+                    installed && removal.Error == stop && !File.Exists(main));
             }
             return ok;
         }

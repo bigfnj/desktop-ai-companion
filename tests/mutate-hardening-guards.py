@@ -2315,8 +2315,8 @@ CASES = (
     (
         "UninstallPet contains the delete with an inline copy of the library rule again",
         PETSPANE,
-        b"                try { dir = CompanionProvenance.SafeLibraryDirectory(id); }\n",
-        b"                try { string root = Path.GetFullPath(AppPaths.LibraryPetsDirectory); dir = Path.GetFullPath(Path.Combine(root, id ?? \"\")); if (!dir.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(\"outside\"); }\n",
+        b"                try { CompanionProvenance.SafeLibraryDirectory(id, library); }\n",
+        b"                try { string root = Path.GetFullPath(library); string dir = Path.GetFullPath(Path.Combine(root, id ?? \"\")); if (!dir.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(\"outside\"); }\n",
         "through CompanionProvenance.SafeLibraryDirectory",
     ),
     # RA-276: Modules projects the live list again.
@@ -6918,6 +6918,23 @@ CASES = (
         "w11-options-ui-1: Uninstall removes every companion of the type through RemoveEveryPetOfType before the delete",
     ),
     (
+        "pane-fu: confirmed plain uninstall deletes the folder before its admitted callback",
+        COMPANION_HOST_CS,
+        b'                        beforeDelete?.Invoke(typeId);\n'
+        b'                        DeleteConfirmedTree(current);\n',
+        b'                        DeleteConfirmedTree(current);\n'
+        b'                        beforeDelete?.Invoke(typeId);\n',
+        "w11-options-ui-1: Uninstall removes every companion of the type through RemoveEveryPetOfType before the delete",
+    ),
+    (
+        "pane-fu: plain uninstall asks an extra question before opening the folder",
+        PETSPANE,
+        b'                CatalogFolderOpen opened = CatalogFiles.OpenFolder(library, id, CatalogFolderAccess.ConfirmRemoval);\n',
+        b'                if (!Ask("Uninstall companion")("Continue to the uninstall confirmation?")) return;\n'
+        b'                CatalogFolderOpen opened = CatalogFiles.OpenFolder(library, id, CatalogFolderAccess.ConfirmRemoval);\n',
+        "pane-fu: plain uninstall holds the confirmed folder before the first question and passes its identity to deletion",
+    ),
+    (
         "bd-w11-options-ui-1: RemoveEveryPetOfType passes born companions over (N-bd-w10-host-1-01)",
         os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
         # Re-pointed by burndown/w14-host-1, which put ForgetInstalledEntry between the window walk and the return
@@ -8274,8 +8291,8 @@ CASES = (
         "bl/c: a failed member removal still deletes the main member's folder (review 3)",
         PETSPANE,
         # Re-pointed by marathon-1201's tick lane, round two: H2, the catalog branch falls through to master's recursive delete.
-        b'                UninstallCatalogPet(id, name);\n                return;\n',
-        b'                UninstallCatalogPet(id, name);\n',
+        b'                    UninstallCatalogPet(id, name);\n                    return;\n',
+        b'                    UninstallCatalogPet(id, name);\n',
         'bl/c: uninstalling asks KindOf first and sends a catalog install to UninstallCatalogPet',
     ),
     (
@@ -8313,9 +8330,9 @@ CASES = (
     (
         'bl/c r12: the pane takes the companions off the screen before the delete is admitted',
         PETSPANE,
-        b'                string notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory, RemoveFromScreen);\n',
-        b'                RemoveFromScreen(id);\n'
-        b'                string notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, AppPaths.LibraryPetsDirectory, RemoveFromScreen);\n',
+        b'                    notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, library, RemoveFromScreen, confirmed.Identity);\n',
+        b'                    RemoveFromScreen(id);\n'
+        b'                    notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, library, RemoveFromScreen, confirmed.Identity);\n',
         "w11-options-ui-1: Uninstall removes every companion of the type through RemoveEveryPetOfType before the delete",
     ),
     (
@@ -8336,11 +8353,79 @@ CASES = (
         'bl/c: the catalog download asks no question of its own before the plan exists',
     ),
     (
-        'bl/c r5: H2 the recursive delete runs without KindOf again after the question',
+        'pane-fu: r3 source the post-question recheck is skipped',
         PETSPANE,
-        b'            if (CatalogTickInstall.KindOf(id, AppPaths.LibraryPetsDirectory).Kind != CatalogKind.NotCatalog)\n            {\n                _status.Text = "\xe2\x80\x9c" + name + "\xe2\x80\x9d changed while you were deciding, so nothing was removed. Uninstall it again.";\n                Reload();\n                return;\n            }\n',
-        b'',
+        # DELTA-REVIEW F4, run by a Claude agent: the product source's recheck becomes `if (false)`, so the recursive delete
+        # runs WITHOUT it, which is what the parent's 'bl/c r5: H2' row named. Its `if (true)` refused every uninstall.
+        b'if (CatalogTickInstall.KindOfRemovalEntry(id, library, out refusal)?.Kind != CatalogKind.NotCatalog)',
+        b'if (false)',
         'bl/c: uninstalling asks KindOf first and sends a catalog install to UninstallCatalogPet',
+    ),
+    (
+        'pane-fu: r3 source omits the catalog recheck after confirmation (bl/c r5: H2)',
+        HARDENING,
+        # These four rows change only the source observations passed to the hardening checker.
+        b'$blcRecheck = [regex]::Match($blcUninstall, ',
+        b"$blcRecheck = [regex]::Match($blcUninstall.Replace('CatalogTickInstall.KindOfRemovalEntry(id, library, out refusal)', '[unobserved]'), ",
+        'bl/c: uninstalling asks KindOf first and sends a catalog install to UninstallCatalogPet',
+    ),
+    (
+        'pane-fu: r3 source omits the sibling owner refusal assignment and return',
+        HARDENING,
+        b'$blcOwnerBody = $blcOwnerBranch.Value\n',
+        br"$blcOwnerBody = $blcOwnerBranch.Value -creplace '(?m)^[ \t]*refusal\s*=\s*[^;]+;\s*return null;', '[unobserved owner refusal]'" b"\n",
+        'pane-fu: a sibling owner returns a refusal before personal classification and the pane stops before confirmation',
+    ),
+    (
+        'pane-fu: r3 source omits the comparison with the inspected identity',
+        HARDENING,
+        b'$blcIdentityGuard = [regex]::Match($blcDeletePlain, ',
+        b"$blcIdentityGuard = [regex]::Match($blcDeletePlain.Replace('!string.Equals(classifiedIdentity, current.Identity, StringComparison.Ordinal)', '[unobserved]'), ",
+        'pane-fu: a different inspected identity returns before the screen callback and folder deletion',
+    ),
+    (
+        'pane-fu: r3 source omits the reparse tag admission condition',
+        HARDENING,
+        b'$blcTagGuard = [regex]::Match($blcHeldFolder, ',
+        b"$blcTagGuard = [regex]::Match($blcHeldFolder.Replace('tag.Tag != MountPointTag && tag.Tag != SymbolicLinkTag', '[unobserved]'), ",
+        'pane-fu: a reparse tag other than a junction or symbolic link returns Unsafe before admitting the folder',
+    ),
+    # DELTA2-REVIEW G1 and G2, run by a Claude agent (guard-rows lane): product-source mutants that leave each guarded
+    # statement in place and bypass or widen it, which a deletion row cannot model. Each fails exactly one assertion.
+    (
+        "pane-fu: r3 source G1 an owned link classifies as its owner's Member whatever the entry",
+        os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+        b'if (entry == null) return new CatalogEntryKind { Kind = CatalogKind.Member, Entry = owner };',
+        b'if (true) return new CatalogEntryKind { Kind = CatalogKind.Member, Entry = owner };',
+        'pane-fu: a sibling owner returns a refusal before personal classification and the pane stops before confirmation',
+    ),
+    (
+        'pane-fu: r3 source G2 the identity hook is consulted when the ids already differ',
+        COMPANION_HOST_CS,
+        b'if (alternateIdentity != null && string.Equals(classifiedIdentity, current.Identity, StringComparison.Ordinal))',
+        b'if (alternateIdentity != null)',
+        'pane-fu: the inspected-identity self-test hook is read once, only when the classified and current ids agree',
+    ),
+    (
+        'pane-fu: r3 source G2 the tag hook rewrites the tag at any path',
+        os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+        b'if (string.Equals(path, UnsupportedRemovalTagPathForSelfTest, StringComparison.Ordinal))',
+        b'if (UnsupportedRemovalTagPathForSelfTest != null)',
+        'pane-fu: the unsupported-tag self-test hook rewrites the tag only at its exact path',
+    ),
+    (
+        'pane-fu: r3 source G2 the identity hook is set outside the WPF options self-test',
+        COMPANION_HOST_CS,
+        b'internal static Func<string, string, string> AlternateInspectedIdentityForSelfTest;',
+        b'internal static Func<string, string, string> AlternateInspectedIdentityForSelfTest = (id, identity) => identity;',
+        'pane-fu: AlternateInspectedIdentityForSelfTest is set only in src/dotNet/WpfOptionsSelfTest*.cs',
+    ),
+    (
+        'pane-fu: r3 source G2 the tag hook is set outside the WPF options self-test',
+        os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+        b'[ThreadStatic] internal static string UnsupportedRemovalTagPathForSelfTest;',
+        b'[ThreadStatic] internal static string UnsupportedRemovalTagPathForSelfTest = "";',
+        'pane-fu: UnsupportedRemovalTagPathForSelfTest is set only in src/dotNet/WpfOptionsSelfTest*.cs',
     ),
     (
         'bl/c r5: H3 the catalog uninstall deletes the folder itself as well',

@@ -2149,9 +2149,34 @@ namespace DesktopAICompanion.Plugins
         /// only the files the app can show it wrote, may remove it. Null for a Studio-created or hand-placed companion.</summary>
         internal static string CatalogRefusal(string typeId, string libraryRoot)
         {
-            CatalogEntryKind kind = CatalogTickInstall.KindOf(typeId, libraryRoot);
+            return CatalogRefusalForKind(typeId, CatalogTickInstall.KindOf(typeId, libraryRoot));
+        }
+
+        private static string CatalogRefusalForKind(string typeId, CatalogEntryKind kind)
+        {
             if (kind.Kind == CatalogKind.NotCatalog) return null;
             return "“" + typeId + "” was installed from the catalog; uninstall it in Options, Companions, which removes only the files the app can show it wrote.";
+        }
+
+        // Self-test only: substitute a second fixture's identity when the two real handles already agree.
+        // A real mismatch never consults this probe.
+        internal static Func<string, string, string> AlternateInspectedIdentityForSelfTest;
+
+        private static void DeleteConfirmedTree(CatalogFolder current)
+        {
+            if (current.IsDirectoryLink)
+            {
+                current.RemoveIfEmpty();
+                return;
+            }
+            string unbound = current.Bind();
+            if (unbound != null) throw new IOException(unbound);
+            foreach (string child in Directory.GetFileSystemEntries(current.FinalPath))
+            {
+                if ((File.GetAttributes(child) & FileAttributes.Directory) != 0) Directory.Delete(child, true);
+                else File.Delete(child);
+            }
+            current.RemoveIfEmpty();
         }
 
         /// <summary>
@@ -2169,13 +2194,38 @@ namespace DesktopAICompanion.Plugins
         /// <summary>The same, with <paramref name="beforeDelete"/> (the pane's: take the type's companions off the screen)
         /// called with the id under the lease, only once the folder is classified again and admitted, immediately before it
         /// is deleted: a busy or refused delete calls nothing (Codex B's review of d489e9b7).</summary>
-        internal static string DeletePlainFolder(string typeId, string libraryRoot, Action<string> beforeDelete)
+        internal static string DeletePlainFolder(string typeId, string libraryRoot, Action<string> beforeDelete, string confirmedIdentity = null)
         {
             string directory = CompanionProvenance.SafeLibraryDirectory(typeId, libraryRoot);
             IDisposable lease = CatalogTickInstall.AcquireLease(libraryRoot);
             if (lease == null) return CatalogTickInstall.BusyText;
             using (lease)
             {
+                if (confirmedIdentity != null)
+                {
+                    CatalogEntryKind kind = CatalogTickInstall.KindOfRemovalEntry(typeId, libraryRoot, CatalogFolderAccess.InspectRemoval,
+                        out string inspectionFailure, out string classifiedIdentity);
+                    if (inspectionFailure != null) return inspectionFailure;
+                    string catalogRefusal = CatalogRefusalForKind(typeId, kind);
+                    if (catalogRefusal != null) return catalogRefusal;
+                    CatalogFolderOpen opened = CatalogFiles.OpenFolder(libraryRoot, typeId, CatalogFolderAccess.Remove);
+                    using (CatalogFolder current = opened.Folder)
+                    {
+                        if (current == null) return opened.Reason;
+                        if (!string.Equals(confirmedIdentity, current.Identity, StringComparison.Ordinal))
+                            return CatalogFolder.IsLinkIdentity(confirmedIdentity)
+                                ? "the companion link changed while you were deciding. Uninstall it again"
+                                : "the companion folder changed while you were deciding. Uninstall it again";
+                        var alternateIdentity = AlternateInspectedIdentityForSelfTest;
+                        if (alternateIdentity != null && string.Equals(classifiedIdentity, current.Identity, StringComparison.Ordinal))
+                            classifiedIdentity = alternateIdentity(typeId, classifiedIdentity) ?? classifiedIdentity;
+                        if (!string.Equals(classifiedIdentity, current.Identity, StringComparison.Ordinal))
+                            return "the companion folder changed while its catalog ownership was being checked. Uninstall it again";
+                        beforeDelete?.Invoke(typeId);
+                        DeleteConfirmedTree(current);
+                        return null;
+                    }
+                }
                 string refusal = CatalogRefusal(typeId, libraryRoot);
                 if (refusal != null) return refusal;
                 if (beforeDelete != null) beforeDelete(typeId);
