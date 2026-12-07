@@ -3138,7 +3138,12 @@ CASES = (
      b"            catch { return new List<string>(); }\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "a marker that cannot be read sweeps nothing"),
+     ("update: a locked read failure on a present marker preserves the queue and never requests cleanup",
+      "update: a locked read failure with a false existence result defers cleanup",
+      "update: marking onto a marker that cannot be read throws and keeps the ids marked before it",
+      "update: an unreadable marker is read again before the mark gives up",
+      "update: a hold that ends before a re-read loses nothing, the earlier ids and the new one all marked",
+      "update-attempts: a marker that cannot be read refuses the publication and leaves the staged payload as it was")),
 
     # RA-295: an uninstall leaves the staging folder's copies of the module behind again.
     ("burn/host-shell: an uninstall leaves the staging copies behind again",
@@ -18811,7 +18816,7 @@ CASES = (
      b"            try { lines = File.ReadAllLines(markerPath); }\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "removal: Unmark of a removal marker this account cannot probe throws instead of answering that nothing is pending"),
+     "removal: the locked reader retries a directory at the marker name and Unmark reports that the uninstall may still run"),
     # ...and the update marker's twin, so a launch sweeps a marked payload past the age limit as abandoned.
     ("followups2: host: the update marker is probed with File.Exists again",
      PENDING_UPDATES,
@@ -18820,7 +18825,7 @@ CASES = (
      b"            try { lines = File.ReadAllLines(markerPath); }\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "update: a launch whose update marker cannot be probed sweeps nothing, so a marked payload past the age limit survives"),
+     "update: a locked read failure with a false existence result defers cleanup"),
     # N-followups2-01, the write half: WriteIds deletes an emptied removal marker only after File.Exists again, so a
     # marker this account cannot probe stays in place and the call returns as if it had deleted it.
     ("coordinator-1029: host: an emptied removal marker is deleted only after File.Exists again",
@@ -38739,6 +38744,26 @@ CASES += (
      b"            bool oneOut = noneOut;\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      "placement-unlisted-grading: a case whose deny could not be applied is noted DEGRADED by name and the other case is still graded, so a wrong state in it fails, in either order"),
+    ("surviving-guards 451: the placement caller skips a mixed pair of completed results",
+     MODULE_HOST_SELFTEST,
+     b"                    graded &= GradeUnlisted(report, noneGot, stop, oneGot);",
+     b"                    if (!noneGot.StartsWith(\"applied False\", StringComparison.Ordinal) &&\n"
+     b"                        !oneGot.StartsWith(\"applied False\", StringComparison.Ordinal))\n"
+     b"                        graded &= GradeUnlisted(report, noneGot, stop, oneGot);",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "placement-unlisted-caller: one unavailable case still grades its exercised sibling"),
+    ("surviving-guards 451: a restore error hides the private deny callback error",
+     MODULE_HOST_SELFTEST,
+     b'catch (Exception cleanup) { throw PrivateDenyFailure("restore", ex, cleanup); }',
+     b'catch { throw; }',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "private-deny-diagnostic: callback and restore errors are retained"),
+    ("surviving-guards 451: a readback error hides the private deny callback error",
+     MODULE_HOST_SELFTEST,
+     b'catch (Exception cleanup) { throw PrivateDenyFailure("readback", ex, cleanup); }',
+     b'catch { throw; }',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "private-deny-diagnostic: callback and readback errors are retained"),
 )
 
 # ---- marathon-1201 lane w2-catalog ---- audit slice 5's catalog install and validator items (N-audit-1201-F-C35,
@@ -40398,6 +40423,9 @@ CASES += (
      b"return ComparedFlags == other.ComparedFlags && OrderedAces == other.OrderedAces;",
      b"return System.Linq.Enumerable.SequenceEqual(Raw, other.Raw);",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     # A documented multi-label owner (DECISIONS 553): a raw byte comparison reads the auto-inherited flag as a change, and
+     # both checks below exist to tolerate exactly that flag: the WITNESS, a real put-back whose only change is the flag,
+     # and the synthetic plain and AI descriptor pair. Each fails by its own label.
      ("private-dacl-readback: WITNESS a changed raw DACL with the same access entries is restored",
       "private-dacl-readback: only the auto-inherited flag is ignored in otherwise identical descriptors")),
     ("ci-dacl-readback: the private comparison overlooks an extra access entry",

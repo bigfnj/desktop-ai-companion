@@ -1711,6 +1711,110 @@ namespace DesktopAICompanion.Plugins
             return ok;
         }
 
+        private static bool NonMissingMarkerReadFails(string path)
+        {
+            try { File.ReadAllLines(path); return false; }
+            catch (UnauthorizedAccessException) { return true; }
+            catch (IOException ex) when (!(ex is FileNotFoundException) && !(ex is DirectoryNotFoundException))
+            { return true; }
+        }
+
+        private static bool LockedRemovalMarkerRead(StringBuilder sb, string scratch)
+        {
+            string parent = Directory.CreateDirectory(Path.Combine(scratch, "removal-reader")).FullName;
+            string marker = Directory.CreateDirectory(Path.Combine(parent, "marker")).FullName;
+            bool unreadable = NonMissingMarkerReadFails(marker);
+
+            int retries = 0;
+            string refusal = null;
+            try { PendingModuleRemovals.Unmark("demo", marker, delegate { retries++; }); }
+            catch (IOException ex) { refusal = ex.Message; }
+            bool ok = Check(sb, "removal: the locked reader retries a directory at the marker name and Unmark reports that the uninstall may still run",
+                !File.Exists(marker) && Directory.Exists(marker) && unreadable && File.Exists(marker + ".lock") &&
+                retries == PendingModuleUpdates.MarkerReReads &&
+                refusal == "The list of uninstalls waiting for the next start could not be read, so an uninstall of this module may still run at the next start.");
+
+            string absent = Path.Combine(parent, "missing");
+            int missingRetries = 0;
+            PendingModuleRemovals.Unmark("demo", absent, delegate { missingRetries++; });
+            return Check(sb, "removal: Unmark of a missing marker completes without a retry",
+                missingRetries == 0 && !File.Exists(absent) && File.Exists(absent + ".lock")) && ok;
+        }
+
+        private static bool LockedUpdateMarkerRead(StringBuilder sb, string scratch, bool useFileOperand)
+        {
+            string root = Path.Combine(scratch, useFileOperand ? "file-reader" : "directory-reader");
+            string modules = Path.Combine(root, "modules");
+            string staging = Path.Combine(root, "stage");
+            string marker = Path.Combine(root, "marker");
+            string installed = Directory.CreateDirectory(Path.Combine(modules, "demo")).FullName;
+            string staged = Directory.CreateDirectory(PendingModuleUpdates.StagedDirectory("demo", staging)).FullName;
+            string installedFile = Path.Combine(installed, "demo.dll");
+            string stagedFile = Path.Combine(staged, "demo.dll");
+            File.WriteAllText(installedFile, "installed");
+            File.WriteAllText(stagedFile, "staged");
+            Directory.SetLastWriteTimeUtc(staged, DateTime.UtcNow - PendingModuleUpdates.AbandonedStagingAge - TimeSpan.FromMinutes(5));
+            byte[] queued = Encoding.UTF8.GetBytes("demo\n");
+            File.WriteAllBytes(marker, queued);
+            string operand = useFileOperand ? marker : Directory.CreateDirectory(Path.Combine(root, "directory")).FullName;
+
+            bool exists = File.Exists(operand);
+            bool probedQueue, readRefused;
+            var log = new List<string>();
+            int reads = 0, swaps = 0, sweeps = 0;
+            bool stopBeforeCleanup = true;
+            // Both the queue and the optional directory operand exist before the launch and stay at fixed paths.
+            // If an unreadable operand were classified as empty, stop before cleanup touches the sentinel.
+            var stopSweep = new IOException("observed the start of cleanup");
+            Func<string, Exception> observe = delegate (string step)
+            {
+                if (step == "read-marker") reads++;
+                if (step == "swap-in") swaps++;
+                if (step == "before-sweep")
+                {
+                    sweeps++;
+                    if (stopBeforeCleanup) return stopSweep;
+                }
+                return null;
+            };
+            void Launch(string queue, string alternateOperand)
+            {
+                try { PendingModuleUpdates.ProcessPending(modules, staging, queue, log.Add, null, observe, alternateOperand); }
+                catch (IOException ex) when (ReferenceEquals(ex, stopSweep)) { }
+            }
+            // A passive write handle shares every access and performs no write. The actual preflight shares
+            // writes; the later ordinary text read does not. The directory arm needs no hold or permissions change.
+            using (var writer = useFileOperand ? new FileStream(marker, FileMode.Open, FileAccess.Write,
+                FileShare.ReadWrite | FileShare.Delete) : null)
+            {
+                using (var probe = PendingModuleUpdates.OpenMarkerProbe(marker))
+                    probedQueue = probe != null && probe.ReadByte() == queued[0];
+                readRefused = NonMissingMarkerReadFails(operand);
+                Launch(marker, useFileOperand ? null : operand);
+            }
+            bool sameMarker = File.Exists(marker) && File.ReadAllBytes(marker).AsSpan().SequenceEqual(queued);
+            bool ok = Check(sb, useFileOperand
+                ? "update: a locked read failure on a present marker preserves the queue and never requests cleanup"
+                : "update: a locked read failure with a false existence result defers cleanup",
+                exists == useFileOperand && probedQueue && readRefused && File.Exists(marker + ".lock") && reads == 1 &&
+                swaps == 0 && sweeps == 0 && log.Count == 1 && log[0] == PendingModuleUpdates.UnreadableMarkerLine &&
+                sameMarker && ReadOr(stagedFile) == "staged" && ReadOr(installedFile) == "installed");
+
+            // The same staged input is eligible: apply the real queue or run cleanup with a genuinely
+            // missing queue. The unaffected control has its own effect counts.
+            stopBeforeCleanup = false;
+            reads = swaps = sweeps = 0;
+            log.Clear();
+            string healthyQueue = useFileOperand ? marker : Path.Combine(root, "missing");
+            Launch(healthyQueue, null);
+            if (useFileOperand)
+                return Check(sb, "update: a readable queued marker applies its staged bytes before cleanup",
+                    sweeps == 1 && swaps == 1 && !File.Exists(marker) && ReadOr(installedFile) == "staged") && ok;
+            return Check(sb, "update: a genuinely missing marker lets cleanup remove the same aged stage",
+                sweeps == 1 && swaps == 0 && !File.Exists(healthyQueue) && !Directory.Exists(staged) &&
+                log.Contains("removed an abandoned staging folder for 'demo'") && ReadOr(installedFile) == "installed") && ok;
+        }
+
         private static bool UnreadableUpdateRetry(StringBuilder sb, string scratch)
         {
             const string id = "demo";
@@ -1962,6 +2066,9 @@ namespace DesktopAICompanion.Plugins
                 ok &= UpdatePathBoundaries(sb, root);
                 ok &= InterruptedUpdateRetry(sb, root);
                 ok &= UnreadableUpdateRetry(sb, root);
+                ok &= LockedRemovalMarkerRead(sb, root);
+                ok &= LockedUpdateMarkerRead(sb, root, true);
+                ok &= LockedUpdateMarkerRead(sb, root, false);
                 ok &= InaccessibleStagedFolderRetries(sb, root);
                 string modulesRoot = Path.Combine(root, "modules");
                 string stagingRoot = Path.Combine(root, "module-staging");
@@ -2143,10 +2250,12 @@ namespace DesktopAICompanion.Plugins
                 finally { if (transientHold != null) transientHold.Dispose(); }
                 ok &= Check(sb, "update: a hold that ends before a re-read loses nothing, the earlier ids and the new one all marked",
                     transientReReads == 1 && MarkerIdsForSelfTest(writeHeld) == "first,second,third");
+                string readableMarker = Path.Combine(root, "pending-module-updates-readable.txt");
+                File.WriteAllText(readableMarker, "first\nsecond\nthird\n", new UTF8Encoding(false));
                 int readableReReads = 0;
-                PendingModuleUpdates.MarkForUpdate("fourth", writeHeld, delegate { readableReReads++; });
+                PendingModuleUpdates.MarkForUpdate("fourth", readableMarker, delegate { readableReReads++; });
                 ok &= Check(sb, "update: WITNESS a readable marker is marked on the first read, with no re-read",
-                    readableReReads == 0 && MarkerIdsForSelfTest(writeHeld) == "first,fourth,second,third");
+                    readableReReads == 0 && MarkerIdsForSelfTest(readableMarker) == "first,fourth,second,third");
 
                 // IsStaged, which the Modules pane reads so a staged update shows as staged instead of being
                 // offered again (feature/modules-update-all): it needs the marker AND the payload, because a
@@ -4956,11 +5065,13 @@ namespace DesktopAICompanion.Plugins
         /// <summary>
         /// Marathon 1201 round 8: runs <paramref name="body"/> while this account is denied <paramref name="rights"/> on a folder
         /// the self-test made under its own scratch, inherited by what is in it when <paramref name="inherited"/>, then puts the
-        /// folder's DACL back from its own Access-section SDDL after a return or a throw. Answers "applied False (...)" when
-        /// the deny could not be set (the body is not run). Otherwise it compares the Access-section DACL as DirectorySecurity
-        /// reads it, including its ACL bytes and control flags. That managed read can canonicalize ACE order or merge compatible
-        /// entries. Only SE_DACL_AUTO_INHERITED is masked because Windows can set it on put-back. A raw change records both SDDLs.
-        /// An unequal DACL on a throwing path is named in the exception. Only for the self-test's scratch folders.
+        /// folder's DACL back from its saved Access-section SDDL. If the deny cannot be set, the body is skipped and the answer
+        /// is "applied False (...)". On normal return and when the body throws, restoration precedes byte comparison of the
+        /// folder and <paramref name="alsoCompared"/>: the Access-section DACL as DirectorySecurity reads it, its ACL bytes and
+        /// control flags. That managed read can canonicalize ACE order or merge compatible entries. Only SE_DACL_AUTO_INHERITED
+        /// is masked because Windows can set it on put-back. A raw change records both SDDLs. A mismatch after a body error is
+        /// named in the exception, which retains that error. If restoration or readback itself throws after a body error, the
+        /// diagnostic names the stage and retains both exceptions. Only for the self-test's scratch folders.
         /// </summary>
         private static string UnderPrivateDeny(StringBuilder report, string folder, System.Security.AccessControl.FileSystemRights rights, bool inherited,
             Action body, params string[] alsoCompared)
@@ -4987,20 +5098,26 @@ namespace DesktopAICompanion.Plugins
                 restore.SetSecurityDescriptorSddlForm(before[0].Sddl, access);
                 FileSystemAclExtensions.SetAccessControl(info, restore);
             };
-            // Round 9 (Codex C's note on a39e2fcd): the comparison runs on the throwing path too. Until then a body that threw
-            // still had its DACL put back, but whether it read back as before was never asked, so a failed restore there went
-            // unreported behind the body's own exception. Now it is named in the exception the caller's EXC line prints.
+            return RunPrivateDenyBody(body, putBack, () => ReadBackPrivateDacls(report, compared, before));
+        }
+
+        private static string RunPrivateDenyBody(Action body, Action putBack, Func<bool> readBack)
+        {
             try { body(); }
             catch (Exception ex)
             {
-                putBack();
-                if (!ReadBackPrivateDacls(report, compared, before))
+                try { putBack(); }
+                catch (Exception cleanup) { throw PrivateDenyFailure("restore", ex, cleanup); }
+                bool restored;
+                try { restored = readBack(); }
+                catch (Exception cleanup) { throw PrivateDenyFailure("readback", ex, cleanup); }
+                if (!restored)
                     throw new InvalidOperationException("a scratch folder's DACL did not read back as before once the body threw (" +
                         ex.GetType().Name + ": " + ex.Message + ")", ex);
                 throw;
             }
             putBack();
-            return "applied True, restored " + ReadBackPrivateDacls(report, compared, before);
+            return "applied True, restored " + readBack();
         }
 
         private static bool CheckPrivateDaclFlags(StringBuilder sb)
@@ -5115,6 +5232,75 @@ namespace DesktopAICompanion.Plugins
                 }
                 return ok;
             }
+        }
+
+        private static AggregateException PrivateDenyFailure(string stage, Exception body, Exception cleanup)
+        {
+            return new AggregateException("private deny callback threw " + body.GetType().Name + ": " + body.Message +
+                "; " + stage + " threw " + cleanup.GetType().Name + ": " + cleanup.Message, body, cleanup);
+        }
+
+        private static string PlacementException(Exception ex)
+        {
+            return "EXC (placement round 5): " + ex.GetType().Name + ": " + ex.Message;
+        }
+
+        private static bool CheckPrivateDenyDiagnostics(StringBuilder sb)
+        {
+            bool ok = true;
+            foreach (string stage in new[] { "restore", "readback" })
+            {
+                var bodyError = new FormatException("synthetic callback");
+                var cleanupError = new IOException("synthetic " + stage);
+                int restores = 0, reads = 0;
+                Exception caught = null;
+                try
+                {
+                    RunPrivateDenyBody(() => { throw bodyError; },
+                        () => { restores++; if (stage == "restore") throw cleanupError; },
+                        () => { reads++; throw cleanupError; });
+                }
+                catch (Exception ex) { caught = ex; }
+                var aggregate = caught as AggregateException;
+                string diagnostic = caught == null ? "no exception" : PlacementException(caught);
+                sb.AppendLine("NOTE: synthetic " + stage + " diagnostic: " + diagnostic);
+                ok &= Check(sb, "private-deny-diagnostic: callback and " + stage + " errors are retained",
+                    restores == 1 && reads == (stage == "restore" ? 0 : 1) &&
+                    aggregate != null && aggregate.InnerExceptions.Count == 2 &&
+                    ReferenceEquals(aggregate.InnerExceptions[0], bodyError) && ReferenceEquals(aggregate.InnerExceptions[1], cleanupError) &&
+                    diagnostic.StartsWith("EXC (placement round 5): AggregateException: ", StringComparison.Ordinal) &&
+                    diagnostic.Contains("callback threw FormatException: synthetic callback") &&
+                    diagnostic.Contains(stage + " threw IOException: synthetic " + stage));
+            }
+            var calls = new List<string>();
+            string normal = RunPrivateDenyBody(() => calls.Add("body"), () => calls.Add("restore"),
+                () => { calls.Add("read"); return true; });
+            ok &= Check(sb, "private-deny-diagnostic: a successful callback restores and checks the bytes",
+                normal == "applied True, restored True" && string.Join(",", calls) == "body,restore,read");
+            foreach (bool same in new[] { true, false })
+            {
+                var original = new FormatException("synthetic callback");
+                string originalStack = null;
+                calls.Clear();
+                Exception caught = null;
+                try
+                {
+                    RunPrivateDenyBody(delegate
+                    {
+                        calls.Add("body");
+                        try { throw original; }
+                        catch (FormatException ex) { originalStack = ex.StackTrace; throw; }
+                    }, () => calls.Add("restore"), () => { calls.Add("read"); return same; });
+                }
+                catch (Exception ex) { caught = ex; }
+                bool expected = same
+                    ? ReferenceEquals(caught, original) && !string.IsNullOrEmpty(originalStack) && original.StackTrace.Contains(originalStack)
+                    : caught is InvalidOperationException && ReferenceEquals(caught.InnerException, original) &&
+                        PlacementException(caught).Contains("DACL did not read back as before once the body threw");
+                ok &= Check(sb, "private-deny-diagnostic: a callback error retains its cause with " +
+                    (same ? "equal" : "changed") + " readback bytes", expected && string.Join(",", calls) == "body,restore,read");
+            }
+            return ok;
         }
 
         // What each placement-unlisted case reads when its deny applied and everything went as designed (round 8's strings).
@@ -5624,9 +5810,39 @@ namespace DesktopAICompanion.Plugins
                 };
                 // Round 9 (Codex C's LOW on a39e2fcd): each case is graded on its own (GradeUnlisted). Round 8 noted both as
                 // degraded when either deny could not be applied, so the other case's result went unchecked.
-                string unlistedNoneGot = unlisted(unlistedNone);
-                string unlistedOneGot = unlisted(unlistedOne);
-                ok &= GradeUnlisted(sb, unlistedNoneGot, unlistedStop, unlistedOneGot);
+                const string unavailable = "applied False (round 9 seam)";
+                string noneWrong = UnlistedNoneExpected.Replace("applied True, restored True", "applied True, restored False");
+                string oneWrong = UnlistedOneExpected.Replace("applied True, restored True", "applied True, restored False");
+                bool callerMatches = true;
+                foreach (var sample in new[] { (None: (string)null, One: (string)null), (None: unavailable, One: oneWrong),
+                    (None: noneWrong, One: unavailable), (None: unavailable, One: UnlistedOneExpected),
+                    (None: UnlistedNoneExpected, One: unavailable) })
+                {
+                    bool live = sample.None == null;
+                    string noneGot = live ? unlisted(unlistedNone) : sample.None;
+                    string oneGot = live ? unlisted(unlistedOne) : sample.One;
+                    string stop = live ? unlistedStop : "the process stops at placed";
+                    var report = live ? sb : new StringBuilder();
+                    bool graded = true;
+                    graded &= GradeUnlisted(report, noneGot, stop, oneGot);
+                    if (live) ok &= graded;
+                    else
+                    {
+                        // The direct-grader check below pins each named outcome. Compare the complete report
+                        // and verdict here so a caller skipping the dispatch cannot pass.
+                        var expectedReport = new StringBuilder();
+                        bool expected = GradeUnlisted(expectedReport, noneGot, stop, oneGot);
+                        string actual = report.ToString();
+                        string[] lines = actual.Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries);
+                        string scenario = (noneGot == unavailable ? "no record unavailable" : "one record unavailable") +
+                            (noneGot == noneWrong || oneGot == oneWrong ? ", sibling wrong" : ", sibling right");
+                        sb.AppendLine("NOTE: placement-unlisted-caller [" + scenario + "] verdict " + graded + ", lines " +
+                            lines.Length + ": " + string.Join(" | ", Array.ConvertAll(lines, line => line.Substring(0, Math.Min(72, line.Length)))));
+                        callerMatches &= graded == expected && actual == expectedReport.ToString() && lines.Length == 2;
+                    }
+                }
+                ok &= Check(sb, "placement-unlisted-caller: one unavailable case still grades its exercised sibling", callerMatches);
+                ok &= CheckPrivateDenyDiagnostics(sb);
 
                 // Round 9 proof, the seam: GradeUnlisted fed, into a scratch report, one case whose deny reports "applied False"
                 // and the other in a wrong state (its DACL not read back), in both orders, and then with the other case right.
@@ -5645,9 +5861,6 @@ namespace DesktopAICompanion.Plugins
                         ", failed none " + text.Contains("FAIL: placement-unlisted: with no placement record,") +
                         " one " + text.Contains("FAIL: placement-unlisted: a start that cannot list");
                 };
-                const string unavailable = "applied False (round 9 seam)";
-                string noneWrong = UnlistedNoneExpected.Replace("applied True, restored True", "applied True, restored False");
-                string oneWrong = UnlistedOneExpected.Replace("applied True, restored True", "applied True, restored False");
                 string seamNoneOut = gradedAlone(unavailable, oneWrong);
                 string seamOneOut = gradedAlone(noneWrong, unavailable);
                 string seamNoneOutRight = gradedAlone(unavailable, UnlistedOneExpected);
@@ -5663,7 +5876,7 @@ namespace DesktopAICompanion.Plugins
             catch (Exception ex)
             {
                 ok = false;
-                sb.AppendLine("EXC (placement round 5): " + ex.GetType().Name + ": " + ex.Message);
+                sb.AppendLine(PlacementException(ex));
             }
             finally
             {

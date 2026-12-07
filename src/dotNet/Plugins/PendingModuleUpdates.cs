@@ -522,7 +522,8 @@ namespace DesktopAICompanion.Plugins
         }
 
         /// <summary>As above, with <paramref name="faultForSelfTest"/>: --module-host-selftest's way to fail one step of a swap
-        /// ("recover", "swap-in", "restore", "delete-backup") with the exception it returns, null for none. Null in the app.</summary>
+        /// ("recover", "swap-in", "restore", "delete-backup") or observe the locked read and cleanup boundary.
+        /// The app supplies no fault.</summary>
         internal static void ProcessPending(
             string modulesRoot,
             string stagingRoot,
@@ -530,6 +531,15 @@ namespace DesktopAICompanion.Plugins
             Action<string> log,
             Action<string, string> reportFailure,
             Func<string, Exception> faultForSelfTest)
+        {
+            ProcessPending(modulesRoot, stagingRoot, markerPath, log, reportFailure, faultForSelfTest, null);
+        }
+
+        // A fixed alternate operand lets the self-test observe an unreadable directory after successfully
+        // preflighting and leasing its populated queue. Its result can never authorize a write or cleanup.
+        internal static void ProcessPending(
+            string modulesRoot, string stagingRoot, string markerPath, Action<string> log,
+            Action<string, string> reportFailure, Func<string, Exception> faultForSelfTest, string readOperandForSelfTest)
         {
             // Under the marker's lock from the snapshot to the final rewrite (F-A33), so a sibling's update queued meanwhile
             // waits and lands after the rewrite, for the next launch, instead of being erased by it.
@@ -554,6 +564,11 @@ namespace DesktopAICompanion.Plugins
                 if (log != null) log("the update marker's lock could not be taken (" + reason + "); nothing is swapped or swept this launch");
                 return;
             }
+            if (readOperandForSelfTest != null)
+            {
+                using (held) ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log, reportFailure, faultForSelfTest, readOperandForSelfTest);
+                return;
+            }
             using (held) ProcessPendingLocked(modulesRoot, stagingRoot, markerPath, log, reportFailure, faultForSelfTest);
         }
 
@@ -563,9 +578,10 @@ namespace DesktopAICompanion.Plugins
             string markerPath,
             Action<string> log,
             Action<string, string> reportFailure,
-            Func<string, Exception> faultForSelfTest)
+            Func<string, Exception> faultForSelfTest, string readOperandForSelfTest = null)
         {
-            List<string> ids = ReadIds(markerPath);
+            Fault(faultForSelfTest, "read-marker");
+            List<string> ids = ReadIds(readOperandForSelfTest ?? markerPath);
             if (ids == null)
             {
                 // An UNREADABLE marker is not an empty one (RA-297). ReadIds answered an empty list for both,
@@ -576,6 +592,8 @@ namespace DesktopAICompanion.Plugins
                 if (log != null) log("the update marker could not be read; nothing is swapped or swept this launch");
                 return;
             }
+            if (readOperandForSelfTest != null && ids.Count != 0)
+                throw new InvalidOperationException("An observation operand cannot supply pending updates.");
             // Ids whose swap failed. Their staged payload and their marker line both survive, so the next
             // launch tries again instead of the user losing a verified download to a transient lock.
             var unfinished = new List<string>();
@@ -616,6 +634,8 @@ namespace DesktopAICompanion.Plugins
             // A malformed record cannot identify which payload must survive. Other valid updates
             // have already run. Defer abandoned-folder cleanup until the saved name is corrected.
             if (unfinished.Exists(id => !ModuleUpdateDirectories.IsValidName(id))) return;
+            Fault(faultForSelfTest, "before-sweep");
+            if (readOperandForSelfTest != null) return;
             SweepStrands(modulesRoot, stagingRoot, unfinished, log);
             try
             {
@@ -991,6 +1011,7 @@ namespace DesktopAICompanion.Plugins
             // Keep each record exactly as written. A blank or padded record cannot authorize an update.
             return new List<string>(lines);
         }
+
     }
 
     /// <summary>Why a pending-module marker's lease could not be had (F-A57 rework).</summary>

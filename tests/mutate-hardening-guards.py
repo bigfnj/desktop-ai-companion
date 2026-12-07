@@ -905,6 +905,13 @@ CASES = (
         "The CI policy-write audit identifies direct assignments, environment setters and provider destinations",
     ),
     (
+        "NIT-4: the template home audit reads assignment members on a lone Add call",
+        os.path.join(REPO, "tests", "runtime-hardening-selftest.ps1"),
+        b"        $homeAssignments[0] -isnot [Management.Automation.Language.AssignmentStatementAst] -or\n",
+        b"",
+        "The template home policy audit returns a Boolean for a literal assignment, a lone Add call and both together",
+    ),
+    (
         "N-R4-3 R2: the template adds an inherited setting to its environment table",
         os.path.join(REPO, "packaging", "Test-ModuleTemplate.ps1"),
         b"function Invoke-TemplateDotnetNew([string[]]$Arguments, [switch]$CallerHome) {",
