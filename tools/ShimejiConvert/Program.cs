@@ -426,6 +426,10 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
             // burndown/w7-converter-1), so a mutation case on either grades one suite rather than all thirteen.
             else if (group == "classifier") ok = ClassifierSelfTest.Run(out detail);
             else if (group == "bundle") ok = BundleSelfTest.Run(out detail);
+            // One of the bundle suite's named budget cases on its own (N-tick-decode-predecode-residual-01), so a mutation case
+            // grades that case's labels without the rest of the suite's fixtures beside them.
+            else if (group.StartsWith("bundle/", StringComparison.Ordinal))
+                ok = BundleSelfTest.Run(out detail, group.Substring("bundle/".Length));
             else if (group.StartsWith("pack-conversion/", StringComparison.Ordinal))
                 ok = PackConversionSelfTest.Run(out detail, group.Substring("pack-conversion/".Length));
             else if (group.StartsWith("tick-emitter/", StringComparison.Ordinal))

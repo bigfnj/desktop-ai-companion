@@ -47,6 +47,10 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 new { Name = "mixed-pose-geometry", Run = (Action)MixedPoseGeometry },
                 new { Name = "paged-sheets", Run = (Action)PagedSheetChecks },
                 new { Name = "decode-budget", Run = (Action)DecodeBudgetChecks },
+                new { Name = "decode-boundary", Run = (Action)DecodeBoundary },
+                new { Name = "predecode-zero-duration", Run = (Action)PredecodeZeroDuration },
+                new { Name = "predecode-unrecognised-header", Run = (Action)PredecodeUnrecognisedHeader },
+                new { Name = "predecode-render-reread", Run = (Action)PredecodeRenderReread },
                 new { Name = "explicit-right-geometry", Run = (Action)ExplicitRightGeometry },
                 new { Name = "pair-anchor-cache", Run = (Action)PairAnchorCache },
                 new { Name = "pair-anchor-preload-order", Run = (Action)PairAnchorPreloadOrder },
@@ -3150,6 +3154,179 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                     + "24772608 of the host's paged budget of 25165824 pixels, so it was not decoded.", StringComparison.Ordinal) >= 0 && decoded == 42,
                 "TICK_DECODE_BUDGET: the 43rd 768x768 frame was decoded or not refused by name past the remaining paged budget ("
                 + decoded + " decodes; " + outcome + ")");
+        }
+
+        /// <summary>
+        /// N-tick-decode-budget-boundary-01: the tick decode budget admits a frame whose pixels exactly equal what is left.
+        /// 96 distinct 512 x 512 frames are 25,165,824 pixels, the host's whole paged budget, so the 96th meets a remaining
+        /// budget of exactly its own 262,144 pixels. They lay out as a page of 64 cells (8 by 8) and one of 32 (4 by 8) with
+        /// no empty cell, so the pages are inside the budget as well and the member converts.
+        /// </summary>
+        private static void DecodeBoundary()
+        {
+            Require(96L * 512 * 512 == DesktopAICompanion.CompanionXmlValidator.MaximumPagedPixels,
+                "WITNESS: TICK_DECODE_BOUNDARY: 96 frames of 512 x 512 no longer fill the paged budget exactly");
+            using (var fixture = new Fixture())
+            {
+                var poses = new List<XElement>();
+                for (int i = 0; i < 96; i++)
+                {
+                    string name = "edge" + i + ".png";
+                    fixture.Write("img/A/" + name, "");
+                    SaveSolid(Path.Combine(fixture.Pack, "img", "A", name), 512, 512, Color.FromArgb(255, i, 255 - i, 90), ImageFormat.Png);
+                    poses.Add(Pose("/" + name, 1));
+                }
+                LargeFramesMember(fixture, poses);
+                string outcome;
+                int before = TickPackEmitter.SpriteDecodes;
+                try { TickPackEmitter.ConvertPack(fixture.Pack, fixture.Output); outcome = "accepted"; }
+                catch (Exception error) { outcome = error.GetType().Name + ": " + error.Message; }
+                int decoded = TickPackEmitter.SpriteDecodes - before;
+                Require(outcome == "accepted",
+                    "TICK_DECODE_BOUNDARY: 96 frames of 512 x 512 exactly filling the host's paged budget were not all admitted (" + decoded
+                    + " decodes; " + outcome + ")");
+            }
+        }
+
+        /// <summary>The member <see cref="ConvertLargeFrames"/> builds: one Stay action playing <paramref name="poses"/>.</summary>
+        private static void LargeFramesMember(Fixture fixture, List<XElement> poses)
+        {
+            fixture.Actions(new XDocument(S("Mascot", S("ActionList", S("Action", A("Name", "Stand"), A("Type", "Stay"),
+                S("Animation", poses))))));
+            fixture.Behaviors(new XDocument(S("Mascot", S("BehaviorList", S("Behavior", A("Name", "Main"),
+                A("Action", "Stand"), A("Frequency", 1))))));
+        }
+
+        /// <summary>Convert the fixture's pack, recording the file name of every sprite ReadSprite starts to decode: the
+        /// refusal text (or "accepted") and those names, in order.</summary>
+        private static string ConvertRecordingDecodes(Fixture fixture, List<string> decoded)
+        {
+            TickPackEmitter.BeforeSpriteDecodeForSelfTest = path => decoded.Add(Path.GetFileName(path));
+            try
+            {
+                TickPackEmitter.ConvertPack(fixture.Pack, fixture.Output);
+                return "accepted";
+            }
+            catch (Exception error) { return error.GetType().Name + ": " + error.Message; }
+            finally { TickPackEmitter.BeforeSpriteDecodeForSelfTest = null; }
+        }
+
+        /// <summary>
+        /// N-tick-decode-predecode-residual-01 (1): a pose of Duration 0 never shows its sprite, but the source loads it, so
+        /// it is read and held to the image dimension limit (4096 a side). That limit was checked on the decoded bitmap; it
+        /// is now checked on the PNG header's size before anything is decoded. A 4097 x 1 sprite is refused by name and never
+        /// decoded. CONTROL: at exactly 4096 x 1 it is read, the member converts, and the sprite is not on the page, whose
+        /// cells stay the 4 x 6 of the member's shown frames.
+        /// </summary>
+        private static void PredecodeZeroDuration()
+        {
+            foreach (int width in new[] { SpriteSheetBuilder.MaxSheetDimension + 1, SpriteSheetBuilder.MaxSheetDimension })
+                using (var fixture = new Fixture())
+                {
+                    fixture.Write("img/A/wide.png", "");
+                    SaveSolid(Path.Combine(fixture.Pack, "img", "A", "wide.png"), width, 1, Color.FromArgb(255, 30, 60, 90), ImageFormat.Png);
+                    XDocument actions = BuildActions();
+                    actions.Descendants("Action").Single(a => (string)a.Attribute("Name") == "Walk").Element("Animation").Add(Pose("/wide.png", 0));
+                    fixture.Actions(actions);
+                    var decoded = new List<string>();
+                    string outcome = ConvertRecordingDecodes(fixture, decoded);
+                    if (width > SpriteSheetBuilder.MaxSheetDimension)
+                    {
+                        Require(outcome.Contains("TICK_SPRITE_DIMENSION: sprite 'wide.png' is " + width + " x 1, past the image dimension limit of "
+                                + SpriteSheetBuilder.MaxSheetDimension + " a side, so it was not decoded.")
+                            && !decoded.Contains("wide.png") && !Directory.Exists(fixture.Output),
+                            "PREDECODE_ZERO_DURATION: a never-shown pose's sprite past the dimension limit was decoded or not refused by name ("
+                            + decoded.Count(d => d == "wide.png") + " decodes of it; " + outcome + ")");
+                        continue;
+                    }
+                    Require(outcome == "accepted" && decoded.Contains("wide.png"),
+                        "PREDECODE_ZERO_DURATION_CONTROL: a never-shown pose's sprite at the dimension limit was refused or not read (" + outcome + ")");
+                    XElement image = XDocument.Load(fixture.XmlPath).Root.Element(Ns + "image");
+                    int tilesX = int.Parse(image.Element(Ns + "tilesx").Value), tilesY = int.Parse(image.Element(Ns + "tilesy").Value);
+                    using (var bytes = new MemoryStream(Convert.FromBase64String(image.Element(Ns + "png").Value)))
+                    using (var sheet = new Bitmap(bytes))
+                        Require(sheet.Width / tilesX == 4 && sheet.Height / tilesY == 6,
+                            "PREDECODE_ZERO_DURATION_CONTROL: a never-shown pose's sprite at the dimension limit was put on the page (cell "
+                            + sheet.Width / tilesX + "x" + sheet.Height / tilesY + ")");
+                }
+        }
+
+        /// <summary>
+        /// N-tick-decode-predecode-residual-01 (2): a sprite whose first bytes are no PNG header is still one GDI+ decodes (here
+        /// a JPEG saved as .png). It skipped the decode budget's admission and was decoded whole. Its size is now read from its
+        /// header first. A 4096 x 4096 frame takes 16 Mi of the 24 Mi paged budget, and the JPEG's 4096 x 2049 is 4,096 pixels
+        /// more than the 8 Mi left: it is refused by name as TICK_DECODE_BUDGET and never decoded. CONTROL: the same kind of
+        /// file at a size that fits (4 x 6) converts, so the header read admits a readable image rather than refusing it.
+        /// </summary>
+        private static void PredecodeUnrecognisedHeader()
+        {
+            using (var fixture = new Fixture())
+            {
+                fixture.Write("img/A/big.png", "");
+                SaveSolid(Path.Combine(fixture.Pack, "img", "A", "big.png"), 4096, 4096, Color.FromArgb(255, 200, 40, 40), ImageFormat.Png);
+                fixture.Write("img/A/over.png", "");
+                SaveSolid(Path.Combine(fixture.Pack, "img", "A", "over.png"), 4096, 2049, Color.FromArgb(255, 40, 40, 200), ImageFormat.Jpeg);
+                LargeFramesMember(fixture, new List<XElement> { Pose("/big.png", 1), Pose("/over.png", 1) });
+                var decoded = new List<string>();
+                string outcome = ConvertRecordingDecodes(fixture, decoded);
+                Require(outcome.Contains("TICK_DECODE_BUDGET: sprite 'over.png' is 4096 x 2049 (8392704 pixels), and this member's frames already need "
+                        + "16777216 of the host's paged budget of 25165824 pixels, so it was not decoded.")
+                    && decoded.Count == 1 && decoded[0] == "big.png" && !Directory.Exists(fixture.Output),
+                    "PREDECODE_UNRECOGNISED_HEADER: a sprite with no PNG header past the remaining paged budget was decoded or not refused by name ("
+                    + string.Join(",", decoded) + " decoded; " + outcome + ")");
+            }
+            using (var fixture = new Fixture())
+            {
+                SaveSolid(Path.Combine(fixture.Pack, "img", "A", "q.png"), 4, 6, Color.FromArgb(255, 40, 200, 40), ImageFormat.Jpeg);
+                var decoded = new List<string>();
+                string outcome = ConvertRecordingDecodes(fixture, decoded);
+                Require(outcome == "accepted" && decoded.Contains("q.png"),
+                    "PREDECODE_UNRECOGNISED_HEADER_CONTROL: a JPEG saved as .png inside the budget was not admitted (" + outcome + ")");
+            }
+        }
+
+        /// <summary>
+        /// N-tick-decode-predecode-residual-01 (3): the page render reads every shown frame a second time. That read had no
+        /// admission: it trusted the first read's size, so a file replaced between the two reads was decoded whole before
+        /// CopyPixels compared it. Here q.png (measured 4 x 6) is replaced with a 5 x 7 image after the frames were measured
+        /// and laid out, before the render. It is refused by name, as TICK_SPRITE_CHANGED, and the render decodes it no more.
+        /// </summary>
+        private static void PredecodeRenderReread()
+        {
+            using (var fixture = new Fixture())
+            {
+                string q = Path.Combine(fixture.Pack, "img", "A", "q.png");
+                bool replaced = false;
+                var decoded = new List<string>();
+                int beforeRender = -1;
+                TickPackEmitter.BeforeRenderForSelfTest = member =>
+                {
+                    if (replaced) return;
+                    replaced = true;
+                    beforeRender = decoded.Count;
+                    SavePng(q, true, 5, height: 7);
+                };
+                string outcome;
+                try { outcome = ConvertRecordingDecodes(fixture, decoded); }
+                finally { TickPackEmitter.BeforeRenderForSelfTest = null; }
+                Require(replaced, "WITNESS: PREDECODE_RENDER_REREAD: the conversion never reached its page render");
+                List<string> rendered = decoded.Skip(beforeRender).ToList();
+                Require(outcome.Contains("TICK_SPRITE_CHANGED: sprite 'img/A/q.png' was measured 4 x 6 and now declares 5 x 7; it changed during the conversion, so it was not decoded again.")
+                    && !rendered.Contains("q.png") && !Directory.Exists(fixture.Output),
+                    "PREDECODE_RENDER_REREAD: a sprite replaced after planning was decoded again or not refused by name (rendered "
+                    + string.Join(",", rendered) + "; " + outcome + ")");
+            }
+        }
+
+        /// <summary>A <paramref name="width"/> x <paramref name="height"/> image of one colour in <paramref name="format"/>:
+        /// cheap to write and to decode at any size, unlike <see cref="SavePng"/>'s per-pixel pattern.</summary>
+        private static void SaveSolid(string path, int width, int height, Color colour, ImageFormat format)
+        {
+            using (var image = new Bitmap(width, height, PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(image)) g.Clear(colour);
+                image.Save(path, format);
+            }
         }
 
         private static bool SamePixels(Bitmap a, Bitmap b)

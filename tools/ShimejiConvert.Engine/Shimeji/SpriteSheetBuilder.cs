@@ -40,14 +40,32 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
     internal sealed class SpritePixelBudgetException : IOException
     {
         internal SpritePixelBudgetException(string sprite, long pixels, long remaining)
-            : base("sprite '" + sprite + "' needs " + pixels + " pixels and the combined decoded sprite budget has " + remaining + " left, so it was not decoded")
+            : this("sprite '" + sprite + "' needs " + pixels + " pixels and the combined decoded sprite budget has " + remaining + " left, so it was not decoded",
+                pixels, remaining, false)
+        {
+        }
+
+        private SpritePixelBudgetException(string message, long pixels, long remaining, bool sizeUnread)
+            : base(message)
         {
             Pixels = pixels;
             Remaining = remaining;
+            SizeUnread = sizeUnread;
         }
 
+        /// <summary>A sprite whose size could not be read before decoding, refused because the budget left is under
+        /// <paramref name="mostPixels"/>, the most it could decode to (N-tick-decode-predecode-residual-01 (4)).</summary>
+        internal static SpritePixelBudgetException Unsized(string sprite, long mostPixels, long remaining)
+        {
+            return new SpritePixelBudgetException("sprite '" + sprite + "' has no size that can be read before it is decoded, and the combined decoded sprite budget has "
+                + remaining + " left, under the " + mostPixels + " pixels it could decode to, so it was not decoded", mostPixels, remaining, true);
+        }
+
+        /// <summary>The sprite's declared pixels, or for an <see cref="Unsized"/> refusal the most it could decode to.</summary>
         internal long Pixels { get; private set; }
         internal long Remaining { get; private set; }
+        /// <summary>True for an <see cref="Unsized"/> refusal: <see cref="Pixels"/> is then a bound, not the sprite's size.</summary>
+        internal bool SizeUnread { get; private set; }
     }
 
     /// <summary>
@@ -270,6 +288,15 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                     if (images.ContainsKey(f.Image)) continue;
                     Bitmap bmp;
                     try { bmp = loadWithin(f.Image, maximumDecodedFramePixels - retainedPixels); }
+                    catch (SpritePixelBudgetException over) when (over.SizeUnread)
+                    {
+                        // N-tick-decode-predecode-residual-01 (4): no size could be read, so the sprite is named with the bound it
+                        // was held to rather than a size it may not have.
+                        error = "sprite '" + f.Image + "' has no size that can be read before it is decoded, and the combined decoded sprite limit of " +
+                            maximumDecodedFramePixels + " pixels has " + over.Remaining + " left (" + retainedPixels + " already loaded), under the " +
+                            over.Pixels + " pixels it could decode to, so it was not decoded.";
+                        return false;
+                    }
                     catch (SpritePixelBudgetException over)
                     {
                         // Refused by its size before it was decoded: the same refusal the count below gives a decoded one.

@@ -62,6 +62,15 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
 
         public static bool Run(out string detail)
         {
+            return Run(out detail, null);
+        }
+
+        /// <summary>As <see cref="Run(out string)"/>; a non-null <paramref name="onlyCase"/> runs that one named budget case
+        /// alone (the CLI's "selftest bundle/&lt;case&gt;"), so a mutation case grades its labels without the suite's other
+        /// fixtures beside them. The whole suite runs both cases as well.</summary>
+        public static bool Run(out string detail, string onlyCase)
+        {
+            if (onlyCase != null) return RunCase(onlyCase, out detail);
             var failures = new List<string>();
             // Checks this machine could not run, printed on every run, pass or fail.
             var degraded = new List<string>();
@@ -500,6 +509,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             }
 
             CheckDecodeBudget(failures);
+            CheckUnsizedWebP(failures);
+            CheckDecodeBoundaries(failures);
 
             var sb = new StringBuilder();
             sb.AppendLine("bundle self-test: manifest.json + animation.json -> ShimejiConfig -> accepted pet; one WebP through dwebp");
@@ -593,6 +604,151 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             catch (Exception ex)
             {
                 failures.Add("bundle decode budget fixture threw -- " + ex.Message);
+            }
+            finally
+            {
+                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { /* best-effort cleanup */ }
+            }
+        }
+
+        private static bool RunCase(string name, out string detail)
+        {
+            var failures = new List<string>();
+            if (name == "webp-unsized-admission") CheckUnsizedWebP(failures);
+            else if (name == "decode-boundaries") CheckDecodeBoundaries(failures);
+            else
+            {
+                detail = "bundle self-test unknown case: " + name;
+                return false;
+            }
+            var sb = new StringBuilder("bundle self-test: case " + name + Environment.NewLine);
+            foreach (string f in failures) sb.AppendLine("  FAIL " + f);
+            if (failures.Count == 0) sb.Append("  bundle PASS " + name);
+            detail = sb.ToString().TrimEnd();
+            return failures.Count == 0;
+        }
+
+        // ---- 9) A WEBP WHOSE SIZE THE CONTAINER READER CANNOT GIVE (N-tick-decode-predecode-residual-01 (4)) ----
+        // dwebp decodes a bare VP8L bitstream, the committed 4 x 4 WebP with its 20-byte RIFF and chunk header taken off, and
+        // TryReadWebPSize reads no size from it. Under a small budget (15, under its 16 pixels) it must be refused by name
+        // with no dwebp launch: the PAM guard would refuse it too, but only from inside a running dwebp, so the launch count
+        // is its own assertion. Under an ample budget (the compositor's own) the same file decodes at its actual 4 x 4 with
+        // its alpha, and the ordinary RIFF WebP still decodes at exactly its 16 pixels.
+        private static void CheckUnsizedWebP(List<string> failures)
+        {
+            string root = Path.Combine(Path.GetTempPath(), "shimeji-unsized-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(root);
+                File.WriteAllBytes(Path.Combine(root, "bare.webp"), TinyWebPWithAlpha.Skip(20).ToArray());
+                File.WriteAllBytes(Path.Combine(root, "sized.webp"), TinyWebPWithAlpha);
+                int width, height;
+                if (WebPLoader.TryReadWebPSize(Path.Combine(root, "bare.webp"), out width, out height))
+                    failures.Add("WITNESS: BUNDLE_WEBP_UNSIZED: the bare bitstream was sized by the container reader (" + width + "x" + height + ")");
+                Func<string, long, Bitmap> load = WebPLoader.ForDirectoryWithin(root);
+
+                int launches = WebPLoader.DwebpLaunches;
+                string refusal = null;
+                try { using (load("/bare.webp", 15)) { } }
+                catch (SpritePixelBudgetException over) { refusal = over.Message; }
+                int started = WebPLoader.DwebpLaunches - launches;
+                if (started != 0)
+                    failures.Add("BUNDLE_WEBP_UNSIZED_LAUNCH: dwebp was started for a WebP whose size cannot be read, under a budget it does not fit ("
+                        + started + " dwebp launches; " + (refusal ?? "decoded") + ")");
+                if (refusal == null || !refusal.StartsWith("sprite 'bare.webp' ", StringComparison.Ordinal))
+                    failures.Add("BUNDLE_WEBP_UNSIZED_BUDGET: a WebP whose size cannot be read was not refused by name under a small budget ("
+                        + (refusal ?? "decoded") + ")");
+
+                // Through the compositor, the refusal names the bound it was held to, not a size the sprite may not have.
+                SpriteSheet sheet;
+                string error;
+                launches = WebPLoader.DwebpLaunches;
+                bool built = SpriteSheetBuilder.Build(new List<ShimejiPose> { new ShimejiPose { Image = "/bare.webp", AnchorX = 2, AnchorY = 4 } },
+                    load, true, 15, out sheet, out error);
+                if (built || WebPLoader.DwebpLaunches != launches || error == null || !error.StartsWith("sprite '/bare.webp' has no size that can be read before it is decoded, "
+                        + "and the combined decoded sprite limit of 15 pixels has 15 left (0 already loaded), under the "
+                        + WebPLoader.LargestDecodablePixels + " pixels it could decode to, so it was not decoded.", StringComparison.Ordinal))
+                    failures.Add("BUNDLE_WEBP_UNSIZED_MESSAGE: the compositor's refusal of a WebP whose size cannot be read did not name the bound it was held to ("
+                        + (error ?? "built") + ")");
+
+                launches = WebPLoader.DwebpLaunches;
+                string decoded = Describe(load, "/bare.webp", SpriteSheetBuilder.MaximumDecodedFramePixels);
+                if (decoded != "4x4 corner alpha 0 block alpha 255" || WebPLoader.DwebpLaunches - launches != 1)
+                    failures.Add("BUNDLE_WEBP_UNSIZED_DECODE: a WebP whose size cannot be read did not decode at its own size under an ample budget ("
+                        + decoded + "; " + (WebPLoader.DwebpLaunches - launches) + " dwebp launches)");
+
+                decoded = Describe(load, "/sized.webp", 16);
+                if (decoded != "4x4 corner alpha 0 block alpha 255")
+                    failures.Add("BUNDLE_WEBP_UNSIZED_CONTROL: an ordinary WebP at exactly the remaining budget did not decode (" + decoded + ")");
+            }
+            catch (Exception ex)
+            {
+                failures.Add("bundle unsized WebP fixture threw -- " + ex.Message);
+            }
+            finally
+            {
+                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { /* best-effort cleanup */ }
+            }
+        }
+
+        private static string Describe(Func<string, long, Bitmap> load, string image, long maximumPixels)
+        {
+            try
+            {
+                using (Bitmap bmp = load(image, maximumPixels))
+                    return bmp.Width + "x" + bmp.Height + " corner alpha " + bmp.GetPixel(0, 0).A + " block alpha " + bmp.GetPixel(1, 1).A;
+            }
+            catch (Exception ex) { return ex.GetType().Name + ": " + ex.Message; }
+        }
+
+        // ---- 10) EACH BUNDLE BUDGET CHECK ADMITS EXACTLY WHAT IS LEFT (N-tick-decode-budget-boundary-01) ----
+        // Through the compositor and the bundle loader, as ConvertBundle composites: three sprites whose pixels fill the
+        // combined budget exactly, so the third meets a remaining budget equal to its own size at every check on its route.
+        // A WebP passes the container check and then dwebp's PAM check; a PNG passes the WIC frame check. An over-strict
+        // comparison at one site refuses the third sprite at that site, and the counters say which: refused before dwebp
+        // started is the container check, refused after dwebp started and before its payload was read is the PAM check,
+        // and refused before WIC copied its pixels is the WIC check.
+        private static void CheckDecodeBoundaries(List<string> failures)
+        {
+            string root = Path.Combine(Path.GetTempPath(), "shimeji-boundary-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(root);
+                var webpPoses = new List<ShimejiPose>();
+                var pngPoses = new List<ShimejiPose>();
+                foreach (string name in new[] { "a", "b", "c" })
+                {
+                    File.WriteAllBytes(Path.Combine(root, name + ".webp"), TinyWebPWithAlpha);
+                    webpPoses.Add(new ShimejiPose { Image = "/" + name + ".webp", AnchorX = 2, AnchorY = 4 });
+                    WritePng(Path.Combine(root, name + ".png"), Color.FromArgb(255, 40, 200, 40), SpriteH);
+                    pngPoses.Add(new ShimejiPose { Image = "/" + name + ".png", AnchorX = SpriteW / 2, AnchorY = SpriteH });
+                }
+                SpriteSheet sheet;
+                string error;
+
+                int launches = WebPLoader.DwebpLaunches, payloads = WebPLoader.PamPayloads;
+                bool built = SpriteSheetBuilder.Build(webpPoses, WebPLoader.ForDirectoryWithin(root), true, 3 * 16, out sheet, out error);
+                int started = WebPLoader.DwebpLaunches - launches, copied = WebPLoader.PamPayloads - payloads;
+                if (!built && started == 2)
+                    failures.Add("WEBP_DECODE_BOUNDARY: the WebP container check refused a sprite at exactly the remaining budget (" + error + ")");
+                else if (!built && started == 3 && copied == 2)
+                    failures.Add("PAM_DECODE_BOUNDARY: dwebp's PAM check refused a sprite at exactly the remaining budget (" + error + ")");
+                else if (!built || started != 3 || copied != 3)
+                    failures.Add("DECODE_BOUNDARY_WEBP: three WebP sprites exactly filling the budget were not all decoded (" + started
+                        + " dwebp launches, " + copied + " payloads; " + (error ?? "built") + ")");
+
+                int wic = WebPLoader.WicDecodes;
+                built = SpriteSheetBuilder.Build(pngPoses, WebPLoader.ForDirectoryWithin(root), true, 3L * SpriteW * SpriteH, out sheet, out error);
+                int read = WebPLoader.WicDecodes - wic;
+                if (!built && read == 2)
+                    failures.Add("WIC_DECODE_BOUNDARY: the WIC frame check refused a sprite at exactly the remaining budget (" + error + ")");
+                else if (!built || read != 3)
+                    failures.Add("DECODE_BOUNDARY_WIC: three PNG sprites exactly filling the budget were not all decoded (" + read
+                        + " WIC decodes; " + (error ?? "built") + ")");
+            }
+            catch (Exception ex)
+            {
+                failures.Add("bundle decode boundary fixture threw -- " + ex.Message);
             }
             finally
             {

@@ -41647,6 +41647,75 @@ CASES += (
      "reconcile-next2: O1 a marker beside a folder at the record name is listed beside that folder, not beside a record"),
 )
 
+# ---- marathon-1201 lane decode (2026-12-07) ----
+# "decode-1207:" for one --only. N-tick-decode-predecode-residual-01 parts (1) to (4) and N-tick-decode-budget-boundary-01
+# (BACKLOG.md at 71b1c079, lines 277-278). Each row runs one focused converter case (selftest tick-emitter/<case> or
+# bundle/<case>) and must fail exactly its label. The four predecode rows put back the decode before admission at one site;
+# the four boundary rows make one budget comparison refuse equality.
+DECODE_1207_TICK = os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Emit", "TickPackEmitter.cs")
+DECODE_1207_WEBP = os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Shimeji", "WebPLoader.cs")
+CASES += (
+    ("decode-1207: N-tick-decode-predecode-residual-01 (1) a never-shown pose's sprite is held to the dimension limit only once decoded",
+     DECODE_1207_TICK,
+     b"                    if (width > SpriteSheetBuilder.MaxSheetDimension || height > SpriteSheetBuilder.MaxSheetDimension)\n",
+     b"                    if (width < 0)\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/predecode-zero-duration",
+     "PREDECODE_ZERO_DURATION: a never-shown pose's sprite past the dimension limit was decoded or not refused by name"),
+    # The sprite with no PNG header is admitted unmeasured (0 x 0), the old skip of admitDeclaredSize: GDI+ decodes it whole.
+    ("decode-1207: N-tick-decode-predecode-residual-01 (2) a sprite with no PNG header is decoded without admission",
+     DECODE_1207_TICK,
+     b"                                ReadHeaderSize(input, path, out width, out height);\n",
+     b"                                { width = 0; height = 0; }\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/predecode-unrecognised-header",
+     "PREDECODE_UNRECOGNISED_HEADER: a sprite with no PNG header past the remaining paged budget was decoded or not refused by name"),
+    ("decode-1207: N-tick-decode-predecode-residual-01 (3) the page render decodes a sprite replaced after planning",
+     DECODE_1207_TICK,
+     b"                                if (declaredWidth != frame.Width || declaredHeight != frame.Height)\n",
+     b"                                if (declaredWidth < 0)\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/predecode-render-reread",
+     "PREDECODE_RENDER_REREAD: a sprite replaced after planning was decoded again or not refused by name"),
+    # dwebp starts before any admission and the PAM guard then refuses the image by name (BUNDLE_WEBP_UNSIZED_BUDGET still
+    # passes), so the launch count fails, and so does the compositor's message case, which starts dwebp the same way and
+    # then reports the PAM's size instead of the bound. A documented two-label owner.
+    ("decode-1207: N-tick-decode-predecode-residual-01 (4) dwebp starts for a WebP whose size cannot be read",
+     DECODE_1207_WEBP,
+     b"                if (!sized && LargestDecodablePixels > maximumPixels)\n",
+     b"                if (!sized && maximumPixels < 0)\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle/webp-unsized-admission",
+     ("BUNDLE_WEBP_UNSIZED_LAUNCH: dwebp was started for a WebP whose size cannot be read, under a budget it does not fit",
+      "BUNDLE_WEBP_UNSIZED_MESSAGE: the compositor's refusal of a WebP whose size cannot be read did not name the bound it was held to")),
+    ("decode-1207: N-tick-decode-predecode-residual-01 (4) the compositor reports an unsized WebP's bound as its size",
+     SPRITE_SHEET_BUILDER,
+     b"                    catch (SpritePixelBudgetException over) when (over.SizeUnread)\n",
+     b"                    catch (SpritePixelBudgetException over) when (over.SizeUnread && over.Pixels < 0)\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle/webp-unsized-admission",
+     "BUNDLE_WEBP_UNSIZED_MESSAGE: the compositor's refusal of a WebP whose size cannot be read did not name the bound it was held to"),
+    ("decode-1207: N-tick-decode-budget-boundary-01 the tick decode budget refuses a frame at exactly what is left",
+     DECODE_1207_TICK,
+     b"                    if (pixels > DesktopAICompanion.CompanionXmlValidator.MaximumPagedPixels - _framePixels)\n",
+     b"                    if (pixels >= DesktopAICompanion.CompanionXmlValidator.MaximumPagedPixels - _framePixels)\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/decode-boundary",
+     "TICK_DECODE_BOUNDARY: 96 frames of 512 x 512 exactly filling the host's paged budget were not all admitted"),
+    ("decode-1207: N-tick-decode-budget-boundary-01 the WebP container check refuses a sprite at exactly what is left",
+     DECODE_1207_WEBP,
+     b"                    && (long)declaredWidth * declaredHeight > maximumPixels)\n",
+     b"                    && (long)declaredWidth * declaredHeight >= maximumPixels)\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle/decode-boundaries",
+     "WEBP_DECODE_BOUNDARY: the WebP container check refused a sprite at exactly the remaining budget"),
+    ("decode-1207: N-tick-decode-budget-boundary-01 dwebp's PAM check refuses a sprite at exactly what is left",
+     DECODE_1207_WEBP,
+     b"                if (header > 0 && (long)width * height > maximumPixels)\n",
+     b"                if (header > 0 && (long)width * height >= maximumPixels)\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle/decode-boundaries",
+     "PAM_DECODE_BOUNDARY: dwebp's PAM check refused a sprite at exactly the remaining budget"),
+    ("decode-1207: N-tick-decode-budget-boundary-01 the WIC frame check refuses a sprite at exactly what is left",
+     DECODE_1207_WEBP,
+     b"            if (declared > maximumPixels) throw new SpritePixelBudgetException(name, declared, maximumPixels);\n",
+     b"            if (declared >= maximumPixels) throw new SpritePixelBudgetException(name, declared, maximumPixels);\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle/decode-boundaries",
+     "WIC_DECODE_BOUNDARY: the WIC frame check refused a sprite at exactly the remaining budget"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this
