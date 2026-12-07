@@ -136,10 +136,11 @@ namespace DesktopAICompanion
         public Action<CatalogReplaceIntent> BeforeReplace;
         public Action<string> AfterReplace;
         /// <summary><see cref="CatalogFolder.KeepInOldestName"/>'s seams, for the self-test only: a candidate's full path
-        /// after it was chosen by age and before it is observed, the same path after its bytes were observed and its write
-        /// time re-read and before its removal, and the removed copy's full path after its removal and before the displaced
-        /// bytes are renamed into its name.</summary>
+        /// after it was chosen by age and before it is observed, the same path after its bytes were observed and before its
+        /// write time is re-read, the same path after that re-read and before its removal, and the removed copy's full path
+        /// after its removal and before the displaced bytes are renamed into its name.</summary>
         public Action<string> BeforeRotationObserve;
+        public Action<string> BeforeRotationRetime;
         public Action<string> BeforeRotationRemove;
         public Action<string> AfterRotationRemoved;
         /// <summary>The held folder's final path, before the rotation's scan of the numbered names.</summary>
@@ -527,7 +528,8 @@ namespace DesktopAICompanion
         /// copy held open cannot push the folder past the bound. A candidate is removed only if, after its bytes were hashed,
         /// its write time is still the one that chose it: a copy replaced between the choice and the hash is newer than it
         /// was chosen for and stays. A numbered name confirmed absent by the scan is taken first, with nothing removed, and
-        /// so is a candidate found absent at its observation or gone at its removal (no next copy pays for it). Only
+        /// so is a candidate found absent at its observation, its write-time re-read or its removal (no next copy pays for
+        /// it). Only
         /// when no candidate can be removed do the bytes keep the backup name (<see cref="CatalogDisplaced.OverLimit"/>), and
         /// only after they are proved again there (else Missing or Unresolved, with nothing removed). Once a copy has been
         /// removed (<see cref="CatalogDisplaced.Evicted"/>), the rename's outcome is returned as it is: Done, the backup gone
@@ -560,14 +562,20 @@ namespace DesktopAICompanion
                 string keptName = KeptName(name, candidate.Value);
                 if (hooks != null && hooks.BeforeRotationObserve != null) hooks.BeforeRotationObserve(Join(keptName));
                 CatalogFileObservation seen = Observe(keptName);
-                // A candidate found absent here, or gone at its removal below, is a vacancy the host has observed: the bytes
-                // take that name as the vacant pass's would, and no other copy is evicted for them (Codex F's review of
-                // 93a95ee9). Another file in the name first (Exists) goes on to the next candidate.
+                // A candidate found absent here, or gone at its re-time read or its removal below, is a vacancy the host has
+                // observed: the bytes take that name as the vacant pass's would, and no other copy is evicted for them (Codex
+                // F's review of 93a95ee9). Another file in the name first (Exists) goes on to the next candidate.
                 CatalogDisplaced vacated;
                 if (seen.State == CatalogFileState.Absent && TryTakeVacant(backupName, keepSha, keptName, out vacated)) return vacated;
                 if (seen.State != CatalogFileState.Hashed) continue;
+                if (hooks != null && hooks.BeforeRotationRetime != null) hooks.BeforeRotationRetime(Join(keptName));
                 long retimed;
-                if (!CatalogFiles.TryWrittenAt(Join(keptName), FinalPath, out retimed) || retimed != candidate.Key) continue;
+                bool goneAtRetime;
+                bool retimeRead = CatalogFiles.TryWrittenAt(Join(keptName), FinalPath, out retimed, out goneAtRetime);
+                // Absent at the re-time read is the same observed vacancy (the lead's ruling on round 4's residuals); a
+                // changed write time or an unreadable name still passes the candidate over.
+                if (goneAtRetime && TryTakeVacant(backupName, keepSha, keptName, out vacated)) return vacated;
+                if (!retimeRead || retimed != candidate.Key) continue;
                 if (hooks != null && hooks.BeforeRotationRemove != null) hooks.BeforeRotationRemove(Join(keptName));
                 CatalogAct removal = RemoveIfUnchanged(keptName, seen.Hash);
                 if (removal.Result == CatalogActResult.AlreadyAbsent && TryTakeVacant(backupName, keepSha, keptName, out vacated)) return vacated;

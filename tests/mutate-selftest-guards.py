@@ -38057,6 +38057,14 @@ CASES += (
      ("studio host install: an exhausted rotation whose backup vanished reports the written draft, removes no copy and requests no reload",
       "studio host install: an exhausted rotation whose backup changed names it unverified, removes no copy and requests no reload",
       "studio host install: an unverified rotation names the backup as last verified there, and any removal as the host's own")),
+    # Round 4b (the lead's ruling on round 4's residuals): a candidate absent at its write-time re-read is the same
+    # observed vacancy; passed over again, the next archive is evicted.
+    ("studio-followups: N-studio-replacement-copies-01 r4b a copy gone at its re-time read costs the next archive",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b"                if (goneAtRetime && TryTakeVacant(backupName, keepSha, keptName, out vacated)) return vacated;\n",
+     b"                if (goneAtRetime) continue;\n",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host rotation: a copy gone at its re-time read takes the displaced bytes, evicts nothing and keeps the 998 others"),
 )
 
 CASES += (

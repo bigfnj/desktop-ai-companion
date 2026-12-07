@@ -969,7 +969,8 @@ namespace DesktopAICompanion.Plugins
 
             // Codex F's review of 93a95ee9: a vacancy the rotation observes itself costs no archive. All 999 names are
             // taken and listed by the scan; then another writer removes the oldest, kept-1, at its own evaluation (before its
-            // observation) or between its observation and its removal. The displaced bytes take kept-1 through the
+            // observation), between its observation and its re-time read (round 4b), or between that read and its removal.
+            // The displaced bytes take kept-1 through the
             // hash-bound rename, nothing is evicted, and the 998 other copies are untouched. KeepInOldestName is called on
             // the held folder directly, so its outcome (no Evicted name) is read, not inferred.
             CatalogDisplaced RotateFreeing(string id, CatalogWriteHooks hooks, out string dir, out string backupName)
@@ -1022,6 +1023,23 @@ namespace DesktopAICompanion.Plugins
             ok &= Check(sb, "studio host rotation: a copy gone at its removal takes the displaced bytes, evicts nothing and keeps the 998 others ("
                     + (removedFirst == null ? "no outcome" : (removedFirst.Name ?? "no name") + ", evicted " + (removedFirst.Evicted ?? "none")) + ")",
                 freedAtRemove && TookFreedName(removedFirst, removeDir, removeBackup));
+            // The lead's ruling on round 4's residuals: kept-1 is removed after its observation and before its write time is
+            // re-read, which finds the name absent. The same vacancy, so the same outcome.
+            bool freedAtRetime = false;
+            var freeAtRetime = new CatalogWriteHooks
+            {
+                BeforeRotationRetime = path =>
+                {
+                    if (freedAtRetime || !path.EndsWith(".kept-1", StringComparison.Ordinal)) return;
+                    freedAtRetime = true;
+                    File.Delete(path);
+                }
+            };
+            string retimeDir, retimeBackup;
+            CatalogDisplaced retimedFirst = RotateFreeing("rot-freed-retime", freeAtRetime, out retimeDir, out retimeBackup);
+            ok &= Check(sb, "studio host rotation: a copy gone at its re-time read takes the displaced bytes, evicts nothing and keeps the 998 others ("
+                    + (retimedFirst == null ? "no outcome" : (retimedFirst.Name ?? "no name") + ", evicted " + (retimedFirst.Evicted ?? "none")) + ")",
+                freedAtRetime && TookFreedName(retimedFirst, retimeDir, retimeBackup));
 
             // Codex F's review of 93a95ee9, at the outcome, with no operating-system failure induced: a rename that completed
             // and whose final path then failed verification answers Unresolved with the backup name. Studio names it as where
