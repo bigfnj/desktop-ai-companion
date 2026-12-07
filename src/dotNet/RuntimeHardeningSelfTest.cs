@@ -3659,7 +3659,8 @@ namespace DesktopAICompanion
                     {
                         lease = Program.OpenStartupSlot(Resolve,
                             root => { steps.Add(root == path ? "acquire" : "wrong root"); return haveSlot ? token : null; },
-                            Probe, (text, title, kind) => { steps.Add("report"); message = text; caption = title; icon = kind; });
+                            Probe, (text, title, kind) => { steps.Add("report"); message = text; caption = title; icon = kind; },
+                            delegate { });
                     }
                     catch (TypeInitializationException ex) when (ex.InnerException is IOException && ex.InnerException.Message == lookupFault)
                     {

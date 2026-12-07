@@ -4909,6 +4909,15 @@ Assert-True ($mainUsesDecision -and $lookupAt -ge 0 -and $leaseAt -gt $lookupAt 
     $probeAt -gt $acceptedAt -and $runningAt -gt $probeAt) (
     'a refused instance slot probes the data root for writability before it is reported as a running instance')
 
+# N-startup-fatal-slot-order-01: Main hands the slot opening the replacement's one-shot wait, the opening runs it after the
+# root lookup and before it asks for a slot, and the wait's line is logged once the log has started. --module-host-selftest
+# proves the order on real slots ("slot-order:"); this pins that Main passes the shipped wait rather than none.
+$slotWaitAt = $slotDecision.IndexOf('waitForReplaced();')
+Assert-True ($mainBodyCore -cmatch 'Action waitForReplaced = \(\) => WaitForReplacedProcess\(replacedWait\.Add\);\s*IDisposable instanceLease = OpenStartupSlot\([^;]*?, waitForReplaced\);' -and
+    $mainBodyCore -cmatch 'DiagnosticLog\.Start\(InstanceSlotOf\(instanceLease\)\);\s*foreach \(string line in replacedWait\)\s*DiagnosticLog\.Write\(LogCategory\.App, "info", null, line\);' -and
+    $slotWaitAt -gt $lookupAt -and $slotWaitAt -lt $leaseAt) (
+    'a replacement waits for the process it replaces before it claims a startup slot, and logs that wait once the log has started (N-startup-fatal-slot-order-01)')
+
 # Both slots are probed with NO wait before either is retried for the lease timeout (RA-250): a held mutex is a
 # definite answer, and the second allowed instance used to wait the whole 1000 ms on slot 1 before slot 2 was
 # tried. The patient attempts stay, for a transient failure to open a free slot's lock file.

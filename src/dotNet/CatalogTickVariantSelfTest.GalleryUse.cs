@@ -101,10 +101,12 @@ namespace DesktopAICompanion
         private static void GalleryStartup(Action<string, bool> check, AppSettingsStore store, string settings, string id, string libraryFile, string bundledFile)
         {
             string previousOverride = Program.InitialXmlOverride;
+            string previousOverridePath = Program.InitialXmlOverridePath;
             Xml previousActive = Animations.Xml;
             try
             {
                 Program.InitialXmlOverride = "";
+                Program.InitialXmlOverridePath = "";
                 Program.MyData.SetActivePetId(id);
                 File.WriteAllBytes(libraryFile, new byte[] { 0xc3, 0x28 });
                 string ignored, readError;
@@ -221,13 +223,46 @@ namespace DesktopAICompanion
                 once &= RunStartup(reopen: true) == CompanionCatalog.BuiltInPetId && notices.Count == 0 &&
                     Program.MyData.GetActivePetId() == id && Program.MyData.GetXml() == "";
                 check("GALLERY_STARTUP_SAVED_NOTICE_ONCE", once);
+
+                // N-petload-localxml-notice-01: a localxml= file that cannot run is what the notice names, not the
+                // selected pet, which this launch never tried. The selected pet keeps its own delivered record: the
+                // launch adds no cause and clears none, and the file's failure is said again on the next launch that
+                // passes it.
+                string causesBefore = SavedNoticeCauses(settings);
+                Program.InitialXmlOverride = invalidXml;
+                Program.InitialXmlOverridePath = Path.Combine("hand-made", "hand-made.xml");
+                string expectedLocal = "Running the built-in " + CompanionCatalog.BuiltInPetId +
+                    ": the localxml= file 'hand-made.xml' could not run. " + stageError;
+                bool localText = RunStartup(reopen: true) == CompanionCatalog.BuiltInPetId && notices.Count == 1 &&
+                    notices[0] == expectedLocal;
+                string causesAfter = SavedNoticeCauses(settings);
+                reopened = new LocalData(store);
+                bool localRecord = causesBefore.Length > 0 && causesAfter == causesBefore &&
+                    reopened.GetActivePetId() == id && reopened.GetXml() == "";
+                localRecord &= RunStartup(reopen: true) == CompanionCatalog.BuiltInPetId && notices.Count == 1 &&
+                    SavedNoticeCauses(settings) == causesBefore;
+                check("GALLERY_STARTUP_LOCALXML_TEXT", localText);
+                check("GALLERY_STARTUP_LOCALXML_RECORD", localRecord);
             }
             finally
             {
                 Program.InitialXmlOverride = previousOverride;
+                Program.InitialXmlOverridePath = previousOverridePath;
                 // LoadActivePet activated the staged XML, just as normal startup does. Restore the aggregate's previous binding.
                 typeof(Animations).GetProperty(nameof(Animations.Xml)).SetValue(null, previousActive);
             }
+        }
+
+        /// <summary>The delivered start-up notice causes settings.json holds, in order, or "" when it holds none.</summary>
+        private static string SavedNoticeCauses(string settings)
+        {
+            var document = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(settings)) as System.Text.Json.Nodes.JsonObject;
+            var causes = document == null ? null : document["startupNoticeCauses"] as System.Text.Json.Nodes.JsonArray;
+            if (causes == null) return "";
+            var joined = new StringBuilder();
+            foreach (System.Text.Json.Nodes.JsonNode cause in causes)
+                joined.Append(cause == null ? "(null)" : cause.GetValue<string>()).Append(';');
+            return joined.ToString();
         }
 
         private static bool GalleryApplied(CompanionsController controller, GalleryRuntime runtime, string id, string expected)
