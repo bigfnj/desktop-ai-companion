@@ -35779,8 +35779,8 @@ CASES += (
      'catalog uninstall (pane): A5 the result lists every file left'),
     ('bl/c r5 pane: 10 a damaged cancel says nothing',
      os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
-     b'            if (outcome.Damaged || outcome.Left.Count > 0) Inform("Remove unfinished download", said);\n',
-     b'            if (!outcome.Damaged && outcome.Left.Count > 0) Inform("Remove unfinished download", said);\n',
+     b"if (outcome.Damaged || outcome.Left.Count > 0 || outcome.RecoveryActions.Count > 0 || outcome.Error != null)",
+     b"if ((!outcome.Damaged && outcome.Left.Count > 0) || outcome.RecoveryActions.Count > 0 || outcome.Error != null)",
      HOST_CSPROJ, HOST_DLL,
      "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      'catalog uninstall (pane): 10 removing an unfinished download over a damaged record'),
@@ -36126,10 +36126,10 @@ CASES += (
      # PlanCore's loop starts with the same test.
      # Re-pointed in w2-catalog round 7: KindOf words a stand-in's name by what holds it (StandInProblem with plainFile).
      # Re-pointed in w2-catalog round 8: and a plain file that cannot be read now by that read failure (StandInSeen).
-     b'                if (IsRecordStandIn(name))\n'
-     b'                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = StandInProblem(name, familyFiles.Contains(name), StandInSeen(libraryRoot, id, name, familyFiles)) };\n',
-     b'                if (name == "\\0")\n'
-     b'                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = StandInProblem(name, familyFiles.Contains(name), StandInSeen(libraryRoot, id, name, familyFiles)) };\n',
+     b'                if (IsRecordStandIn(name))\n                {\n'
+     b'                    CatalogFileObservation seen = StandInSeen(libraryRoot, id, name, familyFiles);',
+     b'                if (name == "\\0")\n                {\n'
+     b'                    CatalogFileObservation seen = StandInSeen(libraryRoot, id, name, familyFiles);',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      # Measured (marathon-1201 w2-catalog round 4, r4-hist-35608): a 3-label owner. With no stand-in recognised, KindOf
@@ -36148,11 +36148,12 @@ CASES += (
         'catalog install: F-C45 R6 a folder at the name catalog.pack.json blocks as a stand-in',
         'catalog install: F-C45 R6 a folder at the name catalog.install.json.conflict blocks as a stand-in',
         'catalog install: F-C45 R8 a plain file at a stand-in name that cannot be read is that read failure in KindOf',
+        "catalog-followups: uninstall names the observed stand-in with no install record",
      )),
     ("bl/c r5: A2 a member's unresolved replace is not a conflict",
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'            read.ListedReplace = record.Pending != null && record.Pending.Replacing.Count > 0;\n',
-     b'',
+     b'            read.ListedReplace = false;\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      # Row 521 (w2 r11): the Updates card of a record listing replace rows is then no conflict at all, so its case fails too.
@@ -36162,7 +36163,7 @@ CASES += (
     ("bl/c r5: A2 the record's intent file is not a conflict",
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'            if (!read.ConflictMarkerPresent) read.IntentState = CatalogFiles.Observe(Path.Combine(folder, IntentFileName)).State;\n',
-     b'',
+     b'            read.IntentState = CatalogFileState.Absent;\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      # Measured (marathon-1201 tick round two): a 2-label owner; every label below fails with this mutant and no
@@ -36251,6 +36252,8 @@ CASES += (
         'catalog install: F-C35 the same state beside a kept copy of a record stays a conflict',
         'catalog install: F-C44 an intent naming a backup Windows forbids is a conflict',
         "catalog install: F-C45 R5 a record copy the uninstall's recovery kept is listed once",
+        # R11 requires recovery to mark the conflict before its question callback repairs the record.
+        "catalog install: R11 a set-aside whose record was repaired after planning's own recovery names that record and says it was not set aside, never that nothing was set aside",
         "catalog-followups: recovery names the displaced backup and marker in the damaged card's cancel answer",
         "catalog-followups: recovery is named in the whole record's set-aside question",
         "catalog-followups: recovery is named in the damaged record's set-aside question",
@@ -39278,8 +39281,8 @@ CASES += (
      "catalog install: F-C36 R5 a damaged survey's flag, reason and list come from one read of the record"),
     ("w2-catalog: F-C36 a damaged survey's reason reads the record again (r5)",
      W2_CATALOG_INSTALL,
-     b"                outcome.DamagedReason = kind.Reason;\n",
-     b"                outcome.DamagedReason = KindOf(entry, libraryRoot).Reason;\n",
+     b"outcome.DamagedReason = kind.ReadableStandIn == null ? kind.Reason :",
+     b"outcome.DamagedReason = kind.ReadableStandIn == null ? KindOf(entry, libraryRoot).Reason :",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: F-C36 R5 a damaged survey's flag, reason and list come from one read of the record"),
     ("w2-catalog: F-C36 Show what stays labels a card that outlived its state again (r5)",
@@ -39299,16 +39302,17 @@ CASES += (
         "catalog uninstall (pane): R5 a conflict card clicked after the conflict cleared",
         "catalog uninstall (pane): F-C36 Show what stays changes nothing and lists what stays",
      )),
-    # Predicted a 2-label owner: every stand-in takes the conflict marker's damage, the folder's one reason when the
-    # marker sorts first, and round 4's grammar leg of bl/c's record alone expects its own.
+    # When no record exists, relabel the old record name as the marker while preserving the marker's actual spelling.
     ("w2-catalog: F-C45 every stand-in gets the folder's one reason again (r5)",
      W2_CATALOG_INSTALL,
-     b"                return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.RecordDamaged, Detail = StandInProblem(name) };\n",
-     b"                return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.RecordDamaged, Detail = StandInProblem(ConflictFileName) };\n",
+     b"Reason = CatalogLeftReason.StandInWithoutRecord, Detail = name };",
+     b"Reason = CatalogLeftReason.StandInWithoutRecord, Detail = string.Equals(name, UnreleasedRecordFileName, StringComparison.OrdinalIgnoreCase) ? ConflictFileName : name };",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      (
         "catalog install: F-C45 R5 each record-family file of a damaged folder has its own origin",
         "catalog install: F-C45 one writer grammar for the card, its reason, the detail and KindOf",
+        "catalog install: F-C45 R9 Show what stays leaves out a stand-in a later look found gone",
+        "catalog install: F-C45 R9 Show what stays lists a stand-in a later look found no longer a file as what it is",
      )),
     ("w2-catalog: F-C45 a folder named like a set-aside copy is listed as a set-aside record again (r5)",
      W2_CATALOG_INSTALL,
@@ -39635,8 +39639,8 @@ CASES += (
      )),
     ("w2-catalog: F-C45 KindOf does not look at a stand-in file it cannot read (r8)",
      W2_CATALOG_INSTALL,
-     b"Reason = StandInProblem(name, familyFiles.Contains(name), StandInSeen(libraryRoot, id, name, familyFiles)) };\n",
-     b"Reason = StandInProblem(name, familyFiles.Contains(name), null) };\n",
+     b"Reason = StandInProblem(name, familyFiles.Contains(name), seen),",
+     b"Reason = StandInProblem(name, familyFiles.Contains(name), null),",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: F-C45 R8 a plain file at a stand-in name that cannot be read is that read failure in KindOf"),
     ("w2-catalog: F-C45 the unfinished card does not look at a stand-in file it cannot read (r8)",
@@ -39877,7 +39881,7 @@ W2_R11_DENIED_CANCEL = "catalog install: R11 a cancel over a folder with no reco
 W2_R11_ARCHIVE_UNINSTALL = "catalog install: R11 an uninstall of a companion whose folder holds only an archived record says it found no record, never a damaged one"
 W2_R11_ABSENT_KEPT = "catalog install: R11 what is kept beside no record is said as no record, never as a damaged one"
 W2_R11_WITNESS = "catalog install: R11 WITNESS a record the app read and found damaged is still said as damaged by the uninstall, the cancel, what is kept and the update's state"
-W2_R11_UPDATES = "catalog install: R11 the update state of a record the plan could not read is not a damaged record and promises no question"
+W2_R11_UPDATES = "catalog install: R11 the Updates card says an unreadable record will be read again before updating"
 W2_R11_CONFLICT = "catalog install: R11 the card of a record that reads whole but is in conflict is marked as in conflict, never as a damaged record"
 W2_R11_PEER = "catalog install: R11 a folder whose pack's other folder holds a record that could not be read says that folder's read failure, never this entry's damaged record"
 W2_R11_DONE_CARD = "catalog uninstall (pane): R11 the card and the cancel of a completed install's record set aside alone tell no download the app did not see"
@@ -39913,7 +39917,8 @@ CASES += (
       "catalog-followups: observed intent is described after a repair between the plan and the card",
       "catalog-followups: observed directory at the intent name is described as a non-file on the Updates card",
       "catalog install: a file at the marker name without a record is described by its name on the Updates card",
-      "catalog install: a directory at the canonical record name has its own freshness state and description")),
+      "catalog install: a directory at the canonical record name has its own freshness state and description",
+      "catalog-followups: Updates describes the marker observed before it was removed")),
     # Row 521 (1): every conflict read as marked again, so a replace's intent or listed rows promise a question Update's
     # recovery may never ask.
     ("w2-catalog: F-C45 the Updates card promises a question for a conflict Update's recovery may settle again (w2 r11 row 521)",
@@ -39930,7 +39935,8 @@ CASES += (
      b'                if (read.ConflictMarkerPresent)\n',
      b'                if (read.ConflictMarkerPresent && plan.Entry.Length == 0)\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     (W2_R11_UPD_CONFLICT, W2_R11_UPD_PERSISTENT)),
+     (W2_R11_UPD_CONFLICT, W2_R11_UPD_PERSISTENT,
+      "catalog-followups: Updates describes the marker observed before it was removed")),
     # Row 521 (2): the file at bl/c's record name said by who wrote it again ("it was written by an unreleased build").
     ("w2-catalog: F-C45 the Updates card says who wrote the file at bl/c's record name again (w2 r11 row 521)",
      W2_CATALOG_INSTALL,
@@ -40097,6 +40103,8 @@ CASES += (
      b'            if (asked != null && asked.SetAsideAs != null && done.SetAsideAs == asked.SetAsideAs && asked.MarkerLeft != null && asked.MarkerLeft.Length == 0)\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      W2_R10_MARKER),
+    # This row clears the flag written by Execute's stale-plan path. Ask's replan and MarkerClause's
+    # past-tense reader have separate cases so a failure identifies which part changed.
     ("w2-catalog: F-C36 Execute says a carried conflict marker is still in conflict again (w2 r10)",
      W2_CATALOG_INSTALL,
      b'                done.MarkerLeftEarlier = true;',
@@ -40231,6 +40239,8 @@ CASES += (
      b'                    : read.Status == CatalogRecordStatus.Absent && read.Reason == "never" ? RecordAbsentDetail : null;\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      W2_R11_ABSENT_KEPT),
+    # The unreadable-to-damaged mutation changes Freshness's enum. The combined classification
+    # fixture owns that assertion. The R11 Updates and occupied-name fixtures compare the card text.
     ("w2-catalog: F-C45 an update calls a record it could not read damaged again (w2 r11)",
      W2_CATALOG_INSTALL,
      b'if (read.Status == CatalogRecordStatus.Absent) return CompanionFreshness.RecordMissing;\n                return CompanionFreshness.Unreadable;',
@@ -40639,13 +40649,13 @@ CASES += (
      "if (!Displaced) return \"the app could not confirm whether the record was replaced (\"".encode("utf-8"),
      "if (!Displaced) return \"the record could not be replaced (\"".encode("utf-8"),
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog followups: an interrupted replace with a backup reports that its result is unknown"),
+     "catalog-followups: an interrupted replace with a backup reports that its result is unknown"),
     ("catalog-followups: detail unverified result attributes another writer",
      W2_CATALOG_INSTALL,
      "return \"the record was replaced, but the app could not verify the result (\"".encode("utf-8"),
      "return \"the record was changed by another writer while this operation replaced it (\"".encode("utf-8"),
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog followups: a finished replace with an unreadable result reports verification failure"),
+     "catalog-followups: a finished replace with an unreadable result reports verification failure"),
     ("catalog-followups: detail whole record list calls it damaged",
      W2_CATALOG_INSTALL,
      "case CatalogLeftReason.RecordInConflict: return \"the app's record reads whole, but \" + detail;".encode("utf-8"),
@@ -40657,7 +40667,7 @@ CASES += (
      "return \"Nothing was removed. The record of what the app installed for “\" + id + \"” reads whole, but \"".encode("utf-8"),
      "return \"Nothing was removed. The record of what the unfinished download of “\" + id + \"” wrote reads whole, but \"".encode("utf-8"),
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog followups: a cancel over a tombstone in conflict attributes no unfinished download"),
+     "catalog-followups: a cancel over a tombstone in conflict attributes no unfinished download"),
     ("catalog-followups: detail selected record failure stated twice",
      W2_CATALOG_INSTALL,
      "if (left != null) return why + \", so the record was not set aside;".encode("utf-8"),
@@ -40669,13 +40679,13 @@ CASES += (
      "legacy.InUse ? CatalogLeftReason.InUse : CatalogLeftReason.Unreadable".encode("utf-8"),
      "legacy.InUse ? CatalogLeftReason.RecordDamaged : CatalogLeftReason.Unreadable".encode("utf-8"),
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog followups: uninstall with a valid record identifies a held legacy file in the question"),
+     "catalog-followups: uninstall with a valid record identifies a held legacy file in the question"),
     ("catalog-followups: detail peer family directory called a record file",
      W2_CATALOG_INSTALL,
      "otherFiles.Count == 0 ? \"has entries at the app's record names but no record file\"".encode("utf-8"),
      "otherFiles.Count < 0 ? \"has entries at the app's record names but no record file\"".encode("utf-8"),
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog followups: peer record-family directories are described without claiming plain record files"),
+     "catalog-followups: peer record-family directories are described without claiming plain record files"),
     ("catalog-followups: detail legacy stop omits the surviving copy name",
      W2_CATALOG_INSTALL,
      "return why + \", and the fresh record could not be taken back (\" + undone + \"); its copy is kept as \" + kept;".encode("utf-8"),
@@ -40693,19 +40703,19 @@ CASES += (
      "+ nativeMessage(5) +".encode("utf-8"),
      "+ \"Access is denied.\" +".encode("utf-8"),
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog followups: the expected folder listing uses the native access-denied message"),
+     "catalog-followups: the expected folder listing uses the native access-denied message"),
     ("catalog-followups: detail recorded main directory is scheduled as a missing row",
      W2_CATALOG_INSTALL,
-     b'                    seen.Add(id + "/" + FileName);',
-     b'                    seen.Add(id + "/" + FileName + ".absent");',
+     b'                    seen.Add(id + "/" + top);',
+     b'                    if (!isEntry || !string.Equals(top, FileName, StringComparison.OrdinalIgnoreCase)) seen.Add(id + "/" + top);',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog followups: uninstall preserves a directory at the recorded main-file path and its contents"),
+     "catalog-followups: uninstall preserves a directory at the recorded main-file path and its contents"),
     ("catalog-followups: detail unknown backup name reported as a file",
      os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
      b'if (KeptUnverified) text += " (the app could not verify a backup at " + Kept + ")";',
      b'if (KeptUnverified) text += " (a backup was found as " + Kept + ", unverified)";',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog followups: an unverified backup name is reported without claiming a backup file"),
+     "catalog-followups: an unverified backup name is reported without claiming a backup file"),
 )
 
 CASES += (
@@ -40717,8 +40727,8 @@ CASES += (
      "catalog-followups: recovery decline identifies the kept stand-in and the absent install record"),
 )
 
-# A changed production phrase reaches six original checks, seven corrected historic fixtures,
-# and two recovery fixtures. Each expectation is independent of the production constant.
+# The original exact set also covers the recovery fixtures. The marker-race case compares the
+# whole observed message and independently reads the same production phrase.
 CASES += (
     ("catalog-followups: independent fixtures detect a change to the shared conflict wording", W2_CATALOG_INSTALL,
      b"internal const string ConflictProblem = \"an interrupted replace left it in conflict\";",
@@ -40738,7 +40748,89 @@ CASES += (
       "catalog install: R11 row 521 the Updates card of a conflict that stays (a kept copy and the marker) says it is in conflict and that updating asks first",
       "catalog install: R11 the card of a record that reads whole but is in conflict is marked as in conflict, never as a damaged record",
       "catalog-followups: recovery names the displaced backup and marker in the damaged card's cancel answer",
-      "catalog-followups: recovery is named in the whole record's set-aside question")),
+      "catalog-followups: recovery is named in the whole record's set-aside question",
+      "catalog-followups: Updates describes the marker observed before it was removed")),
+)
+
+CASES += (
+    ("catalog-605: MarkerClause uses the present tense for an earlier marker",
+     W2_CATALOG_INSTALL,
+     b'            if (outcome.MarkerLeftEarlier) return ", but its conflict marker could not be set aside at the same time: " + outcome.MarkerLeft;\n',
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     (W2_R10_MARKER, "catalog-followups: observed earlier marker is described in the past after Ask alone declines replacement")),
+    ("catalog-605: the cancel status starts with recovery instead of the removal result",
+     W2_CATALOG_PANE,
+     b": PaneText.Short(firstLine);",
+     b": PaneText.Short(CatalogTickInstall.CancelText(entryId, outcome, library).Split('\\n')[0]);",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): recovery shows the cancel result in the status after settling a replace"),
+    ("catalog-605: a recovered cancel omits its dialog when nothing is left",
+     W2_CATALOG_PANE,
+     b"if (outcome.Damaged || outcome.Left.Count > 0 || outcome.RecoveryActions.Count > 0 || outcome.Error != null)",
+     b"if (outcome.Damaged || outcome.Left.Count > 0 || outcome.Error != null)",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): recovery shows the completed actions and the cancel result in the dialog"),
+    ("catalog-605: a stopped cancel with nothing listed omits its dialog",
+     W2_CATALOG_PANE,
+     b"if (outcome.Damaged || outcome.Left.Count > 0 || outcome.RecoveryActions.Count > 0 || outcome.Error != null)",
+     b"if (outcome.Damaged || outcome.Left.Count > 0 || outcome.RecoveryActions.Count > 0)",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): a stopped cancel with no files listed shows the file error in the status and dialog"),
+    ("catalog-605: a helper directory at its recorded animation path is scheduled for removal",
+     W2_CATALOG_INSTALL,
+     b"seen.Add(id + \"/\" + top);",
+     b"if (isEntry) seen.Add(id + \"/\" + top);",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog-followups: two uninstalls leave a helper's occupied animation path on disk and off the removal list"),
+    ("catalog-605: a directory at the recorded stamp path is scheduled for removal",
+     W2_CATALOG_INSTALL,
+     b"seen.Add(id + \"/\" + top);",
+     b"if (!string.Equals(top, StampFileName, StringComparison.OrdinalIgnoreCase)) seen.Add(id + \"/\" + top);",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog-followups: two uninstalls leave a populated directory at the recorded stamp path"),
+    ("catalog-605: the Updates card checks the conflict marker again after planning",
+     W2_CATALOG_INSTALL,
+     b"if (read.ConflictMarkerPresent)\n                    return record + \" reads whole, but \" + plan.RecordProblem",
+     b"if (HasConflictMarker(plan.Entry, libraryRoot))\n                    return record + \" reads whole, but \" + plan.RecordProblem",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog-followups: Updates describes the marker observed before it was removed"),
+    ("catalog-605: direct admission calls an unreadable stand-in a damaged record",
+     W2_CATALOG_INSTALL,
+     b"plan.RecordProblem : \"its folder holds a file at the name \" + plan.SetAsideFile);",
+     b"\"the record is damaged\" : \"its folder holds a file at the name \" + plan.SetAsideFile);",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog-followups: direct admission identifies an unreadable stand-in and the absent record"),
+    ("catalog-605: direct admission attributes an absent record to a readable stand-in",
+     W2_CATALOG_INSTALL,
+     b"plan.RecordProblem : \"its folder holds a file at the name \" + plan.SetAsideFile);",
+     b"plan.RecordProblem : plan.RecordProblem);",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog-followups: direct admission names a readable stand-in without attributing its bytes"),
+    ("catalog-605: an uninstall attributes the absent record to the readable stand-in",
+     W2_CATALOG_INSTALL,
+     b"outcome.DamagedReason = kind.ReadableStandIn == null ? kind.Reason : \"its folder holds a file at the name \" + kind.ReadableStandIn;",
+     b"outcome.DamagedReason = kind.Reason;",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog-followups: uninstall names the observed stand-in with no install record"),
+    ("catalog-605: Show what stays calls a stand-in a damaged install record",
+     W2_CATALOG_INSTALL,
+     b"\"a file at the conflict marker's name\" : \"a file at an earlier catalog record name\"",
+     b"\"the app's damaged install record\" : \"a file at an earlier catalog record name\"",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog-followups: Show what stays names the readable file at the marker name"),
+    ("catalog-605: a missing or held earlier version is reported as an unverified replacement",
+     W2_CATALOG_INSTALL,
+     b"return \"the app verified the new record, but could not account for the earlier version (\" + act + \"); the entry is in conflict\";",
+     b"return \"the record was replaced, but the app could not verify the result (\" + act + \"); the entry is in conflict\";",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog-followups: a verified replacement distinguishes an unaccounted earlier version"),
+    ("catalog-605: a stopped cancel puts the retained-file list in the status",
+     W2_CATALOG_PANE,
+     b"outcome.Error != null ? firstLine : PaneText.Short(firstLine);",
+     b"outcome.Error != null ? result : PaneText.Short(firstLine);",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): a stopped cancel keeps the retained-file list in the dialog and the error in status"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

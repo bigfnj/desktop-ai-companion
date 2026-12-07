@@ -363,9 +363,14 @@ namespace DesktopAICompanion.Wpf
             string library = AppPaths.LibraryPetsDirectory;
             TickInstallOutcome outcome = CatalogTickInstall.Cancel(entryId, token, library, new CatalogSeams { BeforeTypeRemoved = RemoveFromScreen });
             foreach (string removedId in outcome.Removed) CompanionCatalog.Forget(removedId);
-            string said = CatalogTickInstall.CancelText(entryId, outcome, library);
-            _status.Text = PaneText.Short(said.Split('\n')[0]);
-            if (outcome.Damaged || outcome.Left.Count > 0) Inform("Remove unfinished download", said);
+            string result = CatalogTickInstall.CancelTextAfterSurvey(entryId, outcome, library);
+            string firstLine = result.Split('\n')[0];
+            _status.Text = outcome.Error != null ? firstLine : PaneText.Short(firstLine);
+            if (outcome.Damaged || outcome.Left.Count > 0 || outcome.RecoveryActions.Count > 0 || outcome.Error != null)
+            {
+                string details = outcome.RecoveryActions.Count == 0 ? result : CatalogTickInstall.CancelText(entryId, outcome, library);
+                Inform("Remove unfinished download", details);
+            }
             Reload();
         }
 

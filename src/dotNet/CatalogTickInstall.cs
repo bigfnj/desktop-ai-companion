@@ -161,6 +161,7 @@ namespace DesktopAICompanion
         /// <summary>The catalog entry the folder belongs to: itself, or for a Member the main entry whose record names it.</summary>
         public string Entry = "";
         public string Reason = "";
+        public string ReadableStandIn;
 
         public override string ToString() { return Kind + (Entry.Length > 0 ? " " + Entry : "") + (Reason.Length > 0 ? " (" + Reason + ")" : ""); }
     }
@@ -183,6 +184,7 @@ namespace DesktopAICompanion
         /// wrote it (N-audit-1201-F-C36, round 4).</summary>
         ProvenInConflict,
         RecordInConflict,
+        StandInWithoutRecord,
     }
 
     /// <summary>One file or folder left in the library, by its path relative to the library ("fox\notes.txt").</summary>
@@ -518,6 +520,9 @@ namespace DesktopAICompanion
                 if (act.Now != null && act.Now.State == CatalogFileState.Hashed) Expected = act.Now;
                 if (!displaced) return "the record could not be written: " + act;
                 if (!Displaced) return "the app could not confirm whether the record was replaced (" + act + "); the entry is in conflict";
+                if (act.Result == CatalogActResult.Conflict && act.Now != null && act.Now.State == CatalogFileState.Hashed &&
+                    string.Equals(act.Now.Hash, CompanionProvenance.HashBytes(bytes), StringComparison.OrdinalIgnoreCase))
+                    return "the app verified the new record, but could not account for the earlier version (" + act + "); the entry is in conflict";
                 if (act.Result == CatalogActResult.Conflict)
                     return "the record was replaced, but the app could not verify the result (" + act + "); the entry is in conflict";
                 return "the record was replaced and its backup was kept (" + act + "); the entry is in conflict";
@@ -1071,7 +1076,12 @@ namespace DesktopAICompanion
             // by that read failure.
             foreach (string name in family)
                 if (IsRecordStandIn(name))
-                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = StandInProblem(name, familyFiles.Contains(name), StandInSeen(libraryRoot, id, name, familyFiles)) };
+                {
+                    CatalogFileObservation seen = StandInSeen(libraryRoot, id, name, familyFiles);
+                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id,
+                        Reason = StandInProblem(name, familyFiles.Contains(name), seen),
+                        ReadableStandIn = seen != null && seen.State == CatalogFileState.Hashed ? name : null };
+                }
             if (family.Count > 0)
                 return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = "its folder holds " + string.Join(", ", family.ToArray()) + " and no record" };
 
@@ -1715,6 +1725,9 @@ namespace DesktopAICompanion
                 case CatalogLeftReason.InUse: return "in use by another program; try again when it is closed";
                 case CatalogLeftReason.Link: return "a folder or a link, not a file the app wrote";
                 case CatalogLeftReason.RecordInConflict: return "the app's record reads whole, but " + detail;
+                case CatalogLeftReason.StandInWithoutRecord:
+                    return (string.Equals(detail, ConflictFileName, StringComparison.OrdinalIgnoreCase) ?
+                        "a file at the conflict marker's name" : "a file at an earlier catalog record name") + "; the app has no record of who wrote it";
                 case CatalogLeftReason.RecordDamaged: return "the app's record of what it installed, which is damaged: " + (detail ?? "");
                 case CatalogLeftReason.NotYetRemoved: return "written by the app and still as it wrote it, not removed yet because the removal stopped first; running it again removes it if it is still unchanged";
                 case CatalogLeftReason.Unrecognised: return "named like one of the app's record files, but the app has no record of where it came from";
@@ -1824,7 +1837,7 @@ namespace DesktopAICompanion
             return RemovalAfterRecovery(outcome, CancelTextAfterSurvey(id, outcome, libraryRoot));
         }
 
-        private static string CancelTextAfterSurvey(string id, TickInstallOutcome outcome, string libraryRoot)
+        internal static string CancelTextAfterSurvey(string id, TickInstallOutcome outcome, string libraryRoot)
         {
             if (outcome.Damaged && outcome.RecordInConflict)
                 return "Nothing was removed. The record of what the app installed for “" + id + "” reads whole, but " + outcome.DamagedReason +
@@ -2071,12 +2084,15 @@ namespace DesktopAICompanion
                     continue;
                 }
                 string name = listed.Path.Substring(id.Length + 1);
-                bool topFile = name.IndexOf('\\') < 0 && !listed.Folder && listed.Reason.Length == 0;
-                // A directory can be listed by a child instead of by its own name. It occupies the recorded
-                // main path, so the fallback for rows missing from the listing must not schedule it for removal.
-                if (isEntry && !topFile && (string.Equals(name, FileName, StringComparison.OrdinalIgnoreCase) ||
-                    name.StartsWith(FileName + "\\", StringComparison.OrdinalIgnoreCase)))
-                    seen.Add(id + "/" + FileName);
+                int separator = name.IndexOf('\\');
+                bool topFile = separator < 0 && !listed.Folder && listed.Reason.Length == 0;
+                // A child in the listing establishes that its top-level name is occupied. The missing-row
+                // fallback must not schedule that name even when the recorded file was a stamp or a helper.
+                if (!topFile)
+                {
+                    string top = separator < 0 ? name : name.Substring(0, separator);
+                    seen.Add(id + "/" + top);
+                }
                 if (isEntry && topFile && string.Equals(name, RecordFileName, StringComparison.OrdinalIgnoreCase)) continue;
                 if (isEntry && topFile && temporaries != null && IsRecordTemporary(name))
                 {
@@ -2770,6 +2786,9 @@ namespace DesktopAICompanion
                     outcome.Refusal = RecordProblemWithoutFile(plan);
                 else if (plan.Record.Status == CatalogRecordStatus.Unreadable)
                     outcome.Refusal = "the record of what the app installed could not be read (" + plan.RecordProblem + ")";
+                else if (plan.Record.Status == CatalogRecordStatus.Absent)
+                    outcome.Refusal = "the app found no install record, and " + (plan.SetAsideFile == null ?
+                        plan.RecordProblem : "its folder holds a file at the name " + plan.SetAsideFile);
                 else outcome.Refusal = "the record of what the app installed is damaged (" + plan.RecordProblem + ")";
                 return false;
             }
@@ -3245,7 +3264,7 @@ namespace DesktopAICompanion
                 }
                 Step(seams, "survey:damaged:" + entry);
                 outcome.Damaged = true;
-                outcome.DamagedReason = kind.Reason;
+                outcome.DamagedReason = kind.ReadableStandIn == null ? kind.Reason : "its folder holds a file at the name " + kind.ReadableStandIn;
                 // A record that reads whole is damaged only by an unresolved replace (KindOf), and still proves which files
                 // the app wrote in every folder it names (N-audit-1201-F-C36, round 4: every other file was called one the
                 // app cannot show it wrote, and other folders unidentifiable). The list is Show what stays' list for every
@@ -3910,6 +3929,8 @@ namespace DesktopAICompanion
                 // is listed as what it is now, never with a file's history.
                 if (seen.State == CatalogFileState.Absent) return GoneItem;
                 if (seen.State == CatalogFileState.NotAFile) return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.Link };
+                if (read.Status == CatalogRecordStatus.Absent)
+                    return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.StandInWithoutRecord, Detail = name };
                 return new CatalogLeft { Path = listed.Path, Reason = CatalogLeftReason.RecordDamaged, Detail = StandInProblem(name) };
             }
             if (listed.Reason.Length > 0 || (isEntry && IsRecordFamily(name))) return LeftFor(listed.Path, name, listed, false, false);
