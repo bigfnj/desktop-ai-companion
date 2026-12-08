@@ -581,6 +581,11 @@ namespace DesktopAICompanion
         /// <summary>Why a folder whose record family holds the conflict marker, or bl/c's record, is damaged: one wording for
         /// the card, KindOf, the plan's set-aside question and the list of what stays (N-audit-1201-F-C45, round 4).</summary>
         internal const string ConflictProblem = "an interrupted replace left it in conflict";
+        /// <summary>Why a whole record is in conflict when the one sign of it is a folder or other non-file at the intent's
+        /// name: what was observed, never a replace the app did not see (N-catalog-intent-folder-conflict-01, catfix-1207). The
+        /// app's writers make only files at that name.</summary>
+        internal const string IntentOccupiedProblem = "a folder or other item that is not a plain file occupies the name " + IntentFileName +
+            ", where the app keeps the intent of a replace";
         internal const string UnreleasedProblem = "it was written by an unreleased build";
         /// <summary>The detail of a marker stand-in listed beside a folder or other item that is not a plain file at the record's
         /// name (round 2 of the merge reconciliation, lead decision 2 on Codex F's cold review of 4e81ed86): no record stands
@@ -1172,7 +1177,7 @@ namespace DesktopAICompanion
                 // One wording for the conflict, the card's (N-audit-1201-F-C45, round 4: KindOf said "an interrupted replace
                 // of its files is unresolved" of the state its card called "an interrupted replace left it in conflict").
                 if (own.Conflict)
-                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = ConflictProblem };
+                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = ConflictReason(own) };
                 return new CatalogEntryKind { Kind = CatalogKind.Recorded, Entry = id };
             }
             if (own.Damaged) return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = own.Reason };
@@ -3918,7 +3923,7 @@ namespace DesktopAICompanion
                 List<string> family = null;
                 if (read.Status == CatalogRecordStatus.Valid)
                 {
-                    if (read.Conflict && mainAbsent) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Damaged, Reason = ConflictProblem, InConflict = true };
+                    if (read.Conflict && mainAbsent) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Damaged, Reason = ConflictReason(read), InConflict = true };
                     else if (read.Record.IsTombstone) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Tombstone, MainKept = !mainAbsent };
                     else if (read.Record.Pending != null) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Pending, Reason = read.Record.Pending.Operation };
                     if (card == null) continue;
@@ -4186,8 +4191,18 @@ namespace DesktopAICompanion
         private static string RecordProblemOf(CatalogRecordRead read)
         {
             if (read.Damaged) return read.Reason;
-            if (read.Status == CatalogRecordStatus.Valid && read.Conflict) return ConflictProblem;
+            if (read.Status == CatalogRecordStatus.Valid && read.Conflict) return ConflictReason(read);
             return null;
+        }
+
+        /// <summary>Why a record that reads whole is in conflict, as <paramref name="read"/> observed it: a folder or other
+        /// non-file at the intent's name, with no marker and no replace rows, is said as that (<see cref="IntentOccupiedProblem"/>);
+        /// every other conflict keeps <see cref="ConflictProblem"/>. One rule for the card, KindOf (so Uninstall) and Show what
+        /// stays' record row (N-catalog-intent-folder-conflict-01, catfix-1207).</summary>
+        internal static string ConflictReason(CatalogRecordRead read)
+        {
+            bool onlyOccupied = !read.ConflictMarkerPresent && !read.ListedReplace && read.IntentState == CatalogFileState.NotAFile;
+            return onlyOccupied ? IntentOccupiedProblem : ConflictProblem;
         }
 
         /// <summary>A file a valid record's row proves the app wrote, as Show what stays finds it now (N-audit-1201-F-C36,

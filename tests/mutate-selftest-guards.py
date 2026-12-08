@@ -39489,7 +39489,7 @@ CASES += (
      )),
     ("w2-catalog: F-C45 KindOf words a record in conflict unlike its card again",
      W2_CATALOG_INSTALL,
-     b"                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = ConflictProblem };\n",
+     b"                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = ConflictReason(own) };\n",
      b'                    return new CatalogEntryKind { Kind = CatalogKind.Damaged, Entry = id, Reason = "an interrupted replace of its files is unresolved" };\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      # Measured (w2-catalog round 5, r5-mutate-lane): a 2-label owner. Round 5's one-read leg checks the survey's
@@ -40516,8 +40516,8 @@ CASES += (
      "catalog install: freshness distinguishes a whole conflict, a missing record, a folder, a read failure and invalid content"),
     ("w2-catalog: F-C45 the card is not told its record reads whole in conflict (w2 r11)",
      W2_CATALOG_INSTALL,
-     b'Reason = ConflictProblem, InConflict = true };\n',
-     b'Reason = ConflictProblem, InConflict = id.Length == 0 };\n',
+     b'Reason = ConflictReason(read), InConflict = true };\n',
+     b'Reason = ConflictReason(read), InConflict = id.Length == 0 };\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      W2_R11_CONFLICT),
     ("w2-catalog: F-C45 the pane heads a record that reads whole in conflict as damaged again (w2 r11)",
@@ -41884,6 +41884,27 @@ CASES += (
      b"            read.ConflictMarkerPresent = CatalogFiles.Observe(Path.Combine(folder, ConflictFileName)).State != CatalogFileState.Absent;\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: catfix-1207 O2 "),
+    # A folder at the intent's name said as an interrupted replace again, at each of the three places that say it, each alone:
+    # the card, Show what stays' record row, and KindOf (RECORDS-READ-codexe F-D09: the record row graded separately, KindOf
+    # checked directly).
+    ("catfix-1207: N-catalog-intent-folder-conflict-01 the card says a folder at the intent name is an interrupted replace",
+     CATFIX_1207_TICK,
+     b"Reason = ConflictReason(read), InConflict = true };",
+     b"Reason = ConflictProblem, InConflict = true };",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): catfix-1207 I1 "),
+    ("catfix-1207: N-catalog-intent-folder-conflict-01 Show what stays' record row says a folder at the intent name is an interrupted replace",
+     CATFIX_1207_TICK,
+     b"read.Conflict) return ConflictReason(read);",
+     b"read.Conflict) return ConflictProblem;",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): catfix-1207 I2 "),
+    ("catfix-1207: N-catalog-intent-folder-conflict-01 KindOf says a folder at the intent name is an interrupted replace",
+     CATFIX_1207_TICK,
+     b"Reason = ConflictReason(own) };",
+     b"Reason = ConflictProblem };",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): catfix-1207 I3 "),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

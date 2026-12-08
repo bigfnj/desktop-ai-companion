@@ -1068,6 +1068,79 @@ namespace DesktopAICompanion
                 duringShown == staleText && duringReplaced &&
                 afterShown == staleText && afterReplaced && afterShown.IndexOf("later.txt", StringComparison.Ordinal) < 0 &&
                 CatalogTickInstall.KindOf(keptStale, library).Kind == CatalogKind.Recorded);
+            ok &= IntentFolderLegs(sb, pane, uninstall, library, install, informed, tombCardOf, buttonNamed);
+            return ok;
+        }
+
+        /// <summary>catfix-1207 legs for N-catalog-intent-folder-conflict-01 on a whole record with a folder at the intent's
+        /// name and no marker: the real card (I1), Show what stays' record row through the card's own button (I2) and KindOf
+        /// (I3) say what occupies the name, never an interrupted replace; Uninstall with the main file present keeps its
+        /// refusal naming the intent's name (control, RECORDS-READ-codexe F-D09); a real conflict marker keeps ConflictProblem
+        /// in all three (control).</summary>
+        private static bool IntentFolderLegs(StringBuilder sb, Wpf.CompanionsPaneControl pane, MethodInfo uninstall, string library,
+            Func<string, string> install, List<string> informed, Func<string, Border> cardOf, Func<Border, string, Button> buttonNamed)
+        {
+            bool ok = true;
+            MethodInfo reload = typeof(Wpf.CompanionsPaneControl).GetMethod("Reload", BindingFlags.Instance | BindingFlags.NonPublic);
+            const string id = "dp-wpf-cat-intent-folder";
+            string dir = Path.Combine(library, id);
+            string installed = install(id);
+            string main = Path.Combine(dir, CatalogTickInstall.FileName), intent = Path.Combine(dir, CatalogTickInstall.IntentFileName);
+            string marker = Path.Combine(dir, CatalogTickInstall.ConflictFileName);
+            byte[] mainBytes = File.Exists(main) ? File.ReadAllBytes(main) : new byte[0];
+            byte[] recordBytes = File.ReadAllBytes(Path.Combine(dir, CatalogTickInstall.RecordFileName));
+            Directory.CreateDirectory(intent);
+            string kindWithMain = CatalogTickInstall.KindOf(id, library).Reason;
+
+            // Control: Uninstall with the main file present stops at its recovery look, which names the occupied intent name.
+            informed.Clear();
+            uninstall.Invoke(pane, new object[] { id, "Intent folder" });
+            string uninstallSaid = informed.Count > 0 ? informed[informed.Count - 1] : "";
+            bool uninstallKept = File.Exists(main) && Directory.Exists(intent) &&
+                CompanionProvenance.HashFile(main) == CompanionProvenance.HashBytes(mainBytes) &&
+                CompanionProvenance.HashFile(Path.Combine(dir, CatalogTickInstall.RecordFileName)) == CompanionProvenance.HashBytes(recordBytes);
+
+            File.Delete(main);
+            reload.Invoke(pane, null);
+            Border card = cardOf(id);
+            string cardText = card == null ? "no card" : string.Join(" ", TextOf(card).ToArray());
+            informed.Clear();
+            Button show = buttonNamed(card, "Show what stays");
+            if (show != null) show.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            string staysShown = informed.Count > 0 ? informed[informed.Count - 1] : "nothing shown";
+            string kindNoMain = CatalogTickInstall.KindOf(id, library).Reason;
+
+            // Control: a real conflict marker beside the same whole record.
+            Directory.Delete(intent);
+            File.WriteAllText(marker, "conflict");
+            reload.Invoke(pane, null);
+            Border markerCard = cardOf(id);
+            string markerText = markerCard == null ? "no card" : string.Join(" ", TextOf(markerCard).ToArray());
+            informed.Clear();
+            Button markerShow = buttonNamed(markerCard, "Show what stays");
+            if (markerShow != null) markerShow.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            string markerShown = informed.Count > 0 ? informed[informed.Count - 1] : "nothing shown";
+            string kindMarker = CatalogTickInstall.KindOf(id, library).Reason;
+            File.Delete(marker);
+
+            string occupied = CatalogTickInstall.IntentOccupiedProblem;
+            string recordRow = "- " + id + "\\" + CatalogTickInstall.RecordFileName + " (the app's record reads whole, but ";
+            ok &= Check(sb, "catalog uninstall (pane): catfix-1207 I1 a whole record with a folder at the intent name and no main file has a card that says what occupies the name, never an interrupted replace; a marker's card keeps the conflict (" +
+                (installed ?? "installed") + "; " + cardText + " | " + markerText + ")",
+                installed == null && card != null &&
+                cardText.IndexOf("The record of what the app installed for “" + id + "” reads whole, but " + occupied + ".", StringComparison.Ordinal) >= 0 &&
+                cardText.IndexOf(CatalogTickInstall.ConflictProblem, StringComparison.Ordinal) < 0 &&
+                markerCard != null && markerText.IndexOf("reads whole, but " + CatalogTickInstall.ConflictProblem + ".", StringComparison.Ordinal) >= 0);
+            ok &= Check(sb, "catalog uninstall (pane): catfix-1207 I2 Show what stays on that card lists the record with what occupies the intent name, never an interrupted replace; a marker's record row keeps the conflict (" +
+                staysShown.Replace("\n", " ") + " | " + markerShown.Replace("\n", " ") + ")",
+                staysShown.IndexOf(recordRow + occupied + ")\n", StringComparison.Ordinal) >= 0 &&
+                staysShown.IndexOf(CatalogTickInstall.ConflictProblem, StringComparison.Ordinal) < 0 &&
+                markerShown.IndexOf(recordRow + CatalogTickInstall.ConflictProblem + ")\n", StringComparison.Ordinal) >= 0);
+            ok &= Check(sb, "catalog uninstall (pane): catfix-1207 I3 KindOf gives what occupies the intent name with and without the main file, a marker keeps the conflict, and Uninstall with the main file present names the intent name and removes nothing (" +
+                kindWithMain + " | " + kindNoMain + " | " + kindMarker + " | " + uninstallSaid.Split('\n')[0] + ")",
+                kindWithMain == occupied && kindNoMain == occupied && kindMarker == CatalogTickInstall.ConflictProblem &&
+                uninstallSaid.IndexOf(CatalogTickInstall.IntentFileName, StringComparison.Ordinal) >= 0 &&
+                uninstallSaid.IndexOf(CatalogTickInstall.ConflictProblem, StringComparison.Ordinal) < 0 && uninstallKept);
             return ok;
         }
 
