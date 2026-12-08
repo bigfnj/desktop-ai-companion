@@ -34697,7 +34697,8 @@ CASES += (
         'catalog install: 3 identical bytes the app cannot show it wrote adopt nothing: the install asks, writes nothing without a yes, the folder stays NotCatalog, an identical helper elsewhere is untouched',
         'catalog install: 5 a crash between a write and its row leaves that file unproven: the retry asks exactly one question, naming it',
         'catalog install: R4 a set-aside then a plan that changed before Execute still says where the record was set aside',
-     )),
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: catfix-1207 U1 ", "catalog install: catfix-1207 U2 ", "catalog install: catfix-1207 SA1 ", "catalog install: catfix-1207 SA2 ", "catalog install: catfix-1207 O1 ", "catalog install: catfix-1207 O2 ")),
     ('bl/c: an operation opened over an interrupted one forgets its writes (re-review 4)',
      # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine). Also design 4.1 item 5's mutant (the operation's record starts its rows from the plan).
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
@@ -34751,7 +34752,8 @@ CASES += (
         'catalog install: F-C36 a destructive card whose entry now shows another card',
         'catalog install: F-C36 a stale card is refused before any recovery',
         'catalog install: F-C36 an uninstall or cancel of a record in conflict lists what that record proves',
-     )),
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: catfix-1207 C1 ")),
     ('bl/c: a cancel leaves its emptied folder behind (re-review 4)',
      # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine).
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
@@ -35322,7 +35324,9 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      ('catalog install: R4 a download stopped by a set-aside that left its copy names it, and never says nothing was changed',
-      "catalog install: F-C36 R9 a set-aside of a record that read whole in conflict that left its copy says what the question was about and only the boundary that holds")),
+      "catalog install: F-C36 R9 a set-aside of a record that read whole in conflict that left its copy says what the question was about and only the boundary that holds",
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: R11 a download stopped by a set-aside that left its copy says the selected record was not set aside")),
     ('bl/c r12: Ask does not say what a failed set-aside left',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'                    if (kept != null) outcome.SetAsideLeft = plan.Entry + "\\\\" + kept;\n',
@@ -35338,7 +35342,9 @@ CASES += (
      b'',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
-     'catalog install: R4 a set-aside then a plan that changed before Execute still says where the record was set aside'),
+     ('catalog install: R4 a set-aside then a plan that changed before Execute still says where the record was set aside',
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: catfix-1207 SA2 ")),
     ('bl/c r12: the plain delete takes companions off the screen before it is admitted',
      os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
      b'            string directory = CompanionProvenance.SafeLibraryDirectory(typeId, libraryRoot);\n'
@@ -35714,7 +35720,8 @@ CASES += (
         'catalog install: F-C36 R10 the completed answer after a set-aside with a marker that stayed',
         'catalog install: R10 a set-aside then a plan that changed before Execute is said whole',
         'catalog install: F-C36 R10 a stale plan after a set-aside whose conflict marker stayed',
-     )),
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: catfix-1207 SA1 ")),
     ('bl/c r6 pane: the plain-folder delete takes no lease',
      os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
      b'            IDisposable lease = CatalogTickInstall.AcquireLease(libraryRoot);\n'
@@ -35781,7 +35788,8 @@ CASES += (
         "catalog uninstall (pane): 1 the pane's uninstall keeps the main file edited during its question, a sidecar and a set-aside record, and says so",
         'catalog uninstall (pane): R3 an uninstall that stops part way shows every file it left, the sidecar included',
         'catalog uninstall (pane): A6 a kept file leaves a tombstone card with Clear and Show what was kept',
-     )),
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog uninstall (pane): catfix-1207 E1 ", "catalog uninstall (pane): catfix-1207 K1 ")),
     ('bl/c r5 pane: A5 the result dialog has no Copy list',
      os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
      b'            buttons.Children.Add(copy);\n',
@@ -35802,7 +35810,9 @@ CASES += (
      b'            if (unfinished.State == (CatalogUnfinishedState)99)\n            {\n                var show = ',
      HOST_CSPROJ, HOST_DLL,
      "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     'catalog uninstall (pane): A6 a kept file leaves a tombstone card'),
+     ('catalog uninstall (pane): A6 a kept file leaves a tombstone card',
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog uninstall (pane): catfix-1207 E1 ", "catalog uninstall (pane): catfix-1207 K1 ", "catalog uninstall (pane): catfix-1207 K2 ", "catalog uninstall (pane): catfix-1207 K3 ")),
     # ---- lane bl/c r5 ----
     # The proven-files removal rule's engine (design 4.1 items 1-10, scope S1-S5, amendments A1, A2, A6, A7 and the
     # adopted set-aside reservation; marathon-1201 tick lane, round two). Each mutant takes away one proof or one keeping
@@ -35871,7 +35881,8 @@ CASES += (
         "catalog install: 2 an interruption before the first write adopts nothing: a cancel keeps and lists the planned helper's exact bytes; WITNESS after the helper's row it removes it",
         'catalog install: 5 a crash between a write and its row leaves that file unproven: the retry asks exactly one question, naming it',
         "catalog install: A7 a member replace whose file changed before reconciliation keeps the backup and drops that file's row",
-     )),
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: catfix-1207 U1 ", "catalog install: catfix-1207 U2 ")),
     ("bl/c r5: 4 a raced replace's kept copy is not listed",
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'            if (act.Kept != null)\n'
@@ -35903,7 +35914,9 @@ CASES += (
      b'                Step(seams, "record:after-write:" + (w.Name == FileName ? w.Id : w.File));\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
-     'catalog install: 5 a crash between a write and its row leaves that file unproven'),
+     ('catalog install: 5 a crash between a write and its row leaves that file unproven',
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: catfix-1207 U1 ", "catalog install: catfix-1207 U2 ", "catalog install: catfix-1207 U3 ", "catalog install: catfix-1207 U4 ")),
     ('bl/c r5: 5 the migrated stamp rows are dropped when the record opens',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'                if (plan.ValidRecord == null) foreach (CatalogWrittenRow r in plan.LegacyRows) record.Written.Add(r.Clone());\n',
@@ -36104,7 +36117,8 @@ CASES += (
         'catalog install: R3 an uninstall that stops part way says why once and lists every file it left, the sidecar included',
         'catalog install: R3 a cancel that stops part way lists every file it left',
         'catalog install: S4 each reason in the closed set is worded as the design says',
-     )),
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: catfix-1207 T1 ")),
     ('bl/c r5: S5 another copy of the pack is planned for removal again',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'                        { plan.Shadowed.Add(w.Key + ": " + holder.TypeId); break; }\n',
@@ -39143,7 +39157,8 @@ CASES += (
         "catalog install: F-C36 a card that outlives what it showed removes nothing",
         "catalog install: F-C36 a destructive card whose entry now shows another card",
         "catalog install: F-C36 a stale card is refused before any recovery",
-     )),
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: catfix-1207 C1 ")),
     ("w2-catalog: F-C36 the unfinished card looks its entry up again at the click",
      W2_CATALOG_PANE,
      b"            else remove.Click += delegate { RemoveUnfinished(entryId, token); };\n",
@@ -39237,13 +39252,16 @@ CASES += (
         "catalog uninstall (pane): F-C36 a set-aside card's Show what stays changes nothing and lists what stays",
         "catalog uninstall (pane): F-C45 a mixed-case marker without a record is named on the card and in Show what stays",
         "catalog uninstall (pane): R5 a conflict card clicked after the conflict cleared says the entry changed",
-     )),
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog uninstall (pane): catfix-1207 K4 ", "catalog uninstall (pane): catfix-1207 I2 ")),
     ("w2-catalog: F-C36 the card token no longer binds the state the card shows",
      W2_CATALOG_INSTALL,
      b'                card.Token = card.State + "|" + TokenOf(read, family)\n',
      b"                card.Token = TokenOf(read, family)\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C36 a destructive card whose entry now shows another card removes nothing and recovers nothing"),
+     ("catalog install: F-C36 a destructive card whose entry now shows another card removes nothing and recovers nothing",
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: catfix-1207 C1 ")),
     ("w2-catalog: F-C45 the leftovers removal reads the record a second time",
      W2_CATALOG_INSTALL,
      b"                    var proven = new CatalogRecordRead { Status = CatalogRecordStatus.Absent };\n",
@@ -39862,7 +39880,9 @@ CASES += (
      b"                    \". The app stopped there, before installing or updating any of the companion's files.\";\n",
      b"                    \". Nothing else was changed.\";\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C36 R8 a stopped set-aside says it stopped before installing or updating any companion file"),
+     ("catalog install: F-C36 R8 a stopped set-aside says it stopped before installing or updating any companion file",
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: R11 a set-aside whose fresh record could not be taken back is said as done")),
     ("w2-catalog: F-C36 a stopped set-aside calls a record that read whole in conflict damaged again (r8)",
      W2_CATALOG_INSTALL,
      b"                outcome.SetAsideInConflict = plan.Record != null && plan.Record.Status == CatalogRecordStatus.Valid && plan.Record.Conflict;\n",
@@ -39924,7 +39944,9 @@ CASES += (
      b"plan.RecordProblem = StandInProblem(name, familyFiles.Contains(name), seen);\n",
      b"plan.RecordProblem = StandInProblem(name, familyFiles.Contains(name), null);\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C45 R8 a plain file at a stand-in name that cannot be read is that read failure in the refusal"),
+     ("catalog install: F-C45 R8 a plain file at a stand-in name that cannot be read is that read failure in the refusal",
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: catfix-1207 O1 ", "catalog install: catfix-1207 O2 ")),
     ("w2-catalog: F-C45 Show what stays gives a stand-in file it cannot read its name's history again (r8)",
      W2_CATALOG_INSTALL,
      b"                if (seen.State == CatalogFileState.Unreadable)\n"
@@ -39995,7 +40017,9 @@ CASES += (
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      # Round 11 closing fix (r11f-p2): measured with the answers compared whole (F3); R6 reads the answer too.
      (W2_R10F_ANSWER, W2_R10F_STALE, W2_R10F_STALE_MARKER, W2_R10F_R6,
-      "catalog-followups: observed earlier marker is described in the past after Ask alone declines replacement")),
+      "catalog-followups: observed earlier marker is described in the past after Ask alone declines replacement",
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: catfix-1207 SA1 ")),
     ("w2-catalog: F-C36 a completed set-aside's refusal says nothing else was changed again (w2 r9)",
      W2_CATALOG_INSTALL,
      b'                    ". " + StoppedBefore + ": " + outcome.Refusal + ".";\n',
@@ -40003,19 +40027,25 @@ CASES += (
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      # Round 11 closing fix (r11f-p2): measured with the answers compared whole (F3); R6 reads the answer too.
      (W2_R10F_ANSWER, W2_R10F_STALE, W2_R10F_STALE_MARKER, W2_R10F_R6,
-      "catalog-followups: observed earlier marker is described in the past after Ask alone declines replacement")),
+      "catalog-followups: observed earlier marker is described in the past after Ask alone declines replacement",
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: catfix-1207 SA1 ")),
     ("w2-catalog: F-C36 a set-aside that left its copy calls a record in conflict damaged again (w2 r9)",
      W2_CATALOG_INSTALL,
      b'                return SetAsideSubject(display, outcome) + " was copied, but " + outcome.Refusal + ". " + StoppedBefore + ".";\n',
      b'                return "The damaged record of " + display + " was copied, but " + outcome.Refusal + ". " + StoppedBefore + ".";\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     W2_R9_LEFT),
+     (W2_R9_LEFT,
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: R11 a download stopped by a set-aside that left its copy says the selected record was not set aside")),
     ("w2-catalog: F-C36 a set-aside that left its copy says nothing else was changed again (w2 r9)",
      W2_CATALOG_INSTALL,
      b'                return SetAsideSubject(display, outcome) + " was copied, but " + outcome.Refusal + ". " + StoppedBefore + ".";\n',
      b'                return SetAsideSubject(display, outcome) + " was copied, but " + outcome.Refusal + ". Nothing else was changed.";\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     W2_R9_LEFT),
+     (W2_R9_LEFT,
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: R11 a download stopped by a set-aside that left its copy says the selected record was not set aside")),
     ("w2-catalog: F-C36 Execute does not carry what the set-aside was about (w2 r9)",
      W2_CATALOG_INSTALL,
      # Re-anchored by catfix-1207: the carry is a block now, with the stand-in carried beside it; the mutant is the same.
@@ -40029,7 +40059,9 @@ CASES += (
      b'            return "The damaged record of " + display + " was set aside as " + outcome.SetAsideAs + MarkerClause(outcome) + ". ";\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      # Round 11 closing fix (r11f-p1): the error after a set-aside is compared whole now, set-aside sentence and all.
-     (W2_R10F_PREFIX, W2_R10F_ERROR)),
+     (W2_R10F_PREFIX, W2_R10F_ERROR,
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: catfix-1207 SA2 ")),
     # Round 10: every refusal with nothing set aside opens with this, and round 10 reads five of them whole.
     ("w2-catalog: F-C36 a download stopped with nothing set aside says nothing was changed again (w2 r9)",
      W2_CATALOG_INSTALL,
@@ -40525,7 +40557,9 @@ CASES += (
      b'                    text = unfinished.InConflict\n',
      b'                    text = unfinished.InConflict && entryId.Length == 0\n',
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     W2_R11_CONFLICT_CARD),
+     (W2_R11_CONFLICT_CARD,
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog uninstall (pane): catfix-1207 I1 ")),
     ("w2-catalog: F-C45 a pack's other folder whose record could not be read is said with another reason again (w2 r11)",
      W2_CATALOG_INSTALL,
      b'                        : otherRead.Status == CatalogRecordStatus.Unreadable ? "holds a record',
@@ -41099,7 +41133,9 @@ CASES += (
      "else if (absent)\n                opening".encode("utf-8"),
      "else if (absent && string.Equals(plan.SetAsideFile, ConflictFileName, StringComparison.OrdinalIgnoreCase))\n                opening".encode("utf-8"),
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog-followups: recovery question names the absent record and the selected legacy file"),
+     ("catalog-followups: recovery question names the absent record and the selected legacy file",
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: catfix-1207 SA1 ", "catalog install: catfix-1207 SA2 ", "catalog install: catfix-1207 O1 ")),
     ("catalog-followups: recovery hardcodes the display name in the whole-record consent",
      W2_CATALOG_INSTALL,
      "opening = \"The record of what the app installed for “\" + display + \"” reads whole, but \"".encode("utf-8"),
@@ -41369,7 +41405,9 @@ CASES += (
      b"string readFailure = plan.Record.Status == CatalogRecordStatus.Absent\n                        ? \"the app found no install record, and \" + plan.RecordProblem",
      b"string readFailure = plan.Record.Status == CatalogRecordStatus.Absent\n                        ? \"the record of what the app installed for \" + display + \" could not be read (\" + plan.RecordProblem + \")\"",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     "catalog install: F-C45 R8 a plain file at a stand-in name that cannot be read is that read failure in the refusal"),
+     ("catalog install: F-C45 R8 a plain file at a stand-in name that cannot be read is that read failure in the refusal",
+      # catfix-1207 round 2, measured (runs/o2):
+      "catalog install: catfix-1207 O1 ", "catalog install: catfix-1207 O2 ")),
     ("catalog-followups: delta D2 a different readable result is reported as the verified record",
      W2_CATALOG_INSTALL,
      b"string.Equals(act.Now.Hash, CompanionProvenance.HashBytes(bytes), StringComparison.OrdinalIgnoreCase)",
