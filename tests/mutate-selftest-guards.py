@@ -41890,6 +41890,11 @@ SETREF_1207_IDENTITY = (
     "loaded module identity: a loaded module without a responder and with no Info is named by its admitted id in the tray and Preferences",
 )
 SETREF_1207_RESPONDER = "loaded module identity: a speech responder after a module whose Info getter throws keeps its own name"
+# Round 6: each identity case's own startup redirect, read through the pane's Load (throwing-neighbour, changed-id,
+# own-Info-throws, no-Info).
+SETREF_1207_ISOLATION = tuple(
+    "startup isolation: the %s identity case shows Run at startup from its own seeded scratch key" % name
+    for name in ("throwing-neighbour", "changed-id", "own-Info-throws", "no-Info"))
 CASES += (
     ("setref-1207: N-settings-unreadable-refusal-01 the store's refusal drops the unreadable file's name",
      SETREF_1207_STORE,
@@ -42087,7 +42092,9 @@ CASES += (
      b'                if (admission.Module != null) GC.KeepAlive(admission.Module.Info);\n'
      b'                string id = (admission.Id ?? "").Trim();\n',
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     (SETREF_1207_IDENTITY[0], SETREF_1207_IDENTITY[2])),
+     # Round 7, measured by exact name (r12n1, COLLATERAL with these two extra): the pane's throw also leaves those two
+     # cases' Run at startup unread, because the isolation check reads it through the pane's Load as round 6 specified.
+     (SETREF_1207_IDENTITY[0], SETREF_1207_IDENTITY[2], SETREF_1207_ISOLATION[0], SETREF_1207_ISOLATION[2])),
     # 398: the switches keyed by the live Info id again, falling back to the admitted id only when that throws, so only a
     # changed live id is caught.
     ("setref-1207: R5 the diagnostic module switches take the live Info id",
@@ -42119,24 +42126,84 @@ CASES += (
      b"                return name;\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
      (SETREF_1207_IDENTITY[2], SETREF_1207_IDENTITY[3])),
-    # ---- round 6: startup registration isolation (codexh's round-5 read) ----
-    # Neither mutant can reach the real Run key. (a) leaves the run-wide redirect in place, so the case's Load and
-    # all-fields Apply meet the run's own empty scratch key; (b) leaves no redirect, so the guard fails and no case runs.
-    ("setref-1207: R6 the identity case drops its own startup redirect",
+    # ---- round 6: startup registration isolation (codexh's round-5 read), rewritten in round 7 ----
+    # Round 7 (codexh's round-6 read): the run and each identity case now go through one guard, RunWithStartupRedirect,
+    # which claims a fresh branded parent, sets the redirect, reads it back and runs anything only when the readback is
+    # exactly the claimed key. R6 (a)'s line is gone: the case's own redirect is set by that shared guard, so dropping it
+    # alone is no longer a one-line fault. Its successor keeps what (a) proved, that the isolation check reads the case's
+    # own key and not the run-wide one, by seeding the run-wide key (a parent this run claimed) instead. No mutant below
+    # can reach the real Run key: every redirect one leaves in place names a branded key this run claimed or never created.
+    ("setref-1207: R6 the identity case seeds the run-wide key, not the key its own redirect names",
      os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
-     b"                Environment.SetEnvironmentVariable(StartupTestKeyVariable, startupKey);\n",
-     b"",
+     b"                using (var run = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ownRunKey))\n",
+     b"                using (var run = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(expectedRunKey))\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     ("startup isolation: the throwing-neighbour identity case shows Run at startup from its own seeded scratch key",
-      "startup isolation: the changed-id identity case shows Run at startup from its own seeded scratch key",
-      "startup isolation: the own-Info-throws identity case shows Run at startup from its own seeded scratch key",
-      "startup isolation: the no-Info identity case shows Run at startup from its own seeded scratch key")),
+     SETREF_1207_ISOLATION),
     ("setref-1207: R6 the run-wide startup redirect is never set",
      os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
-     b'            Environment.SetEnvironmentVariable(StartupTestKeyVariable, parent + @"\\SelfTest\\Run");\n',
+     b'                    if (!omitStartupSetForSelfTest) Environment.SetEnvironmentVariable(StartupTestKeyVariable, claimed + @"\\SelfTest\\Run");\n',
      b"",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "startup registration guard: Windows startup registration is redirected to this run's own scratch key before any case runs"),
+    # ---- round 7: the guard's own controls (codexh's round-6 read) ----
+    # Each control runs the guard in a private report against the self-test's own branded keys (a fresh parent it found
+    # absent, or an inherited redirect naming a branded key that is never created) and deletes what it made.
+    ("setref-1207: R7 the run guard accepts any scratch-shaped redirect",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b'                        StartupRedirectIsExactly(now, claimed + @"\\SelfTest\\Run")))\n',
+     b"                        IsScratchStartupKey(now)))\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "startup guard control: an inherited scratch redirect that is not the claimed key runs no case and is put back"),
+    ("setref-1207: R7 the identity case accepts any scratch-shaped run-wide redirect",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b"            if (!StartupRedirectIsExactly(runWideStartupKey, expectedRunKey))\n",
+     b"            if (!IsScratchStartupKey(runWideStartupKey))\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "startup guard control: an identity case under a redirect that is not this run's key does not run"),
+    ("setref-1207: R7 the run guard sets and reads back before its protected scope",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b"            try\n"
+     b"            {\n"
+     b"                claimed = ClaimStartupParent(sb);\n"
+     b"                if (claimed != null)\n"
+     b"                {\n"
+     b'                    sb.AppendLine("NOTE: startup registration scratch parent HKCU\\\\" + claimed);\n'
+     b'                    if (!omitStartupSetForSelfTest) Environment.SetEnvironmentVariable(StartupTestKeyVariable, claimed + @"\\SelfTest\\Run");\n'
+     b'                    StartupFault("readback");\n'
+     b"                    now = Environment.GetEnvironmentVariable(StartupTestKeyVariable);\n"
+     b"                }\n",
+     b"            {\n"
+     b"                claimed = ClaimStartupParent(sb);\n"
+     b"                if (claimed != null)\n"
+     b"                {\n"
+     b'                    sb.AppendLine("NOTE: startup registration scratch parent HKCU\\\\" + claimed);\n'
+     b'                    if (!omitStartupSetForSelfTest) Environment.SetEnvironmentVariable(StartupTestKeyVariable, claimed + @"\\SelfTest\\Run");\n'
+     b'                    StartupFault("readback");\n'
+     b"                    now = Environment.GetEnvironmentVariable(StartupTestKeyVariable);\n"
+     b"                }\n"
+     b"            }\n"
+     b"            try\n"
+     b"            {\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "startup guard control: a fault after the redirect is set puts the previous redirect back and deletes the claimed parent"),
+    ("setref-1207: R7 a failing restore skips the deletion",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b"                    Environment.SetEnvironmentVariable(StartupTestKeyVariable, previous);\n"
+     b"                }\n"
+     b'                catch (Exception ex) { ok = Check(sb, StartupRestoreLabel + " (" + ex.GetType().Name + ": " + ex.Message + ")", false); }\n'
+     b"                if (!ReleaseStartupParent(sb, claimed)) ok = false;\n",
+     b"                    Environment.SetEnvironmentVariable(StartupTestKeyVariable, previous);\n"
+     b"                    if (!ReleaseStartupParent(sb, claimed)) ok = false;\n"
+     b"                }\n"
+     b'                catch (Exception ex) { ok = Check(sb, StartupRestoreLabel + " (" + ex.GetType().Name + ": " + ex.Message + ")", false); }\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "startup guard control: a failing restore still deletes the claimed parent and fails the run"),
+    ("setref-1207: R7 the claim takes a branded parent that already existed",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b"            if (disposition != RegCreatedNewKey)\n",
+     b"            if (disposition == 0)\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "startup guard control: a branded parent that already exists is left intact and runs no case"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

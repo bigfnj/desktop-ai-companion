@@ -19,13 +19,8 @@ namespace DesktopAICompanion
             using (var stream = File.OpenRead(typeof(WpfOptionsSelfTest).Assembly.Location))
             using (var sha = System.Security.Cryptography.SHA256.Create())
                 report.AppendLine("PREFERENCES_ASSEMBLY_SHA256=" + BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", ""));
-            // No case runs unless Windows startup registration is redirected to this run's own scratch key.
-            string previousStartupKey;
-            bool redirected;
-            string startupParent = BeginStartupRedirect(report, out previousStartupKey, out redirected);
-            bool ok = false;
-            try { ok = redirected && PreferencesSelectionChecks(report); }
-            finally { ok &= EndStartupRedirect(report, startupParent, previousStartupKey); }
+            // No case runs unless Windows startup registration is redirected to a key this run claimed.
+            bool ok = RunWithStartupRedirect(report, StartupGuardLabel, startupRunKey => PreferencesSelectionChecks(report, startupRunKey));
             report.AppendLine(ok ? "RESULT=PASS" : "RESULT=FAIL");
             Console.Out.Write(report.ToString());
             try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "dp-preferences-selection.txt"), report.ToString()); }
@@ -40,29 +35,103 @@ namespace DesktopAICompanion
         // The self-test's own branded parent, one per run or case (a GUID follows), as RuntimeHardeningSelfTest names its own.
         private const string SelfTestRegistryParentPrefix = @"Software\DesktopAICompanion-SelfTest-";
 
-        /// <summary>
-        /// The run-wide startup guard (setref-1207 round 6). A Preferences Apply that posts runAtStartup calls
-        /// StartupRegistration.Set, which writes the user's real HKCU Run key unless DESKTOP_AI_COMPANION_STARTUP_TEST_KEY
-        /// redirects it, and one fixture's all-fields Apply rewrote the real entry. This points the variable at a scratch
-        /// key under a parent this run names, before any case, and checks the redirect is in effect: non-empty and not the
-        /// real Run key's path. The caller runs no case unless it is. Returns the parent, which EndStartupRedirect deletes.
-        /// </summary>
-        private static string BeginStartupRedirect(StringBuilder sb, out string previous, out bool inEffect)
+        // Seams for the guard's own controls (setref-1207 round 7); only StartupGuardControls sets them, and puts them back.
+        [ThreadStatic] private static string startupParentForSelfTest;   // the parent name the next claim tries
+        [ThreadStatic] private static string startupFaultForSelfTest;    // a guard step that throws: "readback" or "restore"
+        [ThreadStatic] private static bool omitStartupSetForSelfTest;    // the guard skips its own assignment
+
+        private static void StartupFault(string step)
         {
-            previous = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
-            string parent = SelfTestRegistryParentPrefix + Guid.NewGuid().ToString("N");
-            sb.AppendLine("NOTE: startup registration scratch parent HKCU\\" + parent);
-            Environment.SetEnvironmentVariable(StartupTestKeyVariable, parent + @"\SelfTest\Run");
-            string now = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
-            inEffect = Check(sb, StartupGuardLabel + " ('" + (now ?? "(unset)") + "')", IsScratchStartupKey(now));
-            return parent;
+            if (startupFaultForSelfTest == step) throw new InvalidOperationException("injected " + step + " fault (startup guard control)");
         }
 
-        /// <summary>Puts the previous redirect back and deletes this run's scratch parent; false if it could not.</summary>
-        private static bool EndStartupRedirect(StringBuilder sb, string parent, string previous)
+        /// <summary>
+        /// The startup guard (setref-1207 rounds 6 and 7). A Preferences Apply that posts runAtStartup calls
+        /// StartupRegistration.Set, which writes the user's real HKCU Run key unless DESKTOP_AI_COMPANION_STARTUP_TEST_KEY
+        /// redirects it, and one fixture's all-fields Apply rewrote the real entry. This claims a fresh branded parent (one
+        /// this call created, never one that was there), points the variable at a key under it, reads it back, and runs the
+        /// cases only if the readback is exactly that key: an inherited redirect, however scratch-shaped, runs nothing.
+        /// Everything after the previous value is captured is inside the protected scope. The restore and the deletion each
+        /// have their own guard, so a failing restore still deletes, and either failure is a check failure.
+        /// </summary>
+        private static bool RunWithStartupRedirect(StringBuilder sb, string guardLabel, Func<string, bool> cases)
         {
-            Environment.SetEnvironmentVariable(StartupTestKeyVariable, previous);
-            return DeleteStartupScratch(sb, parent, "startup registration guard");
+            string previous = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
+            string claimed = null, now = null;
+            bool ok = false;
+            try
+            {
+                claimed = ClaimStartupParent(sb);
+                if (claimed != null)
+                {
+                    sb.AppendLine("NOTE: startup registration scratch parent HKCU\\" + claimed);
+                    if (!omitStartupSetForSelfTest) Environment.SetEnvironmentVariable(StartupTestKeyVariable, claimed + @"\SelfTest\Run");
+                    StartupFault("readback");
+                    now = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
+                }
+                if (claimed != null && Check(sb, guardLabel + " ('" + (now ?? "(unset)") + "')",
+                        StartupRedirectIsExactly(now, claimed + @"\SelfTest\Run")))
+                    ok = cases(claimed + @"\SelfTest\Run");
+            }
+            catch (Exception ex) { ok = Check(sb, guardLabel + " (threw " + ex.GetType().Name + ": " + ex.Message + ")", false); }
+            finally
+            {
+                try
+                {
+                    StartupFault("restore");
+                    Environment.SetEnvironmentVariable(StartupTestKeyVariable, previous);
+                }
+                catch (Exception ex) { ok = Check(sb, StartupRestoreLabel + " (" + ex.GetType().Name + ": " + ex.Message + ")", false); }
+                if (!ReleaseStartupParent(sb, claimed)) ok = false;
+            }
+            return ok;
+        }
+
+        internal const string StartupRestoreLabel = "startup registration guard cleanup: the previous redirect is put back";
+        internal const string StartupClaimLabel = "startup registration guard claim: the scratch parent is a fresh branded key this run created";
+        internal const string StartupReleaseLabel = "startup registration guard cleanup: the claimed scratch parent is deleted";
+
+        // The readback is exactly the key this run claimed, compared ordinally, and that key is not the real Run key.
+        private static bool StartupRedirectIsExactly(string readback, string expected)
+        {
+            return !string.IsNullOrWhiteSpace(expected) && string.Equals(readback, expected, StringComparison.Ordinal) &&
+                IsScratchStartupKey(readback);
+        }
+
+        [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern int RegCreateKeyEx(Microsoft.Win32.SafeHandles.SafeRegistryHandle hKey, string subKey, int reserved,
+            string keyClass, int options, int samDesired, IntPtr securityAttributes, out IntPtr result, out int disposition);
+        [System.Runtime.InteropServices.DllImport("advapi32.dll")]
+        private static extern int RegCloseKey(IntPtr hKey);
+        private const int RegCreatedNewKey = 1, KeyWrite = 0x20006;
+
+        /// <summary>Claims a branded parent (the self-test's prefix and a 32-digit GUID, nothing else) in one step: the
+        /// key is created and Windows says whether this call created it. A key that was already there is left intact and
+        /// nothing is returned, so no case runs and nothing is deleted.</summary>
+        private static string ClaimStartupParent(StringBuilder sb)
+        {
+            string parent = startupParentForSelfTest ?? SelfTestRegistryParentPrefix + Guid.NewGuid().ToString("N");
+            if (!IsSelfTestParentName(parent))
+            {
+                Check(sb, StartupClaimLabel + " (refused '" + parent + "', which is not the self-test's branded name)", false);
+                return null;
+            }
+            IntPtr key;
+            int disposition;
+            int status = RegCreateKeyEx(Microsoft.Win32.Registry.CurrentUser.Handle, parent, 0, null, 0, KeyWrite, IntPtr.Zero,
+                out key, out disposition);
+            if (status != 0)
+            {
+                Check(sb, StartupClaimLabel + " (HKCU\\" + parent + " could not be created, error " + status + ")", false);
+                return null;
+            }
+            RegCloseKey(key);
+            if (disposition != RegCreatedNewKey)
+            {
+                Check(sb, StartupClaimLabel + " (HKCU\\" + parent + " already existed and is left intact)", false);
+                return null;
+            }
+            return parent;
         }
 
         // Non-empty and not the real Run key's path, compared trimmed and case-insensitively.
@@ -73,37 +142,119 @@ namespace DesktopAICompanion
                 StringComparison.OrdinalIgnoreCase);
         }
 
-        /// <summary>Deletes a scratch parent this self-test named (the branded prefix and a 32-digit GUID, nothing else)
-        /// and says if any of it is left.</summary>
-        private static bool DeleteStartupScratch(StringBuilder sb, string parent, string label)
+        private static bool IsSelfTestParentName(string parent)
         {
             string suffix = parent != null && parent.StartsWith(SelfTestRegistryParentPrefix, StringComparison.Ordinal)
                 ? parent.Substring(SelfTestRegistryParentPrefix.Length) : "";
-            if (suffix.Length != 32 || !suffix.All(Uri.IsHexDigit))
-            {
-                sb.AppendLine("EXC: " + label + ": refused to delete '" + parent + "', which this self-test did not name");
-                return false;
-            }
+            return suffix.Length == 32 && suffix.All(Uri.IsHexDigit);
+        }
+
+        /// <summary>Deletes a parent ClaimStartupParent created (null: nothing was claimed, so nothing is deleted) and
+        /// says if any of it is left, as a check failure.</summary>
+        private static bool ReleaseStartupParent(StringBuilder sb, string claimed)
+        {
+            if (claimed == null) return true;
             try
             {
-                Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);
-                using (var left = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false))
-                {
-                    if (left == null) return true;
-                    sb.AppendLine("EXC: " + label + ": scratch key HKCU\\" + parent + " was left behind");
-                    return false;
-                }
+                Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(claimed, false);
+                using (var left = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(claimed, false))
+                    return left == null || Check(sb, StartupReleaseLabel + " (HKCU\\" + claimed + " was left behind)", false);
             }
             catch (Exception ex)
             {
-                sb.AppendLine("EXC: " + label + " cleanup: " + ex.GetType().Name + ": " + ex.Message);
-                return false;
+                return Check(sb, StartupReleaseLabel + " (HKCU\\" + claimed + ": " + ex.GetType().Name + ": " + ex.Message + ")", false);
             }
+        }
+
+        internal const string StartupInheritedControlLabel =
+            "startup guard control: an inherited scratch redirect that is not the claimed key runs no case and is put back";
+        internal const string StartupReadbackFaultControlLabel =
+            "startup guard control: a fault after the redirect is set puts the previous redirect back and deletes the claimed parent";
+        internal const string StartupRestoreFaultControlLabel =
+            "startup guard control: a failing restore still deletes the claimed parent and fails the run";
+        internal const string StartupOwnershipControlLabel =
+            "startup guard control: a branded parent that already exists is left intact and runs no case";
+        internal const string StartupCaseExactControlLabel =
+            "startup guard control: an identity case under a redirect that is not this run's key does not run";
+
+        /// <summary>
+        /// Controls for the startup guard itself (setref-1207 round 7, codexh's round-6 read), each in a private report. Every
+        /// key involved is the self-test's own: a branded parent with a fresh GUID that each control finds absent first,
+        /// and an inherited redirect naming a branded key that is never created. Never the real Run key.
+        /// </summary>
+        private static bool StartupGuardControls(StringBuilder sb, string runKey)
+        {
+            string never = SelfTestRegistryParentPrefix + Guid.NewGuid().ToString("N") + @"\SelfTest\Run";
+            bool ok = StartupGuardControl(sb, StartupInheritedControlLabel, runKey, inherited: never, omitSet: true);
+            ok &= StartupGuardControl(sb, StartupReadbackFaultControlLabel, runKey, fault: "readback");
+            ok &= StartupGuardControl(sb, StartupRestoreFaultControlLabel, runKey, fault: "restore");
+            ok &= StartupGuardControl(sb, StartupOwnershipControlLabel, runKey, preExisting: true);
+            // The case-level check: an identity case handed a key that is not the run-wide redirect refuses before it seeds.
+            var inner = new StringBuilder();
+            bool ran = LoadedModuleIdentityCase(inner, IdentityKind.ChangedId, never);
+            string after = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
+            ok &= Check(sb, StartupCaseExactControlLabel + " (returned " + ran + ", redirect after '" + after + "')",
+                !ran && inner.ToString().Contains("(not run: the run-wide startup redirect is not this run's key)") &&
+                !inner.ToString().Contains("PASS: ") && after == runKey);
+            return ok;
+        }
+
+        private static bool StartupGuardControl(StringBuilder sb, string label, string runKey, string inherited = null,
+            bool omitSet = false, string fault = null, bool preExisting = false)
+        {
+            string parent = SelfTestRegistryParentPrefix + Guid.NewGuid().ToString("N");
+            var inner = new StringBuilder();
+            bool result = false, entered = false;
+            string threw = null, after = null;
+            using (var existing = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false))
+                if (existing != null) return Check(sb, label + " (not run: its fresh parent HKCU\\" + parent + " already exists)", false);
+            try
+            {
+                if (preExisting)
+                    using (var made = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(parent + @"\SelfTest\Run"))
+                        made.SetValue("sentinel", "kept");
+                if (inherited != null) Environment.SetEnvironmentVariable(StartupTestKeyVariable, inherited);
+                startupParentForSelfTest = parent;
+                omitStartupSetForSelfTest = omitSet;
+                startupFaultForSelfTest = fault;
+                result = RunWithStartupRedirect(inner, "startup guard control run", key => { entered = true; return true; });
+            }
+            catch (Exception ex) { threw = ex.GetType().Name + ": " + ex.Message; }
+            finally
+            {
+                startupParentForSelfTest = null;
+                omitStartupSetForSelfTest = false;
+                startupFaultForSelfTest = null;
+                after = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
+                Environment.SetEnvironmentVariable(StartupTestKeyVariable, runKey);
+            }
+            bool parentLeft;
+            string sentinel = null;
+            using (var left = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) parentLeft = left != null;
+            using (var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent + @"\SelfTest\Run", false))
+                if (run != null) sentinel = run.GetValue("sentinel") as string;
+            // The parent was absent when this control began, so whatever is there now this control or its guard made.
+            bool cleaned = true;
+            try
+            {
+                Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);
+                using (var gone = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) cleaned = gone == null;
+            }
+            catch (Exception) { cleaned = false; }
+            string text = inner.ToString();
+            bool expected = !result && threw == null;
+            if (inherited != null) expected &= !entered && after == inherited && !parentLeft && text.Contains("FAIL: startup guard control run ('");
+            else if (fault == "readback") expected &= !entered && after == runKey && !parentLeft && text.Contains("injected readback fault");
+            else if (fault == "restore") expected &= entered && after == parent + @"\SelfTest\Run" && !parentLeft && text.Contains(StartupRestoreLabel);
+            else if (preExisting) expected &= !entered && after == runKey && sentinel == "kept" && text.Contains("already existed and is left intact");
+            return Check(sb, label + " (result " + result + ", entered " + entered + ", threw " + (threw ?? "nothing") + ", redirect after '" +
+                after + "', parent left " + parentLeft + ", sentinel '" + (sentinel ?? "(none)") + "', control cleanup " + cleaned + ")",
+                expected && cleaned);
         }
 
         // Exercise the schema's Load/Save without a window or hardware. Post the three enum
         // values just as Apply does, but leave the unrelated Windows startup registration out.
-        private static bool PreferencesSelectionChecks(StringBuilder sb)
+        private static bool PreferencesSelectionChecks(StringBuilder sb, string startupRunKey)
         {
             const string speaker = "defaultSpeakingCompanion", module = "triggerSpeech", device = "audioDevice";
             const string missingModule = "absent-module";
@@ -236,13 +387,14 @@ namespace DesktopAICompanion
             bool deleteLeg = CorruptPrimaryLeg(sb, copyFails: false);
             bool unreadable = UnreadableRefusalCases(sb);
             bool traySpeech = TraySpeechInstalledCase(sb);
-            bool throwingNeighbour = LoadedModuleIdentityCase(sb, IdentityKind.ThrowingNeighbour);
-            bool changedId = LoadedModuleIdentityCase(sb, IdentityKind.ChangedId);
-            bool ownInfoThrows = LoadedModuleIdentityCase(sb, IdentityKind.OwnInfoThrows);
-            bool ownInfoMissing = LoadedModuleIdentityCase(sb, IdentityKind.OwnInfoMissing);
+            bool throwingNeighbour = LoadedModuleIdentityCase(sb, IdentityKind.ThrowingNeighbour, startupRunKey);
+            bool changedId = LoadedModuleIdentityCase(sb, IdentityKind.ChangedId, startupRunKey);
+            bool ownInfoThrows = LoadedModuleIdentityCase(sb, IdentityKind.OwnInfoThrows, startupRunKey);
+            bool ownInfoMissing = LoadedModuleIdentityCase(sb, IdentityKind.OwnInfoMissing, startupRunKey);
             bool responderNames = ResponderNamesCase(sb);
+            bool startupGuard = StartupGuardControls(sb, startupRunKey);
             return ok && speakerCase && deviceCase && noDeviceCase && silentModule && copyLeg && deleteLeg && unreadable && traySpeech &&
-                throwingNeighbour && changedId && ownInfoThrows && ownInfoMissing && responderNames;
+                throwingNeighbour && changedId && ownInfoThrows && ownInfoMissing && responderNames && startupGuard;
         }
 
         internal const string UnreadableApplyLabel = "unreadable refusal: Preferences Apply names the unreadable settings file";
@@ -874,7 +1026,7 @@ namespace DesktopAICompanion
         /// everything Load showed must leave the saved module alone. The module's own Info throwing, or missing, names it
         /// by its admitted id.
         /// </summary>
-        private static bool LoadedModuleIdentityCase(StringBuilder sb, IdentityKind kind)
+        private static bool LoadedModuleIdentityCase(StringBuilder sb, IdentityKind kind, string expectedRunKey)
         {
             const string module = "triggerSpeech", silentId = "silent-module";
             bool named = kind == IdentityKind.ThrowingNeighbour || kind == IdentityKind.ChangedId;
@@ -891,21 +1043,17 @@ namespace DesktopAICompanion
             LocalData previous = Program.MyData;
             string library = AppPaths.LibraryOverrideForSelfTest;
             Func<IEnumerable<Plugins.ModuleAdmission>> previousAdmissions = Wpf.OptionsShell.AdmissionsForSelfTest;
-            // Its own startup registration key, apart from the run-wide one (setref-1207 round 6): the all-fields Apply
-            // below posts runAtStartup, and StartupRegistration writes whichever key the redirect names.
-            string startupParent = SelfTestRegistryParentPrefix + Guid.NewGuid().ToString("N");
-            string startupKey = startupParent + @"\SelfTest\Run";
+            // Its own startup registration key, apart from the run-wide one (setref-1207 rounds 6 and 7): the all-fields
+            // Apply below posts runAtStartup, and StartupRegistration writes whichever key the redirect names.
+            string caseName = kind == IdentityKind.ThrowingNeighbour ? "throwing-neighbour" : kind == IdentityKind.ChangedId ? "changed-id"
+                : kind == IdentityKind.OwnInfoThrows ? "own-Info-throws" : "no-Info";
+            string isolationLabel = "startup isolation: the " + caseName + " identity case shows Run at startup from its own seeded scratch key";
+            string caseGuardLabel = "startup isolation guard: the " + caseName + " identity case's own claimed scratch key is in effect before it seeds";
+            // Only under exactly this run's redirect: then even a case that lost its own would not reach the real key, and an
+            // inherited redirect, however scratch-shaped, runs nothing.
             string runWideStartupKey = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
-            string isolationLabel = "startup isolation: the " +
-                (kind == IdentityKind.ThrowingNeighbour ? "throwing-neighbour" : kind == IdentityKind.ChangedId ? "changed-id"
-                    : kind == IdentityKind.OwnInfoThrows ? "own-Info-throws" : "no-Info") +
-                " identity case shows Run at startup from its own seeded scratch key";
-            // Never without the run-wide redirect: then even a case that lost its own would not reach the real key.
-            if (!IsScratchStartupKey(runWideStartupKey))
-            {
-                sb.AppendLine("EXC: " + label + ": no run-wide startup redirect is in effect, so the case did not run");
-                return false;
-            }
+            if (!StartupRedirectIsExactly(runWideStartupKey, expectedRunKey))
+                return Check(sb, label + " (not run: the run-wide startup redirect is not this run's key)", false);
             LocalData ReadDisk() { return new LocalData(new AppSettingsStore(path, new string[0])); }
             bool ok;
             try
@@ -914,11 +1062,13 @@ namespace DesktopAICompanion
                 AppPaths.LibraryOverrideForSelfTest = scratch;
                 LocalData data = Program.MyData = ReadDisk();
                 if (!data.SetTriggerSpeechModule("", silentId)) throw new IOException("Could not seed the saved module.");
+                // The case's own key is claimed, redirected to and checked by the same guard as the run's; the body runs only
+                // when that key is in effect, and the guard puts the run-wide key back and deletes only what it claimed.
+                ok = RunWithStartupRedirect(sb, caseGuardLabel, ownRunKey => {
                 // Seeded enabled under the current name, pointing at another copy, so a ticked box shows the read went to
                 // this case's key: the run-wide key is empty.
-                using (var run = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(startupKey))
+                using (var run = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ownRunKey))
                     run.SetValue(StartupRegistration.ValueName, @"""C:\fixture\other-copy\DesktopAICompanion.exe""");
-                Environment.SetEnvironmentVariable(StartupTestKeyVariable, startupKey);
                 var admissions = new List<Plugins.ModuleAdmission>();
                 // Admitted before the saved module, so a lookup that reads each module's Info on its way meets it first.
                 if (kind == IdentityKind.ThrowingNeighbour)
@@ -966,30 +1116,26 @@ namespace DesktopAICompanion
                 }
                 catch (Exception ex) { trayThrew = ex.GetType().Name + ": " + ex.Message; }
                 string kept = ReadDisk().GetTriggerSpeechModule("");
-                ok = Check(sb, label + " (Preferences '" + paneShown + "' listed " + listed + ", tray '" + trayShown +
+                bool caseOk = Check(sb, label + " (Preferences '" + paneShown + "' listed " + listed + ", tray '" + trayShown +
                     "', diagnostic switches [" + switches + "] loaded " + switchesLoaded + ", Apply " + applied + ", kept '" + kept + "'" +
                     (paneThrew != null ? "; Preferences threw " + paneThrew : "") + (trayThrew != null ? "; the tray threw " + trayThrew : "") + ")",
                     paneThrew == null && trayThrew == null && paneShown == expected && listed && trayShown == expected &&
                     switches == expectedSwitches && switchesLoaded && applied && kept == silentId);
                 // Whether Apply rewrites the seeded value is not asserted: N-settings-run-at-startup-redirect-01 changes that.
-                ok &= Check(sb, isolationLabel + " (Run at startup shown '" + startupShown + "')", startupShown == "true");
+                caseOk &= Check(sb, isolationLabel + " (Run at startup shown '" + startupShown + "')", startupShown == "true");
+                return caseOk;
+                });
             }
-            catch (Exception ex)
-            {
-                sb.AppendLine("EXC: " + label + ": " + ex.GetType().Name + ": " + ex.Message);
-                ok = false;
-            }
+            catch (Exception ex) { ok = Check(sb, label + " (threw " + ex.GetType().Name + ": " + ex.Message + ")", false); }
             finally
             {
-                Environment.SetEnvironmentVariable(StartupTestKeyVariable, runWideStartupKey);
-                if (!DeleteStartupScratch(sb, startupParent, label)) ok = false;
+                // Each restore on its own, so one failing cannot skip another; the startup redirect is the guard's.
                 Wpf.OptionsShell.AdmissionsForSelfTest = previousAdmissions;
                 Program.MyData = previous;
                 AppPaths.LibraryOverrideForSelfTest = library;
-                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
-                catch (IOException ex) { sb.AppendLine("EXC: " + label + " cleanup: " + ex.Message); ok = false; }
-                catch (UnauthorizedAccessException ex) { sb.AppendLine("EXC: " + label + " cleanup: " + ex.Message); ok = false; }
             }
+            try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
+            catch (Exception ex) { ok = Check(sb, label + " (cleanup: " + ex.GetType().Name + ": " + ex.Message + ")", false); }
             return ok;
         }
 
