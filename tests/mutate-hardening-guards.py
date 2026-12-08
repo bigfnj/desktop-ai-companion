@@ -9255,6 +9255,15 @@ CASES += (
      "Invoke-SelfTests.ps1 grades --fatal-exit-selftest using dp-fatal-exit-selftest.txt and a floor of 16"),
 )
 
+CASES += (
+    ("tools-1207: marker reader requires an adjacent runner temp separator", HARDENING,
+     b"    $literalDirectory = '(?<![\\w.-])host-selftest-evidence(?![\\w.-])'",
+     b"    $tempRoot = '(?:\\$\\{\\{\\s*runner\\s*\\.\\s*temp\\s*}}|\\$env:RUNNER_TEMP|\\$\\{(?:env:)?RUNNER_TEMP}|\\$RUNNER_TEMP|%RUNNER_TEMP%)'\n"
+     b"    $literalDirectory = $tempRoot + '[/\\\\]+host-selftest-evidence(?=[/\\\\\\s''\"*)\\]},;]|$)'",
+     "reader samples missed: Join-Path, concatenation"),
+)
+
+
 def repair_stranded_mutant():
     """Put back a mutant a hard-killed run left (N-bd-w6-tests-harness-1-01). Returns None to go on, or the exit code to
     stop with: 2 when the record cannot be acted on, or when the file it put back is one this process already imported,

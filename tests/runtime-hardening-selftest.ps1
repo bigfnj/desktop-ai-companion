@@ -9069,8 +9069,34 @@ $hostMarkerFaults = @(& {
     $markerReference = '(?<![.\w])steps' + $access.Replace('KEY', '[\w-]+') + $access.Replace('KEY', 'outputs') + $access.Replace('KEY', 'host_marker_directory')
     # The host step supplies this destination to its producer. No other step may use the directory directly.
     $hostDestination = '          DESKTOP_AI_COMPANION_HOST_SELFTEST_EVIDENCE: ${{ runner.temp }}\host-selftest-evidence'
-    $tempRoot = '(?:\$\{\{\s*runner\s*\.\s*temp\s*}}|\$env:RUNNER_TEMP|\$\{(?:env:)?RUNNER_TEMP}|\$RUNNER_TEMP|%RUNNER_TEMP%)'
-    $literalDirectory = $tempRoot + '[/\\]+host-selftest-evidence(?=[/\\\s''"*)\]},;]|$)'
+    $literalDirectory = '(?<![\w.-])host-selftest-evidence(?![\w.-])'
+    function Test-HostMarkerReader([string]$step, [bool]$isHost) {
+        # Actions evaluates output references even in a display name or a shell comment.
+        if (Test-HostWorkflowReference $step $markerReference) { return $true }
+        $pathText = $step
+        if ($isHost) {
+            $pathText = [regex]::Replace($pathText, '(?m)^' + [regex]::Escape($hostDestination) + '$', '')
+        }
+        # A step name (including a multiline name) is display text. The next peer key ends it.
+        $pathText = [regex]::Replace($pathText, '(?ms)^(?: {8})?(?:name|''name''|"name")[ \t]*:.*?(?=^ {0,8}\S|\z)', '')
+        $pathText = [regex]::Replace($pathText, '(?m)''(?:''''|[^''\n])*''|"(?:\\.|[^"\\\n])*"|(?<comment>(?:^|[ \t])#.*$)', {
+            param($match)
+            if ($match.Groups['comment'].Success) { return '' }
+            return $match.Value
+        })
+        return $pathText -imatch $literalDirectory
+    }
+    $readerSamples = [ordered]@{
+        'Join-Path' = 'run: $path = Join-Path $env:RUNNER_TEMP ''host-selftest-evidence'''
+        'concatenation' = 'run: $path = $env:RUNNER_TEMP + ''\host-selftest-evidence'''
+    }
+    $missedReaders = @(foreach ($sample in $readerSamples.GetEnumerator()) {
+        if (-not (Test-HostMarkerReader $sample.Value $false)) { $sample.Key }
+    })
+    if ($missedReaders.Count) { 'reader samples missed: ' + ($missedReaders -join ', ') }
+    $description = 'name: Describe host-selftest-evidence' + [char]10 +
+        '        run: Write-Output ''host-selftest-evidence-old'' # host-selftest-evidence'
+    if (Test-HostMarkerReader $description $false) { 'a display name, comment, or similarly named directory counted as a host marker reader' }
     foreach ($route in @(@('build.yml', 'Run product self-tests', 'host_selftests', 'build'),
                          @('release.yml', 'Test the build being released', 'release_tests', 'test'))) {
         $workflow, $stepName, $id, $jobId = $route
@@ -9123,17 +9149,7 @@ $hostMarkerFaults = @(& {
             foreach ($prior in $priorSteps | Select-Object -Skip 1) {
                 $nameMatch = [regex]::Match($prior, '(?m)^(?:        )?name:[ \t]*(?<name>[^\n]+)')
                 $name = if ($nameMatch.Success) { $nameMatch.Groups['name'].Value.Trim() } else { 'unnamed step' }
-                $pathText = if ($name -ceq $stepName) {
-                    [regex]::Replace($prior, '(?m)^' + [regex]::Escape($hostDestination) + '$', '')
-                } else { $prior }
-                # The expression scan retains all Actions expressions, even inside shell comments. For a
-                # literal path, omit command comments as well as YAML comments before checking its components.
-                $pathText = [regex]::Replace($pathText, '(?m)''(?:''''|[^''\n])*''|"(?:\\.|[^"\\\n])*"|(?<comment>(?:^|[ \t])#.*$)', {
-                    param($match)
-                    if ($match.Groups['comment'].Success) { return '' }
-                    return $match.Value
-                })
-                if ((Test-HostWorkflowReference $prior $markerReference) -or $pathText -imatch $literalDirectory) { $markerReaders += $name }
+                if (Test-HostMarkerReader $prior ($name -ceq $stepName)) { $markerReaders += $name }
                 if ($name -ceq $uploadName) { $sawUpload = $true }
                 if ($sawUpload) { continue }
                 if ($name -ceq $stepName) {
