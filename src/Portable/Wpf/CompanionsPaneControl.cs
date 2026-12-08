@@ -120,6 +120,12 @@ namespace DesktopAICompanion.Wpf
             _checkButton.Click += CheckButton_Click;
             _importButton.Click += ImportShimeji_Click;
             Unloaded += delegate { try { if (_netCts != null) { _netCts.Cancel(); _netCts.Dispose(); _netCts = null; } } catch { } };
+            // N-companions-module-uninstall-update-card-01 (catfu-1208): a companion removed outside this pane (a module's
+            // UninstallType, Companion Studio) reaches it only through CompanionCatalog.Forget, so while the pane is loaded
+            // every Forget prunes the Updates cards whose writable file is gone. The event is static and this control is
+            // rebuilt on every pane selection, so the handler is taken off again on Unloaded.
+            Loaded += delegate { CompanionCatalog.Forgotten -= PruneAfterForget; CompanionCatalog.Forgotten += PruneAfterForget; };
+            Unloaded += delegate { CompanionCatalog.Forgotten -= PruneAfterForget; };
 
             Reload();
             // DEFERRED TO Loaded, NOT CALLED FROM THE CONSTRUCTOR.
@@ -1309,6 +1315,15 @@ namespace DesktopAICompanion.Wpf
         {
             if (pet == null) return;
             string display = CompanionCatalog.DisplayName(pet.Id, pet.Name);
+            // N-companions-update-target-gone-01 (catfu-1208): an Update card can outlive its companion (a Cancel of an
+            // unfinished first install, a module's UninstallType, a removal outside the app). An update of a companion that
+            // is not in the writable library would be a first install nobody asked for, said as "Updated", so it stops here,
+            // before any download, and the stale card goes.
+            if (isUpdate && !CompanionProvenance.IsInLibrary(pet.Id))
+            {
+                ReportUnfinished(new TickInstallOutcome { Refusal = UpdateTargetGone(display) }, display, true);
+                return;
+            }
 
             // No question before the download (Codex's re-review, 2026-11-27): a yes given before the final plan exists
             // cannot name what it agrees to. The questions come after the plan, from CatalogTickInstall.Decide, and name
@@ -1374,6 +1389,14 @@ namespace DesktopAICompanion.Wpf
                 var installed = new TickInstallOutcome();
                 CatalogConsent consent = CatalogTickInstall.Ask(ref plan, replan, libraryRoot, display,
                     Ask(isUpdate ? "Update companion" : "Download companion"), installed);
+                // catfu-1208: the companion can go while its download runs or a question is open. Checked once more after the
+                // last question; from here Execute's own look under the lease refuses any change to what this plan saw, so the
+                // update never becomes a first install. A set-aside Ask made is still said, by the refusal's answer.
+                if (consent != null && isUpdate && !CompanionProvenance.IsInLibrary(pet.Id))
+                {
+                    installed.Refusal = UpdateTargetGone(display);
+                    consent = null;
+                }
                 // Ask's outcome goes in, so a record it set aside is still reported when Execute stops (Codex B's review of
                 // d489e9b7).
                 if (consent != null)
@@ -1450,8 +1473,9 @@ namespace DesktopAICompanion.Wpf
             return CompanionProvenance.FreshnessOfInstalled(pet);
         }
 
-        /// <summary>What a download or update that did not finish says: a refusal wrote nothing, and a failure part way is
-        /// recorded in the entry's open record, which the next attempt finishes (CatalogTickInstall.Install).</summary>
+        /// <summary>What a download or update that did not finish says: the refusal, or the error and what was observed when
+        /// it stopped (CatalogTickInstall.UnfinishedText). The lists are drawn again, and an Update card whose companion is
+        /// no longer in the writable library goes (catfu-1208).</summary>
         private void ReportUnfinished(TickInstallOutcome installed, string display, bool isUpdate)
         {
             // The text is CatalogTickInstall's, shared with --catalog-selftest so the test reads what is shown here (round 11
@@ -1464,6 +1488,14 @@ namespace DesktopAICompanion.Wpf
             if (!string.Equals(shown, full, StringComparison.Ordinal)) Inform(isUpdate ? "Update companion" : "Download companion", full);
             Reload();
             RenderAvailable(DiffNew());
+            PruneUninstalledUpdates();
+        }
+
+        /// <summary>The reason an Update of a companion that is not in the writable library refuses (catfu-1208): what was
+        /// observed, nothing about a retry.</summary>
+        private static string UpdateTargetGone(string display)
+        {
+            return "“" + display + "” is no longer in your companion library, so there is nothing to update";
         }
 
         /// <summary>The message box a plan's questions go through (CatalogTickInstall.Decide); the self-test passes its own.</summary>
@@ -1567,6 +1599,13 @@ namespace DesktopAICompanion.Wpf
                 _updatesGrid.Children.Add(BuildUpdateCard(entry));
             SetUpdatesVisibility();
             return current;
+        }
+
+        /// <summary>CompanionCatalog.Forgotten's handler while the pane is loaded: Forget can be raised on any thread (a
+        /// module calls UninstallType from its own), so the prune is posted to the pane's dispatcher.</summary>
+        private void PruneAfterForget(string id)
+        {
+            try { Dispatcher.BeginInvoke(new Action(PruneUninstalledUpdates)); } catch (Exception) { }
         }
 
         private void PruneUninstalledUpdates()

@@ -2531,7 +2531,47 @@ namespace DesktopAICompanion
             ObservedCatalogMessages(check, f, plan, reset);
             AuditSlice5(check, f, plan, run, faultAt, yes, fresh, clear, reset);
             AuditRecoveryFollowups(check, f, plan, clear, reset);
+            StoppedAnswerFallback(check, f, plan, reset);
             clear();
+        }
+
+        // catfu-1208 (Codex H's review of cf4f0274, 0ba4c076; DECISIONS 718): an update stopped by an error that none of the
+        // written-file statements covers (a member another program holds at its replace, nothing set aside) is answered with
+        // the error and then only "The next attempt checks the companion library again.", for an update and for a download,
+        // through the formatter the pane shows (UnfinishedText); never that what was done is recorded or that a retry
+        // finishes it. Each answer is compared whole, the status line too, with words chosen here.
+        private static void StoppedAnswerFallback(Action<string, bool> check, RuleFixture f, Func<CatalogTickVariant, TickInstallPlan> plan, Action reset)
+        {
+            string library = f.Library;
+            string helperFile = Path.Combine(library, HelperId, "animations.xml");
+            reset();
+            string helperBefore = CompanionProvenance.HashFile(helperFile);
+            TickInstallPlan held = plan(f.Second);
+            TickInstallOutcome stopped = null;
+            using (new FileStream(helperFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                stopped = CatalogTickInstall.Execute(held, f.Release2, CatalogConsent.To(held), library, f.Bundled, null);
+            bool fallback = stopped != null && !stopped.Complete && stopped.Refusal == null && stopped.Error != null &&
+                stopped.Error.IndexOf(HelperId + "\\animations.xml", StringComparison.Ordinal) >= 0 &&
+                !stopped.RecordChangedBeforeWriting && stopped.UnrecordedWrite == null && stopped.ChangedRecordWrite == null &&
+                stopped.UnconfirmedWrite == null && stopped.RecordedWrite == null && stopped.ProvenWrite == null && stopped.SetAsideAs == null &&
+                held.Questions.Count == 0 && CompanionProvenance.HashFile(helperFile) == helperBefore;
+            string error = stopped == null || stopped.Error == null ? "no error" : stopped.Error;
+            const string tail = ". The next attempt checks the companion library again.";
+            string updateShown = "no error", downloadShown = "no error", update = "no error", download = "no error";
+            if (stopped != null && stopped.Error != null)
+            {
+                update = CatalogTickInstall.UnfinishedText("Tick pet", stopped, true, out updateShown);
+                download = CatalogTickInstall.UnfinishedText("Tick pet", stopped, false, out downloadShown);
+            }
+            check("catalog install: catfu-1208 W1 an update stopped by a member another program holds says the error and then only that the next attempt checks the companion library again (" +
+                  update + ")",
+                  fallback && update == "Couldn't finish updating Tick pet: " + error + tail &&
+                  updateShown == "Couldn't finish updating Tick pet: " + Wpf.PaneText.Short(error) + tail);
+            check("catalog install: catfu-1208 W2 the same stop said of a download says the error and then only that the next attempt checks the companion library again (" +
+                  download + ")",
+                  fallback && download == "Couldn't finish downloading Tick pet: " + error + tail &&
+                  downloadShown == "Couldn't finish downloading Tick pet: " + Wpf.PaneText.Short(error) + tail);
+            reset();
         }
 
         private static void AuditRecoveryFollowups(Action<string, bool> check, RuleFixture f,

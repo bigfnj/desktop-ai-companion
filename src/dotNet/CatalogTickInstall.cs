@@ -2208,7 +2208,8 @@ namespace DesktopAICompanion
         /// <summary>
         /// What the Companions pane says of a download or update that did not finish (its ReportUnfinished): the whole answer,
         /// which the pane offers in its result dialog when the status line clips it, and in <paramref name="shown"/> the status
-        /// line. A refusal is RefusalText; an error is the set-aside sentence, "Couldn't finish", the error, and what to expect on a retry. One formatter for the pane and --catalog-selftest, so the test reads what the pane shows
+        /// line. A refusal is RefusalText; an error is the set-aside sentence, "Couldn't finish", the error, and what was observed
+        /// at the stop, never what a retry will do (DECISIONS 718; catfu-1208). One formatter for the pane and --catalog-selftest, so the test reads what the pane shows
         /// (round 11 closing fix, lead row 507, F3: the test built its own copy of this text).
         /// </summary>
         internal static string UnfinishedText(string display, TickInstallOutcome installed, bool isUpdate, out string shown)
@@ -2234,7 +2235,10 @@ namespace DesktopAICompanion
                 ? ". The app wrote " + installed.RecordedWrite + ", and its record shows that."
                 : installed.ProvenWrite != null
                 ? ". The app wrote " + installed.ProvenWrite + " again, with the same bytes its record already shows for it. The next attempt checks the companion library again."
-                : ". What was done is recorded; " + (isUpdate ? "Update" : "Download") + " again finishes it.";
+                // catfu-1208 (Codex H's review of cf4f0274; DECISIONS 718): any other stop is said by its error alone, never
+                // with a promise that a retry finishes it (a member held by another program printed "Download again finishes
+                // it").
+                : ". The next attempt checks the companion library again.";
             shown = head + Wpf.PaneText.Short(installed.Error) + tail;
             return head + installed.Error + tail;
         }
