@@ -1059,11 +1059,22 @@ namespace DesktopAICompanion
             // A change while the list is read: a record-family file appears once the list is built.
             string setAsideCopy = Path.Combine(staleDir, CatalogTickInstall.RecordFileName + ".damaged");
             // A mutant can leave no folder here; the legs then report K2 as failed rather than throw and skip the rest.
-            CatalogTickInstall.KeptListedSeam = delegate (string id) { if (Directory.Exists(staleDir)) File.WriteAllText(setAsideCopy, "{ appeared while the list was read"); };
+            // Round 3 (Codex G's review of c0e703ee): the seam says when it really put the file there, and the file removed
+            // afterwards must be the one it put, byte for byte, so a stale answer cannot come from the folder vanishing alone.
+            const string duringSentinel = "{ appeared while the list was read";
+            bool duringInserted = false;
+            CatalogTickInstall.KeptListedSeam = delegate (string id)
+            {
+                if (!Directory.Exists(staleDir)) return;
+                File.WriteAllText(setAsideCopy, duringSentinel);
+                duringInserted = true;
+            };
             string duringShown;
             try { duringShown = clickShowKept(first); }
             finally { CatalogTickInstall.KeptListedSeam = null; }
             bool duringReplaced = first != null && !cardGrid.Children.Contains(first);
+            bool duringWitnessed = duringInserted && File.Exists(setAsideCopy) &&
+                Convert.ToBase64String(File.ReadAllBytes(setAsideCopy)) == Convert.ToBase64String(new UTF8Encoding(false).GetBytes(duringSentinel));
             if (File.Exists(setAsideCopy)) File.Delete(setAsideCopy);
             reload.Invoke(pane, null);
             Border second = tombCardOf(keptStale);
@@ -1076,9 +1087,10 @@ namespace DesktopAICompanion
             bool afterReplaced = second != null && !cardGrid.Children.Contains(second);
             string staleText = CatalogTickInstall.ShowStaleText(keptStale);
             ok &= Check(sb, "catalog uninstall (pane): catfix-1207 K2 a tombstone card whose entry was installed again, or changed while its list was read, gives the stale answer, lists no other generation's file and is repainted (" +
-                (reinstalled ?? "reinstalled") + "; " + duringShown.Replace("\n", " ") + " | " + afterShown.Replace("\n", " ") + ")",
+                (reinstalled ?? "reinstalled") + "; " + (duringWitnessed ? "" : "no record-family file was put in while the list was read; ") +
+                duringShown.Replace("\n", " ") + " | " + afterShown.Replace("\n", " ") + ")",
                 reinstalled == null && second != null &&
-                duringShown == staleText && duringReplaced &&
+                duringWitnessed && duringShown == staleText && duringReplaced &&
                 afterShown == staleText && afterReplaced && afterShown.IndexOf("later.txt", StringComparison.Ordinal) < 0 &&
                 CatalogTickInstall.KindOf(keptStale, library).Kind == CatalogKind.Recorded);
 
@@ -1113,14 +1125,79 @@ namespace DesktopAICompanion
             reload.Invoke(pane, null);
             Border mainCard = tombCardOf(keptMain);
             bool mainCardSaid = mainCard != null && TextOf(mainCard).Exists(t => t.IndexOf("“" + keptMain + "” was uninstalled;", StringComparison.Ordinal) >= 0);
-            if (Directory.Exists(keptMainDir)) File.WriteAllBytes(Path.Combine(keptMainDir, "animations.xml"), edited);
+            string keptMainFile = Path.Combine(keptMainDir, "animations.xml");
+            if (Directory.Exists(keptMainDir)) File.WriteAllBytes(keptMainFile, edited);
+            // Round 3 (Codex G's review of c0e703ee): the main file really is back, with the bytes put there, before the click.
+            bool mainRestored = File.Exists(keptMainFile) && CompanionProvenance.HashFile(keptMainFile) == CompanionProvenance.HashBytes(edited);
             string mainShown = clickShowKept(mainCard);
             bool mainReplaced = mainCard != null && !cardGrid.Children.Contains(mainCard);
             ok &= Check(sb, "catalog uninstall (pane): catfix-1207 K3 a removed-main tombstone card whose animations.xml was put back gives the stale answer, lists nothing and is repainted (" +
-                (installedKeptMain ?? "installed") + "; " + mainShown.Replace("\n", " ") + ")",
-                installedKeptMain == null && mainCardSaid &&
+                (installedKeptMain ?? "installed") + "; " + (mainRestored ? "" : "animations.xml was not put back; ") + mainShown.Replace("\n", " ") + ")",
+                installedKeptMain == null && mainCardSaid && mainRestored &&
                 mainShown == "“" + keptMain + "” changed since its card was shown, so what that card said no longer applies; the list now shows it as it is" &&
                 mainReplaced);
+
+            // Round 3 (Codex G's review of c0e703ee), K5 (N-catalog-kept-card-stale-token-01): a removed-main tombstone whose
+            // animations.xml is put back and held open by another program has a card saying the app could not check it because
+            // it is in use. The hold goes and reading the file is denied instead: still a main file that could not be read, now
+            // for another reason, so the card painted for the first reason gives the stale answer and is repainted.
+            const string keptReason = "dp-wpf-cat-kept-reason";
+            string reasonDir = Path.Combine(library, keptReason);
+            string reasonMain = Path.Combine(reasonDir, "animations.xml");
+            string installedReason = install(keptReason);
+            File.WriteAllText(Path.Combine(reasonDir, "notes.txt"), "mine");
+            if (catalogKind(keptReason)) uninstall.Invoke(pane, new object[] { keptReason, "Kept reason" });
+            bool reasonRemoved = !File.Exists(reasonMain);
+            if (Directory.Exists(reasonDir)) File.WriteAllBytes(reasonMain, edited);
+            string reasonCardText = "no card", reasonShown = "nothing shown";
+            bool reasonInUse = false, reasonDenied = false, reasonReplaced = false;
+            Border reasonCard = null;
+            if (File.Exists(reasonMain))
+            {
+                using (WindowsIdentity reasonIdentity = WindowsIdentity.GetCurrent())
+                {
+                    var reasonDeny = new FileSystemAccessRule(reasonIdentity.User, FileSystemRights.ReadData, AccessControlType.Deny);
+                    var reasonFile = new FileInfo(reasonMain);
+                    bool reasonDenySet = false;
+                    try
+                    {
+                        using (new FileStream(reasonMain, FileMode.Open, FileAccess.Read, FileShare.None))
+                        {
+                            CatalogFileObservation reasonHeld = CatalogFiles.Observe(reasonMain);
+                            reasonInUse = reasonHeld.State == CatalogFileState.Unreadable && reasonHeld.InUse;
+                            reload.Invoke(pane, null);
+                            reasonCard = tombCardOf(keptReason);
+                            if (reasonCard != null) reasonCardText = string.Join(" ", TextOf(reasonCard).ToArray());
+                        }
+                        FileSecurity reasonAcl = reasonFile.GetAccessControl(AccessControlSections.Access);
+                        reasonAcl.AddAccessRule(reasonDeny);
+                        reasonFile.SetAccessControl(reasonAcl);
+                        reasonDenySet = true;
+                        CatalogFileObservation reasonRefused = CatalogFiles.Observe(reasonMain);
+                        reasonDenied = reasonRefused.State == CatalogFileState.Unreadable && !reasonRefused.InUse;
+                        reasonShown = clickShowKept(reasonCard);
+                        reasonReplaced = reasonCard != null && !cardGrid.Children.Contains(reasonCard);
+                    }
+                    finally
+                    {
+                        if (reasonDenySet)
+                        {
+                            FileSecurity reasonRestore = reasonFile.GetAccessControl(AccessControlSections.Access);
+                            reasonRestore.RemoveAccessRuleSpecific(reasonDeny);
+                            reasonFile.SetAccessControl(reasonRestore);
+                        }
+                    }
+                }
+            }
+            ok &= Check(sb, "catalog uninstall (pane): catfix-1207 K5 a tombstone card painted while its animations.xml was in use gives the stale answer once reading it is denied instead, and is repainted (" +
+                (installedReason ?? "installed") + "; " + (reasonInUse ? "in use" : "not seen in use") + ", " + (reasonDenied ? "then denied" : "not seen denied") + "; " +
+                reasonCardText + " | " + reasonShown.Replace("\n", " ") + ")",
+                installedReason == null && reasonRemoved && reasonInUse && reasonDenied &&
+                reasonCardText.IndexOf("“" + keptReason + "” may still be installed: the app could not check " + keptReason + "\\animations.xml (in use by another " +
+                    "program; try again when it is closed). The app removed what it could show it wrote and kept the files it cannot in your companion library.",
+                    StringComparison.Ordinal) >= 0 &&
+                reasonShown == "“" + keptReason + "” changed since its card was shown, so what that card said no longer applies; the list now shows it as it is" &&
+                reasonReplaced);
             ok &= IntentFolderLegs(sb, pane, uninstall, library, install, informed, tombCardOf, buttonNamed);
             return ok;
         }
@@ -1142,7 +1219,13 @@ namespace DesktopAICompanion
             string marker = Path.Combine(dir, CatalogTickInstall.ConflictFileName);
             byte[] mainBytes = File.Exists(main) ? File.ReadAllBytes(main) : new byte[0];
             byte[] recordBytes = File.ReadAllBytes(Path.Combine(dir, CatalogTickInstall.RecordFileName));
+            // Round 3 (Codex G's review of c0e703ee): every leg below states the files it needs as it needs them, against this
+            // same whole record, so no answer can pass because a folder or a file went missing.
+            string intentRecord = Path.Combine(dir, CatalogTickInstall.RecordFileName);
+            Func<bool> recordSame = delegate
+            { return File.Exists(intentRecord) && CompanionProvenance.HashFile(intentRecord) == CompanionProvenance.HashBytes(recordBytes); };
             Directory.CreateDirectory(intent);
+            bool withMainSetup = File.Exists(main) && Directory.Exists(intent) && recordSame();
             string kindWithMain = CatalogTickInstall.KindOf(id, library).Reason;
 
             // Control: Uninstall with the main file present stops at its recovery look, which names the occupied intent name.
@@ -1155,6 +1238,7 @@ namespace DesktopAICompanion
 
             // A mutant can remove this folder; each step below then leaves its leg failed rather than throw and skip the rest.
             if (File.Exists(main)) File.Delete(main);
+            bool noMainSetup = !File.Exists(main) && Directory.Exists(intent) && recordSame();
             reload.Invoke(pane, null);
             Border card = cardOf(id);
             string cardText = card == null ? "no card" : string.Join(" ", TextOf(card).ToArray());
@@ -1169,20 +1253,27 @@ namespace DesktopAICompanion
             // nothing.
             reload.Invoke(pane, null);
             Border folderCard = cardOf(id);
+            // Round 3: the card was painted for the folder at the intent name, and that folder became a plain file with these
+            // bytes, beside the same whole record.
+            bool folderBefore = Directory.Exists(intent) && !File.Exists(main) && recordSame();
             if (Directory.Exists(intent)) Directory.Delete(intent);
             if (Directory.Exists(dir)) File.WriteAllText(intent, "{ an intent }");
+            bool fileAfter = File.Exists(intent) && recordSame() &&
+                Convert.ToBase64String(File.ReadAllBytes(intent)) == Convert.ToBase64String(new UTF8Encoding(false).GetBytes("{ an intent }"));
             informed.Clear();
             Button folderShow = buttonNamed(folderCard, "Show what stays");
             if (folderShow != null) folderShow.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             string switchedShown = informed.Count > 0 ? informed[informed.Count - 1] : "nothing shown";
             ok &= Check(sb, "catalog uninstall (pane): catfix-1207 K4 a conflict card painted for a folder at the intent name, which is now a file, gives the stale answer and lists nothing (" +
+                (folderBefore ? "" : "no folder at the intent name under the card; ") + (fileAfter ? "" : "the intent name did not become that file; ") +
                 switchedShown.Replace("\n", " ") + ")",
-                folderCard != null && folderShow != null &&
+                folderBefore && fileAfter && folderCard != null && folderShow != null &&
                 switchedShown == "“" + id + "” changed since its card was shown, so what that card said no longer applies; the list now shows it as it is");
 
             // Control: a real conflict marker beside the same whole record.
             if (File.Exists(intent)) File.Delete(intent);
             if (Directory.Exists(dir)) File.WriteAllText(marker, "conflict");
+            bool markerSetup = File.Exists(marker) && !File.Exists(intent) && !Directory.Exists(intent) && !File.Exists(main) && recordSame();
             reload.Invoke(pane, null);
             Border markerCard = cardOf(id);
             string markerText = markerCard == null ? "no card" : string.Join(" ", TextOf(markerCard).ToArray());
@@ -1199,22 +1290,31 @@ namespace DesktopAICompanion
             const string inConflict = "an interrupted replace left it in conflict";
             string recordRow = "- " + id + "\\" + CatalogTickInstall.RecordFileName + " (the app's record reads whole, but ";
             ok &= Check(sb, "catalog uninstall (pane): catfix-1207 I1 a whole record with a folder at the intent name and no main file has a card that says what occupies the name, never an interrupted replace; a marker's card keeps the conflict (" +
-                (installed ?? "installed") + "; " + cardText + " | " + markerText + ")",
-                installed == null && card != null &&
+                (installed ?? "installed") + "; " + SetupSaid(noMainSetup, markerSetup) + cardText + " | " + markerText + ")",
+                installed == null && noMainSetup && markerSetup && card != null &&
                 cardText.IndexOf("The record of what the app installed for “" + id + "” reads whole, but " + occupied + ".", StringComparison.Ordinal) >= 0 &&
                 cardText.IndexOf(inConflict, StringComparison.Ordinal) < 0 &&
                 markerCard != null && markerText.IndexOf("reads whole, but " + inConflict + ".", StringComparison.Ordinal) >= 0);
             ok &= Check(sb, "catalog uninstall (pane): catfix-1207 I2 Show what stays on that card lists the record with what occupies the intent name, never an interrupted replace; a marker's record row keeps the conflict (" +
-                staysShown.Replace("\n", " ") + " | " + markerShown.Replace("\n", " ") + ")",
-                staysShown.IndexOf(recordRow + occupied + ")\n", StringComparison.Ordinal) >= 0 &&
+                SetupSaid(noMainSetup, markerSetup) + staysShown.Replace("\n", " ") + " | " + markerShown.Replace("\n", " ") + ")",
+                noMainSetup && markerSetup && staysShown.IndexOf(recordRow + occupied + ")\n", StringComparison.Ordinal) >= 0 &&
                 staysShown.IndexOf(inConflict, StringComparison.Ordinal) < 0 &&
                 markerShown.IndexOf(recordRow + inConflict + ")\n", StringComparison.Ordinal) >= 0);
             ok &= Check(sb, "catalog uninstall (pane): catfix-1207 I3 KindOf gives what occupies the intent name with and without the main file, a marker keeps the conflict, and Uninstall with the main file present names the intent name and removes nothing (" +
+                (withMainSetup ? "" : "no main file and intent folder at the first look; ") + SetupSaid(noMainSetup, markerSetup) +
                 kindWithMain + " | " + kindNoMain + " | " + kindMarker + " | " + uninstallSaid.Split('\n')[0] + ")",
+                withMainSetup && noMainSetup && markerSetup &&
                 kindWithMain == occupied && kindNoMain == occupied && kindMarker == inConflict &&
                 uninstallSaid.IndexOf(CatalogTickInstall.IntentFileName, StringComparison.Ordinal) >= 0 &&
                 uninstallSaid.IndexOf(inConflict, StringComparison.Ordinal) < 0 && uninstallKept);
             return ok;
+        }
+
+        /// <summary>For I1 to I3's labels: which of their two required disk states was not reached, or nothing.</summary>
+        private static string SetupSaid(bool noMainSetup, bool markerSetup)
+        {
+            return (noMainSetup ? "" : "no intent folder without the main file beside the record; ") +
+                (markerSetup ? "" : "no conflict marker alone beside the record; ");
         }
 
         private static bool KnownRecordWithoutListing(Wpf.CompanionsPaneControl pane, MethodInfo uninstall, string library,

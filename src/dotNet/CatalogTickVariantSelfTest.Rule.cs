@@ -467,7 +467,8 @@ namespace DesktopAICompanion
             // record after, byte for byte, and the retry's question is counted through a real Ask callback. U3 and U4: a save
             // that wrote the record with the row (another writer's bytes displaced and kept) says the row is recorded, and one
             // whose result cannot be told says that; neither says the row could not be recorded.
-            string uTail = ". The app wrote " + EntryId + "\\animations.xml but could not record that it did, so the next attempt asks before replacing that file.";
+            // Round 3 (Codex G's review of c0e703ee): each expected answer is written out whole, the error included, so a claim
+            // the error itself makes cannot ride along unread.
             string uStep = "record:after-write:" + EntryId;
             byte[] uPrior = null;
             Func<TickInstallOutcome, string> uAnswer = delegate (TickInstallOutcome o)
@@ -476,7 +477,7 @@ namespace DesktopAICompanion
                 return o.Error == null ? "no error: " + (o.Refusal ?? (o.Complete ? "complete" : "not complete")) :
                     CatalogTickInstall.UnfinishedText("Tick pet", o, false, out status);
             };
-            Func<TickInstallOutcome, string, bool> uLeft = delegate (TickInstallOutcome o, string answer)
+            Func<TickInstallOutcome, string, string, bool> uLeft = delegate (TickInstallOutcome o, string answer, string expected)
             {
                 string uWhy;
                 CatalogInstallRecord uPriorRecord = uPrior == null ? null : CatalogTickInstall.Validate(new UTF8Encoding(false).GetString(uPrior), EntryId, out uWhy);
@@ -490,7 +491,7 @@ namespace DesktopAICompanion
                 CatalogTickInstall.Ask(ref uRetry, delegate { return plan(f.Variant); }, library, "Tick pet",
                     delegate (string q) { uAsks++; uQuestion = q; return false; }, new TickInstallOutcome());
                 return o.Error != null && !o.Complete && sha(mainFile) == shaOf(f.Main) && uSame &&
-                    answer == "Couldn't finish downloading Tick pet: " + o.Error + uTail &&
+                    answer == expected &&
                     uAsks == 1 && uQuestion.IndexOf("- " + EntryId + "\\animations.xml (", StringComparison.Ordinal) >= 0 &&
                     File.Exists(mainFile) && sha(mainFile) == shaOf(f.Main);
             };
@@ -507,7 +508,8 @@ namespace DesktopAICompanion
             });
             string uFaultSaid = uAnswer(uFault);
             check("catalog install: catfix-1207 U1 a created main file whose row a fault kept out of the record is not said to be recorded; the answer says the next attempt asks, and it asks once, naming it (" +
-                  uFaultSaid + ")", uLeft(uFault, uFaultSaid));
+                  uFaultSaid + ")", uLeft(uFault, uFaultSaid, "Couldn't finish downloading Tick pet: injected crash at record:after-write:dp-tickpet. " +
+                      "The app wrote dp-tickpet\\animations.xml but could not record that it did, so the next attempt asks before replacing that file."));
             clear();
             uPrior = null;
             FileStream uHold = null;
@@ -529,7 +531,9 @@ namespace DesktopAICompanion
             finally { if (uHold != null) uHold.Dispose(); }
             string uHeldSaid = uAnswer(uHeld);
             check("catalog install: catfix-1207 U2 a created main file whose row's save failed with the record held is not said to be recorded; the answer says the next attempt asks, and it asks once, naming it (" +
-                  uHeldSaid + ")", uHold != null && uLeft(uHeld, uHeldSaid));
+                  uHeldSaid + ")", uHold != null && uLeft(uHeld, uHeldSaid, "Couldn't finish downloading Tick pet: the record could not be written: " +
+                      "Unreadable: catalog.install.json could not be replaced: The process cannot access the file because it is being used by another process.. " +
+                      "The app wrote dp-tickpet\\animations.xml but could not record that it did, so the next attempt asks before replacing that file."));
 
             // U3: at that save another program writes the record; the replace displaces its bytes (kept as .kept-1) and the
             // record holds the row.
@@ -572,6 +576,117 @@ namespace DesktopAICompanion
                   uUnknown.Error.StartsWith("the app could not confirm whether the record was replaced (", StringComparison.Ordinal) &&
                   uUnknownSaid == "Couldn't finish downloading Tick pet: " + uUnknown.Error + ". The app wrote " + EntryId +
                       "\\animations.xml, and could not confirm whether its record shows that.");
+
+            // Round 3 (Codex G's review of c0e703ee). The next attempt after each stop, as the pane makes it: a fresh plan, its
+            // questions through a real Ask callback (every one counted and kept), and Execute; the main file's step in that plan.
+            Func<string> uNext = delegate
+            {
+                fresh();
+                TickInstallPlan uRetry = plan(f.Variant);
+                var uAsked = new List<string>();
+                CatalogTickInstall.Ask(ref uRetry, delegate { return plan(f.Variant); }, library, "Tick pet",
+                    delegate (string q) { uAsked.Add(q); return false; }, new TickInstallOutcome());
+                TickWrite uMain = uRetry.Writes.Find(w => w.Id == EntryId && w.Name == "animations.xml");
+                TickInstallOutcome uDone = run(uRetry, f.Bytes, null);
+                return uAsked.Count + " asked" + (uAsked.Count > 0 ? " (" + string.Join(" | ", uAsked.ToArray()) + ")" : "") +
+                    "; main " + (uMain == null ? "not planned" : uMain.Step.ToString()) + "; " + (uDone.Complete ? "complete" : uDone.Error ?? uDone.Refusal ?? "not complete") +
+                    "; main " + (File.Exists(mainFile) && sha(mainFile) == shaOf(f.Main) ? "as written" : "changed or gone");
+            };
+            const string uKeptNext = "0 asked; main Keep; complete; main as written";
+
+            // U5, the repair route: the companion is installed, its main file is removed, and the download creates the same
+            // bytes again; PlanWrite plans Create, and the earlier row stays in the saved record. Its new row's save is stopped
+            // by a fault (U5a) or fails with the record held (U5b). The record is the one before, byte for byte, with the
+            // earlier row proving those bytes; the answer says the file was written again with the bytes its record shows and
+            // that the next attempt keeps it without asking; and the next attempt asks nothing, keeps it and finishes.
+            string u5Tail = " The app wrote dp-tickpet\\animations.xml again, with the same bytes its record already shows for it, " +
+                "so the next attempt keeps that file without asking.";
+            Func<byte[], bool> u5Prior = delegate (byte[] prior)
+            {
+                string u5Why;
+                CatalogInstallRecord u5Record = prior == null ? null : CatalogTickInstall.Validate(new UTF8Encoding(false).GetString(prior), EntryId, out u5Why);
+                CatalogWrittenRow u5Row = u5Record == null ? null : u5Record.Written.Find(r => r.File == EntryId + "/animations.xml");
+                return u5Row != null && u5Row.Sha256 == shaOf(f.Main) && u5Row.Proof == "write" && u5Record.Installed != null &&
+                    bytesAt(recordFile) == Convert.ToBase64String(prior);
+            };
+            reset();
+            bool u5aRemoved = File.Exists(recordFile) && File.Exists(mainFile);
+            if (File.Exists(mainFile)) File.Delete(mainFile);
+            u5aRemoved = u5aRemoved && !File.Exists(mainFile);
+            byte[] u5aPrior = null;
+            TickInstallOutcome u5a = run(plan(f.Variant), f.Bytes, new CatalogSeams
+            {
+                Fault = delegate (string step)
+                {
+                    if (step != uStep) return;
+                    u5aPrior = File.ReadAllBytes(recordFile);
+                    throw new IOException("injected crash at " + uStep);
+                },
+            });
+            string u5aSaid = uAnswer(u5a);
+            bool u5aRow = File.Exists(mainFile) && sha(mainFile) == shaOf(f.Main) && u5Prior(u5aPrior);
+            string u5aNext = uNext();
+            reset();
+            bool u5bRemoved = File.Exists(recordFile) && File.Exists(mainFile);
+            if (File.Exists(mainFile)) File.Delete(mainFile);
+            u5bRemoved = u5bRemoved && !File.Exists(mainFile);
+            byte[] u5bPrior = null;
+            FileStream u5Hold = null;
+            TickInstallOutcome u5b;
+            try
+            {
+                u5b = run(plan(f.Variant), f.Bytes, new CatalogSeams
+                {
+                    Fault = delegate (string step)
+                    {
+                        if (step != uStep || u5Hold != null) return;
+                        u5bPrior = File.ReadAllBytes(recordFile);
+                        u5Hold = new FileStream(recordFile, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    },
+                });
+            }
+            finally { if (u5Hold != null) u5Hold.Dispose(); }
+            string u5bSaid = uAnswer(u5b);
+            bool u5bRow = File.Exists(mainFile) && sha(mainFile) == shaOf(f.Main) && u5Prior(u5bPrior);
+            string u5bNext = uNext();
+            check("catalog install: catfix-1207 U5 a repair that writes again the bytes its record's row already proves, whose new row's save then fails, " +
+                  "keeps that row, says the next attempt keeps the file without asking, and the next attempt asks nothing (" +
+                  u5aSaid + " | " + u5aNext + " || " + u5bSaid + " | " + u5bNext + ")",
+                  u5aRemoved && u5aRow && u5aSaid == "Couldn't finish downloading Tick pet: injected crash at record:after-write:dp-tickpet." + u5Tail &&
+                  u5aNext == uKeptNext &&
+                  u5bRemoved && u5Hold != null && u5bRow && u5bSaid == "Couldn't finish downloading Tick pet: the record could not be written: Unreadable: " +
+                      "catalog.install.json could not be replaced: The process cannot access the file because it is being used by another process.." + u5Tail &&
+                  u5bNext == uKeptNext);
+
+            // U6: a first install's main file is created and the record is replaced with its row, and the step right after that
+            // replace throws. The record holds the row (the replace's intent and backup are left), so the answer says the app
+            // could not confirm whether its record shows the file, never that it could not record it; the next attempt settles
+            // the replace, asks nothing, keeps the file and finishes.
+            clear();
+            bool u6Armed = false, u6Thrown = false;
+            TickInstallOutcome u6 = run(plan(f.Variant), f.Bytes, new CatalogSeams
+            {
+                Fault = delegate (string step)
+                {
+                    if (step == uStep) { u6Armed = true; return; }
+                    if (!u6Armed || u6Thrown || step != "replace:after:" + CatalogTickInstall.RecordFileName) return;
+                    u6Thrown = true;
+                    throw new IOException("injected crash after the record was replaced");
+                },
+            });
+            string u6Said = uAnswer(u6);
+            string u6Why;
+            CatalogInstallRecord u6Record = File.Exists(recordFile) ? CatalogTickInstall.Validate(File.ReadAllText(recordFile), EntryId, out u6Why) : null;
+            CatalogWrittenRow u6Row = u6Record == null ? null : u6Record.Written.Find(r => r.File == EntryId + "/animations.xml");
+            bool u6Left = u6Thrown && u6Row != null && u6Row.Sha256 == shaOf(f.Main) && u6Row.Proof == "write" &&
+                File.Exists(Path.Combine(mainDir, CatalogTickInstall.IntentFileName)) && Directory.GetFiles(mainDir, ".*.replaced").Length == 1 &&
+                File.Exists(mainFile) && sha(mainFile) == shaOf(f.Main);
+            string u6Next = uNext();
+            check("catalog install: catfix-1207 U6 a created main file whose row's record was replaced before the step after it threw is said as unconfirmed, " +
+                  "never as not recorded, and the next attempt asks nothing (" + u6Said + " | " + u6Next + ")",
+                  u6Left && u6Said == "Couldn't finish downloading Tick pet: injected crash after the record was replaced. The app wrote " +
+                      "dp-tickpet\\animations.xml, and could not confirm whether its record shows that." &&
+                  u6Next == uKeptNext && !File.Exists(Path.Combine(mainDir, CatalogTickInstall.IntentFileName)));
 
             // N-catalog-card-token-library-scan-01 (catfix-1207): Cancel, Clear and Show what stays check the selected card's
             // token from that entry alone. With two unrelated companions installed, every look the checks make

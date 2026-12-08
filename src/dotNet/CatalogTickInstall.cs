@@ -378,6 +378,10 @@ namespace DesktopAICompanion
         /// the row is recorded; and when whether it was written cannot be told. Each has its own sentence.</summary>
         public string RecordedWrite;
         public string UnconfirmedWrite;
+        /// <summary>Round 3 (Codex G's review of c0e703ee): the same created file when a row of the saved record already
+        /// proves the very bytes it wrote (a repair of a removed file) and its new row's save wrote nothing: that row stays
+        /// in force, so the next attempt keeps the file without asking.</summary>
+        public string ProvenWrite;
         /// <summary>A damaged record was set aside during this operation: where its copy was kept ("id\\name").</summary>
         public string SetAsideAs;
         /// <summary>A set-aside that did not happen but left the copy it made (not confirmed removed): "id\\name" as it was
@@ -534,7 +538,13 @@ namespace DesktopAICompanion
                     if (wrote.Result != CatalogActResult.Done) throw new IOException("the record's replace intent could not be written: " + wrote);
                     intentSha = wrote.Now.Hash;
                 };
-                hooks.AfterReplace = delegate (string target) { CatalogTickInstall.Step(seams, "replace:after:" + CatalogTickInstall.RecordFileName); };
+                hooks.AfterReplace = delegate (string target)
+                {
+                    // Round 3 (Codex G's review of c0e703ee): the replace has happened, so a throw from here on leaves a record
+                    // that may hold the new bytes; a caller whose row rode on it must not hear that nothing was written.
+                    Unwritten = false;
+                    CatalogTickInstall.Step(seams, "replace:after:" + CatalogTickInstall.RecordFileName);
+                };
                 CatalogAct act = folder.WriteIfUnchanged(CatalogTickInstall.RecordFileName, bytes, Expected, true, hooks);
                 if (act.Result == CatalogActResult.Done && act.Kept == null)
                 {
@@ -2202,6 +2212,8 @@ namespace DesktopAICompanion
                 ? ". The app wrote " + installed.UnconfirmedWrite + ", and could not confirm whether its record shows that."
                 : installed.RecordedWrite != null
                 ? ". The app wrote " + installed.RecordedWrite + ", and its record shows that."
+                : installed.ProvenWrite != null
+                ? ". The app wrote " + installed.ProvenWrite + " again, with the same bytes its record already shows for it, so the next attempt keeps that file without asking."
                 : ". What was done is recorded; " + (isUpdate ? "Update" : "Download") + " again finishes it.";
             shown = head + Wpf.PaneText.Short(installed.Error) + tail;
             return head + installed.Error + tail;
@@ -3219,15 +3231,27 @@ namespace DesktopAICompanion
                 });
             if (act.Result == CatalogActResult.Done)
             {
+                // Round 3 (Codex G's review of c0e703ee): a repair that created again the very bytes a row of the saved record
+                // already proves (PlanWrite plans Create for a removed file whatever its row says) leaves that row in force
+                // while this save writes nothing, so the next attempt keeps the file and asks nothing.
+                bool provenBefore = !intent && string.Equals(ProvenSha(record, w.File), sha, StringComparison.OrdinalIgnoreCase);
                 record.Pending.Replacing.RemoveAll(r => string.Equals(r.File, w.File, StringComparison.OrdinalIgnoreCase));
                 record.Written.RemoveAll(r => string.Equals(r.File, w.File, StringComparison.OrdinalIgnoreCase));
                 record.Written.Add(new CatalogWrittenRow { File = w.File, Sha256 = sha, Proof = "write" });
                 // N-catalog-unrecorded-write-promise-01 (catfix-1207): a file this write created, with no replace intent kept, is
                 // unproven until its row is saved; a stop before that (a fault, or a save that failed) must not be answered
                 // with "What was done is recorded", because the next attempt asks before replacing it.
-                if (!intent) outcome.UnrecordedWrite = w.Shown;
+                if (!intent) { if (provenBefore) outcome.ProvenWrite = w.Shown; else outcome.UnrecordedWrite = w.Shown; }
                 Step(seams, "record:after-write:" + (w.Name == FileName ? w.Id : w.File));
-                string persisted = guard.Write(record, seams, outcome.Left);
+                string persisted;
+                try { persisted = guard.Write(record, seams, outcome.Left); }
+                catch
+                {
+                    // Round 3: a save that threw once the record was replaced (at its after-replace step) may have left the
+                    // record holding the row, so the row is neither said to be left out nor said to be recorded.
+                    if (!intent && !guard.Unwritten) { outcome.UnrecordedWrite = null; outcome.ProvenWrite = null; outcome.UnconfirmedWrite = w.Shown; }
+                    throw;
+                }
                 if (persisted != null)
                 {
                     // Round 2: only a save that certainly wrote nothing leaves the row out of the record. A record written
@@ -3235,12 +3259,14 @@ namespace DesktopAICompanion
                     if (!intent && !guard.Unwritten)
                     {
                         outcome.UnrecordedWrite = null;
+                        outcome.ProvenWrite = null;
                         if (guard.Committed) outcome.RecordedWrite = w.Shown;
                         else outcome.UnconfirmedWrite = w.Shown;
                     }
                     return persisted;
                 }
                 outcome.UnrecordedWrite = null;
+                outcome.ProvenWrite = null;
                 if (!outcome.Written.Contains(w.Id) && w.Name == FileName) outcome.Written.Add(w.Id);
                 return null;
             }
@@ -4020,8 +4046,11 @@ namespace DesktopAICompanion
                 }
                 // Round 2 (Codex G's review of 5a729810): what the card says also rests on the main file's observation (a
                 // tombstone's installed or not, a conflict card at all) and on the kind of item at the intent's name (the conflict
-                // reason), so a change to either is a different card.
+                // reason), so a change to either is a different card. Round 3 (Codex G's review of c0e703ee): a tombstone's main
+                // file that could not be checked is shown with its reason (in use, access denied), and a different reason is a
+                // different card.
                 card.Token = card.State + "|" + TokenOf(read, family)
+                    + "|reason " + card.MainUnverified
                     + "|main " + mainSeen.State
                     + "|intent " + read.IntentState;
                 found.Add(card);

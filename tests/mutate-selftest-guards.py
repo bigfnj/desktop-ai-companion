@@ -35910,15 +35910,21 @@ CASES += (
      'catalog install: WriteIfUnchanged writes nothing over a file changed in its intent callback'),
     ('bl/c r5: 5 a written row is persisted before its crash point',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
+     # Re-anchored by catfix-1207 round 3: the save is in a try now (a throw after the record's replace is said as
+     # unconfirmed). The mutant still saves the row before the crash point; the crash point sits in the same try, so a
+     # fault there is answered as an unconfirmed save rather than an unrecorded one, and the disk results are the same.
      b'                Step(seams, "record:after-write:" + (w.Name == FileName ? w.Id : w.File));\n'
-     b'                string persisted = guard.Write(record, seams, outcome.Left);\n',
-     b'                string persisted = guard.Write(record, seams, outcome.Left);\n'
-     b'                Step(seams, "record:after-write:" + (w.Name == FileName ? w.Id : w.File));\n',
+     b'                string persisted;\n'
+     b'                try { persisted = guard.Write(record, seams, outcome.Left); }\n',
+     b'                string persisted;\n'
+     b'                try { persisted = guard.Write(record, seams, outcome.Left); Step(seams, "record:after-write:" + (w.Name == FileName ? w.Id : w.File)); }\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      ('catalog install: 5 a crash between a write and its row leaves that file unproven',
       # catfix-1207 round 2, measured (runs/o2):
-      "catalog install: catfix-1207 U1 ", "catalog install: catfix-1207 U2 ", "catalog install: catfix-1207 U3 ", "catalog install: catfix-1207 U4 ")),
+      "catalog install: catfix-1207 U1 ", "catalog install: catfix-1207 U2 ", "catalog install: catfix-1207 U3 ", "catalog install: catfix-1207 U4 ",
+      # catfix-1207 round 3, measured (runs/o6):
+      "catalog install: catfix-1207 U5 ", "catalog install: catfix-1207 U6 ")),
     ('bl/c r5: 5 the migrated stamp rows are dropped when the record opens',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'                if (plan.ValidRecord == null) foreach (CatalogWrittenRow r in plan.LegacyRows) record.Written.Add(r.Clone());\n',
@@ -41989,7 +41995,8 @@ CASES += (
      b"MainKept = mainSeen.State == CatalogFileState.Hashed, MainUnverified = MainUnverifiedReason(mainSeen) };",
      b"MainKept = mainSeen.State != CatalogFileState.Absent, MainUnverified = null };",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "catalog uninstall (pane): catfix-1207 E2 "),
+     # Round 3: K5's in-use card is called installed too (its text names the reason this mutant drops).
+     ("catalog uninstall (pane): catfix-1207 E2 ", "catalog uninstall (pane): catfix-1207 K5 ")),
     ("catfix-1207: r2 N-catalog-kept-card-stale-token-01 the card token omits the main file's observation",
      CATFIX_1207_TICK,
      b"                    + \"|main \" + mainSeen.State\n",
@@ -42019,6 +42026,33 @@ CASES += (
      b"            bool tmpRemoved = tmpOut.Complete && !File.Exists(mainFile) && !File.Exists(stampFile);\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      ("catalog install: catfix-1207 T1 ", "catalog install: catfix-1207 T2 ")),
+)
+
+# ---- catfix-1207 round 3 (2026-12-08, Claude; Codex G's review of c0e703ee) ----
+# "catfix-1207: r3 " for one --only. One row per round-3 behaviour.
+CASES += (
+    # The repair route: a created file whose bytes a saved row already proves is said as unrecorded again, with a promise of
+    # a question the next attempt never asks.
+    ("catfix-1207: r3 N-catalog-unrecorded-write-promise-01 a repair of proven bytes promises a replace question again",
+     CATFIX_1207_TICK,
+     b"                if (!intent) { if (provenBefore) outcome.ProvenWrite = w.Shown; else outcome.UnrecordedWrite = w.Shown; }\n",
+     b"                if (!intent) outcome.UnrecordedWrite = w.Shown;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: catfix-1207 U5 "),
+    # A save that threw once the record was replaced is said as unrecorded again.
+    ("catfix-1207: r3 N-catalog-unrecorded-write-promise-01 a save that threw after the record's replace is said as not recorded",
+     CATFIX_1207_TICK,
+     b"                    if (!intent && !guard.Unwritten) { outcome.UnrecordedWrite = null; outcome.ProvenWrite = null; outcome.UnconfirmedWrite = w.Shown; }\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: catfix-1207 U6 "),
+    # The tombstone's displayed reason leaves the card token: a card painted for one reason survives a change to another.
+    ("catfix-1207: r3 N-catalog-kept-card-stale-token-01 the card token omits the reason a tombstone's main file could not be checked",
+     CATFIX_1207_TICK,
+     b"                    + \"|reason \" + card.MainUnverified\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): catfix-1207 K5 "),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
