@@ -9287,6 +9287,13 @@ CASES += (
      b"                        DroppedPetRejectedText(data, attemptsBefore),\n",
      b"                        DroppedPetRejected,\n",
      "a dropped pet whose save is refused names an unreadable settings file"),
+    # The size slider's case calls the store directly because StartUp needs a running host; a StartUp setter that
+    # reports success for a refused write is what that case cannot see, so the wiring assertion must.
+    ("setref-1207: StartUp's size setter reports a refused write as saved",
+     STARTUP,
+     b"                registry.DropIfUnused(entry);\n            return changed;\n",
+     b"                registry.DropIfUnused(entry);\n            return true;\n",
+     "the sound link and size slider name an unreadable settings file"),
 )
 
 def repair_stranded_mutant():

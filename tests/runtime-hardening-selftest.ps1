@@ -3652,6 +3652,30 @@ $dropCallAt = $dropBody.IndexOf('if (!Program.Mainthread.LoadNewXMLFromString(ca
 $dropLineAt = $dropBody.IndexOf('DroppedPetRejectedText(data, attemptsBefore),')
 Assert-True ($dropCountAt -ge 0 -and $dropCallAt -gt $dropCountAt -and $dropLineAt -gt $dropCallAt) (
     'a dropped pet whose save is refused names an unreadable settings file: the drop counts the writes before LoadNewXMLFromString and its dialog text comes from DroppedPetRejectedText')
+# The pane's sound link and size slider save through StartUp (SavePetSound, SavePetSize), which needs a running host, so
+# --preferences-selection-selftest drives both controls with those two set to the store call StartUp makes. This grades what
+# that case substitutes: each default goes to Program.Mainthread, each StartUp setter's only return is the store's own
+# result, and in each control the count comes before the setter, which comes before UnconfirmedSetting.
+$startUpMethodEnd = @("`n        private ", "`n        internal ", "`n        public ")
+$petSoundSetter = Get-MethodBody $startUpCodeHost 'public bool SetPetSound(string id, bool enabled)' $startUpMethodEnd
+$petSizeSetter = Get-MethodBody $startUpCodeHost 'public bool SetPetScalePercent(string id, int percent)' $startUpMethodEnd
+$soundCountAt = $soundClick.IndexOf('_attemptsBefore = SaveAttemptsNow();')
+$soundSetAt = $soundClick.IndexOf('saved = SavePetSound(addId, wanted);')
+$soundLineAt = $soundClick.IndexOf('UnconfirmedSetting("the sound setting", displayName, observed)')
+$sizeCountAt = $sizeRowBody.IndexOf('_attemptsBefore = SaveAttemptsNow();')
+$sizeSetAt = $sizeRowBody.IndexOf('saved = SavePetSize(addId, pendingPercent);')
+$sizeLineAt = $sizeRowBody.IndexOf('_status.Text = UnconfirmedSetting("the size", displayName, observed);')
+Assert-True (
+    $companionsPaneCodeHost -cmatch 'SavePetSize \{ get; set; \} =\s*\(id, percent\) => Program\.Mainthread != null && Program\.Mainthread\.SetPetScalePercent\(id, percent\);' -and
+    $companionsPaneCodeHost -cmatch 'SavePetSound \{ get; set; \} =\s*\(id, enabled\) => Program\.Mainthread != null && Program\.Mainthread\.SetPetSound\(id, enabled\);' -and
+    ([regex]::Matches($petSoundSetter, '\breturn\b')).Count -eq 1 -and
+    $petSoundSetter -cmatch 'return Program\.MyData != null && Program\.MyData\.SetPetSoundEnabled\(id, enabled\);' -and
+    ([regex]::Matches($petSizeSetter, '\breturn\b')).Count -eq 1 -and
+    $petSizeSetter -cmatch 'bool changed = Program\.MyData\.SetPetScalePercent\(id \?\? "", percent\);' -and
+    $petSizeSetter -cmatch 'return changed;' -and
+    $soundCountAt -ge 0 -and $soundSetAt -gt $soundCountAt -and $soundLineAt -gt $soundSetAt -and
+    $sizeCountAt -ge 0 -and $sizeSetAt -gt $sizeCountAt -and $sizeLineAt -gt $sizeSetAt
+) 'the sound link and size slider name an unreadable settings file: StartUp returns the store''s own result, and each control counts the writes before its setter and reports through UnconfirmedSetting'
 
 # UninstallPet is contained by the one library rule (RA-315): the last inline copy of the containment F337
 # folded into CompanionProvenance.SafeLibraryDirectory kept accepting what the install and download paths
