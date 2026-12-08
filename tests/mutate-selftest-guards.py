@@ -41805,10 +41805,11 @@ CASES += (
 # ---- lane setref-1207 (marathon-1201) ---- One contiguous block; run with --only="setref-1207: ". Graded through
 # --preferences-selection-selftest (Program.cs dispatches it to WpfOptionsSelfTest.RunPreferencesSelection, which builds
 # no window). N-settings-unreadable-refusal-01: the first row drops the file's name from the store's refusal, the
-# channel every caller shows, and must fail exactly the nine caller cases; each row after it puts one caller back on its
-# bare text and must fail only that caller's case (the egg and switch rows share UnconfirmedSetting, and the Use and its
-# refused restore share WithSaveRefusal, so those two rows each own two labels). N-tray-trigger-speech-installed-01: the
-# wording revert fails only the installed case.
+# channel every caller shows, and must fail exactly the twelve caller cases; each row after it puts one caller back on
+# its bare text and must fail only that caller's cases (the egg, switch, sound link, size and screen controls share
+# UnconfirmedSetting, so that row owns five labels; the Use and its refused restore share WithSaveRefusal, two). The
+# freshness row drops UnconfirmedSetting's SaveAttempts compare and must fail only the stale-refusal case.
+# N-tray-trigger-speech-installed-01: the wording revert fails only the installed case.
 SETREF_1207_STORE = os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs")
 SETREF_1207_WINDOW = os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs")
 SETREF_1207_PANE = os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs")
@@ -41824,6 +41825,9 @@ SETREF_1207_UNREADABLE = (
     "unreadable refusal: Use names the unreadable settings file",
     "unreadable refusal: a Use whose restore is refused names the unreadable settings file",
     "unreadable refusal: a dropped pet whose save is refused names the unreadable settings file",
+    "unreadable refusal: a companion's sound link names the unreadable settings file",
+    "unreadable refusal: a companion's size slider names the unreadable settings file",
+    "unreadable refusal: a companion's screen choice names the unreadable settings file",
 )
 CASES += (
     ("setref-1207: N-settings-unreadable-refusal-01 the store's refusal drops the unreadable file's name",
@@ -41858,10 +41862,16 @@ CASES += (
      SETREF_1207_UNREADABLE[3]),
     ("setref-1207: N-settings-unreadable-refusal-01 the Companions pane's card controls say only that they could not confirm",
      SETREF_1207_PANE,
-     b"            return data != null ? data.DescribeSaveFailure(text) : text;\n",
+     b"            return data != null && data.SaveAttempts != _attemptsBefore ? data.DescribeSaveFailure(text) : text;\n",
      b"            return text;\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     SETREF_1207_UNREADABLE[4:6]),
+     SETREF_1207_UNREADABLE[4:6] + SETREF_1207_UNREADABLE[9:12]),
+    ("setref-1207: N-settings-unreadable-refusal-01 a card control borrows an earlier refusal for a setter that wrote nothing",
+     SETREF_1207_PANE,
+     b"            return data != null && data.SaveAttempts != _attemptsBefore ? data.DescribeSaveFailure(text) : text;\n",
+     b"            return data != null ? data.DescribeSaveFailure(text) : text;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "stale refusal: a card setter that made no store write does not show an earlier refusal"),
     ("setref-1207: N-settings-unreadable-refusal-01 a failed Use says only the controller's reason",
      SETREF_1207_PANE,
      b"            return data != null && data.SaveAttempts != attemptsBefore ? data.DescribeSaveFailure(text) : text;\n",

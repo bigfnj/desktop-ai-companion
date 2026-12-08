@@ -159,6 +159,10 @@ namespace DesktopAICompanion
         internal const string UnreadableUseLabel = "unreadable refusal: Use names the unreadable settings file";
         internal const string UnreadableUseRestoreLabel = "unreadable refusal: a Use whose restore is refused names the unreadable settings file";
         internal const string UnreadableDropLabel = "unreadable refusal: a dropped pet whose save is refused names the unreadable settings file";
+        internal const string UnreadableSoundLinkLabel = "unreadable refusal: a companion's sound link names the unreadable settings file";
+        internal const string UnreadableSizeLabel = "unreadable refusal: a companion's size slider names the unreadable settings file";
+        internal const string UnreadableScreenLabel = "unreadable refusal: a companion's screen choice names the unreadable settings file";
+        internal const string StaleRefusalLabel = "stale refusal: a card setter that made no store write does not show an earlier refusal";
 
         /// <summary>
         /// N-settings-unreadable-refusal-01. While settings.json is unreadable every save is refused, and the callers said a
@@ -166,10 +170,12 @@ namespace DesktopAICompanion
         /// settings.json is made unreadable after the load: each drives the caller as the user would reach it and asserts the
         /// text it shows starts with that caller's own words and names the file. Three callers compose their text in a
         /// helper because the shown surface is a MessageBox or needs a running host: the window's Apply
-        /// (OptionsWindow.ApplyFailureText), the pane's Use (CompanionsPaneControl.UseResultText) and a dropped pet
-        /// (FormCompanion.DroppedPetRejectedText); their cases drive the real write and then that helper. Not run here: the
-        /// Companions pane's size, sound and screen controls (they reach the store through Program.Mainthread or a private
-        /// row; they share the egg and switch rows' UnconfirmedSetting, which those two cases grade).
+        /// (OptionsWindow.ApplyFailureText), the pane's Use (CompanionsPaneControl.WithSaveRefusal) and a dropped pet
+        /// (FormCompanion.DroppedPetRejectedText); their cases drive the real write and then that helper. The pane's sound
+        /// link and size slider save through Program.Mainthread (StartUp.SetPetSound and SetPetScalePercent), which needs a
+        /// running host, so their cases drive the real control with SavePetSound and SavePetSize set to the store call
+        /// those two make. A last case grades the freshness compare: a card setter that returns false without a write does
+        /// not show the refusal an earlier save met.
         /// </summary>
         private static bool UnreadableRefusalCases(StringBuilder sb)
         {
@@ -266,13 +272,68 @@ namespace DesktopAICompanion
                 string early = FormCompanion.DroppedPetRejectedText(data, data.SaveAttempts);
                 return early == FormCompanion.DroppedPetRejected ? text : "a drop refused before saving showed '" + early + "'";
             });
+            ok &= UnreadableCase(sb, UnreadableSoundLinkLabel,
+                "Couldn't confirm the requested change to the sound setting for Fixture sound. The current value is on.", (data, scratch) =>
+                {
+                    var pane = new Wpf.CompanionsPaneControl(() => new System.Windows.Forms.Screen[0]);
+                    // StartUp.SetPetSound's own body: the store's per-pet sound setter.
+                    pane.SavePetSound = (id, enabled) => Program.MyData != null && Program.MyData.SetPetSoundEnabled(id, enabled);
+                    var line = (System.Windows.Controls.TextBlock)pane.BuildStatsLineForSelfTest("fixture-sound", "Fixture sound", 2);
+                    var link = line.Inlines.OfType<System.Windows.Documents.Hyperlink>().SingleOrDefault();
+                    if (link == null) return "the stats line had no sound link";
+                    link.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Documents.Hyperlink.ClickEvent));
+                    return pane.StatusTextForSelfTest;
+                });
+            ok &= UnreadableCase(sb, UnreadableSizeLabel,
+                "Couldn't confirm the requested change to the size for Fixture size. The current value is 100%.", (data, scratch) =>
+                {
+                    var pane = new Wpf.CompanionsPaneControl(() => new System.Windows.Forms.Screen[0]);
+                    // StartUp.SetPetScalePercent's store call; its registry step only drops a staged copy.
+                    pane.SavePetSize = (id, percent) => Program.MyData.SetPetScalePercent(id ?? "", percent);
+                    var row = (System.Windows.Controls.Panel)pane.BuildSizeRowForSelfTest("fixture-size", "Fixture size");
+                    var slider = row.Children.OfType<System.Windows.Controls.Slider>().Single();
+                    if ((int)slider.Value != 100) return "the slider did not start at 100%";
+                    slider.Value = 200; // a keyboard or track-click change: no drag, so it persists at once
+                    return pane.StatusTextForSelfTest;
+                });
+            ok &= UnreadableCase(sb, UnreadableScreenLabel,
+                "Couldn't confirm the requested change to the screen for Fixture screen. The current value is Any screen.", (data, scratch) =>
+                {
+                    System.Windows.Forms.Screen main = System.Windows.Forms.Screen.PrimaryScreen;
+                    var pane = new Wpf.CompanionsPaneControl(() => new[] { main, main });
+                    var row = (System.Windows.Controls.Panel)pane.BuildMonitorRowForSelfTest("fixture-screen", "Fixture screen");
+                    if (row == null) return "the screen row was not built for two screens";
+                    var box = row.Children.OfType<System.Windows.Controls.ComboBox>().Single();
+                    if (box.SelectedIndex != 0) return "the screen choice did not start on Any screen";
+                    box.SelectedIndex = 1;
+                    return pane.StatusTextForSelfTest;
+                });
+            ok &= UnreadableCase(sb, StaleRefusalLabel,
+                "Couldn't confirm the requested change to Fixture switch for Fixture stale. The current value is on.", (data, scratch) =>
+                {
+                    if (data.SetVolume(data.GetVolume() > 0.5f ? 0.25 : 0.75) || data.LastSaveRefusal == null)
+                        return "the earlier save was not refused for an unreadable file";
+                    var pane = new Wpf.CompanionsPaneControl(() => new System.Windows.Forms.Screen[0]);
+                    // A control character makes the key unacceptable, so SetCompanionSwitch returns false before any write.
+                    var rows = new List<Shimeji.TickSettingRow> {
+                        new Shimeji.TickSettingRow { Key = "fixture" + (char)1, Label = "Fixture switch", DefaultOn = true } };
+                    var panel = (System.Windows.Controls.Panel)pane.BuildTickSwitchRows("fixture-stale", "Fixture stale", rows);
+                    var box = (System.Windows.Controls.CheckBox)panel.Children[0];
+                    if (box.IsChecked != true) return "the switch did not start on";
+                    int before = data.SaveAttempts;
+                    box.IsChecked = false;
+                    if (data.SaveAttempts != before) return "the switch's setter asked the store for a write";
+                    return pane.StatusTextForSelfTest;
+                }, named: false);
             return ok;
         }
 
         // The readable settings bytes UnreadableCase saw before it damaged the file, for a case that restores them.
         [ThreadStatic] private static byte[] UnreadableGood;
 
-        private static bool UnreadableCase(StringBuilder sb, string label, string generic, Func<LocalData, string, string> drive)
+        // named: the shown text starts with generic and names the file. Not named: it is exactly generic, with no file name.
+        private static bool UnreadableCase(StringBuilder sb, string label, string generic, Func<LocalData, string, string> drive,
+            bool named = true)
         {
             var scratch = Path.Combine(Path.GetTempPath(), "dp-pref-unread-" + Guid.NewGuid().ToString("N"));
             var path = Path.Combine(scratch, "settings.json");
@@ -290,8 +351,10 @@ namespace DesktopAICompanion
                 string shown = drive(data, scratch) ?? "(null)";
                 string full = Path.GetFullPath(path);
                 bool stillUnreadable = File.ReadAllBytes(path).AsSpan().SequenceEqual(damaged);
-                ok = Check(sb, label + " (shown '" + shown + "'; file still unreadable " + stillUnreadable + ")",
-                    shown.StartsWith(generic, StringComparison.Ordinal) && shown.Contains(full, StringComparison.Ordinal) && stillUnreadable);
+                bool text = named
+                    ? shown.StartsWith(generic, StringComparison.Ordinal) && shown.Contains(full, StringComparison.Ordinal)
+                    : shown == generic && !shown.Contains("settings.json", StringComparison.OrdinalIgnoreCase);
+                ok = Check(sb, label + " (shown '" + shown + "'; file still unreadable " + stillUnreadable + ")", text && stillUnreadable);
             }
             catch (Exception ex)
             {
