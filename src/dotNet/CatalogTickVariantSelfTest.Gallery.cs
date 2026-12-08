@@ -59,6 +59,7 @@ namespace DesktopAICompanion
                 string entry = Path.Combine(pets, id);
                 Directory.CreateDirectory(entry);
                 string leaf = Path.Combine(entry, "animations.xml");
+                CheckGalleryDigestWork(check, pets, id, leaf);
                 byte[] content = Encoding.UTF8.GetBytes("<animations><!-- gallery fixture --></animations>");
                 File.WriteAllBytes(leaf, content);
 
@@ -151,6 +152,46 @@ namespace DesktopAICompanion
 
             GalleryUse(check);
             return complete;
+        }
+
+        private static void CheckGalleryDigestWork(Action<string, bool> check, string pets, string id, string leaf)
+        {
+            // A complete one-frame pet with a one-pixel sheet and icon. Its exact UTF-8 bytes have a fixed digest.
+            const string definition =
+                "<animations xmlns=\"https://esheep.petrucci.ch/\"><header><author>Fixture</author>" +
+                "<title>Gallery</title><petname>Pixel</petname><version>1</version><info>Test pet</info>" +
+                "<application>1</application><icon>AAABAAEAAQEAAAEAIAAwAAAAFgAAACgAAAABAAAAAgAAAAEAIAAAAAAAAAAA" +
+                "AAAAAAAAAAAAAAAAAAAAAAD/////AAAAAA==</icon></header>" +
+                "<image><tilesx>1</tilesx><tilesy>1</tilesy><transparency>magenta</transparency>" +
+                "<png>iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJc" +
+                "EhZcwAADsMAAA7DAcdvqGQAAAANSURBVBhXY/j///9/AAn7A/0FQ0XKAAAAAElFTkSuQmCC</png></image>" +
+                "<spawns><spawn id=\"1\" probability=\"1\"><x>0</x><y>0</y><next>1</next></spawn></spawns>" +
+                "<animations><animation id=\"1\"><name>idle</name>" +
+                "<start><x>0</x><y>0</y><interval>100</interval></start>" +
+                "<end><x>0</x><y>0</y><interval>100</interval></end>" +
+                "<sequence repeat=\"1\" repeatfrom=\"0\"><frame>0</frame><next probability=\"1\">1</next></sequence>" +
+                "</animation></animations><childs/></animations>";
+            const string knownDigest = "5bac2e2501af4e246d5caa594ad03fe63ad7644f0b2f05760d1499fc115afdb9";
+            byte[] content = Encoding.UTF8.GetBytes(definition);
+            File.WriteAllBytes(leaf, content);
+            int digests = 0;
+            long hashedBytes = 0;
+            var previous = CatalogFiles.DigestComputedForSelfTest;
+            try
+            {
+                CatalogFiles.DigestComputedForSelfTest = (handle, count) => { digests++; hashedBytes += count; };
+                CatalogActResult read = CatalogFiles.ReadGalleryPetXml(pets, id, CompanionXmlValidator.MaximumXmlBytes,
+                    out byte[] bytes, out _);
+                check("GALLERY_DEFINITION_READ_WITHOUT_DIGEST", read == CatalogActResult.Done && bytes != null &&
+                    bytes.SequenceEqual(content) && digests == 0);
+
+                digests = 0;
+                hashedBytes = 0;
+                CatalogFileObservation observed = CatalogFiles.Observe(leaf);
+                check("GALLERY_OBSERVE_KNOWN_DIGEST", observed.State == CatalogFileState.Hashed &&
+                    observed.Hash == knownDigest && digests == 1 && hashedBytes == content.Length);
+            }
+            finally { CatalogFiles.DigestComputedForSelfTest = previous; }
         }
 
         private static bool GalleryDanglingRoot(string scratch, string id)

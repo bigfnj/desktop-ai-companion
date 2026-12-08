@@ -12,9 +12,9 @@ namespace DesktopAICompanion
 {
     /// <summary>What is at a path when it is looked at by OPENING it: nothing (only when the open said the file or its
     /// folder is not there), a folder or a link where a file was expected, something that could not be read (with the
-    /// reason; a sharing violation is "in use"), or bytes with their SHA-256. The four are kept apart on purpose: an
-    /// unreadable, locked or linked path is never an absent one, and a file whose hash is "" is not a file.</summary>
-    internal enum CatalogFileState { Absent, Unreadable, Hashed, NotAFile }
+    /// reason; a sharing violation is "in use"), or a successful read. Ordinary observations include SHA-256.
+    /// A gallery read takes the bytes alone and provides no digest for comparing files.</summary>
+    internal enum CatalogFileState { Absent, Unreadable, Hashed, NotAFile, Read }
 
     internal sealed class CatalogFileObservation
     {
@@ -25,9 +25,12 @@ namespace DesktopAICompanion
         public bool InUse;
         public bool TooLarge;
 
+        public bool ReadSucceeded { get { return State == CatalogFileState.Hashed || State == CatalogFileState.Read; } }
+
         public bool SameAs(CatalogFileObservation other)
         {
-            return other != null && State == other.State && string.Equals(Hash, other.Hash, StringComparison.OrdinalIgnoreCase);
+            return other != null && State != CatalogFileState.Read && State == other.State &&
+                string.Equals(Hash, other.Hash, StringComparison.OrdinalIgnoreCase);
         }
 
         public override string ToString()
@@ -37,6 +40,7 @@ namespace DesktopAICompanion
                 case CatalogFileState.Absent: return "absent";
                 case CatalogFileState.Unreadable: return "unreadable (" + Reason + ")";
                 case CatalogFileState.NotAFile: return "not a file (" + Reason + ")";
+                case CatalogFileState.Read: return "read";
                 default: return "sha256 " + (Hash.Length > 12 ? Hash.Substring(0, 12) : Hash) + "...";
             }
         }
@@ -284,10 +288,15 @@ namespace DesktopAICompanion
         /// <paramref name="newName"/> (Exists).</summary>
         internal CatalogAct RenameIfUnchanged(string name, string expectedSha, string newName)
         {
-            string path = Join(name);
             CatalogFiles.CheckName(newName);
+            return RenameToFirstAvailable(name, expectedSha, new[] { newName }, out _);
+        }
+
+        private CatalogAct RenameToFirstAvailable(string name, string expectedSha, IEnumerable<string> destinations, out string destination)
+        {
+            destination = null;
             CatalogAct refused;
-            SafeFileHandle handle = CatalogFiles.OpenProven(path, FinalPath, out refused);
+            SafeFileHandle handle = CatalogFiles.OpenProven(Join(name), FinalPath, out refused);
             if (handle == null) return refused;
             using (handle)
             {
@@ -295,16 +304,22 @@ namespace DesktopAICompanion
                 if (now.State != CatalogFileState.Hashed) return CatalogFiles.Act(CatalogActResult.Unreadable, now, name + " " + now);
                 if (!string.Equals(now.Hash, expectedSha, StringComparison.OrdinalIgnoreCase))
                     return CatalogFiles.Act(CatalogActResult.Changed, now, name + " holds other bytes than the app expected (" + now + ")");
-                string unbound = Bind();
-                if (unbound != null) return CatalogFiles.Act(CatalogActResult.Unsafe, now, name + " was not renamed: " + unbound);
-                string landed;
-                int error = CatalogFiles.RenameHandle(handle, FinalPath, newName, out landed);
-                if (CatalogFiles.IsExists(error)) return CatalogFiles.Act(CatalogActResult.Exists, now, newName + " already exists");
-                if (error == CatalogFiles.RenamedElsewhere)
-                    return CatalogFiles.Act(CatalogActResult.Unsafe, now, CatalogFiles.RenamedElsewhereReason(name, landed, Join(newName)));
-                if (error != 0) return CatalogFiles.Act(CatalogActResult.Unreadable, now, name + " could not be renamed: " + CatalogFiles.Win32Message(error));
+                // The exclusive handle keeps the proof valid if another writer takes a destination first.
+                foreach (string candidate in destinations)
+                {
+                    destination = candidate;
+                    string unbound = Bind();
+                    if (unbound != null) return CatalogFiles.Act(CatalogActResult.Unsafe, now, name + " was not renamed: " + unbound);
+                    string landed;
+                    int error = CatalogFiles.RenameHandle(handle, FinalPath, candidate, out landed);
+                    if (CatalogFiles.IsExists(error)) continue;
+                    if (error == CatalogFiles.RenamedElsewhere)
+                        return CatalogFiles.Act(CatalogActResult.Unsafe, now, CatalogFiles.RenamedElsewhereReason(name, landed, Join(candidate)));
+                    if (error != 0) return CatalogFiles.Act(CatalogActResult.Unreadable, now, name + " could not be renamed: " + CatalogFiles.Win32Message(error));
+                    return CatalogFiles.Act(CatalogActResult.Done, null, "");
+                }
+                return CatalogFiles.Act(CatalogActResult.Exists, now, destination + " already exists");
             }
-            return CatalogFiles.Act(CatalogActResult.Done, null, "");
         }
 
         /// <summary>
@@ -526,16 +541,19 @@ namespace DesktopAICompanion
         /// was answered with the backup name, unverified false).</summary>
         internal CatalogDisplaced KeepAs(string backupName, string name, string keepSha)
         {
-            for (int n = 1; n <= CatalogFiles.MaximumKept; n++)
+            string keptName;
+            CatalogAct renamed = RenameToFirstAvailable(backupName, keepSha, KeptNames(name), out keptName);
+            if (renamed.Result != CatalogActResult.Done && renamed.Result != CatalogActResult.Exists)
             {
-                string keptName = name + ".kept-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                CatalogAct renamed = RenameIfUnchanged(backupName, keepSha, keptName);
-                if (renamed.Result == CatalogActResult.Done) return new CatalogDisplaced { Name = keptName };
-                if (renamed.Result == CatalogActResult.Exists) continue;
                 if (renamed.Result == CatalogActResult.AlreadyAbsent) return new CatalogDisplaced { Missing = true };
                 return new CatalogDisplaced { Name = backupName, Unverified = true, Unresolved = true, Reason = renamed.ToString() };
             }
-            return new CatalogDisplaced { Name = backupName };
+            return new CatalogDisplaced { Name = renamed.Result == CatalogActResult.Done ? keptName : backupName };
+        }
+
+        private static IEnumerable<string> KeptNames(string name)
+        {
+            for (int n = 1; n <= CatalogFiles.MaximumKept; n++) yield return KeptName(name, n);
         }
 
         /// <summary>
@@ -720,6 +738,9 @@ namespace DesktopAICompanion
         /// <summary>Self-test only. At this exact path, classify a real directory link as having an unsupported tag.</summary>
         [ThreadStatic] internal static string UnsupportedRemovalTagPathForSelfTest;
 
+        /// <summary>Self-test observer called after a real digest has been computed, with its handle and byte count.</summary>
+        [ThreadStatic] internal static Action<SafeFileHandle, long> DigestComputedForSelfTest;
+
         /// <summary>A file or folder's identity: its volume serial number and file id.</summary>
         private static string IdentityOf(ByHandleFileInformation information)
         {
@@ -849,7 +870,7 @@ namespace DesktopAICompanion
         }
 
         internal static CatalogFileObservation ObserveAt(string path, string folderFinal, int maximumBytes, out byte[] bytes,
-            Action<SafeFileHandle> afterAdmission = null)
+            Action<SafeFileHandle> afterAdmission = null, bool computeDigest = true)
         {
             bytes = null;
             SafeFileHandle handle;
@@ -893,10 +914,12 @@ namespace DesktopAICompanion
                 ulong length = ((ulong)information.FileSizeHigh << 32) | information.FileSizeLow;
                 if (maximumBytes >= 0 && length > (ulong)maximumBytes) return OversizedFile(maximumBytes);
                 if (afterAdmission != null) afterAdmission(handle);
-                MemoryStream collected = maximumBytes >= 0 ? new MemoryStream() : null;
-                CatalogFileObservation seen = HashHandle(handle, maximumBytes, collected);
-                if (seen.State == CatalogFileState.Hashed && collected != null) bytes = collected.ToArray();
-                return seen;
+                using (var collected = maximumBytes >= 0 ? new MemoryStream() : null)
+                {
+                    CatalogFileObservation seen = ReadHandle(handle, maximumBytes, collected, computeDigest);
+                    if (seen.ReadSucceeded && collected != null) bytes = collected.ToArray();
+                    return seen;
+                }
             }
         }
 
@@ -947,7 +970,12 @@ namespace DesktopAICompanion
         /// the start), optionally copying the bytes into <paramref name="collect"/> up to <paramref name="maximumBytes"/>.</summary>
         internal static CatalogFileObservation HashHandle(SafeFileHandle handle, int maximumBytes, MemoryStream collect)
         {
-            using (IncrementalHash sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+            return ReadHandle(handle, maximumBytes, collect, computeDigest: true);
+        }
+
+        private static CatalogFileObservation ReadHandle(SafeFileHandle handle, int maximumBytes, MemoryStream collect, bool computeDigest)
+        {
+            using (IncrementalHash sha = computeDigest ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null)
             {
                 var buffer = new byte[81920];
                 long total = 0;
@@ -969,10 +997,13 @@ namespace DesktopAICompanion
                             return OversizedFile(maximumBytes);
                         collect.Write(buffer, 0, read);
                     }
-                    sha.AppendData(buffer, 0, read);
+                    sha?.AppendData(buffer, 0, read);
                 }
+                if (sha == null) return new CatalogFileObservation { State = CatalogFileState.Read };
+                byte[] digest = sha.GetHashAndReset();
+                DigestComputedForSelfTest?.Invoke(handle, total);
                 var hex = new StringBuilder(64);
-                foreach (byte b in sha.GetHashAndReset()) hex.Append(b.ToString("x2", System.Globalization.CultureInfo.InvariantCulture));
+                foreach (byte b in digest) hex.Append(b.ToString("x2", System.Globalization.CultureInfo.InvariantCulture));
                 return new CatalogFileObservation { State = CatalogFileState.Hashed, Hash = hex.ToString() };
             }
         }
@@ -1038,8 +1069,8 @@ namespace DesktopAICompanion
                                 if (!GalleryParentIs(file, entryId))
                                     throw new IOException("The opened pet XML does not belong to the held entry.");
                                 if (afterAdmission != null) afterAdmission(file);
-                            });
-                        if (seen.State == CatalogFileState.Hashed) return CatalogActResult.Done;
+                            }, computeDigest: false);
+                        if (seen.ReadSucceeded) return CatalogActResult.Done;
                         if (seen.State == CatalogFileState.Absent && entryId != null && entryId == IdentityAt(folder, true))
                         {
                             error = "The installed pet XML is missing.";
@@ -1548,7 +1579,7 @@ namespace DesktopAICompanion
             return null;
         }
 
-        private static string FinalPathOf(SafeFileHandle handle)
+        internal static string FinalPathOf(SafeFileHandle handle)
         {
             var buffer = new char[1024];
             for (int attempt = 0; attempt < 3; attempt++)

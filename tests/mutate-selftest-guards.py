@@ -37459,10 +37459,10 @@ CASES += (
      HOST_CSPROJ, HOST_DLL, "--catalog-gallery-selftest", "dp-catalog-gallery-selftest.txt", "GALLERY_REDIRECTED_ROOT"),
     ("w2-petload: rewind the admitted XML handle before reading",
      os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
-     b"        internal static CatalogFileObservation HashHandle(SafeFileHandle handle, int maximumBytes, MemoryStream collect)\n        {",
+     b"        private static CatalogFileObservation ReadHandle(SafeFileHandle handle, int maximumBytes, MemoryStream collect, bool computeDigest)\n        {",
      b'        [DllImport("kernel32.dll", EntryPoint = "SetFilePointerEx", ExactSpelling = true)]\n'
      b'        private static extern bool MoveReadCursor(SafeFileHandle handle, long offset, out long position, uint origin);\n\n'
-     b'        internal static CatalogFileObservation HashHandle(SafeFileHandle handle, int maximumBytes, MemoryStream collect)\n        {\n'
+     b'        private static CatalogFileObservation ReadHandle(SafeFileHandle handle, int maximumBytes, MemoryStream collect, bool computeDigest)\n        {\n'
      b'            if (collect != null && !MoveReadCursor(handle, 0, out _, 0))\n'
      b'                return new CatalogFileObservation { State = CatalogFileState.Unreadable, Reason = "Could not rewind the admitted handle." };',
      HOST_CSPROJ, HOST_DLL, "--catalog-gallery-selftest", "dp-catalog-gallery-selftest.txt", "PET_XML_RETAINED_BYTES"),
@@ -37501,8 +37501,8 @@ CASES += (
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
      "studio install: a different draft after Yes writes nothing"),
     ("w2-studio: F-C37 catalog status is checked only during inspection",
-     COMPANION_HOST, b"if (CatalogTickInstall.KindOf(typeId, libraryRoot).Kind != CatalogKind.NotCatalog)",
-     b"if (bytes == null && CatalogTickInstall.KindOf(typeId, libraryRoot).Kind != CatalogKind.NotCatalog)",
+     COMPANION_HOST, b"if (catalog.Kind != CatalogKind.NotCatalog)",
+     b"if (bytes == null && catalog.Kind != CatalogKind.NotCatalog)",
      HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
      "studio host install: catalog ids and reserved members are refused by name at the write"),
     ("w2-studio: F-C37 a confirmed replacement ignores a changed file",
@@ -37519,7 +37519,19 @@ CASES += (
      COMPANION_HOST, b"folder.WriteIfUnchanged(CatalogTickInstall.FileName, bytes, observed, false, testHooks)",
      b"folder.WriteIfUnchanged(CatalogTickInstall.FileName, bytes, observed, true, testHooks)",
      HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
-     "studio host install: a fresh id creates once and an approved replacement keeps the previous definition"),
+     ("studio host install: a fresh id creates once and an approved replacement keeps the previous definition",
+      "studio host keep-as: one backup observation and one held proof preserve the bytes with zero, five or a contested kept name",
+      "studio host install: a replacement past the kept-copy limit keeps MaximumKept numbered copies and no backup",
+      "studio host install: a rotation whose displaced file vanished reports the written draft and requests no reload",
+      "studio host install: a rotation whose displaced file changed names it unverified and requests no reload",
+      "studio host install: a freed name taken by another file keeps the displaced bytes under their named backup",
+      "studio host install: a held oldest copy is passed over and three replacements keep MaximumKept numbered copies and no backup",
+      "studio host install: a copy rewritten after it was chosen as the oldest is not removed",
+      "studio host install: when no kept copy can be removed the success names the backup beyond the limit",
+      "studio host install: an exhausted rotation whose backup vanished reports the written draft, removes no copy and requests no reload",
+      "studio host install: an exhausted rotation whose backup changed names it unverified, removes no copy and requests no reload",
+      "studio host install: a numbered name freed before the scan takes the displaced bytes and no copy is removed",
+      "studio host install: a public-route install whose rotation lost the displaced bytes clears the cached name and requests no reload")),
     ("w2-studio: F-C37 the editor reports normal success after a late external edit",
      COMPANION_HOST, b"if (!observed.SameAs(displaced))", b"if (displaced == null)",
      HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
@@ -41809,6 +41821,44 @@ CASES += (
       "C24 tray session end closes Settings before exit",
       "C24 SystemEvents closes About on its UI thread before exit",
       "F11d an exit still posted after construction is delivered by the main loop")),
+)
+
+# Studio and filesystem gallery, December 8. Revert the numbered-name loop alone, keeping its file proof on each
+# attempt, and contrast the gallery's byte-only read with an ordinary observation of the same on-disk definition.
+STG_CATALOG_FILES = os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs")
+CASES += (
+    ("stg-1208: Studio reopens and hashes the displaced backup for each numbered name",
+     STG_CATALOG_FILES,
+     b"            string keptName;\n"
+     b"            CatalogAct renamed = RenameToFirstAvailable(backupName, keepSha, KeptNames(name), out keptName);\n",
+     b"            string keptName = null;\n"
+     b"            CatalogAct renamed = null;\n"
+     b"            foreach (string candidate in KeptNames(name))\n"
+     b"            {\n"
+     b"                keptName = candidate;\n"
+     b"                renamed = RenameIfUnchanged(backupName, keepSha, keptName);\n"
+     b"                if (renamed.Result != CatalogActResult.Exists) break;\n"
+     b"            }\n",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host keep-as: one backup observation and one held proof"),
+    ("stg-1208: Studio calls an unproven catalog classification an owned install",
+     COMPANION_HOST,
+     b"""error = "Studio cannot use '" + typeId + "' because " + reason + ". Choose another id.";""",
+     b"""error = "'" + typeId + "' belongs to a catalog install. Choose another id.";""",
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     ("studio host install: readable stand-ins are refused by filename without assigning ownership",
+      "studio host install: damaged catalog records are refused without assigning ownership to either pack member")),
+    ("stg-1208: a filesystem gallery definition is digested while collecting its bytes",
+     STG_CATALOG_FILES, b"                            }, computeDigest: false);\n",
+     b"                            }, computeDigest: true);\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-gallery-selftest", "dp-catalog-gallery-selftest.txt",
+     "GALLERY_DEFINITION_READ_WITHOUT_DIGEST"),
+    ("stg-1208: ordinary file observations stop computing their digest",
+     STG_CATALOG_FILES,
+     b"            using (IncrementalHash sha = computeDigest ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null)\n",
+     b"            using (IncrementalHash sha = null)\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-gallery-selftest", "dp-catalog-gallery-selftest.txt",
+     "GALLERY_OBSERVE_KNOWN_DIGEST"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
