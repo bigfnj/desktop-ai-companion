@@ -1,5 +1,7 @@
 using System;
+using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -84,6 +86,7 @@ namespace DesktopAICompanion.RemembranceModule
         }
 
         private Window _window;
+        private Action _closeDisplay;
         private ListBox _list;
         /// <summary>The window's content when it was opened for several regions: the captions list first, then each added.</summary>
         private StackPanel _regions;
@@ -91,6 +94,7 @@ namespace DesktopAICompanion.RemembranceModule
         private Thread _thread;
 
         public IntPtr Handle { get; private set; }
+        internal string AbandonedCloseFailure { get; private set; }
 
         /// <summary>The window, open and laid out; null with <paramref name="failure"/> saying why (by exception type).</summary>
         public static SyntheticCaptionsWindow Open(out string failure) { return Open(false, false, out failure); }
@@ -105,58 +109,103 @@ namespace DesktopAICompanion.RemembranceModule
 
         private static SyntheticCaptionsWindow Open(bool several, bool teamsShape, out string failure)
         {
-            failure = null;
+            return Open(TimeSpan.FromSeconds(20), null, window => window.Show(several, teamsShape),
+                null, out _, out failure);
+        }
+
+        // Show registers the display's Close on this STA before publishing ownership to the caller.
+        internal static SyntheticCaptionsWindow Open(TimeSpan timeout, Action beforeOpen, Action<SyntheticCaptionsWindow> show,
+            Action beforeWait, out Thread worker, out string failure)
+        {
             var made = new SyntheticCaptionsWindow();
-            var ready = new ManualResetEventSlim(false);
-            Exception error = null;
-            made._thread = new Thread(delegate()
+            var ready = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            worker = made._thread = new Thread(delegate()
             {
                 try
                 {
-                    made._list = new ListBox();
-                    AutomationProperties.SetAutomationId(made._list, ListId);
-                    VirtualizingPanel.SetIsVirtualizing(made._list, false);
-                    UIElement content = made._list;
-                    if (several)
-                    {
-                        made._regions = new StackPanel();
-                        if (!teamsShape) made._regions.Children.Add(made._list);
-                        content = made._regions;
-                    }
-                    made._window = new Window
-                    {
-                        Title = "Remembrance captions self-test",
-                        Width = 360,
-                        Height = 240,
-                        Left = -4000,
-                        Top = -4000,
-                        WindowStartupLocation = WindowStartupLocation.Manual,
-                        WindowStyle = WindowStyle.None,
-                        ShowActivated = false,
-                        ShowInTaskbar = false,
-                        Focusable = false,
-                        Content = content,
-                    };
-                    made._window.Show();
-                    made.Handle = new WindowInteropHelper(made._window).Handle;
+                    beforeOpen?.Invoke();
+                    if (ready.Task.IsCanceled) return;
+                    show(made);
                     made._dispatcher = Dispatcher.CurrentDispatcher;
+                    // Publish ownership before pumping. If timeout won during Show, this STA owns cleanup.
+                    if (ready.TrySetResult(null)) { Dispatcher.Run(); return; }
                 }
-                catch (Exception ex) { error = ex; }
-                finally { ready.Set(); }
-                if (error == null) Dispatcher.Run();
+                catch (Exception ex) { ready.TrySetResult(ex.GetType().Name); }
+                try { made._closeDisplay?.Invoke(); }
+                catch (Exception ex)
+                {
+                    made.AbandonedCloseFailure = ex.GetType().Name;
+                    // The opener may already have returned its timeout; report a later failure on the owning STA.
+                    try { Trace.TraceWarning("Remembrance captions self-test: abandoned display close failed ({0}).", made.AbandonedCloseFailure); }
+                    catch (Exception) { } // A failing trace listener must not throw out of the background thread.
+                }
             });
-            made._thread.SetApartmentState(ApartmentState.STA);
-            made._thread.IsBackground = true;
-            made._thread.Start();
-            if (!ready.Wait(TimeSpan.FromSeconds(20))) { failure = "the window did not open within 20 s"; return null; }
-            if (error != null || made.Handle == IntPtr.Zero)
+            worker.SetApartmentState(ApartmentState.STA);
+            worker.IsBackground = true;
+            worker.Start();
+            beforeWait?.Invoke();
+            if (!ready.Task.Wait(timeout) && ready.TrySetCanceled())
             {
-                failure = error != null ? error.GetType().Name : "the window has no handle";
+                failure = "the window did not open within " + timeout.TotalSeconds + " s";
+                return null;
+            }
+            failure = ready.Task.Result;
+            if (failure != null) return null;
+            if (made.Handle == IntPtr.Zero)
+            {
+                failure = "the window has no handle";
                 made.Dispose();
                 return null;
             }
             made.Settle();
             return made;
+        }
+
+        // The nonvisual trial registers its own display. The worker follows the same cleanup path for either display.
+        internal void OwnDisplay(Action close) { _closeDisplay = close; }
+
+        // Observe the real close while its STA is still running, before teardown could raise Closed independently.
+        internal void ShowForTimeoutCheck(EventHandler closed, Action afterRegisteredClose)
+        {
+            Show(false, false);
+            _window.Closed += closed;
+            Action registeredClose = _closeDisplay;
+            OwnDisplay(() =>
+            {
+                registeredClose();
+                afterRegisteredClose();
+            });
+        }
+
+        private void Show(bool several, bool teamsShape)
+        {
+            _list = new ListBox();
+            AutomationProperties.SetAutomationId(_list, ListId);
+            VirtualizingPanel.SetIsVirtualizing(_list, false);
+            UIElement content = _list;
+            if (several)
+            {
+                _regions = new StackPanel();
+                if (!teamsShape) _regions.Children.Add(_list);
+                content = _regions;
+            }
+            _window = new Window
+            {
+                Title = "Remembrance captions self-test",
+                Width = 360,
+                Height = 240,
+                Left = -4000,
+                Top = -4000,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                WindowStyle = WindowStyle.None,
+                ShowActivated = false,
+                ShowInTaskbar = false,
+                Focusable = false,
+                Content = content,
+            };
+            OwnDisplay(_window.Close);
+            _window.Show();
+            Handle = new WindowInteropHelper(_window).Handle;
         }
 
         /// <summary>The window as UI Automation sees it.</summary>
