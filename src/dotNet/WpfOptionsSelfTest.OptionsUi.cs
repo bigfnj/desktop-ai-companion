@@ -1754,5 +1754,116 @@ namespace DesktopAICompanion
             }
             catch { return -1; }
         }
+
+        // ==== marathon-1201 lane modfix-1207 ====
+
+        /// <summary>
+        /// N-modules-install-redraw-unguarded-01: InstallModuleAsync's finally drew the rows again with RenderAvailable(DiffNew())
+        /// outside any catch, so a modules folder that passed Directory.Exists and then refused its listing faulted the async
+        /// click handler, and the app exited through LastChance with code 70, after a reinstall had been published or an install
+        /// placed. The real method, awaited (by reflection, so the Task's fault is observed and not posted to the dispatcher),
+        /// through the pane seams with a populated catalog. List Folder is denied on the probe's modules folder through the
+        /// pane's BeforeInstallRedrawListing seam (round 2), which runs after the finally's Reload has finished, its own two
+        /// listings (the list, and Update all's offers in RefreshUpdateAllButton) included, and before DiffNew's: that last
+        /// listing alone is refused. Round 1 denied it from inside Reload, where Update all's offers listing failed as well and
+        /// was swallowed. A declined-restart Reinstall and a fresh Install whose payload holds a discoverable module DLL each
+        /// complete without fault, keep what they published or placed, ask the restart question exactly once, and say the
+        /// listing failed; the hook ran once, the folder was listable before it and refused after it. The denial throws
+        /// UnauthorizedAccessException, so a guard narrowed to IOException fails both as well.
+        /// </summary>
+        private static bool ModulesPaneInstallRedrawGuarded(StringBuilder sb)
+        {
+            bool ok = true;
+            string root = DesktopAICompanion.Plugins.SelfTestScratch.Create("modfix-redraw");
+            SynchronizationContext previousContext = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(
+                new System.Windows.Threading.DispatcherSynchronizationContext(System.Windows.Threading.Dispatcher.CurrentDispatcher));
+            try
+            {
+                System.Reflection.MethodInfo install = typeof(DesktopAICompanion.Wpf.ModulesPaneControl).GetMethod("InstallModuleAsync",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                ok &= Check(sb, "modfix-redraw: WITNESS the pane's InstallModuleAsync is there to await",
+                    install != null && install.ReturnType == typeof(Task));
+                if (install != null)
+                {
+                    ok &= InstallRedrawCase(sb, root, install, true);
+                    ok &= InstallRedrawCase(sb, root, install, false);
+                }
+            }
+            catch (Exception ex) { ok = false; sb.AppendLine("EXC (modfix redraw): " + ex.GetType().Name + ": " + ex.Message); }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(previousContext);
+                string releaseDetail;
+                if (!DesktopAICompanion.Plugins.SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        private static bool InstallRedrawCase(StringBuilder sb, string root, System.Reflection.MethodInfo install, bool reinstall)
+        {
+            string id = reinstall ? "rfoo" : "ibar", name = reinstall ? "RFoo" : "IBar";
+            var probe = new ModulesPaneProbe(root, reinstall ? "redraw-reinstall" : "redraw-install");
+            if (reinstall) probe.FailedToLoad(id, name, "2.0.0", "Could not load file or assembly.");
+            else probe.Available(id, name, "2.0.0");
+            var folder = new DirectoryInfo(probe.ModulesRoot);
+            System.Security.AccessControl.FileSystemAccessRule denyListing = null;
+            int hooks = 0;
+            bool listableBefore = false;
+            probe.Answer = delegate (string caption, string text)
+            {
+                return false;   // the restart declined; no other question is asked on this path
+            };
+            probe.BeforeRedrawListing = delegate
+            {
+                hooks++;
+                if (denyListing != null) return;
+                try { Directory.GetDirectories(probe.ModulesRoot); listableBefore = true; }
+                catch (UnauthorizedAccessException) { listableBefore = false; }
+                using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+                {
+                    denyListing = new System.Security.AccessControl.FileSystemAccessRule(identity.User,
+                        System.Security.AccessControl.FileSystemRights.ListDirectory, System.Security.AccessControl.InheritanceFlags.None,
+                        System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Deny);
+                    var acl = folder.GetAccessControl(System.Security.AccessControl.AccessControlSections.Access);
+                    acl.AddAccessRule(denyListing);
+                    folder.SetAccessControl(acl);
+                }
+            };
+            probe.Build();
+            string fault = "not run";
+            bool listingDenied = false;
+            try
+            {
+                CatalogModule module = probe.Catalog.Modules.Find(m => m.Id == id);
+                var task = (Task)install.Invoke(probe.Pane, new object[] { module, new System.Windows.Controls.Button(), null, reinstall });
+                bool finished = PumpUntil(delegate { return task.IsCompleted; }, 20000);
+                fault = !finished ? "still running" : task.IsFaulted ? "faulted " + task.Exception.GetBaseException().GetType().Name
+                    : task.IsCanceled ? "cancelled" : "completed";
+                try { Directory.GetDirectories(probe.ModulesRoot); }
+                catch (UnauthorizedAccessException) { listingDenied = true; }
+            }
+            finally
+            {
+                if (denyListing != null)
+                {
+                    var restore = folder.GetAccessControl(System.Security.AccessControl.AccessControlSections.Access);
+                    restore.RemoveAccessRuleSpecific(denyListing);
+                    folder.SetAccessControl(restore);
+                }
+            }
+            string status = probe.Pane.StatusText ?? "";
+            bool kept = reinstall
+                ? probe.MarkedAre(id) && probe.StagedHolds(id, name, "2.0.0")
+                : File.Exists(Path.Combine(probe.ModulesRoot, id, name + ".dll"));
+            string got = fault + ", hook runs " + hooks + ", listable before " + listableBefore + ", listing denied " + listingDenied + ", kept " + kept +
+                ", restart questions " + probe.RestartQuestions() + ", status \"" + status + "\"";
+            return Check(sb, (reinstall
+                    ? "modfix-redraw: a declined-restart Reinstall whose last listing is refused completes, keeps its published payload and says the listing failed ("
+                    : "modfix-redraw: a fresh Install whose last listing is refused completes, keeps the installed folder and says the listing failed (") + got + ")",
+                fault == "completed" && hooks == 1 && listableBefore && listingDenied && kept && probe.RestartQuestions() == 1 &&
+                status.Contains("Couldn't list the modules again: ") && !status.Contains("Couldn't list modules: "));
+        }
     }
 }

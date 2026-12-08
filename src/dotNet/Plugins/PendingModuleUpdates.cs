@@ -239,10 +239,17 @@ namespace DesktopAICompanion.Plugins
         /// </summary>
         private static void ReplaceMarker(string markerPath, List<string> lines, Func<string, Exception> fault)
         {
+            ReplaceMarker(markerPath, lines, fault, "publish-marker");
+        }
+
+        /// <summary>As above, with the fault step named: "requeue-marker" for the launch's rewrite of the ids it could not
+        /// apply (N-modules-update-requeue-inplace-01).</summary>
+        private static void ReplaceMarker(string markerPath, List<string> lines, Func<string, Exception> fault, string step)
+        {
             string fresh = markerPath + "." + Guid.NewGuid().ToString("N") + ".new";
             try
             {
-                WriteMarkerLines(fresh, lines, fault);
+                WriteMarkerLines(fresh, lines, fault, step);
                 if (File.Exists(markerPath))
                     DesktopAICompanion.ModuleKit.AtomicFile.ReplaceExisting(fresh, markerPath, null, CancellationToken.None);
                 else File.Move(fresh, markerPath);
@@ -255,10 +262,15 @@ namespace DesktopAICompanion.Plugins
 
         private static void WriteMarkerLines(string path, List<string> lines, Func<string, Exception> fault)
         {
+            WriteMarkerLines(path, lines, fault, "publish-marker");
+        }
+
+        private static void WriteMarkerLines(string path, List<string> lines, Func<string, Exception> fault, string step)
+        {
             using (var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
             using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
             {
-                Fault(fault, "publish-marker");
+                Fault(fault, step);
                 foreach (string line in lines) writer.WriteLine(line);
                 writer.Flush();
                 stream.Flush(true);
@@ -622,7 +634,11 @@ namespace DesktopAICompanion.Plugins
                     // Rewrite rather than delete: the ids that DID swap must not be retried. Logged, not
                     // silent, when it fails: this runs at launch with nobody to tell, and the old marker's
                     // swapped ids are retried next launch against payloads that are already gone (skipped).
-                    try { File.WriteAllLines(markerPath, unfinished, new UTF8Encoding(false)); }
+                    // REPLACED WHOLE (N-modules-update-requeue-inplace-01), as publication's write is: written in place, a write
+                    // cut off after its truncating open left an empty or short marker, which the next launch read as the whole
+                    // queue, so a failed id lost its retry and its payload was swept once an hour old. Now a failure leaves the
+                    // marker as it was, swapped ids included, and those are skipped harmlessly at the next launch.
+                    try { ReplaceMarker(markerPath, unfinished, faultForSelfTest, "requeue-marker"); }
                     catch (Exception ex) { if (log != null) log("could not rewrite the update marker: " + ex.Message); }
                 }
                 else
@@ -679,11 +695,20 @@ namespace DesktopAICompanion.Plugins
                     throw new IOException("could not recover module '" + id + "' from an interrupted update: " + ex.Message, ex);
                 }
             }
-            if (!installed || !HasAnyFile(staged))
+            if (!installed)
             {
                 directories.DeleteIfPresent(staged);
-                log?.Invoke(!installed ? "module '" + id + "' is no longer installed; discarded its update"
-                    : "staged update for '" + id + "' was empty; kept the installed copy");
+                log?.Invoke("module '" + id + "' is no longer installed; discarded its update");
+                return;
+            }
+            // AN EMPTY PAYLOAD IS SAID ON THE ROW (N-modules-empty-stage-notice-01), as the sibling with no module DLL below is:
+            // the reporter is told every update this start did not apply, and an empty or directory-only download, or a stage
+            // a cleaner emptied, used to go with a log line only, so the row offered "Update to vN" again with no reason.
+            if (!HasAnyFile(staged))
+            {
+                directories.DeleteIfPresent(staged);
+                log?.Invoke("staged update for '" + id + "' was empty; kept the installed copy");
+                Report(reportFailure, id, "The update downloaded for " + id + " held no files when this start went to apply it, so it could not be used: it was discarded and the installed copy kept. Update it again from the catalog.");
                 return;
             }
             // THE PAYLOAD MUST HOLD A MODULE THE LOADER WOULD FIND (N-audit-1201-F-C03), asked as the loader will ask it once
@@ -928,14 +953,20 @@ namespace DesktopAICompanion.Plugins
 
         /// <summary>Why a swap failed, for the row. A folder rename that meets a file held open inside it answers "access denied"
         /// (measured on this repository's self-test, a file held with FileShare.None), which is what a second copy of the app
-        /// with the module loaded does, so a denial or a sharing violation names that cause; the rest are a removal's words.</summary>
+        /// with the module loaded does, so a denial or a sharing violation names that cause. A missing path (2, 3) and an
+        /// exception that is not a Windows error keep the shared words, which name no operation. Any other Windows error is
+        /// this update's (N-modules-update-failure-uninstall-wording-01): the removal's generic sentence said Windows could not
+        /// finish "the uninstall" on an update's row, for ERROR_NOT_READY (21) or a network error (53, 59, 64) out of the
+        /// handle checks ApplyUpdate makes before every move.</summary>
         private static string SwapFailureReason(Exception ex)
         {
             int code = PendingModuleRemovals.ErrorCodeOf(ex);
             if (code == 5 || code == 32 || code == 33)
                 return "its folder could not be replaced, because a file in it is in use or access to it was denied (a second copy of " +
                        "the app with this module loaded does that). Close other copies of the app and any program using its files, then restart.";
-            return PendingModuleRemovals.FailureReason(ex);
+            if (code == 2 || code == 3 || !(ex is System.ComponentModel.Win32Exception))
+                return PendingModuleRemovals.FailureReason(ex);
+            return "Windows could not verify or finish replacing the module's folder with the update (error " + code + "). Check that the module folder is accessible and restart to retry.";
         }
 
         /// <summary>Tell <paramref name="reportFailure"/> about one update, never letting the reporter fail the launch.</summary>

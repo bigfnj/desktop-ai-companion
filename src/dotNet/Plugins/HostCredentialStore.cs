@@ -1014,6 +1014,43 @@ namespace DesktopAICompanion.Plugins
         /// </summary>
         internal static int CompleteRevocations(string directory, Action<string> log)
         {
+            // No removal pass ran with this call, so nothing is known of the uninstalls: the forget claims none.
+            return CompleteRevocations(directory, log, null);
+        }
+
+        /// <summary>
+        /// What one start's removal pass saw of its uninstalls (N-modules-revocation-log-early-01, rounds 1 and 2), so the log
+        /// line of a forget says only what the start observed. PendingModuleRemovals fills it once it has read the marker
+        /// under the marker's lease: <see cref="Pending"/>, the identity of every line it kept for the next start, and
+        /// <see cref="RemovedNow"/>, every identity whose folder it removed. A start that never read the marker so has none.
+        /// </summary>
+        internal sealed class UninstallsSeen
+        {
+            internal readonly HashSet<string> Pending = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            internal readonly HashSet<string> RemovedNow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        /// <summary>The log line for an answer forgotten (N-modules-revocation-log-early-01). The forget itself is true once
+        /// grants.json is written; what it says of the uninstall needs evidence of its own: "was uninstalled" only for an
+        /// identity this start removed, "still pending" for one whose line it kept, and nothing either way when it never read
+        /// the marker (null: unreadable, its lease another copy's or not to be had, or unreadable under the lease). Otherwise
+        /// only what this start saw (round 3, Codex G): a folder-only line names no identity, and the marker's lease is let go
+        /// before the grants sweep, so another copy may mark or remove the id in between; neither is "no uninstall waits".</summary>
+        private static string ForgottenLine(string id, UninstallsSeen seen)
+        {
+            if (seen == null)
+                return "credentials: claude-code-signin answer forgotten for '" + id + "'; this start could not read the list of uninstalls, so it does not say whether that uninstall finished";
+            if (seen.Pending.Contains(id))
+                return "credentials: claude-code-signin answer forgotten for '" + id + "'; its uninstall is still pending, and the next start tries it again";
+            if (seen.RemovedNow.Contains(id))
+                return "credentials: claude-code-signin answer forgotten ('" + id + "' was uninstalled)";
+            return "credentials: claude-code-signin answer forgotten for '" + id + "'; this start saw no pending uninstall naming this id";
+        }
+
+        /// <summary>As above, with <paramref name="seen"/>, what this start's removal pass saw of its uninstalls, or null when
+        /// it never read the marker (<see cref="UninstallsSeen"/>, N-modules-revocation-log-early-01).</summary>
+        internal static int CompleteRevocations(string directory, Action<string> log, UninstallsSeen seen)
+        {
             if (string.IsNullOrWhiteSpace(directory)) return 0;
             // No file, no lock: a start on a box where no uninstall ever forgot an answer has nothing outstanding and takes nothing.
             string probe;
@@ -1042,6 +1079,7 @@ namespace DesktopAICompanion.Plugins
                     }
                     bool changed = false;
                     var finished = new List<string>();
+                    var forgotten = new List<string>();   // logged once grants.json is written without them, never before
                     foreach (KeyValuePair<string, string> revocation in revocations)
                     {
                         string id = revocation.Key;
@@ -1055,7 +1093,7 @@ namespace DesktopAICompanion.Plugins
                             if (dropped > 0)
                             {
                                 changed = true;
-                                log?.Invoke("credentials: claude-code-signin answer forgotten ('" + id + "' was uninstalled)");
+                                forgotten.Add(ForgottenLine(id, seen));
                             }
                         }
                         else log?.Invoke("credentials: the answer given for '" + id + "' after its uninstall is kept");
@@ -1074,6 +1112,10 @@ namespace DesktopAICompanion.Plugins
                             "record could not be written); they count for nothing until they are, at a later start");
                         return revocations.Count;
                     }
+                    // SAID ONCE IT IS TRUE (N-modules-revocation-log-early-01): each forget is logged after grants.json was written
+                    // without the answer. It was logged in the loop above, before the write that can still fail, and a start whose
+                    // write failed then logged both the forget and "could not be forgotten now".
+                    foreach (string line in forgotten) log?.Invoke(line);
                     Action between = BetweenFinishWritesForSelfTest;
                     if (between != null) between();
                     // RETIRED, NOT DELETED (round 3): each finished entry moves to the retired map under its operation, so a

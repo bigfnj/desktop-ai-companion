@@ -225,6 +225,15 @@ namespace DesktopAICompanion.Plugins
                 ok &= LongStagingPathsOpen(sb, scratch);
                 ok &= LongRemovalPathsOpen(sb, scratch);
                 ok &= ShortFolderSpellings(sb);
+                // ---- marathon-1201 lane modfix-1207 ----
+                ok &= ConsentPromisesNoUpdate(sb);
+                ok &= UpdateFailureNamesTheUpdate(sb);
+                ok &= EmptyStageIsTold(sb);
+                ok &= RevocationLogWaitsForTheTruth(sb);
+                ok &= RevocationLogWithoutTheMarker(sb);
+                ok &= RequeueReplacesTheMarker(sb);
+                ok &= LongFolderUninstallRefusesAForeignRoot(sb, dataRootScratch);
+                ok &= LongFolderUninstallCleanup(sb, dataRootScratch);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
             finally
@@ -4375,6 +4384,14 @@ namespace DesktopAICompanion.Plugins
             catch (Exception ex) { return ex.GetType().Name; }
         }
 
+        /// <summary>Whether <paramref name="path"/> holds exactly the ASCII bytes of <paramref name="ascii"/>, compared as bytes
+        /// (marathon-1201 modfix round 2): ReadAllText decodes, and an added byte order mark reads as the same text.</summary>
+        private static bool BytesAre(string path, string ascii)
+        {
+            try { return File.Exists(path) && System.Linq.Enumerable.SequenceEqual(File.ReadAllBytes(path), Encoding.ASCII.GetBytes(ascii)); }
+            catch (Exception) { return false; }
+        }
+
         /// <summary>
         /// N-audit-1201-F-C04, the launch half: an attempt unpacks into a folder of its own and publishes under the marker's
         /// lease. Two attempts at one folder publish one after the other; a failing attempt's cleanup deletes only its own
@@ -6685,6 +6702,627 @@ namespace DesktopAICompanion.Plugins
             ok &= Check(sb, "longpath-removal: the uninstall removes a module under a modules folder itself past 260 characters (" + deepRemoval +
                 (deepReported.Count != 0 ? "; " + string.Join(" / ", deepReported) : "") + ")", deepRemoval == "true");
             return ok;
+        }
+
+        // ==== marathon-1201 lane modfix-1207 (N-modules-* entries filed by audit-1207) ====
+
+        /// <summary>
+        /// N-modules-consent-update-assurance-01: both consent questions ended the sentence about names this app cannot name
+        /// with "updating the app names it" (or "them"), though the builders know only a count, and the catalog can name a flag
+        /// before any released host defines it. REAL ENTRIES (round 2): a catalog parsed by RemoteCatalogClient.Parse with one entry
+        /// declaring one permission name no host defines and another declaring two different ones, no known flag in either;
+        /// each entry goes through the pane's own arguments into the update question (NewlyRequested against nothing admitted,
+        /// UnknownToDisclose) and the reinstall question. One label per question and count, and each question must be EXACTLY
+        /// its count, what this version cannot say, and the question: a sentence added anywhere, a promise that a newer release
+        /// identifies the permissions included, fails it, where round 1's list of forbidden words did not.
+        /// </summary>
+        private static bool ConsentPromisesNoUpdate(StringBuilder sb)
+        {
+            bool ok = true;
+            try
+            {
+                Func<string, string, string, string> entry = (id, name, permissions) =>
+                    "{ \"id\": \"" + id + "\", \"name\": \"" + name + "\", \"version\": \"1.0\", \"url\": " +
+                    "\"https://raw.githubusercontent.com/bigfnj/desktop-ai-companion/master/modules-dist/" + id + ".zip\", \"sha256\": \"" +
+                    new string('a', 64) + "\", \"bytes\": 10, \"permissions\": \"" + permissions + "\" }";
+                RemoteCatalog catalog = RemoteCatalogClient.Parse("{ \"version\": 1, \"companions\": [], \"packs\": [], \"modules\": [ " +
+                    entry("onename", "OneName", "FromAFutureHost") + ", " + entry("twonames", "TwoNames", "FromAFutureHost, AlsoNew") + " ] }");
+                string nl = Environment.NewLine;
+                foreach (int n in new[] { 1, 2 })
+                {
+                    CatalogModule module = catalog.Modules.Find(m => m.Id == (n == 1 ? "onename" : "twonames"));
+                    bool parsed = module != null && catalog.Rejected.Count == 0 && module.Permissions == ModulePermissions.None && module.UnknownPermissions == n;
+                    string build = (n == 1 ? "OneName" : "TwoNames") + " v1.0";
+                    string count = n == 1 ? "1 permission this version of the app cannot name" : "2 permissions this version of the app cannot name";
+                    string cannotSay = n == 1 ? "This version of the app cannot say what the one it cannot name allows"
+                                              : "This version of the app cannot say what the ones it cannot name allow";
+                    string pronoun = n == 1 ? "it" : "them";
+                    string update = module == null ? "(no entry)" : ModulePermissionConsent.PromptText(module.Name, module.Version,
+                        ModulePermissionConsent.NewlyRequested(ModulePermissions.None, module.Permissions),
+                        ModulePermissionConsent.UnknownToDisclose(module.UnknownPermissions));
+                    string expectedUpdate = build + " declares permissions this version of the app cannot name:" + nl + nl + "    " + count + nl + nl +
+                        cannotSay + ", or whether the installed copy already had " + pronoun + ", so it asks about " + pronoun + " at every update. Update anyway?";
+                    ok &= Check(sb, "modfix-consent: the update question for a catalog entry declaring " + (n == 1 ? "one unknown permission" : "two unknown permissions") +
+                        " is exactly its count, what this version cannot say and the question (parsed " + parsed + "; " + update.Replace(nl, " | ") + ")",
+                        parsed && update == expectedUpdate);
+                    string reinstall = module == null ? "(no entry)" : ModulePermissionConsent.ReinstallPromptText(module.Name, module.Version,
+                        module.Permissions, module.UnknownPermissions);
+                    string expectedReinstall = "Reinstall puts the catalog's " + build + " in place of the copy that failed to load. It declares:" + nl + nl +
+                        "    " + count + nl + nl + cannotSay + ". Reinstall?";
+                    ok &= Check(sb, "modfix-consent: the reinstall question for a catalog entry declaring " + (n == 1 ? "one unknown permission" : "two unknown permissions") +
+                        " is exactly its count, what this version cannot say and the question (parsed " + parsed + "; " + reinstall.Replace(nl, " | ") + ")",
+                        parsed && reinstall == expectedReinstall);
+                }
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (modfix consent): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// N-modules-update-failure-uninstall-wording-01: a swap failing with a Windows error other than 2, 3, 5, 32 or 33 was
+        /// told on the update's row in the removal formatter's words, "Windows could not verify or finish the uninstall". The
+        /// consumer's "swap-in" fault seam throws Win32Exception(21) (ERROR_NOT_READY) and, on a second module, 53 (a network
+        /// path): each row notice names the update and its error and never "uninstall". CONTROL: the removal formatter, the
+        /// words a failed uninstall's row gets, still names the uninstall for the same 21.
+        /// </summary>
+        private static bool UpdateFailureNamesTheUpdate(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("modfix-swapword");
+            bool ok = true;
+            try
+            {
+                string modulesRoot = Path.Combine(root, "modules"), stagingRoot = Path.Combine(root, "staging");
+                // ONE LABEL PER CODE, graded on its own predicates (round 2): the two used to fold into one label that read only
+                // whether each summary ended in " ok", which a wrong notice ending in " ok" also did.
+                foreach (int code in new[] { 21, 53 })
+                {
+                    string id = "native" + code;
+                    string marker = Path.Combine(root, "marker" + code + ".txt");
+                    string install = StageSwapFixture(modulesRoot, stagingRoot, marker, id);
+                    var reports = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    int thrown = 0;
+                    PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, null, (folder, text) => reports[folder] = text,
+                        delegate (string at)
+                        {
+                            if (at != "swap-in") return null;
+                            thrown++;
+                            return new System.ComponentModel.Win32Exception(code);
+                        });
+                    string message;
+                    reports.TryGetValue(id, out message);
+                    bool one = reports.Count == 1 && message != null;
+                    bool namesUpdate = one &&
+                        message.StartsWith("The update staged for " + id + " could not be applied at this start: ", StringComparison.Ordinal) &&
+                        message.Contains("replacing the module's folder with the update (error " + code + ")") &&
+                        message.EndsWith(" It stays staged, and the next start tries again.", StringComparison.Ordinal);
+                    bool noUninstall = one && message.IndexOf("uninstall", StringComparison.OrdinalIgnoreCase) < 0;
+                    bool kept = BytesAre(Path.Combine(install, id + ".dll"), "old");
+                    ok &= Check(sb, "modfix-swapword: a swap failing with Windows error " + code + " is told on the row as the update's failure, with its error, never as an uninstall (fault hit " +
+                        thrown + ", reports " + reports.Count + ", names the update " + namesUpdate + ", no uninstall " + noUninstall + ", kept " + kept + ": " +
+                        (message ?? "no report") + ")",
+                        thrown == 1 && one && namesUpdate && noUninstall && kept);
+                }
+                string removal = PendingModuleRemovals.FailureReason(new System.ComponentModel.Win32Exception(21));
+                ok &= Check(sb, "modfix-swapword: CONTROL a removal failing with Windows error 21 still names the uninstall (" + removal + ")",
+                    removal.Contains("finish the uninstall (error 21)"));
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (modfix swap wording): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// N-modules-empty-stage-notice-01: a marked staged update for an installed module whose folder holds no file was
+        /// deleted with a log line only, while the sibling with files but no module DLL tells the row. ProcessPending with a
+        /// reporter: the installed copy is kept, the folder and the marker go, and exactly one notice, under the module's own
+        /// folder key, says the download could not be used and was discarded. CONTROL: an update for a module no longer
+        /// installed is still discarded with no notice.
+        /// </summary>
+        private static bool EmptyStageIsTold(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("modfix-emptystage");
+            bool ok = true;
+            try
+            {
+                string modulesRoot = Path.Combine(root, "modules"), stagingRoot = Path.Combine(root, "staging");
+                string marker = Path.Combine(root, "pending-module-updates.txt");
+                string installed = Directory.CreateDirectory(Path.Combine(modulesRoot, "hollow")).FullName;
+                File.WriteAllText(Path.Combine(installed, "hollow.dll"), "old");
+                string staged = PendingModuleUpdates.PrepareStagingDirectory("hollow", stagingRoot);
+                Directory.CreateDirectory(Path.Combine(staged, "only-a-folder"));
+                PendingModuleUpdates.MarkForUpdate("hollow", marker);
+                var reported = new List<KeyValuePair<string, string>>();
+                PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, null,
+                    (folder, message) => reported.Add(new KeyValuePair<string, string>(folder, message)));
+                // The installed copy as BYTES (round 2): ReadAllText decodes, so a byte order mark added in front read as "old".
+                bool keptBytes = BytesAre(Path.Combine(installed, "hollow.dll"), "old");
+                string got = "dll bytes kept " + keptBytes + ", staged " + (Directory.Exists(staged) ? "kept" : "gone") +
+                             ", marker " + (File.Exists(marker) ? "kept" : "gone") + ", reported " + reported.Count +
+                             (reported.Count > 0 ? " [" + reported[0].Key + ": " + reported[0].Value + "]" : "");
+                ok &= Check(sb, "modfix-emptystage: an empty staged update for an installed module is discarded with exactly one notice on its row (" + got + ")",
+                    reported.Count == 1 && reported[0].Key == "hollow" &&
+                    reported[0].Value.StartsWith("The update downloaded for hollow held no files", StringComparison.Ordinal) &&
+                    reported[0].Value.Contains("it was discarded and the installed copy kept") &&
+                    keptBytes && !Directory.Exists(staged) && !File.Exists(marker));
+                string bommed = Path.Combine(root, "bom-old.dll");
+                File.WriteAllText(bommed, "old", new UTF8Encoding(true));
+                ok &= Check(sb, "modfix-emptystage: WITNESS the byte check refuses \"old\" behind a UTF-8 byte order mark that a text read accepts (bytes " +
+                    new FileInfo(bommed).Length + ", text \"" + ReadOr(bommed) + "\")",
+                    !BytesAre(bommed, "old") && ReadOr(bommed) == "old" && new FileInfo(bommed).Length == 6);
+
+                string orphan = PendingModuleUpdates.PrepareStagingDirectory("departed", stagingRoot);
+                File.WriteAllText(Path.Combine(orphan, "departed.dll"), "new");
+                PendingModuleUpdates.MarkForUpdate("departed", marker);
+                var orphanReports = new List<string>();
+                PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, null, (folder, text) => orphanReports.Add(folder));
+                ok &= Check(sb, "modfix-emptystage: CONTROL an update for a module no longer installed is discarded with no notice (reported " +
+                    orphanReports.Count + ")",
+                    // The discarded payload's own deletion is F353's label ("a discarded payload's staging folder is removed"),
+                    // so it is not asserted again here: one mutant, one owner (measured, lanes/modfix-claude/runs/m4).
+                    orphanReports.Count == 0 && !Directory.Exists(Path.Combine(modulesRoot, "departed")) && !File.Exists(marker));
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (modfix empty stage): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// N-modules-revocation-log-early-01: at start CompleteRevocations logged "claude-code-signin answer forgotten ('X' was
+        /// uninstalled)" before the grants write was known to have succeeded, and also when X's removal failed that start and
+        /// its folder is still there. Each fixture seeds an Allow for the id, so the forget has an answer to take. (1) The
+        /// module's DLL held so its removal fails after the revocation is recorded: the start's log says the uninstall is still
+        /// pending and never that it was uninstalled. (2) grants.json readable but not replaceable: the read succeeds (the
+        /// grant is still recorded and no "could not be read" line), the log has no forget line for the id and has the
+        /// existing "could not be forgotten now (the grants record could not be written)" line. CONTROL: a healthy removal and
+        /// write log the forget once, as uninstalled.
+        /// </summary>
+        private static bool RevocationLogWaitsForTheTruth(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("modfix-revlog");
+            bool ok = true;
+            try
+            {
+                Func<List<string>, string, int> forgets = delegate (List<string> log, string id)
+                {
+                    return log.FindAll(line => line.StartsWith("credentials: claude-code-signin answer forgotten", StringComparison.Ordinal) &&
+                        line.Contains("'" + id + "'")).Count;
+                };
+
+                // (1) THE REMOVAL FAILS after the revocation is recorded: the module's DLL is held with no sharing.
+                var pending = new RemovalGrantFixture(root, "removal-fails");
+                bool grantedPending = pending.InstallGrantAndMark("aibrain");
+                using (new FileStream(Path.Combine(pending.Modules, "aibrain", "aibrain.dll"), FileMode.Open, FileAccess.Read, FileShare.None))
+                    pending.Start();
+                bool stillThere = Directory.Exists(Path.Combine(pending.Modules, "aibrain")) && PendingModuleRemovals.IsMarked("aibrain", pending.Marker);
+                bool saidPending = pending.Log.Exists(line => line.StartsWith("aibrain was not removed: ", StringComparison.Ordinal) &&
+                                                             line.EndsWith("The uninstall stays marked for the next start.", StringComparison.Ordinal)) &&
+                                   pending.Log.Exists(line => line.StartsWith("credentials: claude-code-signin answer forgotten for 'aibrain'", StringComparison.Ordinal) &&
+                                                             line.Contains("its uninstall is still pending"));
+                bool saidUninstalled = pending.Log.Exists(line => line.Contains("'aibrain' was uninstalled"));
+                ok &= Check(sb, "modfix-revlog: a start whose removal failed after the revocation was recorded logs the uninstall as still pending, never as uninstalled (granted " +
+                    grantedPending + ", still there " + stillThere + ", said pending " + saidPending + ", said uninstalled " + saidUninstalled + "; " +
+                    string.Join(" / ", pending.Log) + ")",
+                    grantedPending && stillThere && saidPending && !saidUninstalled && forgets(pending.Log, "aibrain") == 1);
+
+                // (2) THE GRANTS WRITE FAILS: grants.json can be read and not replaced through the start.
+                var unwritten = new RemovalGrantFixture(root, "write-fails");
+                bool grantedUnwritten = unwritten.InstallGrantAndMark("aibrain");
+                using (new FileStream(unwritten.GrantsFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    unwritten.Start();
+                bool readOk = HostCredentialStore.IsGrantRecordedForSelfTest(unwritten.Grants, "aibrain") == true &&
+                              !unwritten.Log.Exists(line => line.Contains("could not be forgotten now (the grants record could not be read)"));
+                bool saidWriteFailed = unwritten.Log.Exists(line => line.Contains("aibrain") &&
+                    line.Contains("could not be forgotten now (the grants record could not be written)"));
+                ok &= Check(sb, "modfix-revlog: a forget whose grants write failed logs no forget line, only that it could not be forgotten now (granted " +
+                    grantedUnwritten + ", read " + readOk + ", said write failed " + saidWriteFailed + ", forget lines " + forgets(unwritten.Log, "aibrain") + "; " +
+                    string.Join(" / ", unwritten.Log) + ")",
+                    grantedUnwritten && readOk && saidWriteFailed && forgets(unwritten.Log, "aibrain") == 0 &&
+                    !Directory.Exists(Path.Combine(unwritten.Modules, "aibrain")));
+
+                // CONTROL: a healthy removal and write.
+                var healthy = new RemovalGrantFixture(root, "healthy");
+                bool grantedHealthy = healthy.InstallGrantAndMark("aibrain");
+                healthy.Start();
+                ok &= Check(sb, "modfix-revlog: CONTROL a healthy removal and write log the forget once, as uninstalled (granted " + grantedHealthy +
+                    ", forget lines " + forgets(healthy.Log, "aibrain") + ")",
+                    grantedHealthy && forgets(healthy.Log, "aibrain") == 1 &&
+                    healthy.Log.Exists(line => line == "credentials: claude-code-signin answer forgotten ('aibrain' was uninstalled)") &&
+                    HostCredentialStore.IsGrantRecordedForSelfTest(healthy.Grants, "aibrain") == false);
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (modfix revocation log): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// N-modules-revocation-log-early-01, round 2: every start finishes the revocations an earlier start recorded, also when
+        /// it never read the removal marker under its lease, and that start's forget said "'X' was uninstalled" while X's
+        /// folder and its mark were still there. Each fixture: X installed, allowed and marked, and a revocation of X an earlier
+        /// start recorded and removed nothing after. Then a start that never reads the marker: (a) unreadable at the probe,
+        /// (b) its lease file held by another holder (contended, a 10-second wait), (c) its lease not to be had (the lease
+        /// path a folder), (d) unreadable under the lease. Each forgets the answer, logs exactly the line that says it cannot
+        /// tell whether the uninstall finished, and claims neither an uninstall done nor one pending. CONTROL: a start that
+        /// read the marker with no line left for X (an earlier start removed it, its forget could not be written) says only
+        /// that this start saw no pending uninstall naming X, never that this start uninstalled it (round 3 wording).
+        /// </summary>
+        private static bool RevocationLogWithoutTheMarker(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("modfix-revlog2");
+            bool ok = true;
+            try
+            {
+                const string unknown = "credentials: claude-code-signin answer forgotten for 'aibrain'; this start could not read the list of uninstalls, so it does not say whether that uninstall finished";
+                Func<string, string, Action<RemovalGrantFixture>, string> run = delegate (string name, string causeLine, Action<RemovalGrantFixture> start)
+                {
+                    var f = new RemovalGrantFixture(root, name);
+                    bool granted = f.InstallGrantAndMark("aibrain");
+                    bool recorded = HostCredentialStore.RecordRevocations(f.Grants, new[] { "aibrain" }, null) && f.Revocations() == 1;
+                    start(f);
+                    bool cause = f.Log.Exists(line => line.StartsWith(causeLine, StringComparison.Ordinal));
+                    bool stillThere = Directory.Exists(Path.Combine(f.Modules, "aibrain")) && PendingModuleRemovals.IsMarked("aibrain", f.Marker);
+                    bool forgot = HostCredentialStore.IsGrantRecordedForSelfTest(f.Grants, "aibrain") == false;
+                    int unknownLines = f.Log.FindAll(line => line == unknown).Count;
+                    bool claimed = f.Log.Exists(line => line.StartsWith("credentials: claude-code-signin answer forgotten", StringComparison.Ordinal) && line != unknown);
+                    return "granted " + granted + ", recorded " + recorded + ", cause " + cause + ", still there " + stillThere + ", forgot " +
+                        forgot + ", unknown lines " + unknownLines + ", claimed " + claimed + (claimed || unknownLines != 1 ? "; " + string.Join(" / ", f.Log) : "");
+                };
+                const string truthful = "granted True, recorded True, cause True, still there True, forgot True, unknown lines 1, claimed False";
+
+                string unreadable = run("unreadable", "the removal marker could not be read", delegate (RemovalGrantFixture f)
+                {
+                    using (new FileStream(f.Marker, FileMode.Open, FileAccess.Read, FileShare.Write)) f.Start();
+                });
+                ok &= Check(sb, "modfix-revlog: (a) a start that cannot read the removal marker forgets an earlier revocation's answer without claiming the uninstall (" +
+                    unreadable + ")", unreadable == truthful);
+
+                string contended = run("contended", "another copy of the app holds the removal marker", delegate (RemovalGrantFixture f)
+                {
+                    using (new FileStream(f.Marker + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) f.Start();
+                });
+                ok &= Check(sb, "modfix-revlog: (b) a start whose removal marker lease another holder has forgets an earlier revocation's answer without claiming the uninstall (" +
+                    contended + ")", contended == truthful);
+
+                string unavailable = run("unavailable", "the removal marker's lock could not be taken", delegate (RemovalGrantFixture f)
+                {
+                    string lockPath = f.Marker + ".lock";
+                    File.Delete(lockPath);   // the lease file the mark left behind; a folder takes its place
+                    Directory.CreateDirectory(lockPath);
+                    try { f.Start(); }
+                    finally { Directory.Delete(lockPath); }
+                });
+                ok &= Check(sb, "modfix-revlog: (c) a start whose removal marker lease cannot be had forgets an earlier revocation's answer without claiming the uninstall (" +
+                    unavailable + ")", unavailable == truthful);
+
+                FileStream lateHold = null;
+                string underLease = run("under-lease", "the removal marker could not be read", delegate (RemovalGrantFixture f)
+                {
+                    PendingModuleRemovals.UnderLaunchLeaseForSelfTest = path =>
+                        lateHold = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Write);
+                    try { f.Start(); }
+                    finally
+                    {
+                        PendingModuleRemovals.UnderLaunchLeaseForSelfTest = null;
+                        if (lateHold != null) lateHold.Dispose();
+                    }
+                });
+                ok &= Check(sb, "modfix-revlog: (d) a start whose removal marker turns unreadable under its lease forgets an earlier revocation's answer without claiming the uninstall (held " +
+                    (lateHold != null) + "; " + underLease + ")", lateHold != null && underLease == truthful);
+
+                // CONTROL: the marker read, no line left for the id, its folder gone at an earlier start.
+                var earlier = new RemovalGrantFixture(root, "removed-earlier");
+                bool grantedEarlier = earlier.InstallGrantAndMark("aibrain");
+                using (new FileStream(earlier.GrantsFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    earlier.Start();
+                bool removedEarlier = !Directory.Exists(Path.Combine(earlier.Modules, "aibrain")) && !PendingModuleRemovals.IsMarked("aibrain", earlier.Marker);
+                earlier.Log.Clear();
+                earlier.Start();
+                const string noLonger = "credentials: claude-code-signin answer forgotten for 'aibrain'; this start saw no pending uninstall naming this id";
+                ok &= Check(sb, "modfix-revlog: CONTROL a start that read the marker with no line left for an id removed earlier says only that it saw no pending uninstall naming the id (granted " +
+                    grantedEarlier + ", removed earlier " + removedEarlier + "; " + string.Join(" / ", earlier.Log) + ")",
+                    grantedEarlier && removedEarlier && earlier.Log.FindAll(line => line == noLonger).Count == 1 &&
+                    !earlier.Log.Exists(line => line.StartsWith("credentials: claude-code-signin answer forgotten", StringComparison.Ordinal) && line != noLonger) &&
+                    HostCredentialStore.IsGrantRecordedForSelfTest(earlier.Grants, "aibrain") == false);
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (modfix revocation log without the marker): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                PendingModuleRemovals.UnderLaunchLeaseForSelfTest = null;
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// N-modules-update-requeue-inplace-01: when some swaps failed at a launch, the update marker was rewritten IN PLACE with
+        /// only the unfinished ids, so a write cut off after the truncating open left an empty or short marker that the next
+        /// launch read as the whole queue: a lost id got no retry and no notice, and its payload was swept once over an hour
+        /// old. Three marked ids, one that swaps and two that fail on held files, with the requeue write failed once its new
+        /// file is open ("requeue-marker"): (1) the fault fired inside the requeue write; (2) the marker is byte for byte the
+        /// one before the launch, and the next launch, with the holds released and both staged folders aged past
+        /// AbandonedStagingAge, applies both and sweeps neither payload; (3) the already-swapped id left in that marker is
+        /// skipped harmlessly. CONTROL: one of two swaps failing, with no fault, leaves a marker naming exactly that one.
+        /// </summary>
+        private static bool RequeueReplacesTheMarker(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("modfix-requeue");
+            bool ok = true;
+            try
+            {
+                string modulesRoot = Path.Combine(root, "modules"), stagingRoot = Path.Combine(root, "staging");
+                string marker = Path.Combine(root, "pending-module-updates.txt");
+                string done = StageSwapFixture(modulesRoot, stagingRoot, marker, "swaps");
+                string held1 = StageSwapFixture(modulesRoot, stagingRoot, marker, "heldone");
+                string held2 = StageSwapFixture(modulesRoot, stagingRoot, marker, "heldtwo");
+                byte[] before = File.ReadAllBytes(marker);
+                int hits = 0;
+                var firstLog = new List<string>();
+                using (new FileStream(Path.Combine(held1, "heldone.dll"), FileMode.Open, FileAccess.Read, FileShare.None))
+                using (new FileStream(Path.Combine(held2, "heldtwo.dll"), FileMode.Open, FileAccess.Read, FileShare.None))
+                    PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, firstLog.Add, null, delegate (string at)
+                    {
+                        if (at != "requeue-marker") return null;
+                        hits++;
+                        return new IOException("the requeue write is cut off for the test");
+                    });
+                ok &= Check(sb, "modfix-requeue: WITNESS the fault fired inside the launch's requeue write (hits " + hits + "; swapped " +
+                    ReadOr(Path.Combine(done, "swaps.dll")) + "; " + string.Join(" / ", firstLog) + ")",
+                    hits == 1 && ReadOr(Path.Combine(done, "swaps.dll")) == "new" &&
+                    firstLog.Exists(line => line.StartsWith("could not rewrite the update marker: ", StringComparison.Ordinal)));
+                byte[] after = File.Exists(marker) ? File.ReadAllBytes(marker) : new byte[0];
+                bool whole = after.Length == before.Length && after.Length > 0;
+                for (int i = 0; whole && i < after.Length; i++) whole = after[i] == before[i];
+                DateTime old = DateTime.UtcNow - PendingModuleUpdates.AbandonedStagingAge - TimeSpan.FromHours(1);
+                foreach (string id in new[] { "heldone", "heldtwo" })
+                {
+                    string staged = PendingModuleUpdates.StagedDirectory(id, stagingRoot);
+                    if (Directory.Exists(staged)) Directory.SetLastWriteTimeUtc(staged, old);
+                }
+                var nextLog = new List<string>();
+                PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, nextLog.Add, null);
+                string next = "marker kept whole " + whole + ", heldone " + ReadOr(Path.Combine(held1, "heldone.dll")) + ", heldtwo " +
+                    ReadOr(Path.Combine(held2, "heldtwo.dll")) + ", swept " + nextLog.Exists(line => line.StartsWith("removed an abandoned staging folder", StringComparison.Ordinal)) +
+                    ", marker " + (File.Exists(marker) ? "kept" : "gone");
+                // (2) and (3) in one label: the swapped id's harmless skip is read from the very marker (2) keeps, so a mutant
+                // that empties the marker fails both together, and one label owns it.
+                bool skipped = ReadOr(Path.Combine(done, "swaps.dll")) == "new" &&
+                    nextLog.Exists(line => line == "update for 'swaps' had no staged payload; skipped");
+                ok &= Check(sb, "modfix-requeue: a requeue write cut off leaves the marker whole, and the next launch applies both failed updates, sweeps neither and skips the one already swapped (" +
+                    next + ", swapped id skipped " + skipped + "; " + string.Join(" / ", nextLog) + ")",
+                    next == "marker kept whole True, heldone new, heldtwo new, swept False, marker gone" && skipped);
+
+                // CONTROL: one of two swaps fails and nothing is faulted: the marker names exactly that one.
+                string controlMarker = Path.Combine(root, "control.txt");
+                StageSwapFixture(modulesRoot, stagingRoot, controlMarker, "fine");
+                string stuck = StageSwapFixture(modulesRoot, stagingRoot, controlMarker, "stuck");
+                using (new FileStream(Path.Combine(stuck, "stuck.dll"), FileMode.Open, FileAccess.Read, FileShare.None))
+                    PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, controlMarker, null, null);
+                string remaining = File.Exists(controlMarker) ? string.Join(",", File.ReadAllLines(controlMarker)) : "gone";
+                ok &= Check(sb, "modfix-requeue: CONTROL one of two swaps failing leaves a marker naming exactly that one (" + remaining + ")",
+                    remaining == "stuck");
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (modfix requeue): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// N-modules-long-folder-suffix-01, part (b), the uninstall: cleanup after a removal built "&lt;folder&gt;.replaced",
+        /// ".staged" and ".superseded" through ModuleUpdateDirectories.Child, which refuses a name over 255 characters, so a
+        /// module folder of 245 to 255 characters was removed and then its line and receipt kept with "its cleanup could not
+        /// finish", and every later start removed the module's data folder again, a reinstall's included.
+        /// A REAL MODULE AND ITS REAL SETTINGS (round 2): the bundled TestModule's files copied into a 245-character and a
+        /// 255-character folder under a shallow private root, the identity the loader admits it under from that folder, a
+        /// setting saved through CompanionHost.GetSettings for that identity (its settings file under the data root this
+        /// self-test isolated at its start), and the removal run with that data root, the production default. The first
+        /// start clears the folder, the settings, the marker line and the receipt, and the second reports nothing; then the
+        /// same module installed again under its short folder, admitted again, with a setting saved the same way, keeps it
+        /// through a further start. CONTROL: a 244-character folder's ".superseded" sibling (255 characters) is still deleted.
+        /// </summary>
+        private static bool LongFolderUninstallCleanup(StringBuilder sb, string expectedDataRoot)
+        {
+            // THE DATA ROOT FIRST (round 3, Codex G): the removals below delete settings under AppPaths.DataRoot, which a
+            // process that touched AppPaths before this self-test bound elsewhere. Checked against the root this run made
+            // before anything is created or deleted; a mismatch fails here by name and the case does nothing else.
+            bool own = AppPaths.IsDataRootOverridden && SamePath(AppPaths.DataRoot, expectedDataRoot);
+            if (!Check(sb, "modfix-longname: the data root this case deletes under is the scratch root this run made, checked before anything is created or deleted (expected " +
+                    (expectedDataRoot ?? "none") + ", data root " + AppPaths.DataRoot + ")", own))
+                return false;
+            string root = SelfTestScratch.Create("modfix-longname");
+            bool ok = true;
+            try
+            {
+                string bundled = Path.Combine(AppContext.BaseDirectory, "modules", "testmodule");
+                string dataRoot = Path.Combine(AppPaths.DataRoot, "modules");
+                bool ready = Directory.Exists(bundled) && AppPaths.IsDataRootOverridden;
+                ok &= Check(sb, "modfix-longname: WITNESS the bundled test module is here to install and this run's data root is its own (module " +
+                    Directory.Exists(bundled) + ", data root isolated " + AppPaths.IsDataRootOverridden + ")", ready);
+                if (!ready) return false;
+                var outcomes = new Dictionary<int, string>();
+                var keptData = new List<string>();
+                string admittedLong = null;
+                foreach (int length in new[] { 245, 255 })
+                {
+                    string home = Directory.CreateDirectory(Path.Combine(root, "u" + length)).FullName;
+                    string modules = Path.Combine(home, "m"), stage = Directory.CreateDirectory(Path.Combine(home, "s")).FullName;
+                    string marker = Path.Combine(home, "removals.txt");
+                    string alias = new string('l', length);
+                    string install = Path.Combine(modules, alias);
+                    SelfTestScratch.CopyTree(bundled, install);
+                    bool released;
+                    string admitted = AdmitAndRelease(modules, alias, out released);
+                    admittedLong = admitted ?? admittedLong;
+                    string settingsFile = admitted == null ? null : SaveSentinel(admitted, "installed " + length);
+                    bool saved = settingsFile != null && File.Exists(settingsFile) && ReadSentinel(admitted) == "installed " + length;
+                    PendingModuleRemovals.MarkForRemoval(alias, admitted ?? "", marker);
+                    var firstReports = new List<string>();
+                    PendingModuleRemovals.ProcessPending(modules, marker, dataRoot, stage, null, null, (folder, message) => firstReports.Add(message));
+                    string cleared = "admitted " + (admitted ?? "none") + ", released " + released + ", saved " + saved + ", folder " + Directory.Exists(install) +
+                        ", settings " + (settingsFile != null && File.Exists(settingsFile)) + ", marked " + PendingModuleRemovals.IsMarked(alias, marker) +
+                        ", receipt " + File.Exists(ModuleRemovalTarget.ReceiptPath(marker, alias)) + ", reports " + firstReports.Count;
+                    var secondReports = new List<string>();
+                    PendingModuleRemovals.ProcessPending(modules, marker, dataRoot, stage, null, null, (folder, message) => secondReports.Add(message));
+                    outcomes[length] = cleared + "; second start reports " + secondReports.Count +
+                        (firstReports.Count + secondReports.Count > 0 ? " [" + string.Join(" / ", firstReports) + " / " + string.Join(" / ", secondReports) + "]" : "");
+
+                    // (3) The same module installed again under its short folder, admitted again, a setting saved through the
+                    // host: a further start keeps it. The stuck line deleted that settings folder at every start.
+                    SelfTestScratch.CopyTree(bundled, Path.Combine(modules, "testmodule"));
+                    bool releasedAgain;
+                    string again = AdmitAndRelease(modules, "testmodule", out releasedAgain);
+                    if (again != null) SaveSentinel(again, "reinstalled " + length);
+                    PendingModuleRemovals.ProcessPending(modules, marker, dataRoot, stage, null, null, null);
+                    keptData.Add(length + " " + (again ?? "none") + " " + (again == null ? "missing" : ReadSentinel(again)));
+                }
+                const string clean = "admitted testmodule, released True, saved True, folder False, settings False, marked False, receipt False, reports 0; second start reports 0";
+                ok &= Check(sb, "modfix-longname: a 245-character module folder's uninstall clears its folder, marker line and receipt at the first start, and the next start reports nothing (" +
+                    outcomes[245] + ")", outcomes[245] == clean);
+                ok &= Check(sb, "modfix-longname: a 255-character module folder's uninstall clears its folder, marker line and receipt at the first start, and the next start reports nothing (" +
+                    outcomes[255] + ")", outcomes[255] == clean);
+                ok &= Check(sb, "modfix-longname: the same identity installed again under a short folder keeps its data file through a further start (" +
+                    string.Join("; ", keptData) + ")",
+                    keptData.Count == 2 && keptData[0] == "245 testmodule reinstalled 245" && keptData[1] == "255 testmodule reinstalled 255");
+
+                // CONTROL: a 244-character folder's ".superseded" sibling is 255 characters, can exist, and still goes.
+                string controlHome = Directory.CreateDirectory(Path.Combine(root, "u244")).FullName;
+                string controlModules = Path.Combine(controlHome, "m"), controlStage = Path.Combine(controlHome, "s");
+                string controlMarker = Path.Combine(controlHome, "removals.txt");
+                string shorter = new string('l', 244);
+                string controlInstall = Path.Combine(controlModules, shorter);
+                SelfTestScratch.CopyTree(bundled, controlInstall);
+                string aside = Directory.CreateDirectory(Path.Combine(controlStage, shorter + ".superseded")).FullName;
+                SelfTestScratch.CopyTree(bundled, aside);
+                PendingModuleRemovals.MarkForRemoval(shorter, admittedLong ?? "", controlMarker);
+                var controlReports = new List<string>();
+                PendingModuleRemovals.ProcessPending(controlModules, controlMarker, dataRoot, controlStage, null, null, (folder, message) => controlReports.Add(message));
+                ok &= Check(sb, "modfix-longname: CONTROL a 244-character folder's .superseded sibling (" + Path.GetFileName(aside).Length +
+                    " characters) is still deleted with its uninstall (sibling " + (Directory.Exists(aside) ? "kept" : "gone") + ", reports " + controlReports.Count + ")",
+                    Path.GetFileName(aside).Length == 255 && !Directory.Exists(aside) && !Directory.Exists(controlInstall) && controlReports.Count == 0 &&
+                    !PendingModuleRemovals.IsMarked(shorter, controlMarker));
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (modfix long folder uninstall): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>WITNESS for the data-root check above (round 3): the same case handed a root this run did not make fails
+        /// that check by name and stops there, so it makes, admits, saves and removes nothing. Its lines go to a buffer of
+        /// its own, read here, so the refusal it is meant to produce is not a FAIL of this run.</summary>
+        private static bool LongFolderUninstallRefusesAForeignRoot(StringBuilder sb, string expectedDataRoot)
+        {
+            var inner = new StringBuilder();
+            bool ran;
+            try { ran = LongFolderUninstallCleanup(inner, (expectedDataRoot ?? "") + "-not-this-run"); }
+            catch (Exception ex) { ran = true; inner.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
+            string[] lines = inner.ToString().Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            return Check(sb, "modfix-longname: WITNESS a root this run did not make fails the data-root check by name and the case does nothing else (returned " +
+                // The inner verdict words are spelled out, so no "FAIL: " sits inside this run's own report as text.
+                ran + ", lines " + lines.Length + ": " + string.Join(" / ", lines).Replace("FAIL: ", "failed: ").Replace("PASS: ", "passed: ") + ")",
+                !ran && lines.Length == 1 && lines[0].StartsWith("FAIL: modfix-longname: the data root this case deletes under is the scratch root this run made", StringComparison.Ordinal));
+        }
+
+        /// <summary>The id the REAL loader admits the module in <paramref name="folder"/> under, through a CompanionHost of its
+        /// own, then every module shut down and the loader disposed. NoInlining, so nothing of the load stays reachable from the
+        /// caller's frame and its collectible load context can go.</summary>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static string AdmitOnce(string modulesRoot, string folder)
+        {
+            var host = new CompanionHost(null);
+            using (var loader = new ModuleHost())
+            {
+                loader.LoadFrom(modulesRoot, host, delegate { });
+                string id = loader.AdmittedIdOf(folder);
+                loader.ShutdownAll(delegate { });
+                return id;
+            }
+        }
+
+        /// <summary>As AdmitOnce, then collected until the module's DLL can be opened with no sharing (a removal must be able
+        /// to delete it): <paramref name="released"/> says whether it could, within about a second.</summary>
+        private static string AdmitAndRelease(string modulesRoot, string folder, out bool released)
+        {
+            string id = AdmitOnce(modulesRoot, folder);
+            string dll = ModuleHost.FindModuleDll(Path.Combine(modulesRoot, folder));
+            released = false;
+            for (int attempt = 0; attempt < 20 && !released && dll != null; attempt++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                try { using (new FileStream(dll, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) released = true; }
+                catch (IOException) { System.Threading.Thread.Sleep(50); }
+                catch (UnauthorizedAccessException) { System.Threading.Thread.Sleep(50); }
+            }
+            return id;
+        }
+
+        /// <summary>A setting saved for <paramref name="id"/> the way its module saves one, CompanionHost.GetSettings, and the
+        /// settings file that wrote.</summary>
+        private static string SaveSentinel(string id, string value)
+        {
+            IModuleSettings settings = new CompanionHost(null).GetSettings(id);
+            settings.Set("modfix-sentinel", value);
+            settings.Save();
+            return Path.Combine(CompanionHost.ModuleDataDirectoryPath(id), "settings.json");
+        }
+
+        private static string ReadSentinel(string id)
+        {
+            return new CompanionHost(null).GetSettings(id).Get("modfix-sentinel", "missing");
         }
 
         private static bool Check(StringBuilder sb, string name, bool cond) { sb.AppendLine((cond ? "PASS: " : "FAIL: ") + name); return cond; }

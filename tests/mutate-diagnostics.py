@@ -395,9 +395,10 @@ CASES = [
     # Re-pointed by lane 1201-pfhost (F-A35): Update all stages and marks the row's folder.
     # Re-pointed by marathon-1201 lane w2-hostmods round 4: the mark is the publication now (Publish, PublishStaged, round
     # 3); the mutant hands the payload to nobody and lets go of it, as dropping MarkForUpdate did.
+    # Re-anchored by modfix-1207 (N-modules-updateall-partial-dead-01): the call assigns no result now, so the mutant drops it.
     ("feature/modules-update-all: Update all stops marking what it staged", MODULESPANE,
-     "                                string partial = Publish(folder, stagedHere, null);\n",
-     "                                string partial = null;\n",
+     "                                Publish(folder, stagedHere, null);\n",
+     "",
      "wpf", "a press stages both through the row's path"),
     ("feature/modules-update-all: Update all asks to restart once per module", MODULESPANE,
      "                                staged.Add(folder);\n",

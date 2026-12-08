@@ -169,13 +169,16 @@ namespace DesktopAICompanion.Plugins
                 text += signIn || enforcedOnVerbs != ModulePermissions.None
                     ? "Nothing in the app enforces the others, so they are a statement of what the module does. "
                     : "Nothing in the app enforces these, so they are a statement of what the module does rather than a restriction on what it can do. ";
+            // No promise about updating the app (N-modules-consent-update-assurance-01): the catalog is read from master, so it
+            // can name a flag before any released host defines it, and this question knows only the count, not whether a
+            // newer host exists or would name these. It says what this version cannot tell, and nothing about a later one.
             if (unknown > 0)
                 text += "This version of the app cannot say what " + (unknown == 1 ? "the one it cannot name allows" : "the ones it cannot name allow") +
                         (againstInstalled
                             ? ", or whether the installed copy already had " + (unknown == 1 ? "it" : "them") + ", so it asks about " +
                               (unknown == 1 ? "it" : "them") + " at every update"
                             : "") +
-                        "; updating the app names " + (unknown == 1 ? "it" : "them") + ". ";
+                        ". ";
             return text;
         }
 

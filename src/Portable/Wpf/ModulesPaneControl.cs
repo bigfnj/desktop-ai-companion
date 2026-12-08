@@ -1634,14 +1634,12 @@ namespace DesktopAICompanion.Wpf
                                 if (stagedHere == null) return;   // the pane went away during the download
                                 // CHECKED AGAIN AFTER THE DOWNLOAD (round 3, the review's fifth point): the run took only modules
                                 // with no uninstall waiting, so it reviewed none, and its publication refuses over any uninstall
-                                // confirmed since, in another copy of the app too, rather than cancelling it.
-                                string partial = Publish(folder, stagedHere, null);
+                                // confirmed since, in another copy of the app too, rather than cancelling it. Reviewing none, it
+                                // never gets Publish's partial result (N-modules-updateall-partial-dead-01): with no reviewed
+                                // revision any uninstall line refuses the publication above, before the only place that builds
+                                // UninstallStillWaitsException, so the "is staged, but" branch here could not be reached.
+                                Publish(folder, stagedHere, null);
                                 stagedHere = null;   // published: the next launch owns it now
-                                if (partial != null)
-                                {
-                                    lines[toFetch[n]] = "✗ " + module.Name + " v" + module.Version + " is staged, but " + partial;
-                                    continue;
-                                }
                                 staged.Add(folder);
                                 lines[toFetch[n]] = "✓ " + module.Name + " v" + module.Version + " is ready to apply.";
                             }
@@ -2121,8 +2119,20 @@ namespace DesktopAICompanion.Wpf
                 _publishing.Remove(module.Id);
                 if (IsUp && (redraw || _draws != drawsAtPress))
                 {
-                    Reload();
-                    RenderAvailable(DiffNew());
+                    // CAUGHT HERE, as Update all's redraw is (N-modules-install-redraw-unguarded-01): nothing above an async
+                    // click handler catches, so a modules folder that passed Directory.Exists and then refused its listing ended
+                    // the app through LastChance, after the install was placed or the reinstall published. Reload catches its own
+                    // listing; DiffNew's did not. Exception, not IOException: a denied listing throws UnauthorizedAccessException.
+                    try
+                    {
+                        Reload();
+                        _seams.BeforeInstallRedrawListing?.Invoke();
+                        RenderAvailable(DiffNew());
+                    }
+                    catch (Exception ex)
+                    {
+                        _status.Text = (_status.Text ?? "") + (string.IsNullOrEmpty(_status.Text) ? "" : " ") + "Couldn't list the modules again: " + PaneText.Short(ex.Message);
+                    }
                 }
                 else if (IsUp) install.IsEnabled = true;
             }
@@ -2239,6 +2249,10 @@ namespace DesktopAICompanion.Wpf
         /// --wpf-options-selftest): the running host's failures, shipped. Null in a probe that sets none: no module failed.</summary>
         internal Func<string, DesktopAICompanion.Plugins.ModuleLoadFailure> LoadFailure;
         internal Func<IReadOnlyDictionary<string, string>> RemovalNotices;
+        /// <summary>--wpf-options-selftest's seam (N-modules-install-redraw-unguarded-01, round 2): runs after an Install's or a
+        /// Reinstall's last Reload, whose own listings (the list and Update all's offers) have then succeeded, and before the
+        /// last listing, DiffNew's, where the self-test refuses the listing so that one alone fails. Null in the app.</summary>
+        internal Action BeforeInstallRedrawListing;
         /// <summary>Whether the .NET runtime folder this process loaded from is gone (N-host-module-update-runtime-01): the
         /// folder of the core library, shipped. Null in a probe that sets none: the runtime is where it was.</summary>
         internal Func<bool> RuntimeFolderGone;

@@ -966,10 +966,14 @@ CASES = (
      "does not load a folder whose removal is pending"),
 
     # F353: the discarded payload stays on disk again.
+    # Re-anchored by modfix-1207 (N-modules-empty-stage-notice-01): the not-installed discard and the empty-payload discard
+    # are two branches now, each with its own delete, so the anchor takes the not-installed branch's log line with it.
     ("a discarded update leaves its staging folder behind again",
      os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleUpdates.cs"),
-     b"                directories.DeleteIfPresent(staged);\n",
-     b"                if (installed) directories.DeleteIfPresent(staged);\n",
+     b"                directories.DeleteIfPresent(staged);\n"
+     b"                log?.Invoke(\"module '\" + id + \"' is no longer installed; discarded its update\");\n",
+     b"                if (installed) directories.DeleteIfPresent(staged);\n"
+     b"                log?.Invoke(\"module '\" + id + \"' is no longer installed; discarded its update\");\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "a discarded payload's staging folder is removed"),
@@ -1028,13 +1032,20 @@ CASES = (
 
     # F345: the data root is no longer redirected before the module Inits run.
     # F-A84: one row for this mutant on this route; it replaces "abi180: review: the store self-test runs on a data root it did not isolate" (:18646) at 73c74dc2. Measured together in guards-codexf/runs/q at 2759d3f5 (2 failing labels).
+    # Measured by marathon-1201 lane modfix round 4 (runs\r5m1; runs\r5m2 is abi180's store row, the same byte mutation,
+    # with the same mutant DLL 3D12BE18D8FC7F95): COLLATERAL with these three and no other. The run keeps the harness
+    # child's own data root, which the abi180 store check and modfix-longname's root check (round 3) refuse as well.
+    # Integration merge 2026-12-08: F-A84 keeps this as the one row for the mutant, so abi180's store row stays
+    # retired and this row carries modfix's three labels (two before modfix-longname's root check existed).
     ("--module-host-selftest runs module Inits against the real data root again",
      MODULE_HOST_SELFTEST,
      b"                Environment.SetEnvironmentVariable(AppPaths.DataRootOverrideEnvironmentVariable, dataRootScratch);\n",
      b"",
      HOST_CSPROJ, HOST_DLL,
-     "--module-host-selftest", "dp-module-host-selftest.txt", ('data root isolated for this run',
-                                                               "abi180: store: the uninstall check runs only against this run's own data root")),
+     "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("data root isolated for this run",
+      "abi180: store: the uninstall check runs only against this run's own data root",
+      "modfix-longname: the data root this case deletes under is the scratch root this run made")),
 
     # F328: a throwing responder takes the chain down with it instead of being treated as declined.
     ("a throwing responder aborts the chain",
@@ -3158,7 +3169,10 @@ CASES = (
      b"                    if (stagingRoot == null && !string.IsNullOrEmpty(stagingRoot))\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     ".replaced and .staged copies leave the staging folder"),
+     # Measured by marathon-1201 lane modfix round 2 (runs\r2o4): COLLATERAL with modfix-longname's CONTROL and no other,
+     # whose 244-character folder's .superseded sibling is a staging copy this mutant leaves.
+     (".replaced and .staged copies leave the staging folder",
+      "modfix-longname: CONTROL a 244-character folder's .superseded sibling")),
 
     # RA-291: the fallback excludes only Contracts.dll again, so ModuleKit.dll (which sorts first) is chosen.
     ("burn/host-shell: FindModuleDll's fallback excludes only Contracts.dll again",
@@ -6075,10 +6089,16 @@ CASES = (
      b"                try\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
+     # Measured by marathon-1201 lane modfix round 2 (runs\r2o2): COLLATERAL with modfix-requeue's three and no other.
+     # Its fixture marks three ids and fails two, so applying only the first leaves no requeue to fault, no marker to keep
+     # and no reduced marker for the CONTROL.
      ("several ids marked at once (Update all) are all applied",
       "F-B13 ALL_UPDATE_TARGETS_CHECKED",
       "F-B13 MARKER_RETAINS_ORIGINAL_NAMES",
-      "update-report: a swap whose new copy is in place and only the old copy's delete fails is applied, not reported failed")),
+      "update-report: a swap whose new copy is in place and only the old copy's delete fails is applied, not reported failed",
+      "modfix-requeue: WITNESS the fault fired inside the launch's requeue write",
+      "modfix-requeue: a requeue write cut off leaves the marker whole",
+      "modfix-requeue: CONTROL one of two swaps failing leaves a marker naming exactly that one")),
     # One swap of several fails and the marker is deleted anyway, so the locked id's update is forgotten.
     ("feature/modules-update-all: a failed swap among several loses its marker line",
      PENDING_UPDATES,
@@ -6096,7 +6116,13 @@ CASES = (
       "F-B4 UNREADABLE_STAGED_UPDATE_RETRIES",
       "F-B4 INACCESSIBLE_STAGED_FOLDER_RETRIES",
       "update-report: a swap that fails at launch is reported for its folder, with the reason, and stays staged",
-      "update-report: WITNESS the next start puts the copy back and applies the update, as the notice says")),
+      "update-report: WITNESS the next start puts the copy back and applies the update, as the notice says",
+      # Measured by marathon-1201 lane modfix round 2 (runs\r2o3): COLLATERAL with these four and no other. The update
+      # lane's round-4 set-aside retry and modfix-requeue's three each need the unfinished lines written back.
+      "update-report: WITNESS the next start puts the set-aside update back and applies it, as the notice says",
+      "modfix-requeue: WITNESS the fault fired inside the launch's requeue write",
+      "modfix-requeue: a requeue write cut off leaves the marker whole",
+      "modfix-requeue: CONTROL one of two swaps failing leaves a marker naming exactly that one")),
     # IsStaged, the pane's "staged, applies at the next restart" row: both halves of its rule.
     ("feature/modules-update-all: IsStaged answers true for a marked id with no payload",
      PENDING_UPDATES,
@@ -38120,8 +38146,14 @@ CASES += (
      b"                    Report(reportFailure, id, FailedSwapNotice(modulesRoot, stagingRoot, id, ex));\n",
      b"                    if (id == null) Report(reportFailure, id, FailedSwapNotice(modulesRoot, stagingRoot, id, ex));\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     # Measured by marathon-1201 lane modfix round 2 (runs\r2o1): COLLATERAL with these three and no other. A swap
+     # failure reported to nobody leaves modfix-swapword's row with no notice for either code, and the set-aside report
+     # (round 4 of the update lane) reads the same report. Each reads the report this mutant withholds.
      ("update-report: a swap that fails at launch is reported for its folder",
-      "update-report: a swap whose installed copy could not be put back says the module's folder is missing")),
+      "update-report: a swap whose installed copy could not be put back says the module's folder is missing",
+      "update-report: a swap whose set-aside update could not be put back says it is set aside",
+      "modfix-swapword: a swap failing with Windows error 21 is told on the row as the update's failure",
+      "modfix-swapword: a swap failing with Windows error 53 is told on the row as the update's failure")),
     ("w2-hostmods: F-V02 a swap that fails at launch is not reported again, as the pane sees it",
      PENDING_UPDATES,
      b"                    Report(reportFailure, id, FailedSwapNotice(modulesRoot, stagingRoot, id, ex));\n",
@@ -38550,8 +38582,10 @@ CASES += (
     # module's transfer began.
     ("w2-hostmods r3: Update all cancels an uninstall confirmed while it downloaded",
      W2_PANE,
-     b"                                string partial = Publish(folder, stagedHere, null);\n",
-     b"                                string partial = Publish(folder, stagedHere, RemovalRevisionNow(folder));\n",
+     # Re-anchored by modfix-1207 (N-modules-updateall-partial-dead-01): the batch's unreachable partial branch is gone, so
+     # the call no longer assigns a result.
+     b"                                Publish(folder, stagedHere, null);\n",
+     b"                                Publish(folder, stagedHere, RemovalRevisionNow(folder));\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      ("update-all-uninstall-since: Update all leaves a module whose uninstall was confirmed while it downloaded",
       "update-all-before-transfer: Update all's refusal over an uninstall confirmed before that module's transfer says only that it does not match")),
@@ -40649,9 +40683,16 @@ CASES += (
      b"            SafeFileHandle handle = CreateFileW(DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(path), access,\n",
      b"            SafeFileHandle handle = CreateFileW(path, access,\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     # Measured by marathon-1201 lane modfix round 2 (runs\r2o5): COLLATERAL with modfix-longname's four and no other. Its
+     # 245, 255 and 244 folders sit past 260 characters, so none is removed; the stranded 245/255 copy also keeps the
+     # loader from admitting the reinstalled one beside it.
      ("longpath-removal: OpenDirectory opens a module folder past 260 characters",
       "longpath-removal: the uninstall removes a module folder past 260 characters",
-      "longpath-removal: the uninstall removes a module under a modules folder itself past 260 characters")),
+      "longpath-removal: the uninstall removes a module under a modules folder itself past 260 characters",
+      "modfix-longname: a 245-character module folder's uninstall clears",
+      "modfix-longname: a 255-character module folder's uninstall clears",
+      "modfix-longname: the same identity installed again under a short folder keeps its data file",
+      "modfix-longname: CONTROL a 244-character folder's .superseded sibling")),
     ("longpath: FolderThere opens the module folder by its plain path again",
      LONGPATH_REMOVAL_TARGET,
      b"            using (SafeFileHandle child = CreateFileW(DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(Path.Combine(root, folder)),\n",
@@ -41915,6 +41956,214 @@ CASES += (
      b"if (_state != next) _stateSince = since;", b"_stateSince = since;",
      REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
      "captions: CAPTION_GAP_STATE_SINCE"),
+)
+
+# marathon-1201 lane modfix (2026-12-08): the N-modules-* entries audit-1207 filed against the module host and the Modules
+# pane. Named "modfix-1207: ..." so one --only="modfix-1207: " run covers the lane. Each row puts back exactly one defect.
+MODFIX_CONSENT = os.path.join(REPO, "src", "dotNet", "Plugins", "ModulePermissionConsent.cs")
+CASES += (
+    # N-modules-consent-update-assurance-01: the promise about updating the app comes back, singular and plural.
+    ("modfix-1207: N-modules-consent-update-assurance-01: both consent questions promise that updating the app names the unknown permissions",
+     MODFIX_CONSENT,
+     b'                            : "") +\n'
+     b'                        ". ";\n',
+     b'                            : "") +\n'
+     b'                        "; updating the app names " + (unknown == 1 ? "it" : "them") + ". ";\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     # Round 2: each question and count is a label of its own.
+     ("modfix-consent: the update question for a catalog entry declaring one unknown permission is exactly",
+      "modfix-consent: the update question for a catalog entry declaring two unknown permissions is exactly",
+      "modfix-consent: the reinstall question for a catalog entry declaring one unknown permission is exactly",
+      "modfix-consent: the reinstall question for a catalog entry declaring two unknown permissions is exactly")),
+    # N-modules-update-failure-uninstall-wording-01: the removal formatter is the update's fallback again.
+    ("modfix-1207: N-modules-update-failure-uninstall-wording-01: an update swap failing with another Windows error is told as an uninstall",
+     PENDING_UPDATES,
+     b'            return "Windows could not verify or finish replacing the module\'s folder with the update (error " + code + "). Check that the module folder is accessible and restart to retry.";\n',
+     b'            return PendingModuleRemovals.FailureReason(ex);\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     # Round 2: one label per code.
+     ("modfix-swapword: a swap failing with Windows error 21 is told on the row as the update's failure",
+      "modfix-swapword: a swap failing with Windows error 53 is told on the row as the update's failure")),
+    # N-modules-empty-stage-notice-01: the empty payload goes with a log line only again.
+    ("modfix-1207: N-modules-empty-stage-notice-01: an empty staged update for an installed module is discarded with no notice",
+     PENDING_UPDATES,
+     b'                Report(reportFailure, id, "The update downloaded for " + id + " held no files when this start went to apply it, so it could not be used: it was discarded and the installed copy kept. Update it again from the catalog.");\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "modfix-emptystage: an empty staged update for an installed module is discarded with exactly one notice on its row"),
+    # Second batch, named "modfix-1207: r2 ..." so --only="modfix-1207: r2 " runs these alone.
+    # N-modules-revocation-log-early-01 (1): the forget says "was uninstalled" for an uninstall still pending, as before.
+    # Re-anchored in round 2 on the pending branch of ForgottenLine, which now reads what the removal pass saw.
+    ("modfix-1207: r2 N-modules-revocation-log-early-01 (1): a forget logs that the module was uninstalled while its uninstall is still pending",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "HostCredentialStore.cs"),
+     b'            if (seen.Pending.Contains(id))\n'
+     b'                return "credentials: claude-code-signin answer forgotten for \'" + id + "\'; its uninstall is still pending, and the next start tries it again";\n',
+     b'            if (seen.Pending.Contains(id))\n'
+     b'                return "credentials: claude-code-signin answer forgotten (\'" + id + "\' was uninstalled)";\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "modfix-revlog: a start whose removal failed after the revocation was recorded logs the uninstall as still pending"),
+    # N-modules-revocation-log-early-01 (2): the forget is logged before the grants write that can still fail, as before.
+    ("modfix-1207: r2 N-modules-revocation-log-early-01 (2): a forget is logged before the grants write is known to succeed",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "HostCredentialStore.cs"),
+     b'                                forgotten.Add(ForgottenLine(id, seen));\n',
+     b'                                log?.Invoke(ForgottenLine(id, seen));\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "modfix-revlog: a forget whose grants write failed logs no forget line"),
+    # N-modules-update-requeue-inplace-01: the launch's requeue opens the live marker itself ahead of the fault point (the
+    # 27aa8071 write, with the seam kept), so a write cut off there leaves it emptied. A bare File.WriteAllLines, which drops
+    # the seam, would instead fail the WITNESS label ("the fault fired inside the launch's requeue write").
+    ("modfix-1207: r2 N-modules-update-requeue-inplace-01: the launch rewrites the update marker in place",
+     PENDING_UPDATES,
+     b'                    try { ReplaceMarker(markerPath, unfinished, faultForSelfTest, "requeue-marker"); }\n',
+     b'                    try { WriteMarkerLines(markerPath, unfinished, faultForSelfTest, "requeue-marker"); }\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "modfix-requeue: a requeue write cut off leaves the marker whole"),
+    # N-modules-install-redraw-unguarded-01: the install's final redraw is unguarded again, so the awaited Task faults.
+    ("modfix-1207: r2 N-modules-install-redraw-unguarded-01: the install's final redraw is unguarded",
+     W2_PANE,
+     b'                    try\n'
+     b'                    {\n'
+     b'                        Reload();\n'
+     b'                        _seams.BeforeInstallRedrawListing?.Invoke();\n'
+     b'                        RenderAvailable(DiffNew());\n'
+     b'                    }\n'
+     b'                    catch (Exception ex)\n'
+     b'                    {\n'
+     b'                        _status.Text = (_status.Text ?? "") + (string.IsNullOrEmpty(_status.Text) ? "" : " ") + "Couldn\'t list the modules again: " + PaneText.Short(ex.Message);\n'
+     b'                    }\n',
+     b'                    Reload();\n'
+     b'                    _seams.BeforeInstallRedrawListing?.Invoke();\n'
+     b'                    RenderAvailable(DiffNew());\n',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("modfix-redraw: a declined-restart Reinstall whose last listing is refused completes",
+      "modfix-redraw: a fresh Install whose last listing is refused completes")),
+    # The same, with the guard narrowed to IOException: a denied listing throws UnauthorizedAccessException, which passes it.
+    ("modfix-1207: r2 N-modules-install-redraw-unguarded-01: the install's final redraw catches only IOException",
+     W2_PANE,
+     b'                    catch (Exception ex)\n'
+     b'                    {\n'
+     b'                        _status.Text = (_status.Text ?? "") + (string.IsNullOrEmpty(_status.Text) ? "" : " ") + "Couldn\'t list the modules again: "',
+     b'                    catch (IOException ex)\n'
+     b'                    {\n'
+     b'                        _status.Text = (_status.Text ?? "") + (string.IsNullOrEmpty(_status.Text) ? "" : " ") + "Couldn\'t list the modules again: "',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("modfix-redraw: a declined-restart Reinstall whose last listing is refused completes",
+      "modfix-redraw: a fresh Install whose last listing is refused completes")),
+)
+
+# Third batch, named "modfix-1207: r3 ..." so --only="modfix-1207: r3 " runs these alone.
+# N-modules-long-folder-suffix-01, part (b): the uninstall's cleanup builds a sibling name over 255 characters again. A
+# 245-character folder's ".superseded" is 256, and a 255-character folder's ".replaced" is 264, so each mutant strands its
+# own folder's line and receipt, and the stuck line deletes the reinstalled module's data at the next start, which is (3).
+CASES += (
+    ("modfix-1207: r3 N-modules-long-folder-suffix-01 (b): the uninstall's cleanup builds .superseded for any folder",
+     PENDING_REMOVALS,
+     b'                        string superseded = SiblingCanExist(id, ".superseded") ? PendingModuleUpdates.SupersededDirectory(id, stagingRoot) : null;\n',
+     b'                        string superseded = PendingModuleUpdates.SupersededDirectory(id, stagingRoot);\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     # The 255 folder fails too: its .replaced and .staged are skipped, and then this unconditional .superseded is refused.
+     ("modfix-longname: a 245-character module folder's uninstall clears",
+      "modfix-longname: a 255-character module folder's uninstall clears",
+      "modfix-longname: the same identity installed again under a short folder keeps its data file")),
+    ("modfix-1207: r3 N-modules-long-folder-suffix-01 (b): the uninstall's cleanup builds .replaced for any folder",
+     PENDING_REMOVALS,
+     b'                        string replaced = SiblingCanExist(id, ".replaced") ? PendingModuleUpdates.ReplacedDirectory(id, stagingRoot) : null;\n',
+     b'                        string replaced = PendingModuleUpdates.ReplacedDirectory(id, stagingRoot);\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("modfix-longname: a 255-character module folder's uninstall clears",
+      "modfix-longname: the same identity installed again under a short folder keeps its data file")),
+)
+
+# Fourth batch, round 2 (the lead, 1:27 am 2026-12-08, after Codex G's cold read), named "modfix-1207: r4 ..." so
+# --only="modfix-1207: r4 " runs these alone.
+MODFIX_CREDENTIALS = os.path.join(REPO, "src", "dotNet", "Plugins", "HostCredentialStore.cs")
+CASES += (
+    # N-modules-revocation-log-early-01: a start that never read the removal marker under its lease (unreadable, its lease
+    # another holder's or not to be had, unreadable under the lease) forgets as if it had read it with nothing kept, and
+    # its forget says this start saw no pending uninstall naming the id, of a marker it never read, while that marker
+    # still names the id and its folder is still there.
+    ("modfix-1207: r4 N-modules-revocation-log-early-01: a start that never read the removal marker forgets as if it had read it",
+     PENDING_REMOVALS,
+     b'            if (grantsDirectory != null) CompleteRevocations(grantsDirectory, log, seen);\n',
+     b'            if (grantsDirectory != null) CompleteRevocations(grantsDirectory, log, seen ?? new HostCredentialStore.UninstallsSeen());\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("modfix-revlog: (a) a start that cannot read the removal marker",
+      "modfix-revlog: (b) a start whose removal marker lease another holder has",
+      "modfix-revlog: (c) a start whose removal marker lease cannot be had",
+      "modfix-revlog: (d) a start whose removal marker turns unreadable under its lease")),
+    # The identities of the lines kept for the next start are not told as pending, so a failed removal's forget says only
+    # that this start saw no pending uninstall naming it.
+    ("modfix-1207: r4 N-modules-revocation-log-early-01: a line kept for the next start is not told as pending",
+     PENDING_REMOVALS,
+     b'                if (keptIdentity != null) seen.Pending.Add(keptIdentity);\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "modfix-revlog: a start whose removal failed after the revocation was recorded logs the uninstall as still pending"),
+    # The identities removed this start are not told as uninstalled, so a healthy removal's forget says only that this
+    # start saw no pending uninstall naming it.
+    ("modfix-1207: r4 N-modules-revocation-log-early-01: a removal done this start is not told as uninstalled",
+     PENDING_REMOVALS,
+     b'                if (seen != null) seen.RemovedNow.UnionWith(removedNow);   // each identity whose folder went this start\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "modfix-revlog: CONTROL a healthy removal and write log the forget once, as uninstalled"),
+    # A forget for an id this start neither kept nor removed claims it was uninstalled, as round 1 did for every id.
+    ("modfix-1207: r4 N-modules-revocation-log-early-01: a forget for an id this start neither kept nor removed says it was uninstalled",
+     MODFIX_CREDENTIALS,
+     b'            return "credentials: claude-code-signin answer forgotten for \'" + id + "\'; this start saw no pending uninstall naming this id";\n',
+     b'            return "credentials: claude-code-signin answer forgotten (\'" + id + "\' was uninstalled)";\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "modfix-revlog: CONTROL a start that read the marker with no line left for an id removed earlier"),
+    # N-modules-update-failure-uninstall-wording-01: the review's counterexample, the notice for errors 21 and 53 a bare
+    # "update ok". Round 1's label read only whether each summary ended in " ok", and passed it.
+    ("modfix-1207: r4 N-modules-update-failure-uninstall-wording-01: a swap failing with error 21 or 53 is told as a bare update ok",
+     PENDING_UPDATES,
+     b"                    Report(reportFailure, id, FailedSwapNotice(modulesRoot, stagingRoot, id, ex));\n",
+     b"                    Report(reportFailure, id, PendingModuleRemovals.ErrorCodeOf(ex) == 21 || PendingModuleRemovals.ErrorCodeOf(ex) == 53 ? \"update ok\" : FailedSwapNotice(modulesRoot, stagingRoot, id, ex));\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("modfix-swapword: a swap failing with Windows error 21 is told on the row as the update's failure",
+      "modfix-swapword: a swap failing with Windows error 53 is told on the row as the update's failure")),
+    # N-modules-empty-stage-notice-01: the installed copy is compared as decoded text again, so a byte order mark passes.
+    ("modfix-1207: r4 N-modules-empty-stage-notice-01: the installed copy is compared as decoded text",
+     MODULE_HOST_SELFTEST,
+     b'            try { return File.Exists(path) && System.Linq.Enumerable.SequenceEqual(File.ReadAllBytes(path), Encoding.ASCII.GetBytes(ascii)); }\n',
+     b'            try { return File.Exists(path) && File.ReadAllText(path) == ascii; }\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "modfix-emptystage: WITNESS the byte check refuses"),
+    # N-modules-consent-update-assurance-01: the review's counterexample, the promise in other words.
+    ("modfix-1207: r4 N-modules-consent-update-assurance-01: both consent questions promise that a newer release will identify the unknown permissions",
+     MODFIX_CONSENT,
+     b'                            : "") +\n'
+     b'                        ". ";\n',
+     b'                            : "") +\n'
+     b'                        ". A newer release will identify these permissions. ";\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("modfix-consent: the update question for a catalog entry declaring one unknown permission is exactly",
+      "modfix-consent: the update question for a catalog entry declaring two unknown permissions is exactly",
+      "modfix-consent: the reinstall question for a catalog entry declaring one unknown permission is exactly",
+      "modfix-consent: the reinstall question for a catalog entry declaring two unknown permissions is exactly")),
+)
+
+# Fifth batch, round 3 (the lead, 5:28 am 2026-12-08, after Codex G's delta read), named "modfix-1207: r5 ..." so
+# --only="modfix-1207: r5 " runs these alone. N-modules-long-folder-suffix-01 (b): the long-folder case checks the data
+# root it deletes under against the root this run made, before it creates or deletes anything.
+CASES += (
+    # The check takes any overridden root again, so the case handed a root this run did not make carries on.
+    ("modfix-1207: r5 N-modules-long-folder-suffix-01 (b): the long-folder case takes any overridden data root",
+     MODULE_HOST_SELFTEST,
+     b'            bool own = AppPaths.IsDataRootOverridden && SamePath(AppPaths.DataRoot, expectedDataRoot);\n',
+     b'            bool own = AppPaths.IsDataRootOverridden;\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "modfix-longname: WITNESS a root this run did not make fails the data-root check"),
+    # The check is still made and still fails by name, but the case no longer stops at it.
+    ("modfix-1207: r5 N-modules-long-folder-suffix-01 (b): the long-folder case carries on past a failed data-root check",
+     MODULE_HOST_SELFTEST,
+     b'                    (expectedDataRoot ?? "none") + ", data root " + AppPaths.DataRoot + ")", own))\n'
+     b'                return false;\n',
+     b'                    (expectedDataRoot ?? "none") + ", data root " + AppPaths.DataRoot + ")", own))\n'
+     b'                { }\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "modfix-longname: WITNESS a root this run did not make fails the data-root check"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

@@ -1808,6 +1808,8 @@ namespace DesktopAICompanion
                 ok &= ModulesPaneHostModsRound5(sb);
                 ok &= ModulesPaneHostModsRound6(sb);
                 ok &= ResultDialogHasSettingsOwner(sb);
+                // ---- marathon-1201 lane modfix-1207 ----
+                ok &= ModulesPaneInstallRedrawGuarded(sb);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
 
@@ -4362,6 +4364,9 @@ namespace DesktopAICompanion
             /// <summary>Runs as each new module's placement begins, before the shipped placement takes the removal marker's lease
             /// (round 6): where a case stands for another copy of the app putting a module in the folder. Null otherwise.</summary>
             internal Action<string> BeforePlacement;
+            /// <summary>Runs after an Install's or Reinstall's last Reload and before its last listing, DiffNew's (the pane's
+            /// BeforeInstallRedrawListing seam, modfix-1207 round 2): where a case refuses that one listing. Null otherwise.</summary>
+            internal Action BeforeRedrawListing;
             /// <summary>Every folder whose update notice the pane let go of (N-audit-1201-F-V02), in order.</summary>
             internal readonly List<string> Superseded = new List<string>();
             internal readonly RemoteCatalog Catalog = new RemoteCatalog();
@@ -4496,6 +4501,7 @@ namespace DesktopAICompanion
                         DesktopAICompanion.Plugins.PendingModuleRemovals.MarkForRemoval(folder, admitted, RemovalMarker);
                     },
                     UpdateNotices = () => UpdateNotices,
+                    BeforeInstallRedrawListing = () => { Action before = BeforeRedrawListing; if (before != null) before(); },
                     IsStaged = delegate (string id) { return DesktopAICompanion.Plugins.PendingModuleUpdates.IsStaged(id, Marker, StagingRoot); },
                     IsBeingRemoved = delegate (string id) { return DesktopAICompanion.Plugins.PendingModuleRemovals.IsMarked(id, RemovalMarker); },
                     RemovalNotices = () => RemovalNotices,
