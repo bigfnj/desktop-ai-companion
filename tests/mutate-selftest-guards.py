@@ -39240,8 +39240,8 @@ CASES += (
      )),
     ("w2-catalog: F-C36 the card token no longer binds the state the card shows",
      W2_CATALOG_INSTALL,
-     b'                card.Token = card.State + "|" + TokenOf(read, family);\n',
-     b"                card.Token = TokenOf(read, family);\n",
+     b'                card.Token = card.State + "|" + TokenOf(read, family)\n',
+     b"                card.Token = TokenOf(read, family)\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: F-C36 a destructive card whose entry now shows another card removes nothing and recovers nothing"),
     ("w2-catalog: F-C45 the leftovers removal reads the record a second time",
@@ -39671,8 +39671,8 @@ CASES += (
      )),
     ("w2-catalog: F-C45 a main file that could not be checked is called gone again (r6)",
      W2_CATALOG_INSTALL,
-     b"            outcome.InstallUnverified = main.State == CatalogFileState.Hashed || main.State == CatalogFileState.Absent ? null\n",
-     b"            outcome.InstallUnverified = main.State == CatalogFileState.Hashed || main.State != CatalogFileState.Hashed ? null\n",
+     b"            return main.State == CatalogFileState.Hashed || main.State == CatalogFileState.Absent ? null\n",
+     b"            return main.State == CatalogFileState.Hashed || main.State != CatalogFileState.Hashed ? null\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: F-C45 R6 an uninstall says Uninstalled only of a main file confirmed gone"),
     ("w2-catalog: F-C45 the status line says Uninstalled of a main file that could not be checked again (r6)",
@@ -41830,7 +41830,8 @@ CASES += (
      b"                show.Click += delegate { Inform(\"Kept files\", \"Kept in your companion library for you to remove:\\n\" +"
      b" CatalogTickInstall.LeftList(CatalogTickInstall.Kept(entryId, AppPaths.LibraryPetsDirectory))); };\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "catalog uninstall (pane): catfix-1207 K2 "),
+     # Round 2: K3's stale card is clicked through the same button, so it fails too.
+     ("catalog uninstall (pane): catfix-1207 K2 ", "catalog uninstall (pane): catfix-1207 K3 ")),
     # A change while the list is read: KeptFor no longer looks again once its list is built.
     ("catfix-1207: N-catalog-kept-card-stale-token-01 KeptFor does not look again once its list is built",
      CATFIX_1207_TICK,
@@ -41840,8 +41841,8 @@ CASES += (
      "catalog uninstall (pane): catfix-1207 K2 "),
     ("catfix-1207: N-catalog-tombstone-edited-main-01 a tombstone card ignores a kept main file and says it was uninstalled",
      CATFIX_1207_TICK,
-     b"MainKept = !mainAbsent };",
-     b"MainKept = false };",
+     b"MainKept = mainSeen.State == CatalogFileState.Hashed, ",
+     b"MainKept = false, ",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "catalog uninstall (pane): catfix-1207 E1 "),
     # SetAsideSubject back to the conflict-or-damaged Boolean: every answer after a stand-in's set-aside calls it the
@@ -41905,6 +41906,79 @@ CASES += (
      b"Reason = ConflictProblem };",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "catalog uninstall (pane): catfix-1207 I3 "),
+)
+
+# ---- catfix-1207 round 2 (2026-12-08, Claude; Codex G's review of 5a729810) ----
+# "catfix-1207: r2 " for one --only. Rows for round 2's fixes, and rows that break a fixture where a strengthened check must
+# now see what the round-1 check could not (a byte order mark on a kept file).
+CATFIX_1207_RULE = os.path.join(REPO, "src", "dotNet", "CatalogTickVariantSelfTest.Rule.cs")
+CASES += (
+    # A save that wrote the record with the row is said as unrecorded again (round 1's rule): U3 and U4 must fail.
+    ("catfix-1207: r2 N-catalog-unrecorded-write-promise-01 a save that wrote or may have written the row is said as not recorded",
+     CATFIX_1207_TICK,
+     b"                    if (!intent && !guard.Unwritten)\n",
+     b"                    if (!intent && !guard.Unwritten && w.Shown == null)\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     ("catalog install: catfix-1207 U3 ", "catalog install: catfix-1207 U4 ")),
+    ("catfix-1207: r2 N-catalog-unrecorded-write-promise-01 a save whose result cannot be told is said as recorded",
+     CATFIX_1207_TICK,
+     b"                        if (guard.Committed) outcome.RecordedWrite = w.Shown;\n",
+     b"                        if (guard.Committed || w.Shown != null) outcome.RecordedWrite = w.Shown;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: catfix-1207 U4 "),
+    # Fixture: the stand-in's kept copy gains a byte order mark; its text is unchanged, its bytes are not.
+    ("catfix-1207: r2 N-catalog-setaside-result-subject-01 FIXTURE a byte order mark on the kept copy",
+     CATFIX_1207_RULE,
+     b"                string noKept = noOut.SetAsideAs;\n",
+     b"                string noKept = noOut.SetAsideAs;\n"
+     b"                if (noKept != null && File.Exists(Path.Combine(library, noKept))) File.WriteAllText(Path.Combine(library, noKept),"
+     b" new UTF8Encoding(false).GetString(standInBytes), new UTF8Encoding(true));\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: catfix-1207 SA1 "),
+    # CardToken opens every companion's main file outside the card enumeration: the open counter must see it.
+    ("catfix-1207: r2 N-catalog-card-token-library-scan-01 CardToken opens every main file in the library first",
+     CATFIX_1207_TICK,
+     b"            List<CatalogUnfinished> shown = UnfinishedInstalls(libraryRoot, entryId, ReadRecord(entryId, libraryRoot));\n",
+     b"            foreach (string every in LibraryIds(libraryRoot)) CatalogFiles.Observe(MemberPath(libraryRoot, every, FileName));\n"
+     b"            List<CatalogUnfinished> shown = UnfinishedInstalls(libraryRoot, entryId, ReadRecord(entryId, libraryRoot));\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: catfix-1207 C1 "),
+    # The main file's observation back to two outcomes: a folder at animations.xml called installed.
+    ("catfix-1207: r2 N-catalog-tombstone-edited-main-01 a folder at the main file's name is called installed",
+     CATFIX_1207_TICK,
+     b"MainKept = mainSeen.State == CatalogFileState.Hashed, MainUnverified = MainUnverifiedReason(mainSeen) };",
+     b"MainKept = mainSeen.State != CatalogFileState.Absent, MainUnverified = null };",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): catfix-1207 E2 "),
+    ("catfix-1207: r2 N-catalog-kept-card-stale-token-01 the card token omits the main file's observation",
+     CATFIX_1207_TICK,
+     b"                    + \"|main \" + mainSeen.State\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): catfix-1207 K3 "),
+    ("catfix-1207: r2 N-catalog-kept-card-stale-token-01 the card token omits the kind of item at the intent name",
+     CATFIX_1207_TICK,
+     b"                    + \"|main \" + mainSeen.State\n                    + \"|intent \" + read.IntentState;\n",
+     b"                    + \"|main \" + mainSeen.State;\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): catfix-1207 K4 "),
+    # The occupied intent reason without the file name: I1, I2 and I3 expect the name, written out.
+    ("catfix-1207: r2 N-catalog-intent-folder-conflict-01 the occupied intent reason does not name the file",
+     CATFIX_1207_TICK,
+     b"occupies the name \" + IntentFileName +\n",
+     b"occupies the intent's name\" +\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("catalog uninstall (pane): catfix-1207 I1 ", "catalog uninstall (pane): catfix-1207 I2 ",
+      "catalog uninstall (pane): catfix-1207 I3 ")),
+    # Fixture: a kept personal file and a kept writer-shaped file each gain a byte order mark after the uninstall.
+    ("catfix-1207: r2 N-catalog-uninstall-tmp-origin-01 FIXTURE a byte order mark on kept files",
+     CATFIX_1207_RULE,
+     b"            bool tmpRemoved = tmpOut.Complete && !File.Exists(mainFile) && !File.Exists(stampFile);\n",
+     b"            File.WriteAllText(Path.Combine(mainDir, tmpPersonal[0]), \"kept \" + tmpPersonal[0], new UTF8Encoding(true));\n"
+     b"            File.WriteAllText(Path.Combine(mainDir, tmpShaped[0]), \"kept \" + tmpShaped[0], new UTF8Encoding(true));\n"
+     b"            bool tmpRemoved = tmpOut.Complete && !File.Exists(mainFile) && !File.Exists(stampFile);\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     ("catalog install: catfix-1207 T1 ", "catalog install: catfix-1207 T2 ")),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

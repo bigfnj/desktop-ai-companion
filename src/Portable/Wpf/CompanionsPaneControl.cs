@@ -275,6 +275,9 @@ namespace DesktopAICompanion.Wpf
                     text = unfinished.MainKept
                         ? "“" + entryId + "” is still installed: the app removed what it could show it wrote and kept the files it cannot, " +
                           entryId + "\\animations.xml among them, in your companion library."
+                        : unfinished.MainUnverified != null
+                        ? "“" + entryId + "” may still be installed: the app could not check " + entryId + "\\animations.xml (" + unfinished.MainUnverified +
+                          "). The app removed what it could show it wrote and kept the files it cannot in your companion library."
                         : "“" + entryId + "” was uninstalled; some of its files were kept in your companion library.";
                     action = "Clear";
                     break;

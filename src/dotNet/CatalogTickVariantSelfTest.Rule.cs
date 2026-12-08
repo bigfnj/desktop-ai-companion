@@ -463,7 +463,13 @@ namespace DesktopAICompanion
             // holds the record against replacement (U2). Each leaves the new bytes, the prior pending record with no row for
             // the file, and an answer (the formatter the pane shows) that never says the write was recorded and does say the
             // next attempt asks before replacing that file; with any hold released, the retry asks one question, naming it.
+            // Round 2 (Codex G's review of 5a729810): the record as it stood at that step (the helper's row in it) must be the
+            // record after, byte for byte, and the retry's question is counted through a real Ask callback. U3 and U4: a save
+            // that wrote the record with the row (another writer's bytes displaced and kept) says the row is recorded, and one
+            // whose result cannot be told says that; neither says the row could not be recorded.
             string uTail = ". The app wrote " + EntryId + "\\animations.xml but could not record that it did, so the next attempt asks before replacing that file.";
+            string uStep = "record:after-write:" + EntryId;
+            byte[] uPrior = null;
             Func<TickInstallOutcome, string> uAnswer = delegate (TickInstallOutcome o)
             {
                 string status;
@@ -472,22 +478,38 @@ namespace DesktopAICompanion
             };
             Func<TickInstallOutcome, string, bool> uLeft = delegate (TickInstallOutcome o, string answer)
             {
-                CatalogInstallRecord r = recordNow();
+                string uWhy;
+                CatalogInstallRecord uPriorRecord = uPrior == null ? null : CatalogTickInstall.Validate(new UTF8Encoding(false).GetString(uPrior), EntryId, out uWhy);
+                bool uSame = uPrior != null && bytesAt(recordFile) == Convert.ToBase64String(uPrior) &&
+                    uPriorRecord != null && uPriorRecord.Pending != null && CatalogTickInstall.ProvenSha(uPriorRecord, HelperId + "/animations.xml") == shaOf(f.Helper) &&
+                    CatalogTickInstall.ProvenSha(uPriorRecord, EntryId + "/animations.xml") == null;
                 fresh();
                 TickInstallPlan uRetry = plan(f.Variant);
-                return o.Error != null && !o.Complete && sha(mainFile) == shaOf(f.Main) &&
-                    r != null && r.Pending != null && CatalogTickInstall.ProvenSha(r, EntryId + "/animations.xml") == null &&
+                int uAsks = 0;
+                string uQuestion = "";
+                CatalogTickInstall.Ask(ref uRetry, delegate { return plan(f.Variant); }, library, "Tick pet",
+                    delegate (string q) { uAsks++; uQuestion = q; return false; }, new TickInstallOutcome());
+                return o.Error != null && !o.Complete && sha(mainFile) == shaOf(f.Main) && uSame &&
                     answer == "Couldn't finish downloading Tick pet: " + o.Error + uTail &&
-                    answer.IndexOf("recorded;", StringComparison.Ordinal) < 0 &&
-                    uRetry.Questions.Count == 1 && uRetry.Questions[0].File == EntryId + "/animations.xml" &&
-                    CatalogTickInstall.ReplaceQuestion(uRetry, "Tick pet").IndexOf("- " + EntryId + "\\animations.xml (", StringComparison.Ordinal) >= 0;
+                    uAsks == 1 && uQuestion.IndexOf("- " + EntryId + "\\animations.xml (", StringComparison.Ordinal) >= 0 &&
+                    File.Exists(mainFile) && sha(mainFile) == shaOf(f.Main);
             };
             clear();
-            TickInstallOutcome uFault = run(plan(f.Variant), f.Bytes, faultAt("record:after-write:" + EntryId));
+            uPrior = null;
+            TickInstallOutcome uFault = run(plan(f.Variant), f.Bytes, new CatalogSeams
+            {
+                Fault = delegate (string step)
+                {
+                    if (step != uStep) return;
+                    uPrior = File.ReadAllBytes(recordFile);
+                    throw new IOException("injected crash at " + uStep);
+                },
+            });
             string uFaultSaid = uAnswer(uFault);
             check("catalog install: catfix-1207 U1 a created main file whose row a fault kept out of the record is not said to be recorded; the answer says the next attempt asks, and it asks once, naming it (" +
                   uFaultSaid + ")", uLeft(uFault, uFaultSaid));
             clear();
+            uPrior = null;
             FileStream uHold = null;
             TickInstallOutcome uHeld;
             try
@@ -496,8 +518,11 @@ namespace DesktopAICompanion
                 {
                     Fault = delegate (string step)
                     {
-                        if (step == "record:after-write:" + EntryId && uHold == null)
+                        if (step == uStep && uHold == null)
+                        {
+                            uPrior = File.ReadAllBytes(recordFile);
                             uHold = new FileStream(recordFile, FileMode.Open, FileAccess.Read, FileShare.Read);
+                        }
                     },
                 });
             }
@@ -506,13 +531,64 @@ namespace DesktopAICompanion
             check("catalog install: catfix-1207 U2 a created main file whose row's save failed with the record held is not said to be recorded; the answer says the next attempt asks, and it asks once, naming it (" +
                   uHeldSaid + ")", uHold != null && uLeft(uHeld, uHeldSaid));
 
+            // U3: at that save another program writes the record; the replace displaces its bytes (kept as .kept-1) and the
+            // record holds the row.
+            clear();
+            byte[] uOther = new UTF8Encoding(false).GetBytes("{ another writer's record }");
+            bool uArmed = false, uRaced = false;
+            TickInstallOutcome uKept = run(plan(f.Variant), f.Bytes, new CatalogSeams
+            {
+                Fault = delegate (string step) { if (step == uStep) uArmed = true; },
+                RecordRace = delegate (string target) { if (uArmed && !uRaced) { uRaced = true; File.WriteAllBytes(target, uOther); } },
+            });
+            string uKeptSaid = uAnswer(uKept);
+            CatalogInstallRecord uKeptRecord = recordNow();
+            check("catalog install: catfix-1207 U3 a created main file whose row was saved in a record that displaced another writer's bytes is said as recorded, never that it could not be (" +
+                  uKeptSaid + ")",
+                  uRaced && sha(mainFile) == shaOf(f.Main) && bytesAt(recordFile + ".kept-1") == Convert.ToBase64String(uOther) &&
+                  uKeptRecord != null && CatalogTickInstall.ProvenSha(uKeptRecord, EntryId + "/animations.xml") == shaOf(f.Main) &&
+                  uKeptSaid == "Couldn't finish downloading Tick pet: the record was replaced and its backup was kept (Done (the replaced bytes were kept as " +
+                      "catalog.install.json.kept-1)); the entry is in conflict. The app wrote " + EntryId + "\\animations.xml, and its record shows that.");
+
+            // U4: the replace is interrupted after a backup copy exists, so whether the record was written cannot be told.
+            clear();
+            bool uCutArmed = false, uCut = false;
+            TickInstallOutcome uUnknown = run(plan(f.Variant), f.Bytes, new CatalogSeams
+            {
+                Fault = delegate (string step) { if (step == uStep) uCutArmed = true; },
+                RecordRace = delegate (string target)
+                {
+                    if (!uCutArmed || uCut) return;
+                    uCut = true;
+                    var uIntent = (JsonObject)JsonNode.Parse(File.ReadAllText(Path.Combine(mainDir, CatalogTickInstall.IntentFileName)));
+                    File.Copy(target, Path.Combine(mainDir, uIntent["backup"].GetValue<string>()));
+                    throw new IOException("interrupted replace");
+                },
+            });
+            string uUnknownSaid = uAnswer(uUnknown);
+            check("catalog install: catfix-1207 U4 a created main file whose row's save cannot be told to have happened is said as unconfirmed, never as recorded or as not recorded (" +
+                  uUnknownSaid + ")",
+                  uCut && sha(mainFile) == shaOf(f.Main) && uUnknown.Error != null &&
+                  uUnknown.Error.StartsWith("the app could not confirm whether the record was replaced (", StringComparison.Ordinal) &&
+                  uUnknownSaid == "Couldn't finish downloading Tick pet: " + uUnknown.Error + ". The app wrote " + EntryId +
+                      "\\animations.xml, and could not confirm whether its record shows that.");
+
             // N-catalog-card-token-library-scan-01 (catfix-1207): Cancel, Clear and Show what stays check the selected card's
             // token from that entry alone. With two unrelated companions installed, every look the checks make
             // (UnfinishedLookSeam, which fires for each id UnfinishedInstalls reads a record and a main file for) names no other
             // id. Each card's token is the one the pane's whole list gives it; each unchanged card still completes; a changed
             // entry and a folder removed since its card was built are still refused.
+            // Round 2 (Codex G's review of 5a729810): the count is of real opens (CatalogFiles.OpenSeam, before every file
+            // observation and every folder open) under either unrelated companion's folder, across the whole engine call; a
+            // witness shows the counter sees the whole list's opens of those main files. Cancel and Clear prove they ran by
+            // what they changed on disk.
             var cOthers = new List<string>();
-            Action<string> cCount = delegate (string id) { if (!string.Equals(id, EntryId, StringComparison.OrdinalIgnoreCase)) cOthers.Add(id); };
+            string[] cUnrelatedIds = { "dp-unrelated-a", "dp-unrelated-b" };
+            Action<string> cCount = delegate (string opened)
+            {
+                foreach (string cId in cUnrelatedIds)
+                    if (opened.IndexOf(Path.DirectorySeparatorChar + cId, StringComparison.OrdinalIgnoreCase) >= 0) cOthers.Add(opened);
+            };
             Action cUnrelated = delegate { place("dp-unrelated-a", f.Main); place("dp-unrelated-b", f.Edited); };
             Func<string> cListed = delegate
             {
@@ -521,30 +597,44 @@ namespace DesktopAICompanion
             };
             Func<string, TickInstallOutcome> cCancel = delegate (string token)
             {
-                CatalogTickInstall.UnfinishedLookSeam = cCount;
+                CatalogFiles.OpenSeam = cCount;
                 try { return CatalogTickInstall.Cancel(EntryId, token, library, null); }
-                finally { CatalogTickInstall.UnfinishedLookSeam = null; }
+                finally { CatalogFiles.OpenSeam = null; }
             };
             Func<string, List<CatalogLeft>> cShow = delegate (string token)
             {
-                CatalogTickInstall.UnfinishedLookSeam = cCount;
+                CatalogFiles.OpenSeam = cCount;
                 try { return CatalogTickInstall.StayingFor(EntryId, token, library); }
-                finally { CatalogTickInstall.UnfinishedLookSeam = null; }
+                finally { CatalogFiles.OpenSeam = null; }
             };
             var cSaid = new List<string>();
             unfinished();
             cUnrelated();
+            // The witness: the whole library's list opens each unrelated companion's main file, and the counter sees it.
+            CatalogFiles.OpenSeam = cCount;
+            try { CatalogTickInstall.UnfinishedInstalls(library); }
+            finally { CatalogFiles.OpenSeam = null; }
+            bool cWitness = Array.TrueForAll(cUnrelatedIds, cId => cOthers.Exists(o =>
+                o.EndsWith(Path.DirectorySeparatorChar + cId + Path.DirectorySeparatorChar + "animations.xml", StringComparison.OrdinalIgnoreCase)));
+            cSaid.Add("witness: " + cOthers.Count + " opens");
+            cOthers.Clear();
+            bool cPendingBefore = File.Exists(mainFile) && File.Exists(helperFile);
             TickInstallOutcome cPending = cCancel(cListed());
-            bool cPendingDone = cPending.Refusal == null && cPending.Error == null && cPending.Complete;
+            bool cPendingDone = cPendingBefore && cPending.Refusal == null && cPending.Error == null && cPending.Complete &&
+                !File.Exists(mainFile) && !File.Exists(helperFile) && !File.Exists(recordFile);
             cSaid.Add("cancel: " + (cPending.Refusal ?? cPending.Error ?? "done"));
             reset();
             File.WriteAllText(Path.Combine(mainDir, "notes.txt"), "mine");
             CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+            // The note cleared away by its owner: the tombstone's Clear has the record left to remove.
+            File.Delete(Path.Combine(mainDir, "notes.txt"));
             cUnrelated();
             string cTombToken = cListed();
+            bool cTombBefore = File.Exists(recordFile);
             TickInstallOutcome cClear = cCancel(cTombToken);
-            bool cClearDone = cTombToken.StartsWith(CatalogUnfinishedState.Tombstone + "|", StringComparison.Ordinal) &&
-                cClear.Refusal == null && cClear.Error == null && File.Exists(Path.Combine(mainDir, "notes.txt"));
+            bool cClearDone = cTombToken.StartsWith(CatalogUnfinishedState.Tombstone + "|", StringComparison.Ordinal) && cTombBefore &&
+                cClear.Refusal == null && cClear.Error == null && !File.Exists(recordFile) &&
+                CatalogTickInstall.CardToken(EntryId, library) == CatalogTickInstall.NoCard;
             cSaid.Add("clear: " + (cClear.Refusal ?? cClear.Error ?? "done"));
             clear();
             Directory.CreateDirectory(mainDir);
@@ -563,8 +653,8 @@ namespace DesktopAICompanion
             TickInstallOutcome cGone = cCancel(cGoneToken);
             cSaid.Add("removed: " + (cGone.Refusal ?? cGone.Error ?? "done"));
             check("catalog install: catfix-1207 C1 Cancel, Clear and Show what stays check the selected card's token without looking at any other companion, still complete for an unchanged card, and still refuse a changed or removed entry (" +
-                  string.Join("; ", cSaid.ToArray()) + "; other ids looked at: " + (cOthers.Count == 0 ? "none" : string.Join(", ", cOthers.ToArray())) + ")",
-                  cOthers.Count == 0 && cPendingDone && cClearDone &&
+                  string.Join("; ", cSaid.ToArray()) + "; unrelated opens: " + (cOthers.Count == 0 ? "none" : string.Join(", ", cOthers.ToArray())) + ")",
+                  cWitness && cOthers.Count == 0 && cPendingDone && cClearDone &&
                   cShown != null && cShown.Exists(l => l.Path == EntryId + "\\left.txt") && cChanged == null &&
                   cGone.Refusal == CatalogTickInstall.StaleCardText(EntryId) && cGone.Removed.Count == 0);
             clear();
@@ -983,7 +1073,10 @@ namespace DesktopAICompanion
             foreach (string standIn in new[] { CatalogTickInstall.UnreleasedRecordFileName, CatalogTickInstall.ConflictFileName })
             {
                 string standInPath = Path.Combine(mainDir, standIn);
-                string standInText = "{ \"schema\": 2, \"stand-in\": \"" + standIn + "\" }";
+                // Round 2 (Codex G's review of 5a729810): written as bytes and compared as bytes; each whole answer is written
+                // out here, not built from the production refusal.
+                byte[] standInBytes = new UTF8Encoding(false).GetBytes("{ \"schema\": 2, \"stand-in\": \"" + standIn + "\" }");
+                string keptAs = EntryId + "\\" + standIn + ".damaged";
                 string subject = "The file " + EntryId + "\\" + standIn + ", found where the app has no install record for “Tick pet”,";
                 Func<List<string>, bool> askedInOrder = delegate (List<string> questions)
                 {
@@ -994,7 +1087,7 @@ namespace DesktopAICompanion
 
                 clear();
                 place(EntryId, f.Main);
-                File.WriteAllText(standInPath, standInText);
+                File.WriteAllBytes(standInPath, standInBytes);
                 TickInstallPlan noPlan = plan(f.Variant);
                 var noOut = new TickInstallOutcome();
                 var noAsked = new List<string>();
@@ -1004,16 +1097,15 @@ namespace DesktopAICompanion
                 string noText = noOut.Refusal == null ? "no refusal" : CatalogTickInstall.UnfinishedText("Tick pet", noOut, false, out noShown);
                 string noKept = noOut.SetAsideAs;
                 saOneSaid.Add(noText);
-                saOne &= noConsent == null && askedInOrder(noAsked) && noKept != null &&
-                    noKept.StartsWith(EntryId + "\\" + standIn + ".", StringComparison.Ordinal) &&
-                    textAt(Path.Combine(library, noKept)) == standInText && sha(mainFile) == shaOf(f.Main) &&
-                    noText.StartsWith(subject + " was set aside as " + noKept, StringComparison.Ordinal) &&
-                    noText.EndsWith(". " + CatalogTickInstall.StoppedBefore + ": " + noOut.Refusal + ".", StringComparison.Ordinal) &&
-                    noText.IndexOf("damaged record", StringComparison.OrdinalIgnoreCase) < 0;
+                saOne &= noConsent == null && askedInOrder(noAsked) && noKept == keptAs &&
+                    bytesAt(Path.Combine(library, keptAs)) == Convert.ToBase64String(standInBytes) && sha(mainFile) == shaOf(f.Main) &&
+                    noText == subject + " was set aside as " + keptAs + ". The app stopped before installing or updating any of the companion's files: " +
+                        EntryId + "\\animations.xml was kept.";
 
                 clear();
                 place(EntryId, f.Main);
-                File.WriteAllText(standInPath, standInText);
+                File.WriteAllBytes(standInPath, standInBytes);
+                string errBefore = null, errAfter = null;
                 TickInstallPlan errPlan = plan(f.Variant);
                 var errAsk = new TickInstallOutcome();
                 var errAsked = new List<string>();
@@ -1021,18 +1113,26 @@ namespace DesktopAICompanion
                     delegate (string q) { errAsked.Add(q); return true; }, errAsk);
                 TickInstallOutcome errRun = errConsent == null ? null : CatalogTickInstall.Execute(errPlan, f.Bytes, errConsent, library, f.Bundled, new CatalogSeams
                 {
-                    Fault = delegate (string step) { if (step == "execute:check:" + EntryId) File.AppendAllText(recordFile, " "); },
+                    Fault = delegate (string step)
+                    {
+                        if (step != "execute:check:" + EntryId || errBefore != null) return;
+                        errBefore = sha(recordFile);
+                        File.AppendAllText(recordFile, " ");
+                        errAfter = sha(recordFile);
+                    },
                 }, errAsk);
                 string errStatus;
                 string errText = errRun == null || errRun.Error == null ? "no error: " + (errAsk.Refusal ?? "consented") :
                     CatalogTickInstall.UnfinishedText("Tick pet", errRun, false, out errStatus);
                 string errKept = errRun == null ? null : errRun.SetAsideAs;
                 saTwoSaid.Add(errText);
-                saTwo &= errRun != null && !errRun.Complete && askedInOrder(errAsked) && errKept != null &&
-                    errKept.StartsWith(EntryId + "\\" + standIn + ".", StringComparison.Ordinal) &&
-                    textAt(Path.Combine(library, errKept)) == standInText && sha(mainFile) == shaOf(f.Main) &&
-                    errText.StartsWith(subject + " was set aside as " + errKept + ". Couldn't finish downloading Tick pet: ", StringComparison.Ordinal) &&
-                    errText.IndexOf("damaged record", StringComparison.OrdinalIgnoreCase) < 0;
+                saTwo &= errRun != null && !errRun.Complete && askedInOrder(errAsked) && errKept == keptAs &&
+                    bytesAt(Path.Combine(library, keptAs)) == Convert.ToBase64String(standInBytes) && sha(mainFile) == shaOf(f.Main) &&
+                    errBefore != null && errAfter != null &&
+                    errText == subject + " was set aside as " + keptAs + ". Couldn't finish downloading Tick pet: the record of what the app installed " +
+                        "changed while this was under way (sha256 " + errBefore.Substring(0, 12).ToLowerInvariant() + "..., now sha256 " +
+                        errAfter.Substring(0, 12).ToLowerInvariant() + "...), so the app stopped before writing any of the companion's files. " +
+                        "The next attempt checks the companion library again.";
             }
             check("catalog install: catfix-1207 SA1 with no install record, a yes to setting a readable stand-in aside and a no to the replace end with an answer naming that file and its kept copy, never a damaged record (" +
                   string.Join(" | ", saOneSaid.ToArray()) + ")", saOne);
@@ -1783,8 +1883,11 @@ namespace DesktopAICompanion
             string[] tmpPersonal = { ".notes.tmp", ".notes.replaced", ".animations.xml." + tmpHex.Substring(0, 31) + "g.tmp",
                                      ".animations.xml." + tmpHex.Substring(1) + ".replaced" };
             string[] tmpShaped = { ".animations.xml." + tmpHex + ".tmp", ".animations.xml." + tmpHex + ".replaced" };
-            foreach (string n in tmpPersonal) File.WriteAllText(Path.Combine(mainDir, n), "kept " + n);
-            foreach (string n in tmpShaped) File.WriteAllText(Path.Combine(mainDir, n), "kept " + n);
+            // Round 2 (Codex G's review of 5a729810): each kept file is compared as bytes, so a byte order mark or any other
+            // change the text would hide fails.
+            Func<string, byte[]> tmpBytes = delegate (string n) { return new UTF8Encoding(false).GetBytes("kept " + n); };
+            foreach (string n in tmpPersonal) File.WriteAllBytes(Path.Combine(mainDir, n), tmpBytes(n));
+            foreach (string n in tmpShaped) File.WriteAllBytes(Path.Combine(mainDir, n), tmpBytes(n));
             string tmpAsked = null;
             TickInstallOutcome tmpOut = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, delegate (string q) { tmpAsked = q; return true; }, null);
             Func<string[], string, bool> tmpEach = delegate (string[] names, string why)
@@ -1792,7 +1895,7 @@ namespace DesktopAICompanion
                 foreach (string n in names)
                 {
                     string row = EntryId + "\\" + n + " (" + why + ")";
-                    if (textAt(Path.Combine(mainDir, n)) != "kept " + n || tmpAsked == null ||
+                    if (bytesAt(Path.Combine(mainDir, n)) != Convert.ToBase64String(tmpBytes(n)) || tmpAsked == null ||
                         tmpAsked.IndexOf("- " + row + "\n", StringComparison.Ordinal) < 0 ||
                         !tmpOut.Left.Exists(l => l.ToString() == row))
                         return false;

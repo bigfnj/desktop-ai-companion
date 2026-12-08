@@ -970,7 +970,6 @@ namespace DesktopAICompanion
             Type paneType = typeof(Wpf.CompanionsPaneControl);
             MethodInfo reload = paneType.GetMethod("Reload", BindingFlags.Instance | BindingFlags.NonPublic);
             var cardGrid = (Panel)paneType.GetField("_grid", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pane);
-            var pets = (DesktopAICompanion.Options.CompanionsController)paneType.GetField("_pets", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pane);
             Func<string, Border> tombCardOf = delegate (string id)
             {
                 Border found = null;
@@ -1010,9 +1009,22 @@ namespace DesktopAICompanion
             informed.Clear();
             if (catalogKind(tombEdited)) uninstall.Invoke(pane, new object[] { tombEdited, "Tomb edited" });
             string editedSaid = informed.Count > 0 ? informed[informed.Count - 1] : "";
+            // Round 2 (Codex G's review of 5a729810): the Installed card is found by the companion it names, never by its
+            // place in the grid. A twin with the same display name makes each card name its id.
+            string installedTwin = install(tombEdited + "-twin");
             reload.Invoke(pane, null);
-            int installedAt = pets.State == null ? -1 : pets.State.Installed.FindIndex(r => string.Equals(r.Id, tombEdited, StringComparison.OrdinalIgnoreCase));
-            var installedCard = installedAt >= 0 && installedAt < cardGrid.Children.Count ? cardGrid.Children[installedAt] as Border : null;
+            Func<string, Border> installedCardOf = delegate (string id)
+            {
+                Border named = null;
+                foreach (UIElement child in cardGrid.Children)
+                {
+                    var b = child as Border;
+                    if (b != null && b.BorderBrush == System.Windows.Media.Brushes.Gray &&
+                        TextOf(child).Exists(t => t.EndsWith(" (" + id + ")", StringComparison.Ordinal))) named = b;
+                }
+                return named;
+            };
+            Border installedCard = installedTwin == null ? installedCardOf(tombEdited) : null;
             Border editedTomb = tombCardOf(tombEdited);
             string editedTombText = editedTomb == null ? "no card" : string.Join(" ", TextOf(editedTomb).ToArray());
             ok &= Check(sb, "catalog uninstall (pane): catfix-1207 E1 an uninstall that keeps an edited main leaves its Installed card and a kept-files card that says it is still installed, never that it was uninstalled (" +
@@ -1020,7 +1032,7 @@ namespace DesktopAICompanion
                 installedEdited == null && File.Exists(Path.Combine(editedDir, "animations.xml")) &&
                 CompanionProvenance.HashFile(Path.Combine(editedDir, "animations.xml")) == CompanionProvenance.HashBytes(edited) &&
                 editedSaid.IndexOf("is still installed", StringComparison.Ordinal) >= 0 &&
-                installedCard != null && installedCard.BorderBrush == System.Windows.Media.Brushes.Gray && ButtonsIn(installedCard).Contains("Uninstall") &&
+                installedCard != null && ButtonsIn(installedCard).Contains("Uninstall") &&
                 editedTomb != null &&
                 editedTombText.IndexOf("“" + tombEdited + "” is still installed: the app removed what it could show it wrote and kept the files it cannot, " +
                     tombEdited + "\\animations.xml among them, in your companion library.", StringComparison.Ordinal) >= 0 &&
@@ -1068,6 +1080,46 @@ namespace DesktopAICompanion
                 duringShown == staleText && duringReplaced &&
                 afterShown == staleText && afterReplaced && afterShown.IndexOf("later.txt", StringComparison.Ordinal) < 0 &&
                 CatalogTickInstall.KindOf(keptStale, library).Kind == CatalogKind.Recorded);
+
+            // Round 2 (Codex G's review of 5a729810), E2 (N-catalog-tombstone-edited-main-01): a folder at the main file's
+            // name after the uninstall is no installed companion; the kept-files card says the app could not check it, as the
+            // uninstall's own result does, and no Installed card names it. K3 (N-catalog-kept-card-stale-token-01): a plain
+            // animations.xml put back under a removed-main tombstone's card makes that card stale; it lists nothing.
+            const string tombDir = "dp-wpf-cat-tomb-dir";
+            string dirEntry = Path.Combine(library, tombDir);
+            string installedDir = install(tombDir);
+            File.WriteAllText(Path.Combine(dirEntry, "notes.txt"), "mine");
+            if (catalogKind(tombDir)) uninstall.Invoke(pane, new object[] { tombDir, "Tomb dir" });
+            bool dirMainGone = !File.Exists(Path.Combine(dirEntry, "animations.xml"));
+            Directory.CreateDirectory(Path.Combine(dirEntry, "animations.xml"));
+            reload.Invoke(pane, null);
+            Border dirTomb = tombCardOf(tombDir);
+            string dirTombText = dirTomb == null ? "no card" : string.Join(" ", TextOf(dirTomb).ToArray());
+            ok &= Check(sb, "catalog uninstall (pane): catfix-1207 E2 a folder at the main file's name under a tombstone is said as not checked, never as installed or uninstalled, and has no Installed card (" +
+                (installedDir ?? "installed") + "; " + dirTombText + ")",
+                installedDir == null && dirMainGone && dirTomb != null &&
+                dirTombText.IndexOf("“" + tombDir + "” may still be installed: the app could not check " + tombDir + "\\animations.xml (it or its folder is a link, " +
+                    "or it is not a plain file, and this check reads only a plain file in the companion's own folder). The app removed what it could show it " +
+                    "wrote and kept the files it cannot in your companion library.", StringComparison.Ordinal) >= 0 &&
+                dirTombText.IndexOf("is still installed", StringComparison.Ordinal) < 0 && dirTombText.IndexOf("was uninstalled", StringComparison.Ordinal) < 0 &&
+                installedCardOf(tombDir) == null);
+
+            const string keptMain = "dp-wpf-cat-kept-main";
+            string keptMainDir = Path.Combine(library, keptMain);
+            string installedKeptMain = install(keptMain);
+            File.WriteAllText(Path.Combine(keptMainDir, "notes.txt"), "mine");
+            if (catalogKind(keptMain)) uninstall.Invoke(pane, new object[] { keptMain, "Kept main" });
+            reload.Invoke(pane, null);
+            Border mainCard = tombCardOf(keptMain);
+            bool mainCardSaid = mainCard != null && TextOf(mainCard).Exists(t => t.IndexOf("“" + keptMain + "” was uninstalled;", StringComparison.Ordinal) >= 0);
+            File.WriteAllBytes(Path.Combine(keptMainDir, "animations.xml"), edited);
+            string mainShown = clickShowKept(mainCard);
+            bool mainReplaced = mainCard != null && !cardGrid.Children.Contains(mainCard);
+            ok &= Check(sb, "catalog uninstall (pane): catfix-1207 K3 a removed-main tombstone card whose animations.xml was put back gives the stale answer, lists nothing and is repainted (" +
+                (installedKeptMain ?? "installed") + "; " + mainShown.Replace("\n", " ") + ")",
+                installedKeptMain == null && mainCardSaid &&
+                mainShown == "“" + keptMain + "” changed since its card was shown, so what that card said no longer applies; the list now shows it as it is" &&
+                mainReplaced);
             ok &= IntentFolderLegs(sb, pane, uninstall, library, install, informed, tombCardOf, buttonNamed);
             return ok;
         }
@@ -1110,8 +1162,24 @@ namespace DesktopAICompanion
             string staysShown = informed.Count > 0 ? informed[informed.Count - 1] : "nothing shown";
             string kindNoMain = CatalogTickInstall.KindOf(id, library).Reason;
 
-            // Control: a real conflict marker beside the same whole record.
+            // K4 (N-catalog-kept-card-stale-token-01, round 2): the folder at the intent name becomes a file, which the card
+            // would call an interrupted replace; the card painted for the folder is stale, and its Show what stays lists
+            // nothing.
+            reload.Invoke(pane, null);
+            Border folderCard = cardOf(id);
             Directory.Delete(intent);
+            File.WriteAllText(intent, "{ an intent }");
+            informed.Clear();
+            Button folderShow = buttonNamed(folderCard, "Show what stays");
+            if (folderShow != null) folderShow.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            string switchedShown = informed.Count > 0 ? informed[informed.Count - 1] : "nothing shown";
+            ok &= Check(sb, "catalog uninstall (pane): catfix-1207 K4 a conflict card painted for a folder at the intent name, which is now a file, gives the stale answer and lists nothing (" +
+                switchedShown.Replace("\n", " ") + ")",
+                folderCard != null && folderShow != null &&
+                switchedShown == "“" + id + "” changed since its card was shown, so what that card said no longer applies; the list now shows it as it is");
+
+            // Control: a real conflict marker beside the same whole record.
+            File.Delete(intent);
             File.WriteAllText(marker, "conflict");
             reload.Invoke(pane, null);
             Border markerCard = cardOf(id);
@@ -1123,24 +1191,27 @@ namespace DesktopAICompanion
             string kindMarker = CatalogTickInstall.KindOf(id, library).Reason;
             File.Delete(marker);
 
-            string occupied = CatalogTickInstall.IntentOccupiedProblem;
+            // Round 2 (Codex G's review of 5a729810): the expected words are written out here, the file name included, never the
+            // production constants.
+            const string occupied = "a folder or other item that is not a plain file occupies the name catalog.install.json.replacing, where the app keeps the intent of a replace";
+            const string inConflict = "an interrupted replace left it in conflict";
             string recordRow = "- " + id + "\\" + CatalogTickInstall.RecordFileName + " (the app's record reads whole, but ";
             ok &= Check(sb, "catalog uninstall (pane): catfix-1207 I1 a whole record with a folder at the intent name and no main file has a card that says what occupies the name, never an interrupted replace; a marker's card keeps the conflict (" +
                 (installed ?? "installed") + "; " + cardText + " | " + markerText + ")",
                 installed == null && card != null &&
                 cardText.IndexOf("The record of what the app installed for “" + id + "” reads whole, but " + occupied + ".", StringComparison.Ordinal) >= 0 &&
-                cardText.IndexOf(CatalogTickInstall.ConflictProblem, StringComparison.Ordinal) < 0 &&
-                markerCard != null && markerText.IndexOf("reads whole, but " + CatalogTickInstall.ConflictProblem + ".", StringComparison.Ordinal) >= 0);
+                cardText.IndexOf(inConflict, StringComparison.Ordinal) < 0 &&
+                markerCard != null && markerText.IndexOf("reads whole, but " + inConflict + ".", StringComparison.Ordinal) >= 0);
             ok &= Check(sb, "catalog uninstall (pane): catfix-1207 I2 Show what stays on that card lists the record with what occupies the intent name, never an interrupted replace; a marker's record row keeps the conflict (" +
                 staysShown.Replace("\n", " ") + " | " + markerShown.Replace("\n", " ") + ")",
                 staysShown.IndexOf(recordRow + occupied + ")\n", StringComparison.Ordinal) >= 0 &&
-                staysShown.IndexOf(CatalogTickInstall.ConflictProblem, StringComparison.Ordinal) < 0 &&
-                markerShown.IndexOf(recordRow + CatalogTickInstall.ConflictProblem + ")\n", StringComparison.Ordinal) >= 0);
+                staysShown.IndexOf(inConflict, StringComparison.Ordinal) < 0 &&
+                markerShown.IndexOf(recordRow + inConflict + ")\n", StringComparison.Ordinal) >= 0);
             ok &= Check(sb, "catalog uninstall (pane): catfix-1207 I3 KindOf gives what occupies the intent name with and without the main file, a marker keeps the conflict, and Uninstall with the main file present names the intent name and removes nothing (" +
                 kindWithMain + " | " + kindNoMain + " | " + kindMarker + " | " + uninstallSaid.Split('\n')[0] + ")",
-                kindWithMain == occupied && kindNoMain == occupied && kindMarker == CatalogTickInstall.ConflictProblem &&
+                kindWithMain == occupied && kindNoMain == occupied && kindMarker == inConflict &&
                 uninstallSaid.IndexOf(CatalogTickInstall.IntentFileName, StringComparison.Ordinal) >= 0 &&
-                uninstallSaid.IndexOf(CatalogTickInstall.ConflictProblem, StringComparison.Ordinal) < 0 && uninstallKept);
+                uninstallSaid.IndexOf(inConflict, StringComparison.Ordinal) < 0 && uninstallKept);
             return ok;
         }
 

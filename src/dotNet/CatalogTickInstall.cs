@@ -373,6 +373,11 @@ namespace DesktopAICompanion
         /// a fault came first): unproven on the next attempt, which asks before replacing it, so the answer says that and
         /// not that what was done is recorded (N-catalog-unrecorded-write-promise-01, catfix-1207).</summary>
         public string UnrecordedWrite;
+        /// <summary>Round 2 (Codex G's review of 5a729810): the same created file when its row's save failed only after the
+        /// record was certainly written with the row (a replace that kept displaced bytes, or verified after a conflict), so
+        /// the row is recorded; and when whether it was written cannot be told. Each has its own sentence.</summary>
+        public string RecordedWrite;
+        public string UnconfirmedWrite;
         /// <summary>A damaged record was set aside during this operation: where its copy was kept ("id\\name").</summary>
         public string SetAsideAs;
         /// <summary>A set-aside that did not happen but left the copy it made (not confirmed removed): "id\\name" as it was
@@ -446,6 +451,10 @@ namespace DesktopAICompanion
         /// companion is still installed and has its own card, so this one must not say it was uninstalled
         /// (N-catalog-tombstone-edited-main-01, catfix-1207).</summary>
         public bool MainKept;
+        /// <summary>A Tombstone card whose animations.xml could not be checked (a folder or link at its name, or a file that
+        /// could not be read): why, worded as the uninstall's own result words it; null when it is absent or a plain file
+        /// (round 2, Codex G's review of 5a729810: the main file's observation has three outcomes).</summary>
+        public string MainUnverified;
     }
 
     /// <summary>
@@ -461,6 +470,12 @@ namespace DesktopAICompanion
         /// happened, and the entry is in conflict (round 11, cat10 R11-2). False when it wrote nothing, or when a replace
         /// that threw cannot show whether it wrote.</summary>
         internal bool Displaced;
+        /// <summary>What the last <see cref="Write"/> left as the record, for a caller whose row rode on it
+        /// (N-catalog-unrecorded-write-promise-01, catfix-1207 round 2): Unwritten when it certainly wrote nothing (the record
+        /// is the one before), Committed when the record now certainly holds the bytes it wrote (saved, or replaced with
+        /// the displaced bytes kept, or verified after a conflict), neither when that cannot be told.</summary>
+        internal bool Unwritten;
+        internal bool Committed;
 
         internal RecordGuard(string entry, string root, CatalogFileObservation expected)
         {
@@ -489,6 +504,8 @@ namespace DesktopAICompanion
         {
             byte[] bytes = CatalogTickInstall.Serialize(record);
             Displaced = false;
+            Unwritten = true;
+            Committed = false;
             CatalogFolderOpen open = CatalogFiles.OpenFolder(Root, Entry);
             if (open.Folder == null) return Entry + " " + open.Reason;
             using (CatalogFolder folder = open.Folder)
@@ -498,7 +515,13 @@ namespace DesktopAICompanion
                 if (Expected.State == CatalogFileState.Absent)
                 {
                     CatalogAct created = folder.WriteIfUnchanged(CatalogTickInstall.RecordFileName, bytes, Expected, false, hooks);
-                    if (created.Result != CatalogActResult.Done) return "the record could not be written: " + created;
+                    if (created.Result != CatalogActResult.Done)
+                    {
+                        Unwritten = created.Result != CatalogActResult.Conflict;
+                        return "the record could not be written: " + created;
+                    }
+                    Unwritten = false;
+                    Committed = true;
                     Expected = created.Now;
                     return null;
                 }
@@ -515,6 +538,8 @@ namespace DesktopAICompanion
                 CatalogAct act = folder.WriteIfUnchanged(CatalogTickInstall.RecordFileName, bytes, Expected, true, hooks);
                 if (act.Result == CatalogActResult.Done && act.Kept == null)
                 {
+                    Unwritten = false;
+                    Committed = true;
                     Expected = act.Now;
                     if (intentSha != null) folder.RemoveIfUnchanged(CatalogTickInstall.IntentFileName, intentSha);
                     return null;
@@ -532,12 +557,17 @@ namespace DesktopAICompanion
                 }
                 if (act.Now != null && act.Now.State == CatalogFileState.Hashed) Expected = act.Now;
                 if (!displaced) return "the record could not be written: " + act;
+                Unwritten = false;
                 if (!Displaced) return "the app could not confirm whether the record was replaced (" + act + "); the entry is in conflict";
                 if (act.Result == CatalogActResult.Conflict && act.Now != null && act.Now.State == CatalogFileState.Hashed &&
                     string.Equals(act.Now.Hash, CompanionProvenance.HashBytes(bytes), StringComparison.OrdinalIgnoreCase))
+                {
+                    Committed = true;
                     return "the app verified the new record, but could not account for the earlier version (" + act + "); the entry is in conflict";
+                }
                 if (act.Result == CatalogActResult.Conflict)
                     return "the record was replaced, but the app could not verify the result (" + act + "); the entry is in conflict";
+                Committed = true;
                 return "the record was replaced and its backup was kept (" + act + "); the entry is in conflict";
             }
         }
@@ -1309,6 +1339,7 @@ namespace DesktopAICompanion
             KeptListedSeam = null;
             UnfinishedLookSeam = null;
             CatalogFiles.PayloadReadSeam = null;
+            CatalogFiles.OpenSeam = null;
         }
 
         internal static void Step(CatalogSeams seams, string step)
@@ -2167,6 +2198,10 @@ namespace DesktopAICompanion
             string tail = installed.RecordChangedBeforeWriting ? ". The next attempt checks the companion library again."
                 : installed.UnrecordedWrite != null
                 ? ". The app wrote " + installed.UnrecordedWrite + " but could not record that it did, so the next attempt asks before replacing that file."
+                : installed.UnconfirmedWrite != null
+                ? ". The app wrote " + installed.UnconfirmedWrite + ", and could not confirm whether its record shows that."
+                : installed.RecordedWrite != null
+                ? ". The app wrote " + installed.RecordedWrite + ", and its record shows that."
                 : ". What was done is recorded; " + (isUpdate ? "Update" : "Download") + " again finishes it.";
             shown = head + Wpf.PaneText.Short(installed.Error) + tail;
             return head + installed.Error + tail;
@@ -3193,7 +3228,18 @@ namespace DesktopAICompanion
                 if (!intent) outcome.UnrecordedWrite = w.Shown;
                 Step(seams, "record:after-write:" + (w.Name == FileName ? w.Id : w.File));
                 string persisted = guard.Write(record, seams, outcome.Left);
-                if (persisted != null) return persisted;
+                if (persisted != null)
+                {
+                    // Round 2: only a save that certainly wrote nothing leaves the row out of the record. A record written
+                    // with the row (its displaced bytes kept) records it; one that cannot be told is said as that.
+                    if (!intent && !guard.Unwritten)
+                    {
+                        outcome.UnrecordedWrite = null;
+                        if (guard.Committed) outcome.RecordedWrite = w.Shown;
+                        else outcome.UnconfirmedWrite = w.Shown;
+                    }
+                    return persisted;
+                }
                 outcome.UnrecordedWrite = null;
                 if (!outcome.Written.Contains(w.Id) && w.Name == FileName) outcome.Written.Add(w.Id);
                 return null;
@@ -3730,7 +3776,14 @@ namespace DesktopAICompanion
         {
             CatalogFileObservation main = ObserveHeldIn(libraryRoot, entry, FileName, null);
             outcome.StillInstalled = main.State == CatalogFileState.Hashed;
-            outcome.InstallUnverified = main.State == CatalogFileState.Hashed || main.State == CatalogFileState.Absent ? null
+            outcome.InstallUnverified = MainUnverifiedReason(main);
+        }
+
+        /// <summary>Why a main file seen as <paramref name="main"/> could not be checked, or null when it is absent or a plain
+        /// file: one wording for the uninstall's result and the tombstone card (catfix-1207 round 2).</summary>
+        internal static string MainUnverifiedReason(CatalogFileObservation main)
+        {
+            return main.State == CatalogFileState.Hashed || main.State == CatalogFileState.Absent ? null
                 : main.State == CatalogFileState.NotAFile ? MainNotPlainText
                 : main.InUse ? CatalogFiles.InUseReason : main.Reason;
         }
@@ -3918,13 +3971,15 @@ namespace DesktopAICompanion
                 Action<string> look = UnfinishedLookSeam;
                 if (look != null) look(id);
                 CatalogRecordRead read = onlyRead ?? ReadRecord(id, libraryRoot);
-                bool mainAbsent = CatalogFiles.Observe(MemberPath(libraryRoot, id, FileName)).State == CatalogFileState.Absent;
+                CatalogFileObservation mainSeen = CatalogFiles.Observe(MemberPath(libraryRoot, id, FileName));
+                bool mainAbsent = mainSeen.State == CatalogFileState.Absent;
                 CatalogUnfinished card = null;
                 List<string> family = null;
                 if (read.Status == CatalogRecordStatus.Valid)
                 {
                     if (read.Conflict && mainAbsent) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Damaged, Reason = ConflictReason(read), InConflict = true };
-                    else if (read.Record.IsTombstone) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Tombstone, MainKept = !mainAbsent };
+                    else if (read.Record.IsTombstone) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Tombstone,
+                        MainKept = mainSeen.State == CatalogFileState.Hashed, MainUnverified = MainUnverifiedReason(mainSeen) };
                     else if (read.Record.Pending != null) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Pending, Reason = read.Record.Pending.Operation };
                     if (card == null) continue;
                     family = FamilyNames(libraryRoot, id);
@@ -3963,7 +4018,12 @@ namespace DesktopAICompanion
                         foreach (string name in family) if (IsSetAsideCopy(name) && familyFiles.Contains(name)) card.Copies.Add(id + "\\" + name);
                     }
                 }
-                card.Token = card.State + "|" + TokenOf(read, family);
+                // Round 2 (Codex G's review of 5a729810): what the card says also rests on the main file's observation (a
+                // tombstone's installed or not, a conflict card at all) and on the kind of item at the intent's name (the conflict
+                // reason), so a change to either is a different card.
+                card.Token = card.State + "|" + TokenOf(read, family)
+                    + "|main " + mainSeen.State
+                    + "|intent " + read.IntentState;
                 found.Add(card);
             }
             return found;
