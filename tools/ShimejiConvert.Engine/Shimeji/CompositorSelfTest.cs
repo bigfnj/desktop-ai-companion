@@ -779,6 +779,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 return false;
             }
             var sb = new StringBuilder("compositor self-test: case " + name + Environment.NewLine);
+            if (name == "classic-predecode-budget")
+                sb.AppendLine("  classic predecode: reads after the sheet was built (the emitter's): " + _classicEmitterPhaseReads);
             foreach (string f in failures) sb.AppendLine("  FAIL " + f);
             if (failures.Count == 0) sb.Append("  compositor PASS " + name);
             detail = sb.ToString().TrimEnd();
@@ -787,13 +789,18 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
 
         // ---- N-converter-classic-predecode-budget-01 ----
         // Through ShimejiEngine.ConvertSkin's own wiring with its combined decoded sprite budget lowered: one classic action
-        // showing two 4 x 4 PNGs (16 pixels each). At a budget of 31 the second needs 16 where 15 are left, and its PNG header
+        // showing two 4 x 4 PNGs (16 pixels each), /a.png, /b.png and /a.png again at another anchor (a distinct pose of a
+        // held image: PosesToComposite already folds a repeat at the same anchor), so "exactly once each" also covers the
+        // compositor's reuse of a sprite it already holds. At a budget of 31 the second needs 16 where 15 are left, and its PNG header
         // says so: it is refused by name with no decode of its own (both files opened, both headers read, /a.png alone
-        // decoded). At 32 the second meets exactly what is left: the compositor decodes both, /a.png then /b.png, and the
-        // skin converts. Only those first two decodes are asserted: the emitter's own later reads (its icon) are its business,
-        // so a change there is not this label's. ConvertSkin handing Build the plain loader, or the budget-aware loader
-        // ignoring what is left, decodes /b.png before refusing it, which the first pair's sequence shows; a pre-decode check
-        // that refuses equality fails the second pair.
+        // decoded). At 32 the second meets exactly what is left: the skin converts, and the compositor's phase (every read
+        // before Build's "built" mark) decodes exactly /a.png then /b.png, once each, with one mark. The reads after the mark
+        // are the emitter's (its icon, PetEmitter.BuildHeader through the plain loader): identified and printed with the
+        // case's verdict, not asserted, so an emitter change is not this label's. ConvertSkin handing Build the plain
+        // loader, or the budget-aware loader ignoring what is left, decodes /b.png before refusing it, which the first pair's
+        // sequence shows; a pre-decode check that refuses equality fails the second pair.
+        private static string _classicEmitterPhaseReads = "not run";
+
         private static void CheckClassicPredecodeBudget(List<string> failures)
         {
             string root = Path.Combine(Path.GetTempPath(), "classic-predecode-" + Guid.NewGuid().ToString("N"));
@@ -807,7 +814,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 File.WriteAllText(Path.Combine(conf, "actions.xml"), ClassicActionsXml(
                     "<Action Name=\"Stand\" Type=\"Stay\" BorderType=\"Floor\"><Animation>"
                     + "<Pose Image=\"/a.png\" ImageAnchor=\"2,4\" Velocity=\"0,0\" Duration=\"5\" />"
-                    + "<Pose Image=\"/b.png\" ImageAnchor=\"2,4\" Velocity=\"0,0\" Duration=\"5\" /></Animation></Action>"), new UTF8Encoding(false));
+                    + "<Pose Image=\"/b.png\" ImageAnchor=\"2,4\" Velocity=\"0,0\" Duration=\"5\" />"
+                    + "<Pose Image=\"/a.png\" ImageAnchor=\"1,4\" Velocity=\"0,0\" Duration=\"5\" /></Animation></Action>"), new UTF8Encoding(false));
                 using (Bitmap b = Solid(4, 4, Color.FromArgb(255, 200, 40, 40))) b.Save(Path.Combine(img, "a.png"), ImageFormat.Png);
                 using (Bitmap b = Solid(4, 4, Color.FromArgb(255, 40, 40, 200))) b.Save(Path.Combine(img, "b.png"), ImageFormat.Png);
                 SpriteSheetBuilder.SourceSpriteReadForSelfTest = (stage, image) => reads.Add(stage + " " + image);
@@ -822,11 +830,17 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
 
                 reads.Clear();
                 ConversionResult exact = ShimejiEngine.ConvertSkin(conf, img, "Budget", out error, true, 32);
-                List<string> decodeList = reads.FindAll(r => r.StartsWith("decode ", StringComparison.Ordinal));
-                string decodes = string.Join(", ", decodeList);
-                if (exact == null || !exact.Accepted || decodeList.Count < 2 || decodeList[0] != "decode /a.png" || decodeList[1] != "decode /b.png")
+                const string BuiltMark = "built ";
+                int built = reads.IndexOf(BuiltMark);
+                List<string> compositorPhase = built < 0 ? new List<string>(reads) : reads.GetRange(0, built);
+                string decodes = string.Join(", ", compositorPhase.FindAll(r => r.StartsWith("decode ", StringComparison.Ordinal)));
+                _classicEmitterPhaseReads = built < 0 ? "(no sheet was built)" : string.Join(", ", reads.GetRange(built + 1, reads.Count - built - 1));
+                if (exact == null || !exact.Accepted || built < 0 || reads.LastIndexOf(BuiltMark) != built
+                    || decodes != "decode /a.png, decode /b.png")
                     failures.Add("CLASSIC_PREDECODE_BOUNDARY: two classic sprites exactly filling the budget were not both decoded and converted ("
-                        + decodes + "; " + (exact == null ? error : exact.Accepted ? "accepted" : "not accepted: " + exact.Error) + ")");
+                        + "compositor phase decodes: " + decodes + "; marks: " + reads.FindAll(r => r == BuiltMark).Count
+                        + "; after the sheet: " + _classicEmitterPhaseReads + "; "
+                        + (exact == null ? error : exact.Accepted ? "accepted" : "not accepted: " + exact.Error) + ")");
             }
             catch (Exception ex) { failures.Add("CLASSIC_PREDECODE: the fixture threw -- " + ex.GetType().Name + ": " + ex.Message); }
             finally

@@ -758,12 +758,13 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             }
         }
 
-        // ---- 11) TWO ANIMATION KEYS OF ONE NAME ARE REFUSED BEFORE ANY SPRITE IS DECODED (N-converter-duplicate-action-early-01) ----
+        // ---- 11) TWO ANIMATION KEYS OF ONE NAME ARE REFUSED BEFORE ANY SPRITE IS LOADED (N-converter-duplicate-action-early-01) ----
         // Through ConvertBundle: the synthetic PNG bundle with walk_left renamed to a second "stand" is refused with the
-        // emitter's wording once parsing ends, so no sprite is decoded (WIC copies none, dwebp starts for none). The unique-key
-        // bundle is the control: it decodes its sprites and converts. BUNDLE_DUPLICATE_KEY in the whole suite goes through
-        // ConvertBundle too and so now meets this early check; the emitter's own refusal is guarded by EmitterSelfTest, which
-        // calls PetEmitter.Emit directly.
+        // emitter's wording once parsing ends, before the sprite loader is entered at all (WebPLoader.LoaderEntries, counted
+        // before a name is resolved or a file touched, so a header read counts too; round 2 of Codex H's cold read: WIC
+        // copies and dwebp launches alone would miss one). The unique-key bundle is the control: it enters the loader, decodes
+        // its sprites and converts. BUNDLE_DUPLICATE_KEY in the whole suite goes through ConvertBundle too and so now meets
+        // this early check; the emitter's own refusal is guarded by EmitterSelfTest, which calls PetEmitter.Emit directly.
         private static void CheckDuplicateKeyEarly(List<string> failures)
         {
             string root = Path.Combine(Path.GetTempPath(), "shimeji-duplicate-early-" + Guid.NewGuid().ToString("N"));
@@ -773,19 +774,23 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 WriteDuplicateKeyFixture(duplicateDir);
                 WriteSyntheticBundle(uniqueDir);
                 string error;
-                int wic = WebPLoader.WicDecodes, launches = WebPLoader.DwebpLaunches;
+                int entries = WebPLoader.LoaderEntries, wic = WebPLoader.WicDecodes, launches = WebPLoader.DwebpLaunches;
                 ConversionResult duplicate = BundleConverter.ConvertBundle(duplicateDir, "Duplicate", out error);
+                int entered = WebPLoader.LoaderEntries - entries;
                 int decoded = (WebPLoader.WicDecodes - wic) + (WebPLoader.DwebpLaunches - launches);
-                if (duplicate != null || error != "Duplicate action name 'stand'. Give each top-level action its own name." || decoded != 0)
-                    failures.Add("BUNDLE_DUPLICATE_EARLY: two animation keys named stand were not refused by name before any sprite was decoded ("
-                        + decoded + " sprite decodes; " + (error ?? "converted") + ")");
+                if (duplicate != null || error != "Duplicate action name 'stand'. Give each top-level action its own name." || entered != 0 || decoded != 0)
+                    failures.Add("BUNDLE_DUPLICATE_EARLY: two animation keys named stand were not refused by name before the sprite loader was entered ("
+                        + entered + " loader entries, " + decoded + " sprite decodes; " + (error ?? "converted") + ")");
 
+                entries = WebPLoader.LoaderEntries;
                 wic = WebPLoader.WicDecodes;
                 ConversionResult unique = BundleConverter.ConvertBundle(uniqueDir, "Unique", out error);
+                int uniqueEntered = WebPLoader.LoaderEntries - entries;
                 int uniqueDecodes = WebPLoader.WicDecodes - wic;
-                if (unique == null || !unique.Accepted || uniqueDecodes == 0)
-                    failures.Add("BUNDLE_DUPLICATE_CONTROL: the same bundle with unique keys did not decode its sprites and convert ("
-                        + uniqueDecodes + " WIC decodes; " + (unique == null ? error : unique.Accepted ? "accepted" : "not accepted: " + unique.Error) + ")");
+                if (unique == null || !unique.Accepted || uniqueEntered == 0 || uniqueDecodes == 0)
+                    failures.Add("BUNDLE_DUPLICATE_CONTROL: the same bundle with unique keys did not enter the sprite loader, decode its sprites and convert ("
+                        + uniqueEntered + " loader entries, " + uniqueDecodes + " WIC decodes; "
+                        + (unique == null ? error : unique.Accepted ? "accepted" : "not accepted: " + unique.Error) + ")");
             }
             catch (Exception ex)
             {

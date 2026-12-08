@@ -187,7 +187,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         /// sprite read through <see cref="FileLoaderWithin(string, long)"/> or the plain loader built on it, in order, with the
         /// image name as the pose spells it: "open" when the file is opened, "header" once its first 24 bytes were read, and
         /// "decode" just before the decoder is handed the stream. A sprite refused by its header has an open and a header and
-        /// no decode.</summary>
+        /// no decode. Build adds "built" (image null) as it returns a sheet, so the reads before it are the compositor's.</summary>
         internal static Action<string, string> SourceSpriteReadForSelfTest;
 
         internal static Bitmap ReadSourceSprite(Stream input, long maximumPixels)
@@ -568,6 +568,9 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                         if (blankTiles > 0) built.FrameIndexByKey[SpriteSheet.ImageLessFrameKey] = n;
                         built.ProjectedXmlBytes = projected;
                         sheet = built;
+                        // The compositor's reads end here: a self-test tells them from a caller's later reads (the
+                        // emitter's icon) by this mark, whichever loader the caller handed Build.
+                        SourceSpriteReadForSelfTest?.Invoke("built", null);
                         return true;
                     }
                     if (scaledCellW <= MinCell || scaledCellH <= MinCell)

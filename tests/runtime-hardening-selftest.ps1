@@ -10151,6 +10151,32 @@ Assert-True ($pfsStates.Length -gt 0 -and $pfsSteps.Count -eq 4 -and
     'lane pfshim: F-A31 the trace writer ends each checkpoint of its motion memory once, after every step of both modes, outside both branches' +
     ' -- ' + $pfsSteps.Count + ' step(s), ' + $pfsEnds.Count + ' end(s) at depth ' + $pfsDepth)
 
+# N-parity-trace-transient-nonfinite-01 (lane conv-1208): a traced checkpoint's state line refuses a stored numeric
+# variable that is not finite (Vars -> JsonLine.Number), so a value non-finite at a middle checkpoint and finite by the end
+# failed only the traced run. The trace-off branch now checks the same variables with no line formed. The window
+# self-test that drives both modes (ShimejiWindowSelfTest.Parity.cs: three "transient" labels and a pending-companion
+# witness) is not run on agent lanes, so REACHABILITY, ORDER and CONDITION are asserted here. Reachable: the trace-off
+# branch is the first statement of States, and RequireFiniteVars's body is exactly its loop, so no return, throw or other
+# statement can stand before the check on either path (round 2: a loop placed after an early return passed the first
+# form). Order: inside the trace-off branch, for Mascots and for Pending, each loop body steps the companion and THEN calls
+# RequireFiniteVars(m), as the traced branch steps and then writes the vars. Condition: the loop reads every stored
+# value, skips only points and Java objects, and hands each Number to JsonLine.RequireFinite.
+$c12TraceOff = ''
+$c12If = $pfsStates.IndexOf('if (_traceOff)')
+$c12Else = if ($c12If -ge 0) { $pfsStates.IndexOf("`n            else", $c12If) } else { -1 }
+if ($c12If -ge 0 -and $c12Else -gt $c12If) { $c12TraceOff = $pfsStates.Substring($c12If, $c12Else - $c12If) }
+$c12First = $pfsStates -cmatch '^public void States\(TickWorld world\)\s*\{\s*if \(_traceOff\)\s*\{'
+$c12Ordered = @('Mascots', 'Pending' | Where-Object {
+    $c12TraceOff -cmatch ('foreach \(TickMascot m in world\.' + $_ + '\)\s*\{\s*_motion\.Step\(m\.Sid, m\.Anchor, true\);\s*RequireFiniteVars\(m\);\s*\}') })
+$c12Check = Get-MethodBody $pfsRun 'private static void RequireFiniteVars(TickMascot m)' @("`n        public ", "`n        private ", "`n        internal ")
+$c12Whole = $c12Check -cmatch ('^private static void RequireFiniteVars\(TickMascot m\)\s*\{\s*' +
+    'foreach \(ScriptValue v in m\.Variables\.Values\)\s*\{\s*if \(v\.Kind == ScriptValueKind\.Point \|\| v\.IsJavaObject\) continue;\s*' +
+    'if \(v\.Kind == ScriptValueKind\.Number\) JsonLine\.RequireFinite\(v\.Number\);\s*\}\s*\}\s*$')
+Assert-True ($c12First -and $c12Ordered.Count -eq 2 -and $c12Whole) (
+    'lane conv-1208: N-parity-trace-transient-nonfinite-01 a trace-off checkpoint checks every stored numeric variable after it steps each companion, Mascots and Pending' +
+    ' -- trace-off branch first: ' + $c12First + '; ordered in: ' + ($c12Ordered -join ',') + '; check body is exactly its loop: ' + $c12Whole +
+    ' (' + $(if ($c12Check.Length) { 'found' } else { 'missing' }) + ')')
+
 # F-A30 (lane pfshim, marathon-1201 phase F audit): a closed or retired preview's record (TickRetiredPreviews, graded in
 # CoreTests) goes only when the registry holds no entry of it, and the registry says so only AFTER the entry's pair is
 # disposed, so a released record can never meet an entry a birth could still open a window for (OpenBornTickPet refuses

@@ -41688,7 +41688,30 @@ CASES += (
      b"            error = PetEmitter.DuplicateActionNameError(config);\n            if (error != null) return null;\n",
      b"",
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle/duplicate-early",
-     "BUNDLE_DUPLICATE_EARLY: two animation keys named stand were not refused by name before any sprite was decoded"),
+     "BUNDLE_DUPLICATE_EARLY: two animation keys named stand were not refused by name before the sprite loader was entered"),
+    # Round 2 (Codex H's cold read). Item 4: the equality case asserts the compositor's own decodes exactly, marked off from
+    # the emitter's icon read by Build's "built" mark. The compositor decoding a sprite it already holds, or the mark gone,
+    # each fail only the boundary label. Item 5: the bundle case counts loader entries; the counter gone leaves the
+    # duplicate's zero vacuous, which the unique control's own entries catch.
+    ("conv-1208: N-converter-classic-predecode-budget-01 R2 the compositor decodes a sprite it already holds",
+     SPRITE_SHEET_BUILDER,
+     b"                    if (images.ContainsKey(f.Image)) continue;\n",
+     b"",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "compositor/classic-predecode-budget",
+     "CLASSIC_PREDECODE_BOUNDARY: two classic sprites exactly filling the budget were not both decoded and converted"),
+    ("conv-1208: N-converter-classic-predecode-budget-01 R2 Build no longer marks where its reads end",
+     SPRITE_SHEET_BUILDER,
+     b"                        SourceSpriteReadForSelfTest?.Invoke(\"built\", null);\n",
+     b"",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "compositor/classic-predecode-budget",
+     "CLASSIC_PREDECODE_BOUNDARY: two classic sprites exactly filling the budget were not both decoded and converted"),
+    ("conv-1208: N-converter-duplicate-action-early-01 R2 the bundle loader stops counting its entries",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Shimeji", "WebPLoader.cs"),
+     # Not deleted: with no write left the field is never assigned (CS0649, a build error here), so it adds nothing.
+     b"                System.Threading.Interlocked.Increment(ref LoaderEntries);\n",
+     b"                System.Threading.Interlocked.Add(ref LoaderEntries, 0);\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle/duplicate-early",
+     "BUNDLE_DUPLICATE_CONTROL: the same bundle with unique keys did not enter the sprite loader"),
 )
 
 # ---- lane setpane-1207 (marathon-1201) ---- One contiguous block; run with --only="setpane-1207: ". Graded through

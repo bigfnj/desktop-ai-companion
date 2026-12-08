@@ -1425,13 +1425,16 @@ namespace DesktopAICompanion.Shimeji
         }
 
         /// <summary>This tick's state lines. A trace-off run forms none: it keeps only each companion's committed anchor
-        /// change, which is stored state, so its final lines carry the same velocity a traced run's would.</summary>
+        /// change, which is stored state, so its final lines carry the same velocity a traced run's would. It still checks
+        /// each companion's stored numeric variables, as a traced line's vars refuse a non-finite one
+        /// (N-parity-trace-transient-nonfinite-01): a value non-finite at this checkpoint and finite by the end would
+        /// otherwise fail only the traced run, and tracing must not change behaviour (CONTRACT section 5).</summary>
         public void States(TickWorld world)
         {
             if (_traceOff)
             {
-                foreach (TickMascot m in world.Mascots) _motion.Step(m.Sid, m.Anchor, true);
-                foreach (TickMascot m in world.Pending) _motion.Step(m.Sid, m.Anchor, true);
+                foreach (TickMascot m in world.Mascots) { _motion.Step(m.Sid, m.Anchor, true); RequireFiniteVars(m); }
+                foreach (TickMascot m in world.Pending) { _motion.Step(m.Sid, m.Anchor, true); RequireFiniteVars(m); }
             }
             else
             {
@@ -1505,6 +1508,19 @@ namespace DesktopAICompanion.Shimeji
             _states++;
             Action<string> committed = _out.Committed;
             if (committed != null) committed(line);
+        }
+
+        /// <summary>What <see cref="Vars"/> would refuse, with no line formed: a stored scalar Number that is not finite
+        /// throws <see cref="NonFiniteTraceNumberException"/> (JsonLine.RequireFinite, which <see cref="JsonLine.Number"/>
+        /// calls). The same variables Vars writes: points and Java objects are skipped, and no other kind holds a number it
+        /// would check.</summary>
+        private static void RequireFiniteVars(TickMascot m)
+        {
+            foreach (ScriptValue v in m.Variables.Values)
+            {
+                if (v.Kind == ScriptValueKind.Point || v.IsJavaObject) continue;
+                if (v.Kind == ScriptValueKind.Number) JsonLine.RequireFinite(v.Number);
+            }
         }
 
         private static string Vars(TickMascot m)

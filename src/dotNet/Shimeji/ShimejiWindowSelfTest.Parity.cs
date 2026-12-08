@@ -384,7 +384,7 @@ namespace DesktopAICompanion.Shimeji
         /// <paramref name="imageSet"/>, started in <paramref name="behaviour"/> (the Mute legs' Mu starts in Go).
         /// </summary>
         private static Func<string, string, string[]> ParRunner(string root, string imageSet = "Par", string behaviour = "Walk", int startX = 640,
-            string rngJson = "{\"kind\":\"none\"}")
+            string rngJson = "{\"kind\":\"none\"}", bool traceOff = false)
         {
             Directory.CreateDirectory(root);
             string pack = Path.Combine(root, "pack");
@@ -414,7 +414,7 @@ namespace DesktopAICompanion.Shimeji
                 string exit;
                 try
                 {
-                    exit = ParityRun.Run(scenario, pets, trace, build, runLog, false).ToString(CultureInfo.InvariantCulture);
+                    exit = ParityRun.Run(scenario, pets, trace, build, runLog, traceOff).ToString(CultureInfo.InvariantCulture);
                 }
                 catch (Exception e)
                 {
@@ -2589,6 +2589,18 @@ namespace DesktopAICompanion.Shimeji
             };
             run("parity run: non-finite script variables are refused as non-finite-trace-number",
                 () => CheckNonFiniteTraceVariables(Path.Combine(root, "numbers")));
+            // N-parity-trace-transient-nonfinite-01: one scenario whose variable is non-finite at a middle checkpoint and finite
+            // by the end, run once per mode, each mode its own label, and the all-finite control in both modes as a third.
+            run("parity run: a variable non-finite at a middle checkpoint and finite at the end fails the traced run at that checkpoint",
+                () => CheckTransientNonFiniteVariable(Path.Combine(root, "transient-on"), false));
+            run("parity run: a variable non-finite at a middle checkpoint and finite at the end fails the trace-off run at that checkpoint",
+                () => CheckTransientNonFiniteVariable(Path.Combine(root, "transient-off"), true));
+            run("parity run: the transient fixture with every variable finite completes in both trace modes",
+                () => CheckTransientFiniteControl(Path.Combine(root, "transient-control")));
+            // The scenario above has one active companion and no birth, so it never puts a pending companion at a checkpoint:
+            // this witness checks the trace-off branch's Pending loop directly.
+            run("parity trace: a pending companion's non-finite stored variable fails a trace-off checkpoint, and a finite one does not",
+                CheckPendingNonFiniteTraceOff);
             run("parity run: non-finite tape observations are refused before a tick",
                 () => CheckNonFiniteTape(Path.Combine(root, "tapes")));
             run("parity run: negative state and event coordinates stay identical under sv-SE and ar-EG",
@@ -2628,6 +2640,145 @@ namespace DesktopAICompanion.Shimeji
                     if (footer.RootElement.GetProperty("status").GetString() != status || (finite && !variableSeen))
                         throw new InvalidDataException(expression + " missing " + status + " footer or finite variable");
             }
+        }
+
+        /// <summary>
+        /// N-parity-trace-transient-nonfinite-01. The Walk action's Duration, read uncached at every HasNext, counts its
+        /// evaluations in 'n' and stores 'ratio' as 0 / 0 while n is in [<paramref name="low"/>, <paramref name="high"/>],
+        /// else 3; it always answers 100, so the action runs the whole scenario. The transient fixture uses [3, 4]: 'ratio'
+        /// is NaN at the checkpoints where n is 3 or 4 and 3 again by the end. The finite control uses a range n never
+        /// reaches, so its 'n' runs exactly as the transient's does and 'ratio' is never non-finite. Two values of the range,
+        /// not one, so a fixture that evaluates Duration twice in a tick still leaves NaN at a checkpoint.
+        /// </summary>
+        private static string TransientDocument(int low, int high)
+        {
+            var doc = ParDocument(false);
+            doc.Header.Features += " variables";
+            var duration = doc.Animations.Animation[2].Act.Params[0];
+            duration.Cache = "none";
+            duration.Value = "(mascot.variables.put('n', mascot.variables.get('n') + 1) == null || true)"
+                + " && (mascot.variables.put('ratio', mascot.variables.get('n') >= " + low.ToString(CultureInfo.InvariantCulture)
+                + " && mascot.variables.get('n') <= " + high.ToString(CultureInfo.InvariantCulture) + " ? 0 / 0 : 3) == null || true) ? 100 : 100";
+            return Serialize(doc, Color.Red, Color.Blue);
+        }
+
+        /// <summary>Each state line's tick and its stored 'n' (null when it holds none), in trace order.</summary>
+        private static List<KeyValuePair<int, double?>> StateCounts(string trace)
+        {
+            var counts = new List<KeyValuePair<int, double?>>();
+            foreach (string line in (trace ?? "").Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                using (var row = JsonDocument.Parse(line))
+                {
+                    JsonElement type, tick, vars, n;
+                    if (!row.RootElement.TryGetProperty("type", out type) || type.GetString() != "state") continue;
+                    row.RootElement.TryGetProperty("tick", out tick);
+                    double? value = row.RootElement.TryGetProperty("vars", out vars) && vars.TryGetProperty("n", out n) ? n.GetDouble() : (double?)null;
+                    counts.Add(new KeyValuePair<int, double?>(tick.GetInt32(), value));
+                }
+            }
+            return counts;
+        }
+
+        /// <summary>
+        /// The checkpoint at which the transient fixture's 'ratio' is first non-finite, read from the traced finite control,
+        /// whose 'n' runs exactly as the transient's does: the first tick whose state line holds an n in [3, 4]. Throws unless
+        /// that tick k is strictly between 0 and the scenario's last tick N (8), and n at N is past 4, so the transient value
+        /// is finite again by the end.
+        /// </summary>
+        private static int TransientCheckpoint(string root)
+        {
+            string map = ParMapJson("Par", false, ParPoses("Par", false));
+            string[] control = ParRunner(root)(TransientDocument(1000, 1000), map);
+            if (control[0] != "0" || control[1] == null)
+                throw new InvalidDataException("the traced finite control did not complete: exit " + control[0] + " " + control[2].Trim());
+            List<KeyValuePair<int, double?>> counts = StateCounts(control[1]);
+            int k = -1;
+            double? last = null;
+            foreach (KeyValuePair<int, double?> c in counts)
+            {
+                if (k < 0 && c.Value.HasValue && c.Value.Value >= 3 && c.Value.Value <= 4) k = c.Key;
+                if (c.Key == 8) last = c.Value;
+            }
+            if (k <= 0 || k >= 8 || !last.HasValue || last.Value <= 4)
+                throw new InvalidDataException("the control's evaluation count does not put a non-finite value strictly inside the run (first tick with n in [3, 4]: "
+                    + k + ", n at tick 8: " + (last.HasValue ? last.Value.ToString(CultureInfo.InvariantCulture) : "none") + ")");
+            return k;
+        }
+
+        /// <summary>
+        /// N-parity-trace-transient-nonfinite-01: the transient fixture in one mode exits 1 with the non-finite-trace-number
+        /// failure, an error footer and the incomplete-reconciliation line naming the known count, k of N + 1 checkpoints
+        /// (checkpoint 0, then 1 to k - 1; the throw at k comes before checkpoint k is recorded). The count is compared with
+        /// k read independently from the finite control, not with the other mode's count, which two runs that both stopped
+        /// too early would also share.
+        /// </summary>
+        private static void CheckTransientNonFiniteVariable(string root, bool traceOff)
+        {
+            int k = TransientCheckpoint(Path.Combine(root, "control"));
+            string map = ParMapJson("Par", false, ParPoses("Par", false));
+            string[] result = ParRunner(Path.Combine(root, "run"), traceOff: traceOff)(TransientDocument(3, 4), map);
+            string incomplete = ParityRunLog.Reconciliation + " incomplete: checkpoints " + k.ToString(CultureInfo.InvariantCulture) + " of 9" + ParityRunLog.RunIdField;
+            string status = "no footer";
+            string footer = result[1] == null ? null : LastFooter(result[1]);
+            if (footer != null)
+                using (var parsed = JsonDocument.Parse(footer))
+                    status = parsed.RootElement.GetProperty("status").GetString();
+            if (result[0] != "1" || status != "error"
+                || !result[2].Contains("run failed: DesktopAICompanion.Shimeji.NonFiniteTraceNumberException: non-finite-trace-number")
+                || !result[2].Contains(incomplete))
+                throw new InvalidDataException((traceOff ? "trace-off" : "traced") + " transient: exit " + result[0] + ", footer " + status
+                    + ", expected checkpoints " + k + " of 9: " + OneLine(result[2]));
+        }
+
+        /// <summary>The transient fixture with a range its count never reaches: every variable finite, exit 0 and a complete
+        /// footer in both modes (N-parity-trace-transient-nonfinite-01's control).</summary>
+        private static void CheckTransientFiniteControl(string root)
+        {
+            string map = ParMapJson("Par", false, ParPoses("Par", false));
+            foreach (bool traceOff in new[] { false, true })
+            {
+                string[] result = ParRunner(Path.Combine(root, traceOff ? "off" : "on"), traceOff: traceOff)(TransientDocument(1000, 1000), map);
+                string footer = result[1] == null ? null : LastFooter(result[1]);
+                string status = "no footer";
+                if (footer != null)
+                    using (var parsed = JsonDocument.Parse(footer))
+                        status = parsed.RootElement.GetProperty("status").GetString();
+                if (result[0] != "0" || status != "complete")
+                    throw new InvalidDataException((traceOff ? "trace-off" : "traced") + " finite control: exit " + result[0] + ", footer " + status
+                        + ": " + OneLine(result[2]));
+            }
+        }
+
+        /// <summary>
+        /// N-parity-trace-transient-nonfinite-01, the Pending list: a companion queued by Manager.add (TickWorld.Add, pending
+        /// until the next step) is checked at a trace-off checkpoint as an active one is. One pending companion, no active
+        /// one: a finite stored number passes the checkpoint, the same companion holding NaN throws
+        /// <see cref="NonFiniteTraceNumberException"/>, and the companion is still pending and alone for both. Trace-off steps
+        /// only the motion memory and the variable check, so a bare companion with an anchor is all its States reads.
+        /// </summary>
+        private static void CheckPendingNonFiniteTraceOff()
+        {
+            var world = new TickWorld(null, null, null, null);
+            var pending = new TickMascot(world, "pending-1", null) { Anchor = new TickPoint(10, 20) };
+            world.Add(pending);
+            if (world.Pending.Count != 1 || world.Mascots.Count != 0)
+                throw new InvalidDataException("the witness companion is not the one pending companion (" + world.Pending.Count + " pending, "
+                    + world.Mascots.Count + " active)");
+            pending.Variables["ratio"] = ScriptValue.FromNumber(3);
+            new ParityTraceWriter(TextWriter.Null, new Dictionary<string, ParityMap>(), true).States(world);
+            pending.Variables["ratio"] = ScriptValue.FromNumber(double.NaN);
+            try
+            {
+                new ParityTraceWriter(TextWriter.Null, new Dictionary<string, ParityMap>(), true).States(world);
+            }
+            catch (NonFiniteTraceNumberException)
+            {
+                if (world.Pending.Count != 1 || world.Mascots.Count != 0)
+                    throw new InvalidDataException("the pending companion moved while its checkpoint was checked");
+                return;
+            }
+            throw new InvalidDataException("a pending companion's NaN variable passed a trace-off checkpoint");
         }
 
         private static void CheckNonFiniteTape(string root)
