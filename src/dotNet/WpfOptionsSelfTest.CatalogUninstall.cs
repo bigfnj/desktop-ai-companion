@@ -105,6 +105,171 @@ namespace DesktopAICompanion
             return kept;
         }
 
+        /// <summary>F-D11. A reader permits the survey and refuses the delete-capable open. After release, the pane's
+        /// next uninstall takes the companion off screen while its main file is still present and held exclusively.</summary>
+        private static bool HeldMainUninstall(StringBuilder sb, string library, byte[] bytes, Func<string, string> install,
+            List<string> informed, Func<string, string> uninstall)
+        {
+            bool ok = true;
+            var oldAsk = Wpf.CompanionsPaneControl.AskSeam;
+            var oldRemove = Wpf.CompanionsPaneControl.RemoveFromScreenSeam;
+            try
+            {
+                foreach (bool withNote in new[] { true, false })
+                {
+                    string id = withNote ? "dp-wpf-cat-partial" : "dp-wpf-cat-partial-empty";
+                    string shape = withNote ? "with a personal file" : "without a personal file";
+                    string dir = Path.Combine(library, id), main = Path.Combine(dir, "animations.xml"), note = Path.Combine(dir, "my-notes.txt");
+                    string installed = install(id);
+                    if (installed != null || !File.Exists(main))
+                    {
+                        ok &= Check(sb, "catalog uninstall (pane): D11 fixture installed " + id + " (" + (installed ?? "main missing") + ")", false);
+                        continue;
+                    }
+                    byte[] noteBytes = Encoding.UTF8.GetBytes("mine");
+                    if (withNote) File.WriteAllBytes(note, noteBytes);
+                    int questions = 0, shareError = 0;
+                    var calls = new List<string>();
+                    Wpf.CompanionsPaneControl.AskSeam = delegate { questions++; return true; };
+                    Wpf.CompanionsPaneControl.RemoveFromScreenSeam = delegate (string removed)
+                    {
+                        string path = Path.Combine(library, removed, "animations.xml");
+                        calls.Add(removed + (File.Exists(path) ? ":present" : ":gone"));
+                        // Grant every share: ERROR_SHARING_VIOLATION (32) must come from the app's exclusive handle.
+                        try { using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { } }
+                        catch (IOException ex) { shareError = ex.HResult & 0xffff; }
+                    };
+                    informed.Clear();
+                    bool sameMain;
+                    string heldError;
+                    using (new FileStream(main, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        heldError = uninstall(id);
+                        sameMain = File.Exists(main) && CompanionProvenance.HashFile(main) == CompanionProvenance.HashBytes(bytes);
+                    }
+                    string said = informed.Count == 1 ? informed[0] : "";
+                    CatalogInstallRecord pending = CatalogTickInstall.ReadRecord(id, library).Record;
+                    bool inUse = said.StartsWith("Couldn't finish uninstalling “Partial”", StringComparison.Ordinal) &&
+                        said.Contains(id + "\\animations.xml (in use by another program") && said.Contains("Uninstall again to finish.");
+                    if (withNote)
+                        ok &= Check(sb, "catalog uninstall (pane): R3 an uninstall that stops part way shows every file it left, the sidecar included (" +
+                            (heldError ?? said.Split('\n')[0]) + ")", heldError == null && inUse && said.Contains(id + "\\my-notes.txt (not written by the app)"));
+                    ok &= Check(sb, "catalog uninstall (pane): D11 held main " + shape + " stays on screen and on disk with its pending uninstall (" +
+                        questions + " asked; screen " + string.Join(", ", calls) + "; " + (heldError ?? said.Split('\n')[0]) + ")",
+                        heldError == null && questions == 1 && calls.Count == 0 && sameMain && inUse && pending?.Pending?.Operation == "uninstall" &&
+                        CatalogTickInstall.ProvenSha(pending, id + "/animations.xml") == CompanionProvenance.HashBytes(bytes));
+
+                    calls.Clear();
+                    shareError = 0;
+                    questions = 0;
+                    string retryError = uninstall(id);
+                    bool correctEnd;
+                    if (withNote)
+                    {
+                        CatalogRecordRead after = CatalogTickInstall.ReadRecord(id, library);
+                        correctEnd = File.Exists(note) && CompanionProvenance.HashFile(note) == CompanionProvenance.HashBytes(noteBytes) &&
+                            after.Status == CatalogRecordStatus.Valid && !after.Conflict && after.Record.Installed == null &&
+                            after.Record.Pending == null && after.Record.Written.Count == 0 && after.Record.Released.Contains(id);
+                    }
+                    else correctEnd = !Directory.Exists(dir);
+                    ok &= Check(sb, "catalog uninstall (pane): D11 retry " + shape + " retires the companion once under the verified handle and finishes (" +
+                        questions + " asked; screen " + string.Join(", ", calls) + "; competing read error " + shareError + "; files correct " + correctEnd +
+                        (retryError == null ? "" : "; " + retryError) + ")",
+                        retryError == null && questions == 1 && calls.Count == 1 && calls[0] == id + ":present" && shareError == 32 && !File.Exists(main) && correctEnd);
+                }
+            }
+            finally
+            {
+                Wpf.CompanionsPaneControl.AskSeam = oldAsk;
+                Wpf.CompanionsPaneControl.RemoveFromScreenSeam = oldRemove;
+            }
+            return ok;
+        }
+
+        private static bool ReadOnlyMainUninstall(StringBuilder sb, Wpf.CompanionsPaneControl pane, string library,
+            List<string> created, List<string> informed)
+        {
+            const string id = "dp-wpf-cat-readonly", display = "D11 read-only companion";
+            string dir = Path.Combine(library, id), main = Path.Combine(dir, "animations.xml");
+            byte[] bytes = Encoding.UTF8.GetBytes(Properties.Resources.animations.Replace("<petname>eSheep</petname>", "<petname>" + display + "</petname>"));
+            string sha = CompanionProvenance.HashBytes(bytes);
+            var pet = new CatalogCompanion { Id = id, Name = display, Sha256 = sha };
+            TickInstallPlan plan = CatalogTickInstall.PlanInstall(pet, null, library, null, true);
+            created.Add(dir);
+            var installed = CatalogTickInstall.Execute(plan, new Dictionary<string, byte[]> { { "", bytes } }, CatalogConsent.To(plan), library, null, null);
+            if (!installed.Complete || !File.Exists(main))
+                return Check(sb, "catalog uninstall (pane): D11 read-only fixture installed its catalog companion", false);
+
+            var type = typeof(Wpf.CompanionsPaneControl);
+            type.GetMethod("Reload", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(pane, null);
+            var grid = (Panel)type.GetField("_grid", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pane);
+            var status = (TextBlock)type.GetField("_status", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pane);
+            Func<bool> press = delegate
+            {
+                foreach (FrameworkElement card in grid.Children)
+                {
+                    if (!TextOf(card).Contains(display)) continue;
+                    var buttons = new List<Button>();
+                    CollectAll(card, buttons);
+                    Button button = buttons.Find(b => Equals(b.Content, "Uninstall"));
+                    if (button == null || !button.IsEnabled) return false;
+                    button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    return true;
+                }
+                return false;
+            };
+            var previousAsk = Wpf.CompanionsPaneControl.AskSeam;
+            var previousScreen = Wpf.CompanionsPaneControl.RemoveFromScreenSeam;
+            var questions = new List<string>();
+            var calls = new List<string>();
+            var attributes = File.GetAttributes(main);
+            try
+            {
+                Wpf.CompanionsPaneControl.AskSeam = delegate (string title, string question) { questions.Add(question); return true; };
+                Wpf.CompanionsPaneControl.RemoveFromScreenSeam = delegate (string removed)
+                {
+                    calls.Add(removed + (File.Exists(Path.Combine(library, removed, "animations.xml")) ? ":present" : ":absent"));
+                };
+                File.SetAttributes(main, attributes | FileAttributes.ReadOnly);
+                const string reason = "read-only. Clear the read-only attribute and try again";
+                bool refused = true;
+                string detail = "";
+                for (int attempt = 1; attempt <= 2; attempt++)
+                {
+                    informed.Clear();
+                    bool clicked = press();
+                    string answer = informed.Count == 1 ? informed[0] : "";
+                    CatalogInstallRecord record = CatalogTickInstall.ReadRecord(id, library).Record;
+                    refused &= clicked && questions.Count == attempt && questions[attempt - 1].StartsWith("Uninstall “" + display + "”?", StringComparison.Ordinal) &&
+                        calls.Count == 0 && File.Exists(main) && (File.GetAttributes(main) & FileAttributes.ReadOnly) != 0 &&
+                        CompanionProvenance.HashFile(main) == sha && record?.Pending?.Operation == "uninstall" &&
+                        CatalogTickInstall.ProvenSha(record, id + "/animations.xml") == sha &&
+                        status.Text == "Couldn't finish uninstalling " + display + ": " + id + "\\animations.xml is " + reason +
+                            ". Nothing more was removed; Uninstall again to finish." &&
+                        answer.StartsWith("Couldn't finish uninstalling “" + display + "”", StringComparison.Ordinal) &&
+                        answer.Contains(id + "\\animations.xml (" + reason + ")") && answer.Contains("Uninstall again to finish.");
+                    detail = answer.Split('\n')[0];
+                }
+                bool ok = Check(sb, "catalog uninstall (pane): D11 read-only main stays on screen and proven through two confirmed uninstalls, each naming the attribute (" +
+                    questions.Count + " asked; screen " + string.Join(", ", calls) + "; " + detail + ")", refused);
+                if (File.Exists(main)) File.SetAttributes(main, attributes);
+                calls.Clear();
+                questions.Clear();
+                bool retried = press();
+                ok &= Check(sb, "catalog uninstall (pane): D11 clearing the read-only attribute retires the companion once and finishes its uninstall (" +
+                    questions.Count + " asked; screen " + string.Join(", ", calls) + ")",
+                    retried && questions.Count == 1 && questions[0].StartsWith("Uninstall “" + display + "”?", StringComparison.Ordinal) &&
+                    calls.Count == 1 && calls[0] == id + ":present" && !Directory.Exists(dir) && status.Text == "Uninstalled " + display + ".");
+                return ok;
+            }
+            finally
+            {
+                Wpf.CompanionsPaneControl.AskSeam = previousAsk;
+                Wpf.CompanionsPaneControl.RemoveFromScreenSeam = previousScreen;
+                if (File.Exists(main)) File.SetAttributes(main, attributes);
+            }
+        }
+
         /// <summary>Whether two folders are apart: neither is the other or inside it (full paths, case-insensitive).</summary>
         private static bool FoldersApart(string a, string b)
         {
@@ -117,7 +282,7 @@ namespace DesktopAICompanion
         {
             bool ok = true;
             const string recorded = "dp-wpf-cat-recorded", many = "dp-wpf-cat-many", damaged = "dp-wpf-cat-damaged", tomb = "dp-wpf-cat-tomb";
-            const string partial = "dp-wpf-cat-partial", plain = "dp-wpf-cat-plain", setError = "dp-wpf-cat-seterror";
+            const string plain = "dp-wpf-cat-plain", setError = "dp-wpf-cat-seterror";
             const string keptOnScreen = "dp-wpf-cat-kept-on-screen", goneFromScreen = "dp-wpf-cat-gone-from-screen", updating = "dp-wpf-cat-updating";
             const string outlived = "dp-wpf-cat-outlived", remade = "dp-wpf-cat-remade", leftovers = "dp-wpf-cat-leftovers";
             const string showReplace = "dp-wpf-cat-show-replace", showNote = "dp-wpf-cat-show-note";
@@ -190,25 +355,14 @@ namespace DesktopAICompanion
                     box.VerticalScrollBarVisibility == ScrollBarVisibility.Auto && buttons.Contains("Copy list") && buttons.Contains("OK"));
                 dialog.Close();
 
-                // Round three: an uninstall that stops part way (the main file held by another program that lets it be read)
-                // shows every file it left, the sidecar included, with the reason (Codex B's partial-uninstall fixture).
-                string partialDir = Path.Combine(library, partial);
-                string installedPartial = install(partial);
-                File.WriteAllText(Path.Combine(partialDir, "my-notes.txt"), "mine");
-                informed.Clear();
-                string partialThrew = null;
-                using (new FileStream(Path.Combine(partialDir, "animations.xml"), FileMode.Open, FileAccess.Read, FileShare.Read))
-                    if (catalogKind(partial))
-                    {
-                        try { uninstall.Invoke(pane, new object[] { partial, "Partial" }); }
-                        catch (TargetInvocationException ex) { partialThrew = "threw " + (ex.InnerException ?? ex).GetType().Name; }
-                    }
-                string partialSaid = informed.Count > 0 ? informed[informed.Count - 1] : "";
-                ok &= Check(sb, "catalog uninstall (pane): R3 an uninstall that stops part way shows every file it left, the sidecar included (" +
-                    (installedPartial ?? "installed") + "; " + (partialThrew ?? partialSaid.Split('\n')[0]) + ")",
-                    installedPartial == null && partialThrew == null && partialSaid.IndexOf("Couldn't finish uninstalling “Partial”", StringComparison.Ordinal) == 0 &&
-                    partialSaid.IndexOf(partial + "\\my-notes.txt (not written by the app)", StringComparison.Ordinal) >= 0 &&
-                    partialSaid.IndexOf(partial + "\\animations.xml (in use by another program", StringComparison.Ordinal) >= 0);
+                ok &= HeldMainUninstall(sb, library, bytes, install, informed, delegate (string id)
+                {
+                    if (!catalogKind(id)) return "no catalog uninstall";
+                    try { uninstall.Invoke(pane, new object[] { id, "Partial" }); return null; }
+                    catch (TargetInvocationException ex) { return "threw " + (ex.InnerException ?? ex).GetType().Name; }
+                });
+
+                ok &= ReadOnlyMainUninstall(sb, pane, library, created, informed);
 
                 // Round four (Codex B's review of d489e9b7): an answer the status line clips is offered in full; a short one is
                 // not.

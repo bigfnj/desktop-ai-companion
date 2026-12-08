@@ -1808,6 +1808,7 @@ namespace DesktopAICompanion
                 ok &= ModulesPaneHostModsRound5(sb);
                 ok &= ModulesPaneHostModsRound6(sb);
                 ok &= ResultDialogHasSettingsOwner(sb);
+                ok &= CatalogUninstallUpdates(sb);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
 

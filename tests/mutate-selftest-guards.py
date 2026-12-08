@@ -34894,10 +34894,10 @@ CASES += (
      os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
      b'                if (!string.Equals(now.Hash, expectedSha, StringComparison.OrdinalIgnoreCase))\n'
      b'                    return CatalogFiles.Act(CatalogActResult.Changed, now, name + " holds other bytes than the app expected (" + now + ")");\n'
-     b'                int error = CatalogFiles.MarkForDeletion(handle);\n',
+     b'                if (beforeDelete != null && (attributes & FileAttributes.ReadOnly) != 0)\n',
      b'                if (now == null)\n'
      b'                    return CatalogFiles.Act(CatalogActResult.Changed, now, name + " holds other bytes than the app expected (" + now + ")");\n'
-     b'                int error = CatalogFiles.MarkForDeletion(handle);\n',
+     b'                if (beforeDelete != null && (attributes & FileAttributes.ReadOnly) != 0)\n',
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      # A documented two-label owner (measured: FIRED-IN-GROUP with exactly the second label): a replace's backup is
@@ -34912,6 +34912,9 @@ CASES += (
      # added since also fail with this mutant.
      (
         'catalog install: 4 a member edited just before its removal is kept and listed as changed',
+        # FD1117 h1 measured both existing record-displacement witnesses in addition to the previous eight.
+        "catalog install: catfix-1207 U3 a created main file whose row was saved in a record that displaced another writer's bytes",
+        "catalog install: R11 a set-aside whose fresh record displaced another writer's record is said as done",
         "catalog install: R3 an unreleased build's record changed before its removal undoes the set-aside",
         'catalog install: R3 a set-aside it cannot take back keeps its copy and says so',
         'catalog install: R3 a set-aside undone with its copy open says the copy is still there',
@@ -35758,7 +35761,12 @@ CASES += (
      b'            if (outcome.Damaged || (outcome.Complete && (outcome.Left.Count > 0 || outcome.StillInstalled)))\n',
      HOST_CSPROJ, HOST_DLL,
      "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     'catalog uninstall (pane): R3 an uninstall that stops part way shows every file it left'),
+     # FD1117 h3 measured these five complaints when the stopped uninstall omitted its full result.
+     ('catalog uninstall (pane): R3 an uninstall that stops part way shows every file it left',
+      'catalog uninstall (pane): D11 held main with a personal file ',
+      'catalog uninstall (pane): D11 held main without a personal file ',
+      'catalog uninstall (pane): D11 read-only main stays on screen',
+      'catalog uninstall (pane): catfix-1207 I3 ')),
     # ---- lane bl/c r5 pane ----
     # The pane's catalog uninstall (design 4.1 items 1 and 10, A5, A6) graded by --wpf-options-selftest, and the module
     # API's refusal (design 2.5) graded by --catalog-selftest. Neither flag loads a module. "bl/c r5 pane:" for one --only.
@@ -35796,7 +35804,16 @@ CASES += (
       # catfix-1207 round 2, measured (runs/o5):
       "catalog uninstall (pane): catfix-1207 K2 ", "catalog uninstall (pane): catfix-1207 E2 ", "catalog uninstall (pane): catfix-1207 K3 ", "catalog uninstall (pane): catfix-1207 K4 ", "catalog uninstall (pane): catfix-1207 I1 ", "catalog uninstall (pane): catfix-1207 I2 ", "catalog uninstall (pane): catfix-1207 I3 ",
       # catfix-1207 round 4, measured (runs/o7):
-      "catalog uninstall (pane): catfix-1207 K5 ")),
+      "catalog uninstall (pane): catfix-1207 K5 ",
+      # FD1117 h4 confirms these three earlier failures and adds the five held/read-only assertions.
+      "catalog uninstall (pane): F-C43 an uninstall that keeps the edited main file leaves its companions on the screen",
+      "catalog uninstall (pane): F-C36 an update that did not finish offers the uninstall, which asks, and a no keeps the companion",
+      "catalog uninstall (pane): a readable catalog record in an unlistable folder still shows its conflict details",
+      "catalog uninstall (pane): D11 held main with a personal file ",
+      "catalog uninstall (pane): D11 retry with a personal file ",
+      "catalog uninstall (pane): D11 held main without a personal file ",
+      "catalog uninstall (pane): D11 retry without a personal file ",
+      "catalog uninstall (pane): D11 read-only main stays on screen")),
     ('bl/c r5 pane: A5 the result dialog has no Copy list',
      os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
      b'            buttons.Children.Add(copy);\n',
@@ -39090,8 +39107,8 @@ CASES += (
      "catalog uninstall (pane): F-C36 an update that did not finish offers the uninstall, which asks"),
     ("w2-catalog: F-C43 the type leaves the screen whenever its folder has any removal",
      W2_CATALOG_INSTALL,
-     b"            if (mine.Exists(r => string.Equals(r.Name, FileName, StringComparison.OrdinalIgnoreCase))) BeforeTypeRemoved(seams, id);\n",
-     b"            BeforeTypeRemoved(seams, id);\n",
+     b"                    if (string.Equals(r.Name, FileName, StringComparison.OrdinalIgnoreCase) && seams?.BeforeTypeRemoved != null)\n",
+     b"                    if (r == mine[0] && seams?.BeforeTypeRemoved != null)\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "catalog uninstall (pane): F-C43 an uninstall that keeps the edited main file leaves its companions on the screen"),
     ("w2-catalog: F-C44 Validate checks a row's backup name for three characters only",
@@ -42111,6 +42128,111 @@ CASES += (
      b"",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: catfix-1207 U9 "),
+)
+
+# Catalog uninstall screen retirement and Updates cards (F-D11 and F-D17).
+CASES += (
+    ("fd1117-1208: D11 removes the type from the screen before obtaining the verified handle",
+     W2_CATALOG_INSTALL,
+     b"                        beforeDelete = delegate { BeforeTypeRemoved(seams, id); return stop = guard.Check(); };\n",
+     b"                    {\n"
+     b"                        BeforeTypeRemoved(seams, id);\n"
+     b"                        beforeDelete = delegate { return stop = guard.Check(); };\n"
+     b"                    }\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("catalog uninstall (pane): D11 held main with a personal file ",
+      "catalog uninstall (pane): D11 held main without a personal file ",
+      "catalog uninstall (pane): D11 retry with a personal file ",
+      "catalog uninstall (pane): D11 retry without a personal file ",
+      "catalog uninstall (pane): D11 read-only main stays on screen")),
+    ("fd1117-1208: D11 skips retiring a type whose main file has been proven removable",
+     W2_CATALOG_INSTALL,
+     b"                        beforeDelete = delegate { BeforeTypeRemoved(seams, id); return stop = guard.Check(); };\n",
+     b"                        beforeDelete = delegate { return stop = guard.Check(); };\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("catalog uninstall (pane): D11 retry with a personal file ",
+      "catalog uninstall (pane): D11 retry without a personal file ",
+      "catalog uninstall (pane): D11 clearing the read-only attribute retires the companion once",
+      "catalog uninstall (pane): F-C43 WITNESS ")),
+    ("fd1117-1208: D11 removes a verified main after the screen callback changes its record",
+     W2_CATALOG_INSTALL,
+     b"                        beforeDelete = delegate { BeforeTypeRemoved(seams, id); return stop = guard.Check(); };\n",
+     b"                        beforeDelete = delegate { BeforeTypeRemoved(seams, id); return null; };\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: D11 a record changed by the screen callback stops the verified removal "),
+    ("fd1117-1208: D17 leaves an Update card after catalog uninstall",
+     W2_CATALOG_PANE,
+     b"                Inform(\"Uninstall companion\", CatalogTickInstall.ResultText(name, outcome, library));\n"
+     b"            Reload();\n"
+     b"            RenderAvailable(DiffNew());\n"
+     b"            PruneUninstalledUpdates();\n",
+     b"                Inform(\"Uninstall companion\", CatalogTickInstall.ResultText(name, outcome, library));\n"
+     b"            Reload();\n"
+     b"            RenderAvailable(DiffNew());\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "fd1117 updates: catalog uninstall removes only"),
+    ("fd1117-1208: D17 leaves an Update card after ordinary uninstall",
+     W2_CATALOG_PANE,
+     b"            // under \"available for download\" immediately, instead of only after the next \"Check for new companions\".\n"
+     b"            RenderAvailable(DiffNew());\n"
+     b"            PruneUninstalledUpdates();\n",
+     b"            // under \"available for download\" immediately, instead of only after the next \"Check for new companions\".\n"
+     b"            RenderAvailable(DiffNew());\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "fd1117 updates: ordinary uninstall with a bundled fallback"),
+    ("fd1117-1208: D17 paints stale worker classifications after an uninstall",
+     W2_CATALOG_PANE,
+     b"            List<StalePet> current = pets.FindAll(entry => CompanionProvenance.IsInLibrary(entry.Pet.Id));\n",
+     b"            List<StalePet> current = pets;\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("fd1117 updates: Open paints only",
+      "fd1117 updates: Check paints only",
+      "fd1117 updates: Download paints only",
+      "fd1117 updates: Check counts the single painted update",
+      "fd1117 updates: Open omits the bundled-only companion from Updates and Available")),
+    ("fd1117-1208: D17 counts Check results before the writable-file filter",
+     W2_CATALOG_PANE,
+     b"                stalePets = RenderUpdates(stalePets);\n",
+     b"                RenderUpdates(stalePets);\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "fd1117 updates: Check counts the single painted update"),
+    ("fd1117-1208: D17 accepts a bundled-only companion as a writable Update",
+     W2_CATALOG_PANE,
+     b"                if (!CompanionProvenance.IsInLibrary((string)card.Tag)) _updatesGrid.Children.RemoveAt(i);\n",
+     b"                if (!LocalPetIds().Contains((string)card.Tag)) _updatesGrid.Children.RemoveAt(i);\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "fd1117 updates: ordinary uninstall with a bundled fallback"),
+    ("fd1117-1208: D17 paints an Update for the bundled fallback after a delayed result",
+     W2_CATALOG_PANE,
+     b"            List<StalePet> current = pets.FindAll(entry => CompanionProvenance.IsInLibrary(entry.Pet.Id));\n",
+     b"            var local = LocalPetIds();\n"
+     b"            List<StalePet> current = pets.FindAll(entry => local.Contains(entry.Pet.Id));\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "fd1117 updates: Open omits the bundled-only companion from Updates and Available"),
+    ("fd1117-1208: D11 retires a companion before Windows refuses its read-only main",
+     os.path.join(REPO, "src", "dotNet", "CatalogFiles.cs"),
+     b"                if (beforeDelete != null && (attributes & FileAttributes.ReadOnly) != 0)\n"
+     b'                    return CatalogFiles.Act(CatalogActResult.ReadOnly, now, name + " is " + CatalogFiles.ReadOnlyRemovalReason);\n',
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): D11 read-only main stays on screen"),
+    ("fd1117-1208: D11 leaves an already absent scheduled companion registered",
+     W2_CATALOG_INSTALL,
+     b"            if (!stillAbsent()) return changed;\n"
+     b"            BeforeTypeRemoved(seams, id);\n"
+     b"            stop = guard.Check();\n",
+     b"            if (!stillAbsent()) return changed;\n"
+     b"            stop = guard.Check();\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     ("catalog install: D11 a scheduled main already absent retires its type once",
+      "catalog install: D11 a missing scheduled member folder retires its type once",
+      "catalog install: D11 a main restored during its absent callback keeps the replacement and its pending uninstall row")),
+    ("fd1117-1208: D11 forgets a file that reappeared during its absent callback",
+     W2_CATALOG_INSTALL,
+     b"            return stop ?? (stillAbsent() ? null : changed);\n",
+     b"            return stop;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: D11 a main restored during its absent callback keeps the replacement and its pending uninstall row"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
