@@ -22,6 +22,16 @@ namespace DesktopAICompanion
         {
             var sb = new StringBuilder();
             bool ok = true;
+            // Before any case: Windows startup registration goes to this run's own scratch key, or nothing runs
+            // (setref-1207 round 6; a Preferences Apply posting runAtStartup writes the Run key it points at).
+            string previousStartupKey;
+            bool redirected;
+            string startupParent = BeginStartupRedirect(sb, out previousStartupKey, out redirected);
+            if (!redirected)
+            {
+                EndStartupRedirect(sb, startupParent, previousStartupKey);
+                return WriteOptionsResult(sb, false);
+            }
             try
             {
                 if (System.Windows.Application.Current == null)
@@ -1810,6 +1820,7 @@ namespace DesktopAICompanion
                 ok &= ResultDialogHasSettingsOwner(sb);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
+            finally { ok &= EndStartupRedirect(sb, startupParent, previousStartupKey); }
 
             return WriteOptionsResult(sb, ok);
         }

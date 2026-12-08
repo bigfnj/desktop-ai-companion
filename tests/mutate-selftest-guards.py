@@ -42119,6 +42119,24 @@ CASES += (
      b"                return name;\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
      (SETREF_1207_IDENTITY[2], SETREF_1207_IDENTITY[3])),
+    # ---- round 6: startup registration isolation (codexh's round-5 read) ----
+    # Neither mutant can reach the real Run key. (a) leaves the run-wide redirect in place, so the case's Load and
+    # all-fields Apply meet the run's own empty scratch key; (b) leaves no redirect, so the guard fails and no case runs.
+    ("setref-1207: R6 the identity case drops its own startup redirect",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b"                Environment.SetEnvironmentVariable(StartupTestKeyVariable, startupKey);\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("startup isolation: the throwing-neighbour identity case shows Run at startup from its own seeded scratch key",
+      "startup isolation: the changed-id identity case shows Run at startup from its own seeded scratch key",
+      "startup isolation: the own-Info-throws identity case shows Run at startup from its own seeded scratch key",
+      "startup isolation: the no-Info identity case shows Run at startup from its own seeded scratch key")),
+    ("setref-1207: R6 the run-wide startup redirect is never set",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b'            Environment.SetEnvironmentVariable(StartupTestKeyVariable, parent + @"\\SelfTest\\Run");\n',
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "startup registration guard: Windows startup registration is redirected to this run's own scratch key before any case runs"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

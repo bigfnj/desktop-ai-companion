@@ -74,15 +74,27 @@ namespace DesktopAICompanion
             using (var icon = new ProcessIcon(() => ProcessIcon.BalloonAvailability.Hidden, (title, text, click) => { balloons++; return false; }))
             {
                 var host = new StartUp(icon, bareForSelfTest: true);
-                bool timerEnabled = host.timer1.Enabled;
-                object timerTag = host.timer1.Tag;
-                int timerInterval = host.timer1.Interval;
-                bool loaded = host.LoadNewXMLFromString(strXml, false);
-                bool timerAsBefore = host.timer1.Enabled == timerEnabled && ReferenceEquals(host.timer1.Tag, timerTag) &&
-                    host.timer1.Interval == timerInterval;
-                bool hostUntouched = host.xml == null && host.animations == null && host.iSheeps == 0;
-                return "returned " + loaded + "; timer as before " + timerAsBefore + "; host companion untouched " + hostUntouched +
-                    "; active binding released " + (Animations.Xml == null) + "; balloons " + balloons;
+                try
+                {
+                    bool timerEnabled = host.timer1.Enabled;
+                    object timerTag = host.timer1.Tag;
+                    int timerInterval = host.timer1.Interval;
+                    bool loaded = host.LoadNewXMLFromString(strXml, false);
+                    bool timerAsBefore = host.timer1.Enabled == timerEnabled && ReferenceEquals(host.timer1.Tag, timerTag) &&
+                        host.timer1.Interval == timerInterval;
+                    bool hostUntouched = host.xml == null && host.animations == null && host.iSheeps == 0;
+                    return "returned " + loaded + "; timer as before " + timerAsBefore + "; host companion untouched " + hostUntouched +
+                        "; active binding released " + (Animations.Xml == null) + "; balloons " + balloons;
+                }
+                finally
+                {
+                    // The bare host's own timer, and anything an unexpected success left it holding (codexh's round-5 read):
+                    // a regression that started the timer or kept the staged pair cannot outlive the fixture.
+                    host.timer1.Stop();
+                    host.timer1.Dispose();
+                    if (host.animations != null) { host.animations.Dispose(); host.animations = null; }
+                    if (host.xml != null) { host.xml.Dispose(); host.xml = null; }
+                }
             }
         }
 

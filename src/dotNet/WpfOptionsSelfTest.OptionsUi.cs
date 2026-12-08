@@ -19,13 +19,86 @@ namespace DesktopAICompanion
             using (var stream = File.OpenRead(typeof(WpfOptionsSelfTest).Assembly.Location))
             using (var sha = System.Security.Cryptography.SHA256.Create())
                 report.AppendLine("PREFERENCES_ASSEMBLY_SHA256=" + BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", ""));
-            bool ok = PreferencesSelectionChecks(report);
+            // No case runs unless Windows startup registration is redirected to this run's own scratch key.
+            string previousStartupKey;
+            bool redirected;
+            string startupParent = BeginStartupRedirect(report, out previousStartupKey, out redirected);
+            bool ok = false;
+            try { ok = redirected && PreferencesSelectionChecks(report); }
+            finally { ok &= EndStartupRedirect(report, startupParent, previousStartupKey); }
             report.AppendLine(ok ? "RESULT=PASS" : "RESULT=FAIL");
             Console.Out.Write(report.ToString());
             try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "dp-preferences-selection.txt"), report.ToString()); }
             catch (IOException) { return false; }
             catch (UnauthorizedAccessException) { return false; }
             return ok;
+        }
+
+        internal const string StartupGuardLabel =
+            "startup registration guard: Windows startup registration is redirected to this run's own scratch key before any case runs";
+        private const string StartupTestKeyVariable = "DESKTOP_AI_COMPANION_STARTUP_TEST_KEY";
+        // The self-test's own branded parent, one per run or case (a GUID follows), as RuntimeHardeningSelfTest names its own.
+        private const string SelfTestRegistryParentPrefix = @"Software\DesktopAICompanion-SelfTest-";
+
+        /// <summary>
+        /// The run-wide startup guard (setref-1207 round 6). A Preferences Apply that posts runAtStartup calls
+        /// StartupRegistration.Set, which writes the user's real HKCU Run key unless DESKTOP_AI_COMPANION_STARTUP_TEST_KEY
+        /// redirects it, and one fixture's all-fields Apply rewrote the real entry. This points the variable at a scratch
+        /// key under a parent this run names, before any case, and checks the redirect is in effect: non-empty and not the
+        /// real Run key's path. The caller runs no case unless it is. Returns the parent, which EndStartupRedirect deletes.
+        /// </summary>
+        private static string BeginStartupRedirect(StringBuilder sb, out string previous, out bool inEffect)
+        {
+            previous = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
+            string parent = SelfTestRegistryParentPrefix + Guid.NewGuid().ToString("N");
+            sb.AppendLine("NOTE: startup registration scratch parent HKCU\\" + parent);
+            Environment.SetEnvironmentVariable(StartupTestKeyVariable, parent + @"\SelfTest\Run");
+            string now = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
+            inEffect = Check(sb, StartupGuardLabel + " ('" + (now ?? "(unset)") + "')", IsScratchStartupKey(now));
+            return parent;
+        }
+
+        /// <summary>Puts the previous redirect back and deletes this run's scratch parent; false if it could not.</summary>
+        private static bool EndStartupRedirect(StringBuilder sb, string parent, string previous)
+        {
+            Environment.SetEnvironmentVariable(StartupTestKeyVariable, previous);
+            return DeleteStartupScratch(sb, parent, "startup registration guard");
+        }
+
+        // Non-empty and not the real Run key's path, compared trimmed and case-insensitively.
+        private static bool IsScratchStartupKey(string redirect)
+        {
+            if (string.IsNullOrWhiteSpace(redirect)) return false;
+            return !string.Equals(redirect.Trim().Trim('\\'), @"Software\Microsoft\Windows\CurrentVersion\Run",
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Deletes a scratch parent this self-test named (the branded prefix and a 32-digit GUID, nothing else)
+        /// and says if any of it is left.</summary>
+        private static bool DeleteStartupScratch(StringBuilder sb, string parent, string label)
+        {
+            string suffix = parent != null && parent.StartsWith(SelfTestRegistryParentPrefix, StringComparison.Ordinal)
+                ? parent.Substring(SelfTestRegistryParentPrefix.Length) : "";
+            if (suffix.Length != 32 || !suffix.All(Uri.IsHexDigit))
+            {
+                sb.AppendLine("EXC: " + label + ": refused to delete '" + parent + "', which this self-test did not name");
+                return false;
+            }
+            try
+            {
+                Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);
+                using (var left = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false))
+                {
+                    if (left == null) return true;
+                    sb.AppendLine("EXC: " + label + ": scratch key HKCU\\" + parent + " was left behind");
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXC: " + label + " cleanup: " + ex.GetType().Name + ": " + ex.Message);
+                return false;
+            }
         }
 
         // Exercise the schema's Load/Save without a window or hardware. Post the three enum
@@ -818,6 +891,21 @@ namespace DesktopAICompanion
             LocalData previous = Program.MyData;
             string library = AppPaths.LibraryOverrideForSelfTest;
             Func<IEnumerable<Plugins.ModuleAdmission>> previousAdmissions = Wpf.OptionsShell.AdmissionsForSelfTest;
+            // Its own startup registration key, apart from the run-wide one (setref-1207 round 6): the all-fields Apply
+            // below posts runAtStartup, and StartupRegistration writes whichever key the redirect names.
+            string startupParent = SelfTestRegistryParentPrefix + Guid.NewGuid().ToString("N");
+            string startupKey = startupParent + @"\SelfTest\Run";
+            string runWideStartupKey = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
+            string isolationLabel = "startup isolation: the " +
+                (kind == IdentityKind.ThrowingNeighbour ? "throwing-neighbour" : kind == IdentityKind.ChangedId ? "changed-id"
+                    : kind == IdentityKind.OwnInfoThrows ? "own-Info-throws" : "no-Info") +
+                " identity case shows Run at startup from its own seeded scratch key";
+            // Never without the run-wide redirect: then even a case that lost its own would not reach the real key.
+            if (!IsScratchStartupKey(runWideStartupKey))
+            {
+                sb.AppendLine("EXC: " + label + ": no run-wide startup redirect is in effect, so the case did not run");
+                return false;
+            }
             LocalData ReadDisk() { return new LocalData(new AppSettingsStore(path, new string[0])); }
             bool ok;
             try
@@ -826,6 +914,11 @@ namespace DesktopAICompanion
                 AppPaths.LibraryOverrideForSelfTest = scratch;
                 LocalData data = Program.MyData = ReadDisk();
                 if (!data.SetTriggerSpeechModule("", silentId)) throw new IOException("Could not seed the saved module.");
+                // Seeded enabled under the current name, pointing at another copy, so a ticked box shows the read went to
+                // this case's key: the run-wide key is empty.
+                using (var run = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(startupKey))
+                    run.SetValue(StartupRegistration.ValueName, @"""C:\fixture\other-copy\DesktopAICompanion.exe""");
+                Environment.SetEnvironmentVariable(StartupTestKeyVariable, startupKey);
                 var admissions = new List<Plugins.ModuleAdmission>();
                 // Admitted before the saved module, so a lookup that reads each module's Info on its way meets it first.
                 if (kind == IdentityKind.ThrowingNeighbour)
@@ -840,6 +933,7 @@ namespace DesktopAICompanion
                 // Each surface's own throw is this case's failure (Preferences or the tray menu could not be built), recorded
                 // as such, so the other surface is still read.
                 string paneShown = "(not built)", trayShown = "(not built)", switches = "", paneThrew = null, trayThrew = null;
+                string startupShown = "(not read)";
                 bool listed = false, switchesLoaded = false, applied = false;
                 try
                 {
@@ -848,6 +942,8 @@ namespace DesktopAICompanion
                         () => new List<CompanionCountEntry>());
                     IReadOnlyDictionary<string, string> shownValues = pane.Load();
                     paneShown = shownValues[module];
+                    string startupValue;
+                    startupShown = shownValues.TryGetValue("runAtStartup", out startupValue) ? startupValue : "(absent)";
                     listed = pane.Schema.Single(f => f.Id == module).Options.Contains(paneShown);
                     switches = string.Join(", ", pane.Schema.Where(f => f.Id.StartsWith("diagMod_", StringComparison.Ordinal))
                         .Select(f => f.Id));
@@ -875,6 +971,8 @@ namespace DesktopAICompanion
                     (paneThrew != null ? "; Preferences threw " + paneThrew : "") + (trayThrew != null ? "; the tray threw " + trayThrew : "") + ")",
                     paneThrew == null && trayThrew == null && paneShown == expected && listed && trayShown == expected &&
                     switches == expectedSwitches && switchesLoaded && applied && kept == silentId);
+                // Whether Apply rewrites the seeded value is not asserted: N-settings-run-at-startup-redirect-01 changes that.
+                ok &= Check(sb, isolationLabel + " (Run at startup shown '" + startupShown + "')", startupShown == "true");
             }
             catch (Exception ex)
             {
@@ -883,6 +981,8 @@ namespace DesktopAICompanion
             }
             finally
             {
+                Environment.SetEnvironmentVariable(StartupTestKeyVariable, runWideStartupKey);
+                if (!DeleteStartupScratch(sb, startupParent, label)) ok = false;
                 Wpf.OptionsShell.AdmissionsForSelfTest = previousAdmissions;
                 Program.MyData = previous;
                 AppPaths.LibraryOverrideForSelfTest = library;
