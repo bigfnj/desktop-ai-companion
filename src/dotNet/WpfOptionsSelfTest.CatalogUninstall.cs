@@ -1058,12 +1058,13 @@ namespace DesktopAICompanion
 
             // A change while the list is read: a record-family file appears once the list is built.
             string setAsideCopy = Path.Combine(staleDir, CatalogTickInstall.RecordFileName + ".damaged");
-            CatalogTickInstall.KeptListedSeam = delegate (string id) { File.WriteAllText(setAsideCopy, "{ appeared while the list was read"); };
+            // A mutant can leave no folder here; the legs then report K2 as failed rather than throw and skip the rest.
+            CatalogTickInstall.KeptListedSeam = delegate (string id) { if (Directory.Exists(staleDir)) File.WriteAllText(setAsideCopy, "{ appeared while the list was read"); };
             string duringShown;
             try { duringShown = clickShowKept(first); }
             finally { CatalogTickInstall.KeptListedSeam = null; }
             bool duringReplaced = first != null && !cardGrid.Children.Contains(first);
-            File.Delete(setAsideCopy);
+            if (File.Exists(setAsideCopy)) File.Delete(setAsideCopy);
             reload.Invoke(pane, null);
             Border second = tombCardOf(keptStale);
 
@@ -1112,7 +1113,7 @@ namespace DesktopAICompanion
             reload.Invoke(pane, null);
             Border mainCard = tombCardOf(keptMain);
             bool mainCardSaid = mainCard != null && TextOf(mainCard).Exists(t => t.IndexOf("“" + keptMain + "” was uninstalled;", StringComparison.Ordinal) >= 0);
-            File.WriteAllBytes(Path.Combine(keptMainDir, "animations.xml"), edited);
+            if (Directory.Exists(keptMainDir)) File.WriteAllBytes(Path.Combine(keptMainDir, "animations.xml"), edited);
             string mainShown = clickShowKept(mainCard);
             bool mainReplaced = mainCard != null && !cardGrid.Children.Contains(mainCard);
             ok &= Check(sb, "catalog uninstall (pane): catfix-1207 K3 a removed-main tombstone card whose animations.xml was put back gives the stale answer, lists nothing and is repainted (" +
@@ -1152,7 +1153,8 @@ namespace DesktopAICompanion
                 CompanionProvenance.HashFile(main) == CompanionProvenance.HashBytes(mainBytes) &&
                 CompanionProvenance.HashFile(Path.Combine(dir, CatalogTickInstall.RecordFileName)) == CompanionProvenance.HashBytes(recordBytes);
 
-            File.Delete(main);
+            // A mutant can remove this folder; each step below then leaves its leg failed rather than throw and skip the rest.
+            if (File.Exists(main)) File.Delete(main);
             reload.Invoke(pane, null);
             Border card = cardOf(id);
             string cardText = card == null ? "no card" : string.Join(" ", TextOf(card).ToArray());
@@ -1167,8 +1169,8 @@ namespace DesktopAICompanion
             // nothing.
             reload.Invoke(pane, null);
             Border folderCard = cardOf(id);
-            Directory.Delete(intent);
-            File.WriteAllText(intent, "{ an intent }");
+            if (Directory.Exists(intent)) Directory.Delete(intent);
+            if (Directory.Exists(dir)) File.WriteAllText(intent, "{ an intent }");
             informed.Clear();
             Button folderShow = buttonNamed(folderCard, "Show what stays");
             if (folderShow != null) folderShow.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
@@ -1179,8 +1181,8 @@ namespace DesktopAICompanion
                 switchedShown == "“" + id + "” changed since its card was shown, so what that card said no longer applies; the list now shows it as it is");
 
             // Control: a real conflict marker beside the same whole record.
-            File.Delete(intent);
-            File.WriteAllText(marker, "conflict");
+            if (File.Exists(intent)) File.Delete(intent);
+            if (Directory.Exists(dir)) File.WriteAllText(marker, "conflict");
             reload.Invoke(pane, null);
             Border markerCard = cardOf(id);
             string markerText = markerCard == null ? "no card" : string.Join(" ", TextOf(markerCard).ToArray());
@@ -1189,7 +1191,7 @@ namespace DesktopAICompanion
             if (markerShow != null) markerShow.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             string markerShown = informed.Count > 0 ? informed[informed.Count - 1] : "nothing shown";
             string kindMarker = CatalogTickInstall.KindOf(id, library).Reason;
-            File.Delete(marker);
+            if (File.Exists(marker)) File.Delete(marker);
 
             // Round 2 (Codex G's review of 5a729810): the expected words are written out here, the file name included, never the
             // production constants.

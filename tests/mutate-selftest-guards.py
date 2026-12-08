@@ -35789,7 +35789,9 @@ CASES += (
         'catalog uninstall (pane): R3 an uninstall that stops part way shows every file it left, the sidecar included',
         'catalog uninstall (pane): A6 a kept file leaves a tombstone card with Clear and Show what was kept',
       # catfix-1207 round 2, measured (runs/o2):
-      "catalog uninstall (pane): catfix-1207 E1 ", "catalog uninstall (pane): catfix-1207 K1 ")),
+      "catalog uninstall (pane): catfix-1207 E1 ", "catalog uninstall (pane): catfix-1207 K1 ",
+      # catfix-1207 round 2, measured (runs/o5):
+      "catalog uninstall (pane): catfix-1207 K2 ", "catalog uninstall (pane): catfix-1207 E2 ", "catalog uninstall (pane): catfix-1207 K3 ", "catalog uninstall (pane): catfix-1207 K4 ", "catalog uninstall (pane): catfix-1207 I1 ", "catalog uninstall (pane): catfix-1207 I2 ", "catalog uninstall (pane): catfix-1207 I3 ")),
     ('bl/c r5 pane: A5 the result dialog has no Copy list',
      os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
      b'            buttons.Children.Add(copy);\n',
