@@ -216,14 +216,13 @@ namespace DesktopAICompanion.Wpf
         private static IEnumerable<KeyValuePair<string, string>> DiagnosticModuleFieldIds()
         {
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            IReadOnlyList<DesktopAICompanion.Modules.IModule> loaded = null;
-            try { loaded = Program.Mainthread != null ? Program.Mainthread.LoadedModules : null; }
-            catch (Exception) { loaded = null; }
-            if (loaded == null) yield break;
-            foreach (var m in loaded)
+            foreach (DesktopAICompanion.Plugins.ModuleAdmission admission in AdmissionsSnapshot())
             {
-                if (m == null || m.Info == null) continue;
-                string id = (m.Info.Id ?? "").Trim();
+                if (admission == null) continue;
+                // The id the loader admitted the module as, never its live Info (codexg's round-4 delta review): no
+                // module's getter is read, so one that throws cannot stop Preferences building or loading, and a
+                // module that changes its live id keeps the switch its log lines are filed under.
+                string id = (admission.Id ?? "").Trim();
                 if (id.Length == 0 || !seen.Add(id)) continue;
                 yield return new KeyValuePair<string, string>(ModuleFieldPrefix + id, id);
             }
@@ -313,7 +312,7 @@ namespace DesktopAICompanion.Wpf
         /// <summary>
         /// The muted-module list to persist: what this page shows, PLUS whatever it cannot show.
         ///
-        /// <see cref="DiagnosticModuleFieldIds"/> walks LoadedModules, so a module that is installed
+        /// <see cref="DiagnosticModuleFieldIds"/> walks the admitted modules, so a module that is installed
         /// but whose Init threw contributes no field at all. Rebuilding the whole string from the
         /// fields alone therefore DROPPED that module's mute, silently, on any Apply the user pressed
         /// for an unrelated reason -- and once the module was repaired its log lines came back on with
@@ -981,24 +980,36 @@ namespace DesktopAICompanion.Wpf
         private static IEnumerable<KeyValuePair<string, string>> TriggerSpeechResponders()
         {
             DesktopAICompanion.Plugins.CompanionHost host = Program.Mainthread != null ? Program.Mainthread.Host : null;
-            if (host == null) yield break;
+            if (host == null) return Enumerable.Empty<KeyValuePair<string, string>>();
+            return ResponderNames(host.PokeResponderModuleIds, AdmissionsSnapshot());
+        }
 
-            // Module id -> display name, for the modules currently loaded.
-            var displayNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            try
-            {
-                foreach (DesktopAICompanion.Modules.IModule m in Program.Mainthread.LoadedModules)
-                    if (m != null && m.Info != null && !string.IsNullOrEmpty(m.Info.Id))
-                        displayNames[m.Info.Id] = string.IsNullOrWhiteSpace(m.Info.Name) ? m.Info.Id : m.Info.Name;
-            }
-            catch { }
-
-            foreach (string moduleId in host.PokeResponderModuleIds)
+        /// <summary>
+        /// Each speech responder's module id and display name: the name of the module admitted under that id, else the id
+        /// (codexg's round-4 delta review). Named one responder at a time through <see cref="AdmittedModuleName"/>, which
+        /// reads only that module's Info and catches its own getter, so a module whose getter throws costs only its own
+        /// name. Reading every module's Info first under one catch dropped the names of every responder after it.
+        /// </summary>
+        internal static List<KeyValuePair<string, string>> ResponderNames(IEnumerable<string> responderIds,
+            IEnumerable<DesktopAICompanion.Plugins.ModuleAdmission> admissions)
+        {
+            List<DesktopAICompanion.Plugins.ModuleAdmission> admitted =
+                (admissions ?? Enumerable.Empty<DesktopAICompanion.Plugins.ModuleAdmission>()).ToList();
+            var named = new List<KeyValuePair<string, string>>();
+            foreach (string moduleId in responderIds ?? Enumerable.Empty<string>())
             {
                 if (string.IsNullOrEmpty(moduleId)) continue;
-                string name;
-                yield return new KeyValuePair<string, string>(moduleId, displayNames.TryGetValue(moduleId, out name) ? name : moduleId);
+                string name = AdmittedModuleName(moduleId, admitted);
+                named.Add(new KeyValuePair<string, string>(moduleId, name ?? moduleId));
             }
+            return named;
+        }
+
+        /// <summary>The running host's admissions, or the self-test's stand-in, as a list; empty when they cannot be read.</summary>
+        private static List<DesktopAICompanion.Plugins.ModuleAdmission> AdmissionsSnapshot()
+        {
+            try { return (HostAdmissions() ?? Enumerable.Empty<DesktopAICompanion.Plugins.ModuleAdmission>()).ToList(); }
+            catch (Exception) { return new List<DesktopAICompanion.Plugins.ModuleAdmission>(); }
         }
 
         /// <summary>The Preferences pane's action buttons: choosing / clearing the notification sound, the

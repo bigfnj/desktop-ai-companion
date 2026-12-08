@@ -40778,9 +40778,14 @@ CASES += (
      # Declared by setref-1207 R3 (cold review codexg, integration audit): WRONG on ecf115c9 (run r6b) because the V04
      # setup threw on the unlisted label; with that throw limited to the map registrations, these are this branch's
      # newer wording cases reaching the same mutant (run r7b).
+     # setref-1207 R5: the four loaded-module identity cases now require the shown entry among the field's options.
      ("V04 missing module is a selectable option even on a display-name collision",
       "trigger speech: a saved module that is installed but has no responder is shown as installed and keeps its ID",
-      "trigger speech: a saved module that is not loaded is shown as not loaded and keeps its ID")),
+      "trigger speech: a saved module that is not loaded is shown as not loaded and keeps its ID",
+      "loaded module identity: a loaded module without a responder stays installed in the tray and Preferences when an unrelated module's Info getter throws",
+      "loaded module identity: a loaded module without a responder whose live Info id changed stays installed in the tray and Preferences",
+      "loaded module identity: a loaded module without a responder whose own Info getter throws is named by its admitted id in the tray and Preferences",
+      "loaded module identity: a loaded module without a responder and with no Info is named by its admitted id in the tray and Preferences")),
     ("w2-hostrt-b: missing module displays the default label", PREFERENCES_SHELL,
      b'd["triggerSpeech"] = shownModule = speechModuleToLabel.TryGetValue(savedModule ?? "", out savedLabel)',
      b'd["triggerSpeech"] = shownModule = speechModuleToLabel.TryGetValue(savedModule ?? "", out savedLabel) && !string.Equals(savedLabel, savedModule + " (not loaded)", StringComparison.Ordinal)',
@@ -41772,10 +41777,12 @@ CASES += (
      b"                    : savedModule + \" (not loaded)\";\n",
      b"                string missing = savedModule + \" (not loaded)\";\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     # setref-1207 R4: the two loaded-module identity cases read this field through the same check.
+     # setref-1207 R4 and R5: the four loaded-module identity cases read this field through the same check.
      ("trigger speech: a saved module that is installed but has no responder is shown as installed and keeps its ID",
       "loaded module identity: a loaded module without a responder stays installed in the tray and Preferences when an unrelated module's Info getter throws",
-      "loaded module identity: a loaded module without a responder whose live Info id changed stays installed in the tray and Preferences")),
+      "loaded module identity: a loaded module without a responder whose live Info id changed stays installed in the tray and Preferences",
+      "loaded module identity: a loaded module without a responder whose own Info getter throws is named by its admitted id in the tray and Preferences",
+      "loaded module identity: a loaded module without a responder and with no Info is named by its admitted id in the tray and Preferences")),
     # N-pane-uninstall-sibling-refusal-context-01: each refusal site of the sibling ownership check gives its bare reason
     # again; each must fail only its own pane check. N-pane-uninstall-missing-card-refresh-01: the early return without the
     # refresh comes back, and the stale card stays.
@@ -41878,7 +41885,11 @@ SETREF_1207_UNREADABLE = (
 SETREF_1207_IDENTITY = (
     "loaded module identity: a loaded module without a responder stays installed in the tray and Preferences when an unrelated module's Info getter throws",
     "loaded module identity: a loaded module without a responder whose live Info id changed stays installed in the tray and Preferences",
+    # Round 5: the module's own metadata, which names it by its admitted id.
+    "loaded module identity: a loaded module without a responder whose own Info getter throws is named by its admitted id in the tray and Preferences",
+    "loaded module identity: a loaded module without a responder and with no Info is named by its admitted id in the tray and Preferences",
 )
+SETREF_1207_RESPONDER = "loaded module identity: a speech responder after a module whose Info getter throws keeps its own name"
 CASES += (
     ("setref-1207: N-settings-unreadable-refusal-01 the store's refusal drops the unreadable file's name",
      SETREF_1207_STORE,
@@ -41941,8 +41952,8 @@ CASES += (
      # The test stays, emptied, so loadedName is still read and the mutant builds under warnings-as-errors.
      b"                if (loadedName != null) { }\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     ("tray speech: a saved module that is installed but has no responder is labelled installed and keeps its ID",
-      SETREF_1207_IDENTITY[0], SETREF_1207_IDENTITY[1])),
+     ("tray speech: a saved module that is installed but has no responder is labelled installed and keeps its ID",) +
+     SETREF_1207_IDENTITY),
     ("setref-1207: N-tray-trigger-speech-installed-01 the tray calls a module that is not loaded not installed again",
      SETREF_1207_TRAY,
      b' not loaded",\n',
@@ -42034,7 +42045,8 @@ CASES += (
      b"                if (admitted == null || !string.Equals(admitted.Id, moduleId, StringComparison.OrdinalIgnoreCase)) continue;\n",
      b"                if (admitted == null || admitted.Module.Info == null || !string.Equals(admitted.Id, moduleId, StringComparison.OrdinalIgnoreCase)) continue;\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     SETREF_1207_IDENTITY[0]),
+     # R5: the saved module's own throwing or missing Info meets the same filter, and so do the responder names.
+     (SETREF_1207_IDENTITY[0], SETREF_1207_IDENTITY[2], SETREF_1207_IDENTITY[3], SETREF_1207_RESPONDER)),
     # 398: the admitted module is matched again on its live Info.Id, so a module whose live id changed reads not loaded.
     ("setref-1207: R4 the loaded-module lookup requires the live Info id",
      PREFERENCES_SHELL,
@@ -42042,7 +42054,8 @@ CASES += (
      b"                    if (info == null || !string.Equals(info.Id, admitted.Id, StringComparison.OrdinalIgnoreCase)) return null;\n"
      b"                    name = info.Name;\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     SETREF_1207_IDENTITY[1]),
+     # R5: a module with no Info fails the same live-id requirement.
+     (SETREF_1207_IDENTITY[1], SETREF_1207_IDENTITY[3])),
     # 267: each real caller's line suppressed only when the settings file refused the write; the formatter is untouched,
     # so only a test that captures what the caller delivered fails.
     ("setref-1207: R4 the mix save logs nothing on a refused write",
@@ -42057,6 +42070,55 @@ CASES += (
      b"                if (!persisted && Program.MyData.LastSaveRefusal == null) AddDebugInfo(DEBUG_TYPE.warning, Program.MyData.DescribeSaveFailureSince(persistWarning, commitAttemptsBefore));\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
      SETREF_1207_UNREADABLE[15]),
+    # ---- round 5 (codexg's round-4 delta review) ----
+    # 267: the staged-pet catch's line suppressed only when the settings file refused the write; its text, the helper and
+    # the source order stay, so only the real LoadNewXMLFromString run fails.
+    ("setref-1207: R5 the staged-pet catch logs nothing on a refused write",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b'                AddDebugInfo(DEBUG_TYPE.error, "Could not activate the staged pet: " + ex.Message);\n',
+     b'                if (Program.MyData.LastSaveRefusal == null) AddDebugInfo(DEBUG_TYPE.error, "Could not activate the staged pet: " + ex.Message);\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[16]),
+    # 398: the diagnostic module switches read each admitted module's Info again, so a throwing getter (a neighbour's or
+    # the module's own) stops Preferences building.
+    ("setref-1207: R5 the diagnostic module switches read each module's Info",
+     PREFERENCES_SHELL,
+     b'                string id = (admission.Id ?? "").Trim();\n',
+     b'                if (admission.Module != null) GC.KeepAlive(admission.Module.Info);\n'
+     b'                string id = (admission.Id ?? "").Trim();\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     (SETREF_1207_IDENTITY[0], SETREF_1207_IDENTITY[2])),
+    # 398: the switches keyed by the live Info id again, falling back to the admitted id only when that throws, so only a
+    # changed live id is caught.
+    ("setref-1207: R5 the diagnostic module switches take the live Info id",
+     PREFERENCES_SHELL,
+     b'                string id = (admission.Id ?? "").Trim();\n',
+     b'                string id;\n'
+     b'                try { id = (admission.Module.Info.Id ?? "").Trim(); }\n'
+     b'                catch (Exception) { id = (admission.Id ?? "").Trim(); }\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_IDENTITY[1]),
+    # 398: responder names read every admitted module's Info under one catch again, so one throw drops every later name.
+    ("setref-1207: R5 responder names read every module's Info under one catch",
+     PREFERENCES_SHELL,
+     b"                string name = AdmittedModuleName(moduleId, admitted);\n",
+     b"                string name;\n"
+     b"                try\n"
+     b"                {\n"
+     b"                    foreach (DesktopAICompanion.Plugins.ModuleAdmission every in admitted)\n"
+     b"                        if (every != null && every.Module != null) GC.KeepAlive(every.Module.Info);\n"
+     b"                    name = AdmittedModuleName(moduleId, admitted);\n"
+     b"                }\n"
+     b"                catch (Exception) { name = null; }\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_RESPONDER),
+    # 398: a matched module with no usable name gives no name, instead of its admitted id.
+    ("setref-1207: R5 a matched module without a name is not named by its admitted id",
+     PREFERENCES_SHELL,
+     b"                return string.IsNullOrWhiteSpace(name) ? admitted.Id : name;\n",
+     b"                return name;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     (SETREF_1207_IDENTITY[2], SETREF_1207_IDENTITY[3])),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

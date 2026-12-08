@@ -163,10 +163,13 @@ namespace DesktopAICompanion
             bool deleteLeg = CorruptPrimaryLeg(sb, copyFails: false);
             bool unreadable = UnreadableRefusalCases(sb);
             bool traySpeech = TraySpeechInstalledCase(sb);
-            bool throwingNeighbour = LoadedModuleIdentityCase(sb, throwingNeighbour: true);
-            bool changedId = LoadedModuleIdentityCase(sb, throwingNeighbour: false);
+            bool throwingNeighbour = LoadedModuleIdentityCase(sb, IdentityKind.ThrowingNeighbour);
+            bool changedId = LoadedModuleIdentityCase(sb, IdentityKind.ChangedId);
+            bool ownInfoThrows = LoadedModuleIdentityCase(sb, IdentityKind.OwnInfoThrows);
+            bool ownInfoMissing = LoadedModuleIdentityCase(sb, IdentityKind.OwnInfoMissing);
+            bool responderNames = ResponderNamesCase(sb);
             return ok && speakerCase && deviceCase && noDeviceCase && silentModule && copyLeg && deleteLeg && unreadable && traySpeech &&
-                throwingNeighbour && changedId;
+                throwingNeighbour && changedId && ownInfoThrows && ownInfoMissing && responderNames;
         }
 
         internal const string UnreadableApplyLabel = "unreadable refusal: Preferences Apply names the unreadable settings file";
@@ -352,11 +355,10 @@ namespace DesktopAICompanion
                     return pane.StatusTextForSelfTest;
                 }, named: false);
             // The debug-window routes (the lead's ruling: the Shift-start debug window is on screen). The two tray routes run
-            // their real code through ForSelfTest wrappers that return the line logged. The mix save and the startup commit
-            // run their real StartUp caller, and the line read is the one AddDebugInfo recorded (its self-test sink), so a
-            // caller that stops delivering it fails (codexg's round-3 delta review). The staged-pet write composes its line
-            // in a StartUp helper driven after the same write: its caller needs a tray icon to reach the write, and a
-            // hardening assertion holds that caller to the helper.
+            // their real code through ForSelfTest wrappers that return the line logged. The mix save, the startup commit and
+            // the staged-pet write run their real StartUp caller, and the line read is the one AddDebugInfo recorded (its
+            // self-test sink), so a caller that stops delivering it fails (codexg's round-3 and round-4 delta reviews). The
+            // staged pet's caller runs on a bare host whose tray icon is headless, so it reaches its write with nothing shown.
             ok &= UnreadableCase(sb, UnreadableTraySpeechLabel, "Could not save the tray speech settings.", (data, scratch) =>
                 // As the tray's source item saves it (ContextMenus.BuildSpeechSourceMenu: child.Click).
                 ContextMenus.SavePetSpeechForSelfTest(d => d.SetTriggerSpeechModule("", "fixture-module")) ?? "(the save succeeded)");
@@ -398,10 +400,27 @@ namespace DesktopAICompanion
             ok &= UnreadableCase(sb, UnreadableStagedPetLabel, "Could not activate the staged pet: " + StartUp.StagedPetSaveFailure,
                 (data, scratch) =>
                 {
-                    // As LoadNewXMLFromString stages a pet: TrySetPetAssets, then the IOException its catch logs.
-                    int before = data.SaveAttempts;
-                    if (data.TrySetPetAssets("<animations/>", "", "", "")) return "the staged pet was saved";
-                    return "Could not activate the staged pet: " + StartUp.StagedPetSaveFailureText(data, before);
+                    // LoadNewXMLFromString itself: the built-in companion's own XML stages, its write meets the damaged
+                    // file, and its catch logs the refusal and rolls back. The active animation binding is put back.
+                    Xml previousActive = Animations.Xml;
+                    try
+                    {
+                        int before = data.SaveAttempts;
+                        string state = null;
+                        string line = RecordedLine(StartUp.DEBUG_TYPE.error, "Could not activate the staged pet: ",
+                            () => state = StartUp.StageRefusedPetForSelfTest(Properties.Resources.animations));
+                        const string rolledBack = "returned False; timer as before True; host companion untouched True; " +
+                            "active binding released True; balloons 0";
+                        if (state != rolledBack) return "the staged load: " + state;
+                        if (data.SaveAttempts == before || string.IsNullOrEmpty(data.LastSaveRefusal))
+                            return "the staged pet's write was not refused (" + (data.SaveAttempts - before) + " write(s))";
+                        string exact = "Could not activate the staged pet: " + StartUp.StagedPetSaveFailureText(data, before);
+                        return line == exact ? line : "recorded '" + line + "', expected '" + exact + "'";
+                    }
+                    finally
+                    {
+                        typeof(Animations).GetProperty(nameof(Animations.Xml)).SetValue(null, previousActive);
+                    }
                 });
             // Review finding 6: the settings window's Apply on a pane that fails without a host write, while a worker (the
             // catalog check's SetPetUpdateResult) makes a refused write between the window's count and its read.
@@ -729,6 +748,46 @@ namespace DesktopAICompanion
             "loaded module identity: a loaded module without a responder stays installed in the tray and Preferences when an unrelated module's Info getter throws";
         internal const string AdmittedChangedIdLabel =
             "loaded module identity: a loaded module without a responder whose live Info id changed stays installed in the tray and Preferences";
+        internal const string AdmittedOwnInfoThrowsLabel =
+            "loaded module identity: a loaded module without a responder whose own Info getter throws is named by its admitted id in the tray and Preferences";
+        internal const string AdmittedOwnInfoMissingLabel =
+            "loaded module identity: a loaded module without a responder and with no Info is named by its admitted id in the tray and Preferences";
+        internal const string ResponderNamesLabel =
+            "loaded module identity: a speech responder after a module whose Info getter throws keeps its own name";
+
+        private enum IdentityKind { ThrowingNeighbour, ChangedId, OwnInfoThrows, OwnInfoMissing }
+
+        /// <summary>
+        /// codexg's round-4 delta review: the speech responders' display names were read from every module's live Info under
+        /// one catch, so a module whose getter throws dropped the names of every responder after it. Named through the real
+        /// OptionsShell.ResponderNames with a hostile admission list: the throwing module's responder falls back to its
+        /// admitted id, and the responder after it keeps its name.
+        /// </summary>
+        private static bool ResponderNamesCase(StringBuilder sb)
+        {
+            try
+            {
+                var admissions = new List<Plugins.ModuleAdmission> {
+                    new Plugins.ModuleAdmission { Module = new ThrowingInfoFixtureModule(), Id = "first-module" },
+                    new Plugins.ModuleAdmission { Module = new FixedInfoFixtureModule("second-module", "Second Module"), Id = "second-module" } };
+                string shown;
+                try
+                {
+                    List<KeyValuePair<string, string>> named =
+                        Wpf.OptionsShell.ResponderNames(new[] { "first-module", "second-module" }, admissions);
+                    shown = string.Join(", ", named.Select(p => p.Key + "=" + p.Value));
+                }
+                // The naming's own throw is this case's failure: no responder could be named.
+                catch (Exception ex) { shown = "threw " + ex.GetType().Name + ": " + ex.Message; }
+                return Check(sb, ResponderNamesLabel + " (" + shown + ")",
+                    shown == "first-module=first-module, second-module=Second Module");
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXC: " + ResponderNamesLabel + ": " + ex.GetType().Name + ": " + ex.Message);
+                return false;
+            }
+        }
 
         /// <summary>
         /// N-tray-trigger-speech-installed-01, codexg's round-3 delta review. The tray and Preferences decide "loaded" through
@@ -736,14 +795,24 @@ namespace DesktopAICompanion
         /// module whose getter throws made a loaded module read "not loaded", and so did a module whose live Info.Id is no
         /// longer the id it was admitted with. Both surfaces here go through the real lookup (no loaded-module seam), with
         /// the host's admissions stood in: the saved module is admitted, registers no responder, and must read as installed
-        /// in the Preferences field and the tray's first item, its saved id kept.
+        /// in the Preferences field and the tray's first item, its saved id kept. Round 4 (codexg's round-4 delta review):
+        /// the same list also reaches the pane's diagnostic module switches, built and loaded as Preferences builds them,
+        /// which must be keyed by the admitted ids; the shown entry must be one of the field's options, and an Apply of
+        /// everything Load showed must leave the saved module alone. The module's own Info throwing, or missing, names it
+        /// by its admitted id.
         /// </summary>
-        private static bool LoadedModuleIdentityCase(StringBuilder sb, bool throwingNeighbour)
+        private static bool LoadedModuleIdentityCase(StringBuilder sb, IdentityKind kind)
         {
             const string module = "triggerSpeech", silentId = "silent-module";
+            bool named = kind == IdentityKind.ThrowingNeighbour || kind == IdentityKind.ChangedId;
             // Written here, not taken from OptionsShell.TriggerSpeechSilentSuffix.
-            const string expected = "Silent Module (installed, does not answer a right-click)";
-            string label = throwingNeighbour ? AdmittedThrowingNeighbourLabel : AdmittedChangedIdLabel;
+            string expected = (named ? "Silent Module" : silentId) + " (installed, does not answer a right-click)";
+            string label = kind == IdentityKind.ThrowingNeighbour ? AdmittedThrowingNeighbourLabel
+                : kind == IdentityKind.ChangedId ? AdmittedChangedIdLabel
+                : kind == IdentityKind.OwnInfoThrows ? AdmittedOwnInfoThrowsLabel : AdmittedOwnInfoMissingLabel;
+            // The diagnostic switches' field ids, written here: one per admitted id, in admission order.
+            string expectedSwitches = kind == IdentityKind.ThrowingNeighbour
+                ? "diagMod_unrelated-module, diagMod_silent-module" : "diagMod_silent-module";
             var scratch = Path.Combine(Path.GetTempPath(), "dp-pref-admitted-" + Guid.NewGuid().ToString("N"));
             var path = Path.Combine(scratch, "settings.json");
             LocalData previous = Program.MyData;
@@ -759,30 +828,53 @@ namespace DesktopAICompanion
                 if (!data.SetTriggerSpeechModule("", silentId)) throw new IOException("Could not seed the saved module.");
                 var admissions = new List<Plugins.ModuleAdmission>();
                 // Admitted before the saved module, so a lookup that reads each module's Info on its way meets it first.
-                if (throwingNeighbour)
+                if (kind == IdentityKind.ThrowingNeighbour)
                     admissions.Add(new Plugins.ModuleAdmission { Module = new ThrowingInfoFixtureModule(), Id = "unrelated-module" });
-                admissions.Add(new Plugins.ModuleAdmission
-                {
-                    Module = new FixedInfoFixtureModule(throwingNeighbour ? silentId : "renamed-module", "Silent Module"),
-                    Id = silentId,
-                });
+                IModule saved = kind == IdentityKind.OwnInfoThrows ? new ThrowingInfoFixtureModule()
+                    : kind == IdentityKind.OwnInfoMissing ? (IModule)new NoInfoFixtureModule()
+                    : new FixedInfoFixtureModule(kind == IdentityKind.ChangedId ? "renamed-module" : silentId, "Silent Module");
+                admissions.Add(new Plugins.ModuleAdmission { Module = saved, Id = silentId });
                 Wpf.OptionsShell.AdmissionsForSelfTest = () => admissions;
                 var responders = new List<KeyValuePair<string, string>> {
                     new KeyValuePair<string, string>("speaking-module", "Speaking Module") };
-                var pane = Wpf.OptionsShell.BuildPreferencesPane(new KeyValuePair<string, string>[0], () => responders, null,
-                    () => new List<CompanionCountEntry>());
-                string paneShown = pane.Load()[module];
-                List<string> labels;
-                Dictionary<string, string> labelToModule, moduleToLabel;
-                Wpf.OptionsShell.BuildTriggerSpeechOptions(out labels, out labelToModule, out moduleToLabel, null, () => responders);
-                System.Windows.Forms.ToolStripMenuItem menu =
-                    ContextMenus.BuildSpeechSourceMenuForSelfTest("All companions", "", labels, labelToModule, moduleToLabel, null);
-                var first = menu.DropDownItems.Count > 0 ? menu.DropDownItems[0] as System.Windows.Forms.ToolStripMenuItem : null;
-                string trayShown = first != null ? first.Text ?? "" : "(none)";
-                ContextMenus.DisposeItemTree(menu);
+                // Each surface's own throw is this case's failure (Preferences or the tray menu could not be built), recorded
+                // as such, so the other surface is still read.
+                string paneShown = "(not built)", trayShown = "(not built)", switches = "", paneThrew = null, trayThrew = null;
+                bool listed = false, switchesLoaded = false, applied = false;
+                try
+                {
+                    // Built as Preferences builds it: its diagnostic module switches read the same stood-in admissions.
+                    var pane = Wpf.OptionsShell.BuildPreferencesPane(new KeyValuePair<string, string>[0], () => responders, null,
+                        () => new List<CompanionCountEntry>());
+                    IReadOnlyDictionary<string, string> shownValues = pane.Load();
+                    paneShown = shownValues[module];
+                    listed = pane.Schema.Single(f => f.Id == module).Options.Contains(paneShown);
+                    switches = string.Join(", ", pane.Schema.Where(f => f.Id.StartsWith("diagMod_", StringComparison.Ordinal))
+                        .Select(f => f.Id));
+                    switchesLoaded = pane.Schema.Where(f => f.Id.StartsWith("diagMod_", StringComparison.Ordinal))
+                        .All(f => shownValues.ContainsKey(f.Id));
+                    // Apply posts every field as Load showed it.
+                    applied = pane.Save(shownValues);
+                }
+                catch (Exception ex) { paneThrew = ex.GetType().Name + ": " + ex.Message; }
+                try
+                {
+                    List<string> labels;
+                    Dictionary<string, string> labelToModule, moduleToLabel;
+                    Wpf.OptionsShell.BuildTriggerSpeechOptions(out labels, out labelToModule, out moduleToLabel, null, () => responders);
+                    System.Windows.Forms.ToolStripMenuItem menu =
+                        ContextMenus.BuildSpeechSourceMenuForSelfTest("All companions", "", labels, labelToModule, moduleToLabel, null);
+                    var first = menu.DropDownItems.Count > 0 ? menu.DropDownItems[0] as System.Windows.Forms.ToolStripMenuItem : null;
+                    trayShown = first != null ? first.Text ?? "" : "(none)";
+                    ContextMenus.DisposeItemTree(menu);
+                }
+                catch (Exception ex) { trayThrew = ex.GetType().Name + ": " + ex.Message; }
                 string kept = ReadDisk().GetTriggerSpeechModule("");
-                ok = Check(sb, label + " (Preferences '" + paneShown + "', tray '" + trayShown + "', kept '" + kept + "')",
-                    paneShown == expected && trayShown == expected && kept == silentId);
+                ok = Check(sb, label + " (Preferences '" + paneShown + "' listed " + listed + ", tray '" + trayShown +
+                    "', diagnostic switches [" + switches + "] loaded " + switchesLoaded + ", Apply " + applied + ", kept '" + kept + "'" +
+                    (paneThrew != null ? "; Preferences threw " + paneThrew : "") + (trayThrew != null ? "; the tray threw " + trayThrew : "") + ")",
+                    paneThrew == null && trayThrew == null && paneShown == expected && listed && trayShown == expected &&
+                    switches == expectedSwitches && switchesLoaded && applied && kept == silentId);
             }
             catch (Exception ex)
             {
@@ -805,6 +897,14 @@ namespace DesktopAICompanion
         private sealed class ThrowingInfoFixtureModule : IModule
         {
             public ModuleInfo Info { get { throw new InvalidOperationException("metadata getter fails (loaded-module identity fixture)"); } }
+            public void Init(IHost host) { }
+            public void Shutdown() { }
+        }
+
+        /// <summary>An admitted module whose Info is null.</summary>
+        private sealed class NoInfoFixtureModule : IModule
+        {
+            public ModuleInfo Info { get { return null; } }
             public void Init(IHost host) { }
             public void Shutdown() { }
         }
