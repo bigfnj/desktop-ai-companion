@@ -2126,6 +2126,7 @@ namespace DesktopAICompanion.Wpf
                     try
                     {
                         Reload();
+                        _seams.BeforeInstallRedrawListing?.Invoke();
                         RenderAvailable(DiffNew());
                     }
                     catch (Exception ex)
@@ -2248,6 +2249,10 @@ namespace DesktopAICompanion.Wpf
         /// --wpf-options-selftest): the running host's failures, shipped. Null in a probe that sets none: no module failed.</summary>
         internal Func<string, DesktopAICompanion.Plugins.ModuleLoadFailure> LoadFailure;
         internal Func<IReadOnlyDictionary<string, string>> RemovalNotices;
+        /// <summary>--wpf-options-selftest's seam (N-modules-install-redraw-unguarded-01, round 2): runs after an Install's or a
+        /// Reinstall's last Reload, whose own listings (the list and Update all's offers) have then succeeded, and before the
+        /// last listing, DiffNew's, where the self-test refuses the listing so that one alone fails. Null in the app.</summary>
+        internal Action BeforeInstallRedrawListing;
         /// <summary>Whether the .NET runtime folder this process loaded from is gone (N-host-module-update-runtime-01): the
         /// folder of the core library, shipped. Null in a probe that sets none: the runtime is where it was.</summary>
         internal Func<bool> RuntimeFolderGone;

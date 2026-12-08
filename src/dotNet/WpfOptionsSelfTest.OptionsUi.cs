@@ -1762,12 +1762,14 @@ namespace DesktopAICompanion
         /// outside any catch, so a modules folder that passed Directory.Exists and then refused its listing faulted the async
         /// click handler, and the app exited through LastChance with code 70, after a reinstall had been published or an install
         /// placed. The real method, awaited (by reflection, so the Task's fault is observed and not posted to the dispatcher),
-        /// through the pane seams with a populated catalog. List Folder is denied on the probe's modules folder from the
-        /// UpdateNotices read INSIDE the finally's Reload, which comes after that Reload has listed the folder, so Reload
-        /// finishes and only DiffNew's listing fails; the restart question arms it, so the earlier listings are untouched. A
-        /// declined-restart Reinstall and a fresh Install whose payload holds a discoverable module DLL each complete without
-        /// fault, keep what they published or placed, ask the restart question exactly once, and say the listing failed. The
-        /// denial throws UnauthorizedAccessException, so a guard narrowed to IOException fails both as well.
+        /// through the pane seams with a populated catalog. List Folder is denied on the probe's modules folder through the
+        /// pane's BeforeInstallRedrawListing seam (round 2), which runs after the finally's Reload has finished, its own two
+        /// listings (the list, and Update all's offers in RefreshUpdateAllButton) included, and before DiffNew's: that last
+        /// listing alone is refused. Round 1 denied it from inside Reload, where Update all's offers listing failed as well and
+        /// was swallowed. A declined-restart Reinstall and a fresh Install whose payload holds a discoverable module DLL each
+        /// complete without fault, keep what they published or placed, ask the restart question exactly once, and say the
+        /// listing failed; the hook ran once, the folder was listable before it and refused after it. The denial throws
+        /// UnauthorizedAccessException, so a guard narrowed to IOException fails both as well.
         /// </summary>
         private static bool ModulesPaneInstallRedrawGuarded(StringBuilder sb)
         {
@@ -1807,17 +1809,18 @@ namespace DesktopAICompanion
             else probe.Available(id, name, "2.0.0");
             var folder = new DirectoryInfo(probe.ModulesRoot);
             System.Security.AccessControl.FileSystemAccessRule denyListing = null;
-            bool armed = false;
-            int reads = 0, deniedAtRead = 0;
+            int hooks = 0;
+            bool listableBefore = false;
             probe.Answer = delegate (string caption, string text)
             {
-                if (caption == "Restart required") armed = true;
                 return false;   // the restart declined; no other question is asked on this path
             };
-            probe.WhenNoticesRead = delegate
+            probe.BeforeRedrawListing = delegate
             {
-                reads++;
-                if (!armed || denyListing != null) return;
+                hooks++;
+                if (denyListing != null) return;
+                try { Directory.GetDirectories(probe.ModulesRoot); listableBefore = true; }
+                catch (UnauthorizedAccessException) { listableBefore = false; }
                 using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
                 {
                     denyListing = new System.Security.AccessControl.FileSystemAccessRule(identity.User,
@@ -1827,7 +1830,6 @@ namespace DesktopAICompanion
                     acl.AddAccessRule(denyListing);
                     folder.SetAccessControl(acl);
                 }
-                deniedAtRead = reads;
             };
             probe.Build();
             string fault = "not run";
@@ -1855,12 +1857,12 @@ namespace DesktopAICompanion
             bool kept = reinstall
                 ? probe.MarkedAre(id) && probe.StagedHolds(id, name, "2.0.0")
                 : File.Exists(Path.Combine(probe.ModulesRoot, id, name + ".dll"));
-            string got = fault + ", denied at read " + deniedAtRead + ", listing denied " + listingDenied + ", kept " + kept +
+            string got = fault + ", hook runs " + hooks + ", listable before " + listableBefore + ", listing denied " + listingDenied + ", kept " + kept +
                 ", restart questions " + probe.RestartQuestions() + ", status \"" + status + "\"";
             return Check(sb, (reinstall
                     ? "modfix-redraw: a declined-restart Reinstall whose last listing is refused completes, keeps its published payload and says the listing failed ("
                     : "modfix-redraw: a fresh Install whose last listing is refused completes, keeps the installed folder and says the listing failed (") + got + ")",
-                fault == "completed" && deniedAtRead > 0 && listingDenied && kept && probe.RestartQuestions() == 1 &&
+                fault == "completed" && hooks == 1 && listableBefore && listingDenied && kept && probe.RestartQuestions() == 1 &&
                 status.Contains("Couldn't list the modules again: ") && !status.Contains("Couldn't list modules: "));
         }
     }

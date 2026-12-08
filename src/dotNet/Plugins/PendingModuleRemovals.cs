@@ -691,9 +691,9 @@ namespace DesktopAICompanion.Plugins
         /// after it was recorded; every start finishes the outstanding ones (HostCredentialStore.CompleteRevocations), and
         /// keeps an answer given after the revocation, which carries the revocation's generation.
         /// </summary>
-        private static void CompleteRevocations(string grantsDirectory, Action<string> log, ICollection<string> uninstallPending)
+        private static void CompleteRevocations(string grantsDirectory, Action<string> log, HostCredentialStore.UninstallsSeen seen)
         {
-            HostCredentialStore.CompleteRevocations(grantsDirectory, log, uninstallPending);
+            HostCredentialStore.CompleteRevocations(grantsDirectory, log, seen);
         }
 
         /// <summary>Whether "&lt;folder&gt;&lt;suffix&gt;" fits in one path component (255 characters), and so can be on disk
@@ -741,15 +741,17 @@ namespace DesktopAICompanion.Plugins
             string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure,
             string grantsDirectory, Action afterRemovalsForSelfTest)
         {
-            // The identities whose revocation this start recorded and whose removal then failed (N-modules-revocation-log-early-01):
-            // their forget below is logged as an uninstall still pending, never as one done.
-            var uninstallPending = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // WHAT THIS START SAW OF ITS UNINSTALLS (N-modules-revocation-log-early-01, rounds 1 and 2), for the forget's log line
+            // below: null unless the marker was read under its lease, and then the identities of the lines kept for the next
+            // start and of the folders removed now. A start that never read it (unreadable, its lease another copy's or not to be
+            // had, unreadable under the lease) does not know which uninstalls wait, so its forget claims none either way.
+            HostCredentialStore.UninstallsSeen seen;
             IReadOnlyList<string> unfinished = RemovePending(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed,
-                reportFailure, grantsDirectory, uninstallPending);
+                reportFailure, grantsDirectory, out seen);
             if (afterRemovalsForSelfTest != null) afterRemovalsForSelfTest();
             // On every start, whatever the marker said or whether its lease was had: a revocation an earlier start recorded and
             // could not finish stands until this does, and it has its own lock (the grants').
-            if (grantsDirectory != null) CompleteRevocations(grantsDirectory, log, uninstallPending);
+            if (grantsDirectory != null) CompleteRevocations(grantsDirectory, log, seen);
             return unfinished;
         }
 
@@ -760,8 +762,9 @@ namespace DesktopAICompanion.Plugins
 
         private static IReadOnlyList<string> RemovePending(string modulesRoot, string markerPath,
             string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure,
-            string grantsDirectory, ICollection<string> uninstallPending)
+            string grantsDirectory, out HostCredentialStore.UninstallsSeen seen)
         {
+            seen = null;   // until the marker is read under its lease (ProcessPendingLocked); every early return below keeps it
             // Under the marker's lock from the snapshot to the final rewrite (F-A33): a mark or an Unmark made meanwhile by a
             // sibling waits and lands after the rewrite, so it is neither erased nor undone by it.
             // A marker this account cannot read first, through the sharing probe (F-A57 rework): its single "could not be read"
@@ -792,7 +795,8 @@ namespace DesktopAICompanion.Plugins
                 Action<string> underLease = UnderLaunchLeaseForSelfTest;
                 if (underLease != null) underLease(markerPath);
                 IReadOnlyList<string> unfinished = ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removedNow, reportFailure,
-                    grantsDirectory, uninstallPending);
+                    grantsDirectory, out seen);
+                if (seen != null) seen.RemovedNow.UnionWith(removedNow);   // each identity whose folder went this start
                 if (removed != null) removed.AddRange(removedNow);
                 return unfinished;
             }
@@ -800,8 +804,9 @@ namespace DesktopAICompanion.Plugins
 
         private static IReadOnlyList<string> ProcessPendingLocked(string modulesRoot, string markerPath,
             string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure,
-            string grantsDirectory, ICollection<string> uninstallPending)
+            string grantsDirectory, out HostCredentialStore.UninstallsSeen seen)
         {
+            seen = null;
             // A placement an earlier process left between its durable steps first (round 6): its cancelled uninstall may go back
             // into the marker read next, and run at this start.
             ReconcilePlacements(modulesRoot, markerPath, log);
@@ -818,6 +823,7 @@ namespace DesktopAICompanion.Plugins
                 if (log != null) log("the removal marker could not be read; nothing is removed this launch, and it is tried again at the next");
                 return unfinished;
             }
+            seen = new HostCredentialStore.UninstallsSeen();   // read under the lease: from here what it names is known
             if (ids.Count == 0) return unfinished;
             // A FOLDER WHOSE PLACEMENT INTENT IS STILL THERE WAITS (round 7, the review's first point). Settling an intent and
             // running its folder's lines are one step that must be retried together: an intent whose delete failed outlived
@@ -945,14 +951,21 @@ namespace DesktopAICompanion.Plugins
                 {
                     unfinished.Add(id);
                     unfinishedLines.Add(line);
-                    // Its revocation was recorded above, so the start's forget finishes it; it is told as still pending.
-                    if (identity != null && uninstallPending != null) uninstallPending.Add(identity);
                     string reason = FailureReason(ex);
                     string message = installRemoved ? id + " was removed, but its cleanup could not finish: " + reason
                         : id + " was not removed: " + reason;
                     log?.Invoke(message + " The uninstall stays marked for the next start.");
                     reportFailure?.Invoke(id, message);
                 }
+            }
+            // EVERY LINE KEPT FOR THE NEXT START IS AN UNINSTALL STILL PENDING (N-modules-revocation-log-early-01): a removal that
+            // failed, a folder an interrupted install still holds, a line that could not get its operation, a revocation that
+            // could not be recorded. A revocation an earlier start recorded for any of them is finished by this start's forget,
+            // which then says the uninstall is still pending, never that it was done.
+            foreach (string kept in unfinishedLines)
+            {
+                string keptIdentity = IdentityOf(kept);
+                if (keptIdentity != null) seen.Pending.Add(keptIdentity);
             }
             // Rewrite rather than delete: the ids that DID go must not be retried, and the ones that did not
             // must not be forgotten. Caught and logged HERE, unlike the pane-facing marks above: this runs at

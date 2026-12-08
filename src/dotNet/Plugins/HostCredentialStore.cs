@@ -1014,22 +1014,40 @@ namespace DesktopAICompanion.Plugins
         /// </summary>
         internal static int CompleteRevocations(string directory, Action<string> log)
         {
+            // No removal pass ran with this call, so nothing is known of the uninstalls: the forget claims none.
             return CompleteRevocations(directory, log, null);
         }
 
-        /// <summary>The log line for an answer forgotten (N-modules-revocation-log-early-01): "was uninstalled" only for an
-        /// identity this start does not know to be still waiting for its uninstall.</summary>
-        private static string ForgottenLine(string id, ICollection<string> uninstallPending)
+        /// <summary>
+        /// What one start's removal pass saw of its uninstalls (N-modules-revocation-log-early-01, rounds 1 and 2), so the log
+        /// line of a forget says only what the start observed. PendingModuleRemovals fills it once it has read the marker
+        /// under the marker's lease: <see cref="Pending"/>, the identity of every line it kept for the next start, and
+        /// <see cref="RemovedNow"/>, every identity whose folder it removed. A start that never read the marker so has none.
+        /// </summary>
+        internal sealed class UninstallsSeen
         {
-            return uninstallPending != null && uninstallPending.Contains(id)
-                ? "credentials: claude-code-signin answer forgotten for '" + id + "'; its uninstall is still pending, and the next start tries it again"
-                : "credentials: claude-code-signin answer forgotten ('" + id + "' was uninstalled)";
+            internal readonly HashSet<string> Pending = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            internal readonly HashSet<string> RemovedNow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         }
 
-        /// <summary>As above, with <paramref name="uninstallPending"/>: the identities whose revocation this start recorded and
-        /// whose uninstall it could not finish (N-modules-revocation-log-early-01). Their forget is not logged as "was
-        /// uninstalled" while the module's folder is still there and its uninstall still marked.</summary>
-        internal static int CompleteRevocations(string directory, Action<string> log, ICollection<string> uninstallPending)
+        /// <summary>The log line for an answer forgotten (N-modules-revocation-log-early-01). The forget itself is true once
+        /// grants.json is written; what it says of the uninstall needs evidence of its own: "was uninstalled" only for an
+        /// identity this start removed, "still pending" for one whose line it kept, and nothing either way when it never read
+        /// the marker (null: unreadable, its lease another copy's or not to be had, or unreadable under the lease).</summary>
+        private static string ForgottenLine(string id, UninstallsSeen seen)
+        {
+            if (seen == null)
+                return "credentials: claude-code-signin answer forgotten for '" + id + "'; this start could not read the list of uninstalls, so it does not say whether that uninstall finished";
+            if (seen.Pending.Contains(id))
+                return "credentials: claude-code-signin answer forgotten for '" + id + "'; its uninstall is still pending, and the next start tries it again";
+            if (seen.RemovedNow.Contains(id))
+                return "credentials: claude-code-signin answer forgotten ('" + id + "' was uninstalled)";
+            return "credentials: claude-code-signin answer forgotten for '" + id + "'; no uninstall of it waits any longer";
+        }
+
+        /// <summary>As above, with <paramref name="seen"/>, what this start's removal pass saw of its uninstalls, or null when
+        /// it never read the marker (<see cref="UninstallsSeen"/>, N-modules-revocation-log-early-01).</summary>
+        internal static int CompleteRevocations(string directory, Action<string> log, UninstallsSeen seen)
         {
             if (string.IsNullOrWhiteSpace(directory)) return 0;
             // No file, no lock: a start on a box where no uninstall ever forgot an answer has nothing outstanding and takes nothing.
@@ -1073,7 +1091,7 @@ namespace DesktopAICompanion.Plugins
                             if (dropped > 0)
                             {
                                 changed = true;
-                                forgotten.Add(ForgottenLine(id, uninstallPending));
+                                forgotten.Add(ForgottenLine(id, seen));
                             }
                         }
                         else log?.Invoke("credentials: the answer given for '" + id + "' after its uninstall is kept");
