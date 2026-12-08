@@ -375,7 +375,9 @@ namespace DesktopAICompanion
         public string UnrecordedWrite;
         /// <summary>Round 2 (Codex G's review of 5a729810): the same created file when its row's save failed only after the
         /// record was certainly written with the row (a replace that kept displaced bytes, or verified after a conflict), so
-        /// the row is recorded; and when whether it was written cannot be told. Each has its own sentence.</summary>
+        /// the row is recorded; and when whether it was written cannot be told. Each has its own sentence. Round 4 (Codex G's
+        /// review of b781bbcd): UnconfirmedWrite is also what an UnrecordedWrite or ProvenWrite becomes when the record on disk
+        /// is no longer the one its promise was made from.</summary>
         public string RecordedWrite;
         public string UnconfirmedWrite;
         /// <summary>Round 3 (Codex G's review of c0e703ee): the same created file when a row of the saved record already
@@ -480,12 +482,18 @@ namespace DesktopAICompanion
         /// the displaced bytes kept, or verified after a conflict), neither when that cannot be told.</summary>
         internal bool Unwritten;
         internal bool Committed;
+        /// <summary>Round 4 (Codex G's review of b781bbcd, F-D07): the record as this operation last saved it, or as it was
+        /// handed in. <see cref="Expected"/> takes what a write found there instead when the record had changed; this does
+        /// not, so what an answer promises from the record before a save can be checked against the record on disk after
+        /// it.</summary>
+        internal CatalogFileObservation Saved;
 
         internal RecordGuard(string entry, string root, CatalogFileObservation expected)
         {
             Entry = entry;
             Root = root;
             Expected = expected;
+            Saved = expected;
         }
 
         internal string Path { get { return CatalogTickInstall.RecordPath(Entry, Root); } }
@@ -527,6 +535,7 @@ namespace DesktopAICompanion
                     Unwritten = false;
                     Committed = true;
                     Expected = created.Now;
+                    Saved = created.Now;
                     return null;
                 }
                 string intentSha = null;
@@ -551,6 +560,7 @@ namespace DesktopAICompanion
                     Unwritten = false;
                     Committed = true;
                     Expected = act.Now;
+                    Saved = act.Now;
                     if (intentSha != null) folder.RemoveIfUnchanged(CatalogTickInstall.IntentFileName, intentSha);
                     return null;
                 }
@@ -3047,6 +3057,8 @@ namespace DesktopAICompanion
         {
             var outcome = new TickInstallOutcome { Entry = plan.Entry };
             if (!Admit(plan, consent, outcome)) return outcome;
+            // Round 4: outside the try, so its finally can check a promise against the record this operation last saved.
+            RecordGuard guard = null;
             IDisposable lease = AcquireLease(libraryRoot);
             if (lease == null) { outcome.Refusal = BusyText; return outcome; }
             try
@@ -3064,7 +3076,7 @@ namespace DesktopAICompanion
                 }
                 outcome.Left.AddRange(plan.Recovered);
                 outcome.Left.AddRange(plan.Left);
-                var guard = new RecordGuard(plan.Entry, libraryRoot, plan.Record.Observation);
+                guard = new RecordGuard(plan.Entry, libraryRoot, plan.Record.Observation);
                 Step(seams, "execute:check:" + plan.Entry);
                 string stop = guard.Check();
                 // Round 10 (R9-1): only the operation that stopped, never "nothing was written".
@@ -3165,8 +3177,32 @@ namespace DesktopAICompanion
                 }
             }
             catch (Exception ex) { outcome.Error = ex.Message; }
-            finally { lease.Dispose(); }
+            finally
+            {
+                // Round 4 (Codex G's review of b781bbcd, F-D07): checked under the lease, on every way out of the operation.
+                SettlePromise(outcome, guard);
+                lease.Dispose();
+            }
             return outcome;
+        }
+
+        /// <summary>Round 4 (Codex G's review of b781bbcd, F-D07): a stop that leaves <see cref="TickInstallOutcome.ProvenWrite"/>
+        /// or <see cref="TickInstallOutcome.UnrecordedWrite"/> says what the next attempt does, from the record as this operation
+        /// last saved it (<see cref="RecordGuard.Saved"/>), never from what a save found there instead. The promise stands only
+        /// while the record on disk is still that one. When another program has changed it, the record may now lack the row a
+        /// "keeps without asking" rode on, or prove the bytes an "asks before replacing" was about, so the answer says only that
+        /// the app could not confirm what its record shows. Never throws: what cannot be observed is not confirmed.</summary>
+        private static void SettlePromise(TickInstallOutcome outcome, RecordGuard guard)
+        {
+            if (outcome.ProvenWrite == null && outcome.UnrecordedWrite == null) return;
+            bool confirmed;
+            try { confirmed = guard != null && CatalogFiles.Observe(guard.Path).SameAs(guard.Saved); }
+            catch (Exception) { confirmed = false; }
+            if (confirmed) return;
+            // The repair's promise: the row it rode on may be gone.
+            if (outcome.ProvenWrite != null) { outcome.UnconfirmedWrite = outcome.ProvenWrite; outcome.ProvenWrite = null; }
+            // A first write's promise: the record may now prove the very bytes the question was to be about.
+            if (outcome.UnrecordedWrite != null) { outcome.UnconfirmedWrite = outcome.UnrecordedWrite; outcome.UnrecordedWrite = null; }
         }
 
         private static bool FolderExists(string libraryRoot, string id)

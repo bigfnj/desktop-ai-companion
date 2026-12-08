@@ -35791,7 +35791,9 @@ CASES += (
       # catfix-1207 round 2, measured (runs/o2):
       "catalog uninstall (pane): catfix-1207 E1 ", "catalog uninstall (pane): catfix-1207 K1 ",
       # catfix-1207 round 2, measured (runs/o5):
-      "catalog uninstall (pane): catfix-1207 K2 ", "catalog uninstall (pane): catfix-1207 E2 ", "catalog uninstall (pane): catfix-1207 K3 ", "catalog uninstall (pane): catfix-1207 K4 ", "catalog uninstall (pane): catfix-1207 I1 ", "catalog uninstall (pane): catfix-1207 I2 ", "catalog uninstall (pane): catfix-1207 I3 ")),
+      "catalog uninstall (pane): catfix-1207 K2 ", "catalog uninstall (pane): catfix-1207 E2 ", "catalog uninstall (pane): catfix-1207 K3 ", "catalog uninstall (pane): catfix-1207 K4 ", "catalog uninstall (pane): catfix-1207 I1 ", "catalog uninstall (pane): catfix-1207 I2 ", "catalog uninstall (pane): catfix-1207 I3 ",
+      # catfix-1207 round 4, measured (runs/o7):
+      "catalog uninstall (pane): catfix-1207 K5 ")),
     ('bl/c r5 pane: A5 the result dialog has no Copy list',
      os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
      b'            buttons.Children.Add(copy);\n',
@@ -35814,7 +35816,9 @@ CASES += (
      "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      ('catalog uninstall (pane): A6 a kept file leaves a tombstone card',
       # catfix-1207 round 2, measured (runs/o2):
-      "catalog uninstall (pane): catfix-1207 E1 ", "catalog uninstall (pane): catfix-1207 K1 ", "catalog uninstall (pane): catfix-1207 K2 ", "catalog uninstall (pane): catfix-1207 K3 ")),
+      "catalog uninstall (pane): catfix-1207 E1 ", "catalog uninstall (pane): catfix-1207 K1 ", "catalog uninstall (pane): catfix-1207 K2 ", "catalog uninstall (pane): catfix-1207 K3 ",
+      # catfix-1207 round 4, measured (runs/o7):
+      "catalog uninstall (pane): catfix-1207 K5 ")),
     # ---- lane bl/c r5 ----
     # The proven-files removal rule's engine (design 4.1 items 1-10, scope S1-S5, amendments A1, A2, A6, A7 and the
     # adopted set-aside reservation; marathon-1201 tick lane, round two). Each mutant takes away one proof or one keeping
@@ -41877,7 +41881,9 @@ CASES += (
      b" CatalogTickInstall.LeftList(CatalogTickInstall.Kept(entryId, AppPaths.LibraryPetsDirectory))); };\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      # Round 2: K3's stale card is clicked through the same button, so it fails too.
-     ("catalog uninstall (pane): catfix-1207 K2 ", "catalog uninstall (pane): catfix-1207 K3 ")),
+     ("catalog uninstall (pane): catfix-1207 K2 ", "catalog uninstall (pane): catfix-1207 K3 ",
+      # catfix-1207 round 4, measured (runs/o7):
+      "catalog uninstall (pane): catfix-1207 K5 ")),
     # A change while the list is read: KeptFor no longer looks again once its list is built.
     ("catfix-1207: N-catalog-kept-card-stale-token-01 KeptFor does not look again once its list is built",
      CATFIX_1207_TICK,
@@ -42053,6 +42059,35 @@ CASES += (
      b"",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "catalog uninstall (pane): catfix-1207 K5 "),
+)
+
+# ---- catfix-1207 round 4 (2026-12-08, Claude; Codex G's review of b781bbcd) ----
+# "catfix-1207: r4 " for one --only. One row per round-4 behaviour.
+CASES += (
+    # The repair's promise survives a record another program changed: it says the next attempt keeps the file without
+    # asking, from a row the record on disk no longer has.
+    ("catfix-1207: r4 N-catalog-unrecorded-write-promise-01 a repair's keep-without-asking promise outlives a record changed before its save",
+     CATFIX_1207_TICK,
+     b"            if (outcome.ProvenWrite != null) { outcome.UnconfirmedWrite = outcome.ProvenWrite; outcome.ProvenWrite = null; }\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: catfix-1207 U7 "),
+    # A first write's promise survives a record another program changed: it says the next attempt asks, when the record on
+    # disk now proves the bytes written.
+    ("catfix-1207: r4 N-catalog-unrecorded-write-promise-01 a first write's asks-again promise outlives a record changed before its save",
+     CATFIX_1207_TICK,
+     b"            if (outcome.UnrecordedWrite != null) { outcome.UnconfirmedWrite = outcome.UnrecordedWrite; outcome.UnrecordedWrite = null; }\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: catfix-1207 U8 "),
+    # The promise is checked against the observation the failed save adopted (what it found there) instead of the record as
+    # this operation last saved it, so a changed record always looks confirmed.
+    ("catfix-1207: r4 N-catalog-unrecorded-write-promise-01 the promise is confirmed against the record the failed save found",
+     CATFIX_1207_TICK,
+     b"            try { confirmed = guard != null && CatalogFiles.Observe(guard.Path).SameAs(guard.Saved); }\n",
+     b"            try { confirmed = guard != null && CatalogFiles.Observe(guard.Path).SameAs(guard.Expected); }\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     ("catalog install: catfix-1207 U7 ", "catalog install: catfix-1207 U8 ")),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

@@ -469,6 +469,28 @@ namespace DesktopAICompanion
             // whose result cannot be told says that; neither says the row could not be recorded.
             // Round 3 (Codex G's review of c0e703ee): each expected answer is written out whole, the error included, so a claim
             // the error itself makes cannot ride along unread.
+            // Round 4 (Codex G's review of b781bbcd): the system's words for the sharing refusal U2 and U5b provoke are taken at
+            // run time, from the same File.Replace over a file held the same way (read, sharing read) in a scratch folder
+            // beside the library, and the provoked error must be ERROR_SHARING_VIOLATION (32), so the expected answers hold
+            // in any display language.
+            string uSharing = null;
+            int uSharingCode = 0;
+            string uProbe = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(library)), "dp-catalog-share-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            try
+            {
+                Directory.CreateDirectory(uProbe);
+                string uProbeTarget = Path.Combine(uProbe, "target.json");
+                string uProbeNew = Path.Combine(uProbe, "new.tmp");
+                File.WriteAllText(uProbeTarget, "target");
+                File.WriteAllText(uProbeNew, "new");
+                using (new FileStream(uProbeTarget, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    try { File.Replace(uProbeNew, uProbeTarget, Path.Combine(uProbe, "target.replaced"), true); }
+                    catch (IOException uProbeEx) { uSharing = uProbeEx.Message; uSharingCode = uProbeEx.HResult & 0xFFFF; }
+                }
+            }
+            finally { try { if (Directory.Exists(uProbe)) Directory.Delete(uProbe, true); } catch (Exception) { } }
+            bool uSharingSeen = uSharing != null && uSharingCode == 32 && !Directory.Exists(uProbe);
             string uStep = "record:after-write:" + EntryId;
             byte[] uPrior = null;
             Func<TickInstallOutcome, string> uAnswer = delegate (TickInstallOutcome o)
@@ -531,8 +553,8 @@ namespace DesktopAICompanion
             finally { if (uHold != null) uHold.Dispose(); }
             string uHeldSaid = uAnswer(uHeld);
             check("catalog install: catfix-1207 U2 a created main file whose row's save failed with the record held is not said to be recorded; the answer says the next attempt asks, and it asks once, naming it (" +
-                  uHeldSaid + ")", uHold != null && uLeft(uHeld, uHeldSaid, "Couldn't finish downloading Tick pet: the record could not be written: " +
-                      "Unreadable: catalog.install.json could not be replaced: The process cannot access the file because it is being used by another process.. " +
+                  uHeldSaid + ")", uHold != null && uSharingSeen && uLeft(uHeld, uHeldSaid, "Couldn't finish downloading Tick pet: the record could not be written: " +
+                      "Unreadable: catalog.install.json could not be replaced: " + uSharing + ". " +
                       "The app wrote dp-tickpet\\animations.xml but could not record that it did, so the next attempt asks before replacing that file."));
 
             // U3: at that save another program writes the record; the replace displaces its bytes (kept as .kept-1) and the
@@ -654,8 +676,8 @@ namespace DesktopAICompanion
                   u5aSaid + " | " + u5aNext + " || " + u5bSaid + " | " + u5bNext + ")",
                   u5aRemoved && u5aRow && u5aSaid == "Couldn't finish downloading Tick pet: injected crash at record:after-write:dp-tickpet." + u5Tail &&
                   u5aNext == uKeptNext &&
-                  u5bRemoved && u5Hold != null && u5bRow && u5bSaid == "Couldn't finish downloading Tick pet: the record could not be written: Unreadable: " +
-                      "catalog.install.json could not be replaced: The process cannot access the file because it is being used by another process.." + u5Tail &&
+                  u5bRemoved && u5Hold != null && u5bRow && uSharingSeen && u5bSaid == "Couldn't finish downloading Tick pet: the record could not be written: Unreadable: " +
+                      "catalog.install.json could not be replaced: " + uSharing + "." + u5Tail &&
                   u5bNext == uKeptNext);
 
             // U6: a first install's main file is created and the record is replaced with its row, and the step right after that
@@ -687,6 +709,91 @@ namespace DesktopAICompanion
                   u6Left && u6Said == "Couldn't finish downloading Tick pet: injected crash after the record was replaced. The app wrote " +
                       "dp-tickpet\\animations.xml, and could not confirm whether its record shows that." &&
                   u6Next == uKeptNext && !File.Exists(Path.Combine(mainDir, CatalogTickInstall.IntentFileName)));
+
+            // Round 4 (Codex G's review of b781bbcd, F-D07): at the step between the main file's write and its row's save,
+            // another program replaces the record with one that reads whole. U7, U5's repair: the other record is the one
+            // before minus only the main file's row, so the row a "keeps without asking" would ride on is gone. U8, U1's first
+            // install: the other record is the one before plus a row proving the very bytes the app wrote, so the question an
+            // "asks before replacing" names is never asked. The save finds the record changed and writes nothing. Each answer
+            // says the app could not confirm what its record shows, never what the next attempt does; the other program's
+            // bytes stay as written, and the next attempt does what that record says, its questions counted through a real
+            // Ask callback.
+            string uMainRow = EntryId + "/animations.xml";
+            Func<byte[], byte[], string> uChanged = delegate (byte[] uFrom, byte[] uTo)
+            {
+                return "Couldn't finish downloading Tick pet: the record could not be written: Changed: catalog.install.json changed since it was " +
+                    "looked at (sha256 " + shaOf(uFrom).Substring(0, 12) + "..., now sha256 " + shaOf(uTo).Substring(0, 12) + "...). The app wrote " +
+                    "dp-tickpet\\animations.xml, and could not confirm whether its record shows that.";
+            };
+            Func<byte[], CatalogInstallRecord> uParse = delegate (byte[] uRaw)
+            {
+                string uParseWhy;
+                return uRaw == null ? null : CatalogTickInstall.Validate(new UTF8Encoding(false).GetString(uRaw), EntryId, out uParseWhy);
+            };
+            reset();
+            bool u7Removed = File.Exists(recordFile) && File.Exists(mainFile);
+            if (File.Exists(mainFile)) File.Delete(mainFile);
+            u7Removed = u7Removed && !File.Exists(mainFile);
+            byte[] u7Prior = null, u7Other = null;
+            TickInstallOutcome u7 = run(plan(f.Variant), f.Bytes, new CatalogSeams
+            {
+                Fault = delegate (string step)
+                {
+                    if (step != uStep || u7Prior != null) return;
+                    u7Prior = File.ReadAllBytes(recordFile);
+                    CatalogInstallRecord u7Edit = uParse(u7Prior);
+                    if (u7Edit == null) return;
+                    u7Edit.Written.RemoveAll(u7r => u7r.File == uMainRow);
+                    u7Other = CatalogTickInstall.Serialize(u7Edit);
+                    File.WriteAllBytes(recordFile, u7Other);
+                },
+            });
+            string u7Said = uAnswer(u7);
+            CatalogInstallRecord u7Before = uParse(u7Prior), u7Disk = uParse(u7Other);
+            bool u7Left = u7Removed && u7Other != null && bytesAt(recordFile) == Convert.ToBase64String(u7Other) &&
+                u7Before != null && u7Before.Pending != null && CatalogTickInstall.ProvenSha(u7Before, uMainRow) == shaOf(f.Main) &&
+                u7Disk != null && u7Disk.Pending != null && CatalogTickInstall.ProvenSha(u7Disk, uMainRow) == null &&
+                CatalogTickInstall.ProvenSha(u7Disk, HelperId + "/animations.xml") == shaOf(f.Helper) &&
+                u7Disk.Written.Count == u7Before.Written.Count - 1 &&
+                File.Exists(mainFile) && sha(mainFile) == shaOf(f.Main);
+            string u7Next = uNext();
+            string u7Question = "Updating " + (char)0x201C + "Tick pet" + (char)0x201D + " replaces your changes to these files, which the app cannot show it wrote:\n\n" +
+                "- dp-tickpet\\animations.xml (sha256 " + shaOf(f.Main).Substring(0, 12) + "...)\n\n" +
+                "Your copy of each is kept beside it as a .kept file. Go ahead? If one of them changes before the app gets to it, the update " +
+                "stops there and that file is left as it is; a change made at the very moment it is replaced is kept beside it as a .kept file too. " +
+                "Another instance of this app waits its turn; another program can still write to these files.";
+            check("catalog install: catfix-1207 U7 a repair whose record another program replaced before the new row's save, with the main file's row " +
+                  "taken out, is said as unconfirmed, never as kept without asking, and the next attempt asks once, naming it (" + u7Said + " | " + u7Next + ")",
+                  u7Left && u7Prior != null && u7Said == uChanged(u7Prior, u7Other) &&
+                  u7Next == "1 asked (" + u7Question + "); main Replace; dp-tickpet\\animations.xml not agreed to; main as written");
+            clear();
+            byte[] u8Prior = null, u8Other = null;
+            TickInstallOutcome u8 = run(plan(f.Variant), f.Bytes, new CatalogSeams
+            {
+                Fault = delegate (string step)
+                {
+                    if (step != uStep || u8Prior != null) return;
+                    u8Prior = File.ReadAllBytes(recordFile);
+                    CatalogInstallRecord u8Edit = uParse(u8Prior);
+                    if (u8Edit == null) return;
+                    u8Edit.Written.Add(new CatalogWrittenRow { File = uMainRow, Sha256 = shaOf(f.Main), Proof = "write" });
+                    u8Other = CatalogTickInstall.Serialize(u8Edit);
+                    File.WriteAllBytes(recordFile, u8Other);
+                },
+            });
+            string u8Said = uAnswer(u8);
+            CatalogInstallRecord u8Before = uParse(u8Prior), u8Disk = uParse(u8Other);
+            bool u8Left = u8Other != null && bytesAt(recordFile) == Convert.ToBase64String(u8Other) &&
+                u8Before != null && u8Before.Pending != null && CatalogTickInstall.ProvenSha(u8Before, uMainRow) == null &&
+                CatalogTickInstall.ProvenSha(u8Before, HelperId + "/animations.xml") == shaOf(f.Helper) &&
+                u8Disk != null && u8Disk.Pending != null && CatalogTickInstall.ProvenSha(u8Disk, uMainRow) == shaOf(f.Main) &&
+                CatalogTickInstall.ProvenSha(u8Disk, HelperId + "/animations.xml") == shaOf(f.Helper) &&
+                u8Disk.Written.Count == u8Before.Written.Count + 1 &&
+                File.Exists(mainFile) && sha(mainFile) == shaOf(f.Main);
+            string u8Next = uNext();
+            check("catalog install: catfix-1207 U8 a first install whose record another program replaced before the main file's row was saved, with a row " +
+                  "proving the bytes written added, is said as unconfirmed, never as asked about again, and the next attempt asks nothing (" + u8Said + " | " + u8Next + ")",
+                  u8Left && u8Prior != null && u8Said == uChanged(u8Prior, u8Other) && u8Next == uKeptNext);
 
             // N-catalog-card-token-library-scan-01 (catfix-1207): Cancel, Clear and Show what stays check the selected card's
             // token from that entry alone. With two unrelated companions installed, every look the checks make
