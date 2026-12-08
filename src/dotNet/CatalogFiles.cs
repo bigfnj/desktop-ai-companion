@@ -934,9 +934,10 @@ namespace DesktopAICompanion
             }
         }
 
-        /// <summary>Self-test only: called with the path of each file <see cref="ObserveAt"/> goes on to read and hash, after
-        /// every check that refuses it unread, so a case can show a file was never read (N-catalog-oversized-standin-loop-01,
-        /// catfix-1207). Null in the product.</summary>
+        /// <summary>Self-test only: called with the path of each file <see cref="ObserveAt"/> goes on to read, after every
+        /// check that refuses it unread, so a case can show a file was never read (N-catalog-oversized-standin-loop-01,
+        /// catfix-1207). The read is hashed unless the caller passed computeDigest false, as the gallery read
+        /// (<see cref="ReadGalleryPetXml"/>) does: it reads the bytes with no digest (catfu-1208). Null in the product.</summary>
         internal static Action<string> PayloadReadSeam;
 
         /// <summary>Self-test only: called with the path of each file <see cref="ObserveAt"/> opens and each folder

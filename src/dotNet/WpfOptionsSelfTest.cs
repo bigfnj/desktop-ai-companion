@@ -1819,6 +1819,8 @@ namespace DesktopAICompanion
                 ok &= CatalogUninstallUpdates(sb);
                 // ---- marathon-1201 lane modfix-1207 ----
                 ok &= ModulesPaneInstallRedrawGuarded(sb);
+                // ---- marathon-1201 lane catfu-1208 ----
+                ok &= CatalogUpdateTargets(sb);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
             return ok;

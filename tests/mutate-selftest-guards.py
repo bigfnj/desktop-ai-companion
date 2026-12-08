@@ -35659,7 +35659,10 @@ CASES += (
         'catalog install: R10 a set-aside then a plan that changed before Execute is said whole',
         'catalog install: F-C36 R10 a stale plan after a set-aside whose conflict marker stayed',
       # catfix-1207 round 2, measured (runs/o2):
-      "catalog install: catfix-1207 SA1 ")),
+      "catalog install: catfix-1207 SA1 ",
+      # catfu-1208, measured (catfu-claude runs/o1, mutant 6260A51071E9474B; N-catalog-collateral-declarations-01):
+      "catalog-followups: observed earlier marker is described in the past after Ask alone declines replacement",
+      "catalog install: the locked marker refusal clips the status line at the user-visible limit")),
     ('bl/c r6 pane: the plain-folder delete takes no lease',
      os.path.join(REPO, "src", "dotNet", "Plugins", "CompanionHost.cs"),
      b'            IDisposable lease = CatalogTickInstall.AcquireLease(libraryRoot);\n'
@@ -36086,7 +36089,10 @@ CASES += (
         'catalog install: R3 a cancel that stops part way lists every file it left',
         'catalog install: S4 each reason in the closed set is worded as the design says',
       # catfix-1207 round 2, measured (runs/o2):
-      "catalog install: catfix-1207 T1 ")),
+      "catalog install: catfix-1207 T1 ",
+      # catfu-1208, measured (catfu-claude runs/o1, mutant 85DE093CF5D91887; N-catalog-collateral-declarations-01):
+      "catalog-followups: two uninstalls leave a helper's occupied animation path on disk and off the removal list",
+      "catalog-followups: two uninstalls leave a populated directory at the recorded stamp path")),
     ('bl/c r5: S5 another copy of the pack is planned for removal again',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'                        { plan.Shadowed.Add(w.Key + ": " + holder.TypeId); break; }\n',
@@ -39943,7 +39949,12 @@ CASES += (
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      ("catalog install: F-C45 R8 a plain file at a stand-in name that cannot be read is that read failure in the refusal",
       # catfix-1207 round 2, measured (runs/o2):
-      "catalog install: catfix-1207 O1 ", "catalog install: catfix-1207 O2 ")),
+      "catalog install: catfix-1207 O1 ", "catalog install: catfix-1207 O2 ",
+      # catfu-1208, measured (catfu-claude runs/o1, mutant 757B2A5503477982; N-catalog-collateral-declarations-01):
+      "catalog-followups: direct admission identifies an unreadable stand-in and the absent record",
+      "catalog install: F-C45 R10 a stand-in name listed as a folder and gone at the planner's look",
+      "catalog install: F-C45 R10 a stand-in name listed as a folder that is a file at the planner's look",
+      "catalog install: F-C45 R10 a stand-in name listed as a folder that the planner's look could not read")),
     ("w2-catalog: F-C45 Show what stays gives a stand-in file it cannot read its name's history again (r8)",
      W2_CATALOG_INSTALL,
      b"                if (seen.State == CatalogFileState.Unreadable)\n"
@@ -40548,7 +40559,9 @@ CASES += (
      b'Reason = ConflictReason(read), InConflict = true };\n',
      b'Reason = ConflictReason(read), InConflict = id.Length == 0 };\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
-     W2_R11_CONFLICT),
+     (W2_R11_CONFLICT,
+      # catfu-1208, measured (catfu-claude runs/o1, mutant CB875620E4FD4509; N-catalog-collateral-declarations-01):
+      "catalog-followups: a cancel over a tombstone in conflict attributes no unfinished download")),
     ("w2-catalog: F-C45 the pane heads a record that reads whole in conflict as damaged again (w2 r11)",
      W2_CATALOG_PANE,
      b'                    text = unfinished.InConflict\n',
@@ -43293,6 +43306,64 @@ CASES += (
      b"            if (disposition == 0)\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
      "startup guard control: a branded parent that already exists is left intact and runs no case"),
+)
+
+# ---- catfu-1208 (2026-12-08, Claude; Codex H's review of cf4f0274 and Codex G's landing entries) ----
+# "catfu-1208: " for one --only. One row per behaviour; each puts its defect back.
+CASES += (
+    # DECISIONS 718: the generic stopped answer promises again what a retry does (printed on a held member).
+    ("catfu-1208: the generic stopped answer promises again that Download or Update again finishes it",
+     W2_CATALOG_INSTALL,
+     b'                : ". The next attempt checks the companion library again.";\n',
+     b'                : ". What was done is recorded; " + (isUpdate ? "Update" : "Download") + " again finishes it.";\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     ("catalog install: catfu-1208 W1 ", "catalog install: catfu-1208 W2 ")),
+    # N-companions-module-uninstall-update-card-01: the pane no longer hears a Forget raised outside it.
+    ("catfu-1208: N-companions-module-uninstall-update-card-01 a loaded pane no longer prunes its Update cards on a Forget",
+     W2_CATALOG_PANE,
+     b"            Loaded += delegate { CompanionCatalog.Forgotten -= PruneAfterForget; CompanionCatalog.Forgotten += PruneAfterForget; };\n",
+     b"            Loaded += delegate { CompanionCatalog.Forgotten -= PruneAfterForget; };\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catfu-1208 updates: M1 "),
+    # N-companions-update-target-gone-01: the membership check where an Update starts, before any download, is gone. The
+    # check after the download still refuses, so the request is what fails.
+    ("catfu-1208: N-companions-update-target-gone-01 an Update starts its download with no check that its companion is installed",
+     W2_CATALOG_PANE,
+     b"            if (isUpdate && !CompanionProvenance.IsInLibrary(pet.Id))\n"
+     b"            {\n"
+     b"                ReportUnfinished(new TickInstallOutcome { Refusal = UpdateTargetGone(display) }, display, true);\n"
+     b"                return;\n"
+     b"            }\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("catfu-1208 updates: U1 ", "catfu-1208 updates: U2 ")),
+    # The membership check after the download and the last question is gone: a companion removed in flight is installed
+    # again and said as updated.
+    ("catfu-1208: N-companions-update-target-gone-01 an Update installs a companion removed while its download ran",
+     W2_CATALOG_PANE,
+     b"                if (consent != null && isUpdate && !CompanionProvenance.IsInLibrary(pet.Id))\n"
+     b"                {\n"
+     b"                    installed.Refusal = UpdateTargetGone(display);\n"
+     b"                    consent = null;\n"
+     b"                }\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catfu-1208 updates: U3 "),
+    # A refused or stopped Update draws the lists again but keeps its stale card. U2's Cancel raises a Forget, whose posted
+    # prune takes the card, so only the two routes no Forget reaches fail.
+    ("catfu-1208: N-companions-update-target-gone-01 a refused Update keeps the card of a companion that is not there",
+     W2_CATALOG_PANE,
+     b"            RenderAvailable(DiffNew());\n"
+     b"            PruneUninstalledUpdates();\n"
+     b"        }\n"
+     b"\n"
+     b"        /// <summary>The reason an Update of a companion that is not in the writable library refuses (catfu-1208): what was\n",
+     b"            RenderAvailable(DiffNew());\n"
+     b"        }\n"
+     b"\n"
+     b"        /// <summary>The reason an Update of a companion that is not in the writable library refuses (catfu-1208): what was\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("catfu-1208 updates: U1 ", "catfu-1208 updates: U3 ")),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
