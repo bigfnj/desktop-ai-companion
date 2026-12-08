@@ -9268,6 +9268,27 @@ CASES += (
      "and paints it as the next statement with nothing awaited between"),
 )
 
+# ---- lane setref-1207 (marathon-1201) ---- N-settings-unreadable-refusal-01: the three callers whose shown surface is a
+# MessageBox or needs a running host compose their text in a helper that --preferences-selection-selftest grades; these
+# put each caller back on its bare text, and each must fail only its own wiring assertion.
+CASES += (
+    ("setref-1207: the Use button's failure line skips WithSaveRefusal",
+     PETSPANE,
+     b"                        : WithSaveRefusal(\"Couldn't apply that companion: \" + PaneText.Short(r.Message), data, attemptsBefore);\n",
+     b"                        : (\"Couldn't apply that companion: \" + PaneText.Short(r.Message));\n",
+     "the Use button names an unreadable settings file"),
+    ("setref-1207: the settings window's Apply dialog skips ApplyFailureText",
+     os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs"),
+     b"                MessageBox.Show(this, ApplyFailureText(data, attemptsBefore), ",
+     b"                MessageBox.Show(this, ApplyFailedText, ",
+     "the settings window's Apply names an unreadable settings file"),
+    ("setref-1207: a refused drop's dialog skips DroppedPetRejectedText",
+     FORMPET,
+     b"                        DroppedPetRejectedText(data, attemptsBefore),\n",
+     b"                        DroppedPetRejected,\n",
+     "a dropped pet whose save is refused names an unreadable settings file"),
+)
+
 def repair_stranded_mutant():
     """Put back a mutant a hard-killed run left (N-bd-w6-tests-harness-1-01). Returns None to go on, or the exit code to
     stop with: 2 when the record cannot be acted on, or when the file it put back is one this process already imported,

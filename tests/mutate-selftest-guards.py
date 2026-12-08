@@ -41802,6 +41802,88 @@ CASES += (
      HOST_CSPROJ, HOST_DLL, "--pet-roster-selftest", "dp-pet-roster-selftest.txt", "C20_FAREWELL_OWNER"),
 )
 
+# ---- lane setref-1207 (marathon-1201) ---- One contiguous block; run with --only="setref-1207: ". Graded through
+# --preferences-selection-selftest (Program.cs dispatches it to WpfOptionsSelfTest.RunPreferencesSelection, which builds
+# no window). N-settings-unreadable-refusal-01: the first row drops the file's name from the store's refusal, the
+# channel every caller shows, and must fail exactly the nine caller cases; each row after it puts one caller back on its
+# bare text and must fail only that caller's case (the egg and switch rows share UnconfirmedSetting, and the Use and its
+# refused restore share WithSaveRefusal, so those two rows each own two labels). N-tray-trigger-speech-installed-01: the
+# wording revert fails only the installed case.
+SETREF_1207_STORE = os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs")
+SETREF_1207_WINDOW = os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs")
+SETREF_1207_PANE = os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs")
+SETREF_1207_FORM = os.path.join(REPO, "src", "dotNet", "FormCompanion.cs")
+SETREF_1207_TRAY = os.path.join(REPO, "src", "dotNet", "ContextMenus.cs")
+SETREF_1207_UNREADABLE = (
+    "unreadable refusal: Preferences Apply names the unreadable settings file",
+    "unreadable refusal: Use the built-in sound names the unreadable settings file",
+    "unreadable refusal: a chosen notification sound names the unreadable settings file",
+    "unreadable refusal: Reset to default settings names the unreadable settings file",
+    "unreadable refusal: the Companions pane's Arrive as an egg names the unreadable settings file",
+    "unreadable refusal: a Companions pane switch names the unreadable settings file",
+    "unreadable refusal: Use names the unreadable settings file",
+    "unreadable refusal: a Use whose restore is refused names the unreadable settings file",
+    "unreadable refusal: a dropped pet whose save is refused names the unreadable settings file",
+)
+CASES += (
+    ("setref-1207: N-settings-unreadable-refusal-01 the store's refusal drops the unreadable file's name",
+     SETREF_1207_STORE,
+     b'            return "The settings file could not be read, so nothing was saved: " + path +\n',
+     b'            return "The settings file could not be read, so nothing was saved: " +\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE),
+    ("setref-1207: N-settings-unreadable-refusal-01 the settings window's Apply says only that nothing was saved",
+     SETREF_1207_WINDOW,
+     b"            return data.DescribeSaveFailure(ApplyFailedText);\n",
+     b"            return ApplyFailedText;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[0]),
+    ("setref-1207: N-settings-unreadable-refusal-01 Use the built-in sound says only that it could not be saved",
+     PREFERENCES_SHELL,
+     b"                    return System.Threading.Tasks.Task.FromResult(data.DescribeSaveFailure(\n",
+     b"                    return System.Threading.Tasks.Task.FromResult((\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[1]),
+    ("setref-1207: N-settings-unreadable-refusal-01 a chosen notification sound says only that it could not be saved",
+     PREFERENCES_SHELL,
+     b"StringComparison.OrdinalIgnoreCase))\n                return data.DescribeSaveFailure(",
+     b"StringComparison.OrdinalIgnoreCase))\n                return (",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[2]),
+    ("setref-1207: N-settings-unreadable-refusal-01 Reset says only that the settings could not be saved",
+     PREFERENCES_SHELL,
+     b'return data.DescribeSaveFailure("Reset failed: the settings could not be saved, so nothing was changed.");',
+     b'return "Reset failed: the settings could not be saved, so nothing was changed.";',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[3]),
+    ("setref-1207: N-settings-unreadable-refusal-01 the Companions pane's card controls say only that they could not confirm",
+     SETREF_1207_PANE,
+     b"            return data != null ? data.DescribeSaveFailure(text) : text;\n",
+     b"            return text;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[4:6]),
+    ("setref-1207: N-settings-unreadable-refusal-01 a failed Use says only the controller's reason",
+     SETREF_1207_PANE,
+     b"            return data != null && data.SaveAttempts != attemptsBefore ? data.DescribeSaveFailure(text) : text;\n",
+     b"            return text;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[6:8]),
+    ("setref-1207: N-settings-unreadable-refusal-01 a dropped pet whose save is refused is only rejected",
+     SETREF_1207_FORM,
+     b"                ? data.DescribeSaveFailure(DroppedPetRejected)\n",
+     b"                ? DroppedPetRejected\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[8]),
+    ("setref-1207: N-tray-trigger-speech-installed-01 the tray calls an installed module without a responder not installed again",
+     SETREF_1207_TRAY,
+     b"                if (loadedName != null)\n"
+     b"                    parent.DropDownItems[0].Text = loadedName + DesktopAICompanion.Wpf.OptionsShell.TriggerSpeechSilentSuffix;\n",
+     # The test stays, emptied, so loadedName is still read and the mutant builds under warnings-as-errors.
+     b"                if (loadedName != null) { }\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "tray speech: a saved module that is installed but has no responder is labelled installed and keeps its ID"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this
