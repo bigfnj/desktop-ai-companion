@@ -3231,10 +3231,6 @@ namespace DesktopAICompanion.ReminderModule
 
         private delegate bool SelfCheckDelegate(out string detail);
 
-        /// <summary>Poll a caching source until its snapshot satisfies <paramref name="until"/>, or give up.
-        /// Polling rather than a handshake because Fetch's contract IS "answer now, refresh behind you" --
-        /// a test that waited on a signal would be testing something the source does not promise. Returns
-        /// null on timeout so the caller's assertion fails rather than hanging the suite.</summary>
         /// <summary>Writes a feed file, forces a re-read and returns the snapshot that landed, or null when the read
         /// did not land within 10 s. The source's 10 s interval keeps the second Fetch from kicking another read.</summary>
         private static CalendarSnapshot LandFeed(LocalJsonSource source, string path, string json)
@@ -3246,6 +3242,10 @@ namespace DesktopAICompanion.ReminderModule
             return source.Fetch();
         }
 
+        /// <summary>Poll a caching source until its snapshot satisfies <paramref name="until"/>, or give up.
+        /// Polling rather than a handshake because Fetch's contract IS "answer now, refresh behind you" --
+        /// a test that waited on a signal would be testing something the source does not promise. Returns
+        /// null on timeout so the caller's assertion fails rather than hanging the suite.</summary>
         private static CalendarSnapshot WaitForFeed(ICalendarSource source, Func<CalendarSnapshot, bool> until)
         {
             DateTime deadline = DateTime.UtcNow.AddSeconds(5);

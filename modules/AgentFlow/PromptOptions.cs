@@ -288,14 +288,6 @@ namespace DesktopAICompanion.AgentFlow
 
         private static readonly Regex CollapseWhitespace = new Regex(@"\s+", RegexOptions.Compiled);
 
-        /// <summary>
-        /// Casefold, strip list chrome, collapse whitespace, unify the quote family.
-        ///
-        /// The quote fold is not cosmetic. A capture renders an apostrophe as U+2019 about as often
-        /// as U+0027, and "don't ask again" is the exact string where that decides whether a
-        /// PERMANENT GRANT is recognised or silently becomes Unknown. Normalizing to FormKC first
-        /// does not help, because it leaves U+2019 alone, so the family is folded by hand.
-        /// </summary>
         /// <summary>Keyboard glyphs Codex renders inside an option label: return, and the two
         /// arrow forms of it.</summary>
         private static readonly char[] HintGlyphs = { '\u23CE', '\u21B5', '\u2B90' };
@@ -340,6 +332,14 @@ namespace DesktopAICompanion.AgentFlow
             return current;
         }
 
+        /// <summary>
+        /// Casefold, strip list chrome, collapse whitespace, unify the quote family.
+        ///
+        /// The quote fold is not cosmetic. A capture renders an apostrophe as U+2019 about as often
+        /// as U+0027, and "don't ask again" is the exact string where that decides whether a
+        /// PERMANENT GRANT is recognised or silently becomes Unknown. Normalizing to FormKC first
+        /// does not help, because it leaves U+2019 alone, so the family is folded by hand.
+        /// </summary>
         public static string Normalize(string text)
         {
             if (string.IsNullOrEmpty(text)) return "";
@@ -414,10 +414,10 @@ namespace DesktopAICompanion.AgentFlow
         /// offer exactly one" is an assumption about the agent's UI, and the safe response to it
         /// being wrong is to do nothing.
         /// </summary>
-        /// <summary>
+        /// <remarks>
         /// As Choose(options), pressing only the one-call row. Kept so every existing caller
         /// and assertion keeps its meaning without being rewritten.
-        /// </summary>
+        /// </remarks>
         public static PromptDecision Choose(IList<string> options)
         {
             return Choose(options, false);

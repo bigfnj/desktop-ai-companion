@@ -2637,16 +2637,6 @@ namespace DesktopAICompanion.RemembranceModule
             }
         }
 
-        /// <summary>
-        /// Tell the host the pane's Info rows changed, so the Status line and the CLI card show a summary or a Validate that
-        /// finished while the pane is open (N-cli-model-effort-07: on the second on-screen walk the Status line and the CLI
-        /// row kept "summary: on (Claude Code CLI, sonnet at medium effort)" after a summary until a rebuild showed what had
-        /// answered). The host coalesces notifications onto its UI thread and calls Load again for the Info rows alone,
-        /// leaving the editors as they are: the reason Load's bookkeeping survives such a Load (RecordWhatLoadShowed).
-        /// Inert while the pane is closed; callable from any thread. OptionsPane.NotifyInfoChanged is host 1.6.1's, so this
-        /// module's floor is 1.6.1 from here: on an older Contracts the member is missing and the method that calls it fails
-        /// to compile at run time.
-        /// </summary>
         /// <summary>The end of a "Try it on a file" press's background work (Transcribe a WAV file, Summarize a transcript):
         /// the Status line's words, the spoken cue, and the open pane told its Info rows changed, in one place for the four
         /// ways those presses end (N-cli-model-effort-07).</summary>
@@ -2657,6 +2647,16 @@ namespace DesktopAICompanion.RemembranceModule
             NotifyInfoChanged();
         }
 
+        /// <summary>
+        /// Tell the host the pane's Info rows changed, so the Status line and the CLI card show a summary or a Validate that
+        /// finished while the pane is open (N-cli-model-effort-07: on the second on-screen walk the Status line and the CLI
+        /// row kept "summary: on (Claude Code CLI, sonnet at medium effort)" after a summary until a rebuild showed what had
+        /// answered). The host coalesces notifications onto its UI thread and calls Load again for the Info rows alone,
+        /// leaving the editors as they are: the reason Load's bookkeeping survives such a Load (RecordWhatLoadShowed).
+        /// Inert while the pane is closed; callable from any thread. OptionsPane.NotifyInfoChanged is host 1.6.1's, so this
+        /// module's floor is 1.6.1 from here: on an older Contracts the member is missing and the method that calls it fails
+        /// to compile at run time.
+        /// </summary>
         private void NotifyInfoChanged()
         {
             OptionsPane pane = _pane;

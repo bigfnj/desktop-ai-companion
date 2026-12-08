@@ -95,29 +95,6 @@ namespace DesktopAICompanion.AgentFlow
         public bool Complete;
     }
 
-    /// <summary>
-    /// Drives the Claude Code webview over the Chrome DevTools Protocol: reads the option rows of a
-    /// pending permission prompt, and presses ONE of them when asked to.
-    ///
-    /// WHY CDP AND NOT KEYSTROKES. Driving the renderer presses a button without focusing, raising
-    /// or restoring the window. Keystroke injection needs the window foreground, races with the
-    /// user's own typing, and lands wherever focus happens to be -- which for an "approve" action
-    /// is an unacceptable failure mode. The cost is a launch flag and one editor restart, handled
-    /// by VsCodeSetup, and it reaches Electron hosts only. See docs/agentflow/README.md.
-    ///
-    /// WHAT THIS FILE DOES NOT DO. It does not decide. It reads text and presses an index it was
-    /// given; every judgement belongs to PromptOptions, which refuses anything it does not
-    /// recognise. Keeping the reader ignorant of meaning is what stops a selector change from
-    /// turning into a wrong click: a DOM that no longer matches yields no options, and no options
-    /// is a refusal rather than a guess.
-    ///
-    /// SELECTORS ARE DERIVED, NOT GUESSED. Read out of the shipped bundle
-    /// (~/.vscode/extensions/anthropic.claude-code-&lt;version&gt;/webview/index.js) on 2026-09-18:
-    /// the prompt renders a container whose CSS-module class begins "permissionRequestContainer",
-    /// and inside it a "buttonContainer" holding one &lt;button&gt; per option, each opening with a
-    /// "shortcutNum" span carrying the keyboard digit. The hash suffix ("_qlaBag") is regenerated
-    /// per build, so every selector here matches the semantic PREFIX and never the whole class.
-    /// </summary>
     /// <summary>What a read of one target actually told us. Five answers, not two.</summary>
     internal enum ReadOutcome
     {
@@ -148,6 +125,29 @@ namespace DesktopAICompanion.AgentFlow
 
     // Partial since agentflow 1.6.0: SessionLimit.cs reads the panel's usage figures and sends the pause message over
     // the same CdpSession and target list, rather than a second copy of the wire code.
+    /// <summary>
+    /// Drives the Claude Code webview over the Chrome DevTools Protocol: reads the option rows of a
+    /// pending permission prompt, and presses ONE of them when asked to.
+    ///
+    /// WHY CDP AND NOT KEYSTROKES. Driving the renderer presses a button without focusing, raising
+    /// or restoring the window. Keystroke injection needs the window foreground, races with the
+    /// user's own typing, and lands wherever focus happens to be -- which for an "approve" action
+    /// is an unacceptable failure mode. The cost is a launch flag and one editor restart, handled
+    /// by VsCodeSetup, and it reaches Electron hosts only. See docs/agentflow/README.md.
+    ///
+    /// WHAT THIS FILE DOES NOT DO. It does not decide. It reads text and presses an index it was
+    /// given; every judgement belongs to PromptOptions, which refuses anything it does not
+    /// recognise. Keeping the reader ignorant of meaning is what stops a selector change from
+    /// turning into a wrong click: a DOM that no longer matches yields no options, and no options
+    /// is a refusal rather than a guess.
+    ///
+    /// SELECTORS ARE DERIVED, NOT GUESSED. Read out of the shipped bundle
+    /// (~/.vscode/extensions/anthropic.claude-code-&lt;version&gt;/webview/index.js) on 2026-09-18:
+    /// the prompt renders a container whose CSS-module class begins "permissionRequestContainer",
+    /// and inside it a "buttonContainer" holding one &lt;button&gt; per option, each opening with a
+    /// "shortcutNum" span carrying the keyboard digit. The hash suffix ("_qlaBag") is regenerated
+    /// per build, so every selector here matches the semantic PREFIX and never the whole class.
+    /// </summary>
     internal static partial class CdpApprover
     {
         /// <summary>
@@ -178,13 +178,6 @@ namespace DesktopAICompanion.AgentFlow
         internal static string CodexReadExpressionForSelfTest { get { return CodexReadExpression; } }
         internal static string CodexClickExpressionForSelfTest { get { return CodexClickTemplate; } }
 
-        /// <summary>
-        /// Returns a JSON string describing the prompt, or the string "none".
-        ///
-        /// "none" rather than null so the two failure shapes stay apart: a target with no prompt
-        /// answers "none", while a target that could not be reached at all yields no value. Only
-        /// the second is worth reporting as a fault.
-        /// </summary>
         /// <summary>
         /// Resolve the document the conversation is actually IN, and say so when it cannot.
         ///
@@ -238,6 +231,13 @@ namespace DesktopAICompanion.AgentFlow
   }
 ";
 
+        /// <summary>
+        /// Returns a JSON string describing the prompt, or the string "none".
+        ///
+        /// "none" rather than null so the two failure shapes stay apart: a target with no prompt
+        /// answers "none", while a target that could not be reached at all yields no value. Only
+        /// the second is worth reporting as a fault.
+        /// </summary>
         private const string ReadExpression = @"
 (function () {" + DocumentPrelude + @"
   var a = appDocument();
@@ -300,19 +300,6 @@ namespace DesktopAICompanion.AgentFlow
   return JSON.stringify(out);
 })()";
 
-        /// <summary>
-        /// Press option <c>{0}</c>, but ONLY if its label is still exactly <c>{1}</c>.
-        ///
-        /// The re-check is the whole point and is not paranoia. Reading, classifying and pressing
-        /// are separate round trips, and the webview is live throughout: the prompt can be answered
-        /// by the user, replaced by the next one, or re-rendered with the options in a different
-        /// order in between. Pressing a remembered INDEX alone would, in exactly that window, press
-        /// whatever had moved into position -- and the option that most often sits beside "Yes" is
-        /// "Yes, and don't ask again", a permanent grant. So the label travels with the index and
-        /// the click is abandoned when they no longer agree.
-        ///
-        /// Returns clicked, gone, moved or disabled.
-        /// </summary>
         /// <summary>
         /// Read a Codex permission prompt.
         ///
@@ -504,6 +491,19 @@ namespace DesktopAICompanion.AgentFlow
                 FillActHistory(FocusActPrelude), JsonEncode(action ?? ""));
         }
 
+        /// <summary>
+        /// Press option <c>{0}</c>, but ONLY if its label is still exactly <c>{1}</c>.
+        ///
+        /// The re-check is the whole point and is not paranoia. Reading, classifying and pressing
+        /// are separate round trips, and the webview is live throughout: the prompt can be answered
+        /// by the user, replaced by the next one, or re-rendered with the options in a different
+        /// order in between. Pressing a remembered INDEX alone would, in exactly that window, press
+        /// whatever had moved into position -- and the option that most often sits beside "Yes" is
+        /// "Yes, and don't ask again", a permanent grant. So the label travels with the index and
+        /// the click is abandoned when they no longer agree.
+        ///
+        /// Returns clicked, gone, moved or disabled.
+        /// </summary>
         private const string ClickExpressionFormat = @"
 (function () {{
   function appDocument() {{

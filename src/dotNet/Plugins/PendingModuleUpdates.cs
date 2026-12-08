@@ -1011,7 +1011,6 @@ namespace DesktopAICompanion.Plugins
             // Keep each record exactly as written. A blank or padded record cannot authorize an update.
             return new List<string>(lines);
         }
-
     }
 
     /// <summary>Why a pending-module marker's lease could not be had (F-A57 rework).</summary>

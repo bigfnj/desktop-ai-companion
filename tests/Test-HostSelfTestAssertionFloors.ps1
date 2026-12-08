@@ -42,6 +42,22 @@ foreach ($nGraded in @(0, 1, $SelfTestFlags.Count)) {
     $checks++
 }
 
+# Exercise the failed-child detail selection on each supported diagnostic shape.
+$selection = One { param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -ceq '$bad' }
+$genuine = @(foreach ($prefix in '', '    ', '  [sample] ') {
+    foreach ($kind in 'FAIL', 'EXC', 'SKIP') { $prefix + $kind + ': genuine diagnostic' }
+}) + @('CACHE EXC: InvalidDataException: bad header', '  [fortunes] IMPORT CLEANUP EXC: still locked',
+    # Every suite prefix the sources print (FortuneProvider, FortuneFileImporter, SmartFortunes, RemoteCatalog).
+    'CUSTOM EXC: IOException: boom', 'CUSTOM CLEANUP EXC: in use', 'IMPORT EXC: IOException: boom',
+    'CLEANUP EXC: in use', 'ONLINE EXC: WebException: timed out')
+$lines = @('NOTE: an earlier run said FAIL: example', '  [sample] NOTE: quoting EXC: sample',
+    'the log said FAIL: quoted') +
+    $genuine + @('PASS: a literal SKIP: is data')
+. ([scriptblock]::Create($selection.Extent.Text))
+$detailLines = @($bad | ForEach-Object { $_.Line })
+if (($detailLines -join '|') -cne ($genuine -join '|')) { throw 'HOST_FAILURE_DETAILS_VERDICTS_ONLY' }
+$checks++
+
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('host-marker-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($scratch)
 try {

@@ -3224,15 +3224,15 @@ namespace DesktopAICompanion.Shimeji
             return 2;
         }
 
-        /// <summary>The world a parity run steps (and the window self-test's in-process parity legs, so they step the same
-        /// one): an attribution fault ends the run instead of one companion (CONTRACT v1.5 12.2), so no draw or site is
-        /// fabricated and nothing steps after it.</summary>
         /// <summary>Test seam, null in the product (nothing outside the self-tests sets it): told with the pets a run loaded,
         /// maps applied, before anything steps, so ShimejiWindowSelfTest can see how many call tables each map installed in
         /// each observation mode. Per thread, so no test leaks it into another.</summary>
         internal static Action<List<KeyValuePair<TickType, ParityMap>>> PetsLoaded { get { return _petsLoaded; } set { _petsLoaded = value; } }
         [ThreadStatic] private static Action<List<KeyValuePair<TickType, ParityMap>>> _petsLoaded;
 
+        /// <summary>The world a parity run steps (and the window self-test's in-process parity legs, so they step the same
+        /// one): an attribution fault ends the run instead of one companion (CONTRACT v1.5 12.2), so no draw or site is
+        /// fabricated and nothing steps after it.</summary>
         internal static TickWorld ParityWorld(ITickEnvironment environment, ITickRandom random, ITickSettings settings, ITickObserver writer)
         {
             return new TickWorld(environment, random, settings, writer) { EndRunOnAttributionFault = true };

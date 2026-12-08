@@ -1414,6 +1414,13 @@ namespace DesktopAICompanion.Ai
             return clone;
         }
 
+        /// <summary>The id a CLI slot's brain resolves and logs in place of a model (its snapshot's TextModel and
+        /// VisionModel): "claude-code-cli" or "codex-cli". No model of that name is ever sent anywhere.</summary>
+        internal static string CliModelName(DesktopAICompanion.CodingAgent.CodingAgentKind cli)
+        {
+            return DesktopAICompanion.CodingAgent.CodingAgents.IdOf(cli) == "claude" ? "claude-code-cli" : "codex-cli";
+        }
+
         /// <summary>
         /// A private copy for the brain factory, taken on the UI thread and handed to the pool thread that builds
         /// the brain. <see cref="ActiveSlotSnapshot"/>'s MemberwiseClone shares <see cref="ApiKeysEnc"/> and
@@ -1425,13 +1432,6 @@ namespace DesktopAICompanion.Ai
         /// stale one. The audition (PreviewDispositionAsync) still builds from the live instance, on the UI thread
         /// and before its first await, where there is nothing to race.
         /// </summary>
-        /// <summary>The id a CLI slot's brain resolves and logs in place of a model (its snapshot's TextModel and
-        /// VisionModel): "claude-code-cli" or "codex-cli". No model of that name is ever sent anywhere.</summary>
-        internal static string CliModelName(DesktopAICompanion.CodingAgent.CodingAgentKind cli)
-        {
-            return DesktopAICompanion.CodingAgent.CodingAgents.IdOf(cli) == "claude" ? "claude-code-cli" : "codex-cli";
-        }
-
         internal AiSettings CloneForBrain()
         {
             AiSettings clone = (AiSettings)MemberwiseClone();

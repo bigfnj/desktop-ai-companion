@@ -321,11 +321,12 @@ UNC path allows its own files and a junction inside the root still cannot lead o
 resolved refuses, on the same fail-closed grounds as the file.
 
 **Standalone self-test data roots.** The PowerShell runners compare a local data root and each installed or portable
-default using their final Windows directory names. A handle to the nearest existing ancestor resolves directory links,
-short names and local drive aliases. The comparison appends the missing path components and refuses if an existing
-local directory cannot be resolved. A caller-owned sibling remains valid. Network-mapped drives and UNC paths,
-including loopback shares, are compared by spelling. The runners do not translate a remote share into a local volume
-or guarantee that different share or drive names have different contents. The check observes the paths at preflight.
+default using their final Windows directory names. Hosted tests observed directory symbolic links and 8.3 short names
+when opening the nearest existing ancestor. Substituted-drive aliases remain unverified. The comparison appends the
+missing path components and refuses if an existing local directory cannot be resolved. A caller-owned sibling remains
+valid. Network-mapped drives and UNC paths, including loopback shares, are compared by spelling. The runners do not
+translate a remote share into a local volume or guarantee that different share or drive names have different contents.
+The check observes the paths at preflight.
 
 **The loader is fail-closed on a partial type load (2026-09-29, F342).** `ModuleHost.LoadFrom` calls
 `Assembly.GetTypes()` and refuses the module whole when any type in it fails to load, rather than running the

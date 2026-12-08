@@ -372,19 +372,6 @@ namespace DesktopAICompanion.Shimeji
         }
 
         /// <summary>
-        /// An uninstall of a type a KEPT companion had transformed into (N-bd-w13-review-04, N-bd-w13-review-05). A window keeps
-        /// the registry entry it was made with (StartUp.PetsOfInstalledType), so the uninstall leaves an Alpha that became a
-        /// Ball running in its own window, and that companion's hold keeps Ball's registry entry and host type alive. Ball here
-        /// is a library copy that shadows a bundled copy with the same id, so the id is still installed afterwards: the pane
-        /// deletes the library folder, and the reader then finds the bundled copy, drawn in another colour. Through the real
-        /// tick host, the real registry and the app's pack binding, in the uninstall's order (StartUp.RemoveEveryPetOfType).
-        ///
-        /// First the transformed companion breeds with no BornMascot, which falls back to its own type, the one uninstalled:
-        /// that birth must get no window (review-04). Then a second kept Alpha's Toss names Ball: it must stage the bundled
-        /// copy afresh, never take back the deleted library copy's entry, which the transformed companion still holds under
-        /// the same id (review-05).
-        /// </summary>
-        /// <summary>
         /// N-bd-w14-review-10, through the app's pack binding (StartUp.BindTickPacks) and the real catalog event: Alpha names
         /// Ball while Ball is not installed, so the reference falls back and is remembered. Ball is then installed (the
         /// reader and the index find it) and CompanionCatalog.Forget is called for it, as every installer does; the next
@@ -480,6 +467,19 @@ namespace DesktopAICompanion.Shimeji
             }
         }
 
+        /// <summary>
+        /// An uninstall of a type a KEPT companion had transformed into (N-bd-w13-review-04, N-bd-w13-review-05). A window keeps
+        /// the registry entry it was made with (StartUp.PetsOfInstalledType), so the uninstall leaves an Alpha that became a
+        /// Ball running in its own window, and that companion's hold keeps Ball's registry entry and host type alive. Ball here
+        /// is a library copy that shadows a bundled copy with the same id, so the id is still installed afterwards: the pane
+        /// deletes the library folder, and the reader then finds the bundled copy, drawn in another colour. Through the real
+        /// tick host, the real registry and the app's pack binding, in the uninstall's order (StartUp.RemoveEveryPetOfType).
+        ///
+        /// First the transformed companion breeds with no BornMascot, which falls back to its own type, the one uninstalled:
+        /// that birth must get no window (review-04). Then a second kept Alpha's Toss names Ball: it must stage the bundled
+        /// copy afresh, never take back the deleted library copy's entry, which the transformed companion still holds under
+        /// the same id (review-05).
+        /// </summary>
         private static void CheckUninstallTransformedCompanion(Action<bool, string> check, StringBuilder log, string scratch)
         {
             var registry = new CompanionTypeRegistry();

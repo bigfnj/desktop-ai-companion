@@ -498,7 +498,7 @@ namespace DesktopAICompanion.AgentFlow
         /// the port is open, and a connect answers it without this module speaking CDP or pulling in
         /// an HTTP client. Short timeout, because it runs behind a button press.
         /// </summary>
-        /// <summary>
+        /// <remarks>
         /// Is anything listening on that loopback port?
         ///
         /// DO NOT "SIMPLIFY" THE TIMEOUT AWAY. The obvious reading is that a closed loopback port
@@ -515,7 +515,7 @@ namespace DesktopAICompanion.AgentFlow
         ///
         /// A LISTENING port answers in ~25 ms including process start, so the fast path is fast
         /// and needs nothing.
-        /// </summary>
+        /// </remarks>
         public static bool Probe(int port, int timeoutMilliseconds)
         {
             if (port <= 0 || port > 65535) return false;
