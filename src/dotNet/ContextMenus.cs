@@ -664,14 +664,16 @@ namespace DesktopAICompanion
             // explicit choice is a restriction rather than a preference. Say so instead of showing the default
             // as ticked, which would claim behaviour the runtime does not have.
             // A saved module that is loaded but registered no responder is installed, and is labelled as the Preferences
-            // pane labels it (N-tray-trigger-speech-installed-01); only a module that is not loaded is "not installed".
+            // pane labels it (N-tray-trigger-speech-installed-01); a module that is not loaded is "not loaded". Loaded-only by
+            // lead decision (row 685): a module on disk that awaits a restart or recorded a load failure is not told apart
+            // from an absent id, so all three read "not loaded", which is true of each, and none is called absent.
             if (current.Length > 0 && !moduleToLabel.ContainsKey(current))
             {
                 string loadedName = DesktopAICompanion.Wpf.OptionsShell.LoadedModuleName(current, loadedModules);
                 parent.DropDownItems.Insert(0, new ToolStripSeparator());
                 parent.DropDownItems.Insert(0, new ToolStripMenuItem
                 {
-                    Text = current + " — not installed",
+                    Text = current + " — not loaded",
                     Enabled = false,
                     Checked = true,
                 });

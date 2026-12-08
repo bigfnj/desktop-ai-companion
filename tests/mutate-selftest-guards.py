@@ -40771,9 +40771,12 @@ CASES += (
      "V04 missing module is a selectable option even on a display-name collision"),
     ("w2-hostrt-b: missing module displays the default label", PREFERENCES_SHELL,
      b'd["triggerSpeech"] = shownModule = speechModuleToLabel.TryGetValue(savedModule ?? "", out savedLabel)',
-     b'd["triggerSpeech"] = shownModule = speechModuleToLabel.TryGetValue(savedModule ?? "", out savedLabel) && !string.Equals(savedLabel, savedModule + " (not installed)", StringComparison.Ordinal)',
+     b'd["triggerSpeech"] = shownModule = speechModuleToLabel.TryGetValue(savedModule ?? "", out savedLabel) && !string.Equals(savedLabel, savedModule + " (not loaded)", StringComparison.Ordinal)',
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     "V04 Load selects the missing module and explicit Default clears its ID"),
+     # Two owners: the not-loaded case (setpane F11(b), worded "not loaded" by setref-1207) also reads Load's selection of
+     # a saved module that is not loaded, so the mutant's default fails it too.
+     ("V04 Load selects the missing module and explicit Default clears its ID",
+      "trigger speech: a saved module that is not loaded is shown as not loaded and keeps its ID")),
     ("w2-hostrt-b: successful Apply keeps the prior audio comparison point", PREFERENCES_SHELL,
      b'                        shownDevice = nextDevice;\n',
      b'',
@@ -41735,8 +41738,8 @@ CASES += (
     ("setpane-1207: an installed module without a responder is called not installed again", PREFERENCES_SHELL,
      b"                string missing = loadedName != null\n"
      b"                    ? loadedName + TriggerSpeechSilentSuffix\n"
-     b"                    : savedModule + \" (not installed)\";\n",
-     b"                string missing = savedModule + \" (not installed)\";\n",
+     b"                    : savedModule + \" (not loaded)\";\n",
+     b"                string missing = savedModule + \" (not loaded)\";\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
      "trigger speech: a saved module that is installed but has no responder is shown as installed and keeps its ID"),
     # N-pane-uninstall-sibling-refusal-context-01: each refusal site of the sibling ownership check gives its bare reason
@@ -41810,6 +41813,9 @@ CASES += (
 # UnconfirmedSetting, so that row owns five labels; the Use and its refused restore share WithSaveRefusal, two). The
 # freshness row drops UnconfirmedSetting's SaveAttempts compare and must fail only the stale-refusal case.
 # N-tray-trigger-speech-installed-01: the wording revert fails only the installed case.
+# Loaded-only scope by lead decision (row 685): a saved module that is not
+# loaded reads "not loaded" in both copies, and one row per copy puts back "not installed" and fails only that copy's
+# absent-id case.
 SETREF_1207_STORE = os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs")
 SETREF_1207_WINDOW = os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs")
 SETREF_1207_PANE = os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs")
@@ -41884,7 +41890,7 @@ CASES += (
      b"                ? DroppedPetRejected\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
      SETREF_1207_UNREADABLE[8]),
-    ("setref-1207: N-tray-trigger-speech-installed-01 the tray calls an installed module without a responder not installed again",
+    ("setref-1207: N-tray-trigger-speech-installed-01 the tray calls an installed module without a responder not loaded again",
      SETREF_1207_TRAY,
      b"                if (loadedName != null)\n"
      b"                    parent.DropDownItems[0].Text = loadedName + DesktopAICompanion.Wpf.OptionsShell.TriggerSpeechSilentSuffix;\n",
@@ -41892,6 +41898,18 @@ CASES += (
      b"                if (loadedName != null) { }\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
      "tray speech: a saved module that is installed but has no responder is labelled installed and keeps its ID"),
+    ("setref-1207: N-tray-trigger-speech-installed-01 the tray calls a module that is not loaded not installed again",
+     SETREF_1207_TRAY,
+     b' not loaded",\n',
+     b' not installed",\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "tray speech: a saved module that is not loaded is labelled not loaded and keeps its ID"),
+    ("setref-1207: N-tray-trigger-speech-installed-01 the pane calls a module that is not loaded not installed again",
+     PREFERENCES_SHELL,
+     b'                    : savedModule + " (not loaded)";\n',
+     b'                    : savedModule + " (not installed)";\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "trigger speech: a saved module that is not loaded is shown as not loaded and keeps its ID"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

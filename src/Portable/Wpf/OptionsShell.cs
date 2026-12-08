@@ -870,9 +870,11 @@ namespace DesktopAICompanion.Wpf
         /// name never invalidates a saved setting. Always includes <see cref="TriggerSpeechDefaultLabel"/>
         /// first, mapping to "". A saved id with no responder keeps its own selectable label: the module's name and
         /// <see cref="TriggerSpeechSilentSuffix"/> when that module is loaded (installed, but it registered no responder),
-        /// else the id and " (not installed)" (F11(b) of N-hostrt-b-guard-followups-01: an installed module with no
-        /// responder was called not installed). <paramref name="loadedModules"/> is the loaded modules' id and display
-        /// name; null reads the running host's, which a self-test without one sees as none.
+        /// else the id and " (not loaded)" (F11(b) of N-hostrt-b-guard-followups-01: an installed module with no
+        /// responder was called not installed). Loaded-only by lead decision (row 685): a module on disk that awaits a
+        /// restart or recorded a load failure is not told apart from an absent id, so all three are labelled "not loaded",
+        /// which is true of each, and none is called absent. <paramref name="loadedModules"/> is the loaded modules' id
+        /// and display name; null reads the running host's, which a self-test without one sees as none.
         /// </summary>
         internal static void BuildTriggerSpeechOptions(
             out List<string> labels,
@@ -892,7 +894,7 @@ namespace DesktopAICompanion.Wpf
                 string loadedName = LoadedModuleName(savedModule, loadedModules);
                 string missing = loadedName != null
                     ? loadedName + TriggerSpeechSilentSuffix
-                    : savedModule + " (not installed)";
+                    : savedModule + " (not loaded)";
                 labels.Add(missing);
                 labelToModule.Add(missing, savedModule);
                 moduleToLabel.Add(savedModule, missing);

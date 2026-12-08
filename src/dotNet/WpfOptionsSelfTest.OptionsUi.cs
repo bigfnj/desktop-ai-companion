@@ -33,7 +33,14 @@ namespace DesktopAICompanion
         private static bool PreferencesSelectionChecks(StringBuilder sb)
         {
             const string speaker = "defaultSpeakingCompanion", module = "triggerSpeech", device = "audioDevice";
-            const string missingModule = "absent-module", missingLabel = missingModule + " (not installed)";
+            const string missingModule = "absent-module";
+            // V04 grades a display-name collision, not the wording, so the colliding name is whatever label the builder
+            // gives a saved module that is not loaded; the wording is graded by TriggerSpeechWithoutResponderCase.
+            List<string> missingLabels;
+            Dictionary<string, string> missingLabelToModule, missingModuleToLabel;
+            Wpf.OptionsShell.BuildTriggerSpeechOptions(out missingLabels, out missingLabelToModule, out missingModuleToLabel,
+                missingModule, () => new List<KeyValuePair<string, string>>(), () => new List<KeyValuePair<string, string>>());
+            string missingLabel = missingModuleToLabel[missingModule];
             const string audioId = "21111111-1111-1111-1111-111111111111";
             const string missingAudio = "31111111-1111-1111-1111-111111111111";
             const string newerAudio = "41111111-1111-1111-1111-111111111111";
@@ -376,7 +383,7 @@ namespace DesktopAICompanion
         internal const string TraySilentModuleLabel =
             "tray speech: a saved module that is installed but has no responder is labelled installed and keeps its ID";
         internal const string TrayAbsentModuleLabel =
-            "tray speech: a saved module that is not installed is labelled not installed and keeps its ID";
+            "tray speech: a saved module that is not loaded is labelled not loaded and keeps its ID";
 
         /// <summary>
         /// N-tray-trigger-speech-installed-01. The tray's Pet Speech submenu labelled a saved module with no responder "not
@@ -418,7 +425,7 @@ namespace DesktopAICompanion
                     string kept = ReadDisk().GetTriggerSpeechModule("");
                     bool worded = installed
                         ? shown == silentName + Wpf.OptionsShell.TriggerSpeechSilentSuffix
-                        : shown.StartsWith(absentId + " ", StringComparison.Ordinal) && shown.EndsWith(" not installed", StringComparison.Ordinal);
+                        : shown.StartsWith(absentId + " ", StringComparison.Ordinal) && shown.EndsWith(" not loaded", StringComparison.Ordinal);
                     ok &= Check(sb, (installed ? TraySilentModuleLabel : TrayAbsentModuleLabel) + " (shown '" + shown + "', kept '" + kept + "')",
                         worded && marked && kept == id);
                 }
@@ -552,7 +559,7 @@ namespace DesktopAICompanion
         internal const string SilentModuleLabel =
             "trigger speech: a saved module that is installed but has no responder is shown as installed and keeps its ID";
         internal const string AbsentModuleLabel =
-            "trigger speech: a saved module that is not installed is shown as not installed and keeps its ID";
+            "trigger speech: a saved module that is not loaded is shown as not loaded and keeps its ID";
 
         /// <summary>
         /// F11(b) of N-hostrt-b-guard-followups-01. A saved trigger module with no registered responder was always shown as
@@ -585,7 +592,7 @@ namespace DesktopAICompanion
                 foreach (bool installed in new[] { true, false })
                 {
                     string id = installed ? silentId : absentId;
-                    string expected = installed ? silentName + Wpf.OptionsShell.TriggerSpeechSilentSuffix : absentId + " (not installed)";
+                    string expected = installed ? silentName + Wpf.OptionsShell.TriggerSpeechSilentSuffix : absentId + " (not loaded)";
                     if (!data.SetTriggerSpeechModule("", id)) throw new IOException("Could not seed the saved module.");
                     string shown = pane.Load()[module];
                     bool listed = pane.Schema.Single(f => f.Id == module).Options.Contains(shown);
