@@ -270,7 +270,12 @@ namespace DesktopAICompanion.Wpf
             switch (unfinished.State)
             {
                 case CatalogUnfinishedState.Tombstone:
-                    text = "“" + entryId + "” was uninstalled; some of its files were kept in your companion library.";
+                    // N-catalog-tombstone-edited-main-01 (catfix-1207): an uninstall that kept the main file left the companion
+                    // installed, with its own Installed card beside this one, so this card says that instead.
+                    text = unfinished.MainKept
+                        ? "“" + entryId + "” is still installed: the app removed what it could show it wrote and kept the files it cannot, " +
+                          entryId + "\\animations.xml among them, in your companion library."
+                        : "“" + entryId + "” was uninstalled; some of its files were kept in your companion library.";
                     action = "Clear";
                     break;
                 case CatalogUnfinishedState.Damaged:
@@ -338,11 +343,8 @@ namespace DesktopAICompanion.Wpf
             if (unfinished.State == CatalogUnfinishedState.Tombstone)
             {
                 var show = new Button { Content = "Show what was kept", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
-                show.Click += delegate
-                {
-                    Inform("Kept files", "Kept in your companion library for you to remove:\n" +
-                        CatalogTickInstall.LeftList(CatalogTickInstall.Kept(entryId, AppPaths.LibraryPetsDirectory)));
-                };
+                // The card's own token, as Clear and Show what stays carry it (N-catalog-kept-card-stale-token-01, catfix-1207).
+                show.Click += delegate { ShowKept(entryId, token); };
                 sp.Children.Add(show);
             }
             return new Border { BorderBrush = Brushes.OrangeRed, BorderThickness = new Thickness(1), Margin = new Thickness(4), Padding = new Thickness(6), Width = 224, Child = sp };
@@ -362,6 +364,21 @@ namespace DesktopAICompanion.Wpf
                 return;
             }
             Inform("What stays", "The app removes none of these files. They stay in your companion library:\n" + CatalogTickInstall.LeftList(staying));
+        }
+
+        /// <summary>What a tombstone kept, for the card that showed <paramref name="token"/> (CatalogTickInstall.KeptFor), read
+        /// only. An entry that changed since the card was built (installed again meanwhile) is not listed under the card's
+        /// heading; the pane says so and lists it again as it is (N-catalog-kept-card-stale-token-01, catfix-1207).</summary>
+        private void ShowKept(string entryId, string token)
+        {
+            List<CatalogLeft> kept = CatalogTickInstall.KeptFor(entryId, token, AppPaths.LibraryPetsDirectory);
+            if (kept == null)
+            {
+                Inform("Kept files", CatalogTickInstall.ShowStaleText(entryId));
+                Reload();
+                return;
+            }
+            Inform("Kept files", "Kept in your companion library for you to remove:\n" + CatalogTickInstall.LeftList(kept));
         }
 
         /// <summary>Cancel an unfinished operation, or Clear a tombstone, locally and with no catalog: the same rule as an

@@ -893,12 +893,19 @@ namespace DesktopAICompanion
                 ulong length = ((ulong)information.FileSizeHigh << 32) | information.FileSizeLow;
                 if (maximumBytes >= 0 && length > (ulong)maximumBytes) return OversizedFile(maximumBytes);
                 if (afterAdmission != null) afterAdmission(handle);
+                Action<string> payload = PayloadReadSeam;
+                if (payload != null) payload(path);
                 MemoryStream collected = maximumBytes >= 0 ? new MemoryStream() : null;
                 CatalogFileObservation seen = HashHandle(handle, maximumBytes, collected);
                 if (seen.State == CatalogFileState.Hashed && collected != null) bytes = collected.ToArray();
                 return seen;
             }
         }
+
+        /// <summary>Self-test only: called with the path of each file <see cref="ObserveAt"/> goes on to read and hash, after
+        /// every check that refuses it unread, so a case can show a file was never read (N-catalog-oversized-standin-loop-01,
+        /// catfix-1207). Null in the product.</summary>
+        internal static Action<string> PayloadReadSeam;
 
         private static CatalogFileObservation OversizedFile(int maximumBytes)
         {

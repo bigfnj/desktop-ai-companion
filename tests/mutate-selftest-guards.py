@@ -40018,8 +40018,9 @@ CASES += (
      W2_R9_LEFT),
     ("w2-catalog: F-C36 Execute does not carry what the set-aside was about (w2 r9)",
      W2_CATALOG_INSTALL,
-     b'            if (asked != null && asked.SetAsideAs != null && done.SetAsideAs == asked.SetAsideAs) done.SetAsideInConflict = asked.SetAsideInConflict;\n',
-     b'            if (asked != null && asked.SetAsideAs != null && done.SetAsideAs == asked.SetAsideAs) done.SetAsideInConflict = asked.SetAsideInConflict && asked.SetAsideAs.Length == 0;\n',
+     # Re-anchored by catfix-1207: the carry is a block now, with the stand-in carried beside it; the mutant is the same.
+     b'                done.SetAsideInConflict = asked.SetAsideInConflict;\n',
+     b'                done.SetAsideInConflict = asked.SetAsideInConflict && asked.SetAsideAs.Length == 0;\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      W2_R10F_STALE),
     ("w2-catalog: F-C36 the error prefix after a set-aside calls a record in conflict damaged again (w2 r9)",
@@ -41800,6 +41801,89 @@ CASES += (
      b'            if (bSheepRemoved) BeginFarewell(sheep);\n',
      b'            if (bSheepRemoved) { BeginFarewell(sheep); if (!sheep.IsDisposed) sheeps[iSheeps++] = sheep; }\n',
      HOST_CSPROJ, HOST_DLL, "--pet-roster-selftest", "dp-pet-roster-selftest.txt", "C20_FAREWELL_OWNER"),
+)
+
+# ---- marathon-1201 lane catfix (2026-12-07, Claude) ----
+# "catfix-1207:" for one --only. audit-1207 entries in the catalog install engine and the Companions pane (BACKLOG.md at
+# 2b32beee, the "post-push audit" section, with the corrections in RECORDS-READ-codexe.md). Each row puts one defect back and
+# must fail exactly its own label.
+CATFIX_1207_TICK = os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs")
+CATFIX_1207_PANE = os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs")
+CASES += (
+    ("catfix-1207: N-catalog-uninstall-tmp-origin-01 any leading-dot .tmp or .replaced name is an interrupted write's again",
+     CATFIX_1207_TICK,
+     b"            else if (IsWriterShapedLeftover(name))\n",
+     b"            else if (name.StartsWith(\".\", StringComparison.Ordinal) &&\n"
+     b"                     (name.EndsWith(\".tmp\", StringComparison.OrdinalIgnoreCase) || name.EndsWith(\".replaced\", StringComparison.OrdinalIgnoreCase)))\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: catfix-1207 T1 "),
+    # The witness: no name outside the record family is called a possible interrupted write, the writers' shape included.
+    ("catfix-1207: N-catalog-uninstall-tmp-origin-01 WITNESS the writers' shape is not recognised",
+     CATFIX_1207_TICK,
+     b"            else if (IsWriterShapedLeftover(name))\n",
+     b"            else if (IsWriterShapedLeftover(name) && name.Length < 0)\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: catfix-1207 T2 "),
+    ("catfix-1207: N-catalog-kept-card-stale-token-01 Show what was kept lists Kept(entryId, library) with no card token again",
+     CATFIX_1207_PANE,
+     b"                show.Click += delegate { ShowKept(entryId, token); };\n",
+     b"                show.Click += delegate { Inform(\"Kept files\", \"Kept in your companion library for you to remove:\\n\" +"
+     b" CatalogTickInstall.LeftList(CatalogTickInstall.Kept(entryId, AppPaths.LibraryPetsDirectory))); };\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): catfix-1207 K2 "),
+    # A change while the list is read: KeptFor no longer looks again once its list is built.
+    ("catfix-1207: N-catalog-kept-card-stale-token-01 KeptFor does not look again once its list is built",
+     CATFIX_1207_TICK,
+     b"            if (seam != null) seam(entryId);\n            if (!StillShows(entryId, token, libraryRoot)) return null;\n",
+     b"            if (seam != null) seam(entryId);\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): catfix-1207 K2 "),
+    ("catfix-1207: N-catalog-tombstone-edited-main-01 a tombstone card ignores a kept main file and says it was uninstalled",
+     CATFIX_1207_TICK,
+     b"MainKept = !mainAbsent };",
+     b"MainKept = false };",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): catfix-1207 E1 "),
+    # SetAsideSubject back to the conflict-or-damaged Boolean: every answer after a stand-in's set-aside calls it the
+    # damaged record again. A documented four-label owner: the two new cases and the two R11 whole-answer checks, whose
+    # expectations name the stand-in now.
+    ("catfix-1207: N-catalog-setaside-result-subject-01 SetAsideSubject is the conflict-or-damaged Boolean again",
+     CATFIX_1207_TICK,
+     b"            if (outcome.SetAsideStandIn != null)\n",
+     b"            if (outcome.SetAsideStandIn == \"never\")\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     ("catalog install: catfix-1207 SA1 ", "catalog install: catfix-1207 SA2 ",
+      "catalog install: R11 a set-aside whose fresh record could not be taken back",
+      "catalog install: R11 a download stopped by a set-aside that left its copy")),
+    # The recorded-and-finishes sentence after every error again: both forms of an unsaved row must fail their answer.
+    ("catfix-1207: N-catalog-unrecorded-write-promise-01 every error says what was done is recorded again",
+     CATFIX_1207_TICK,
+     b"                : installed.UnrecordedWrite != null\n",
+     b"                : installed.UnrecordedWrite == \"never\"\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     ("catalog install: catfix-1207 U1 ", "catalog install: catfix-1207 U2 ")),
+    ("catfix-1207: N-catalog-card-token-library-scan-01 CardToken builds the whole library's list again",
+     CATFIX_1207_TICK,
+     b"            List<CatalogUnfinished> shown = UnfinishedInstalls(libraryRoot, entryId, ReadRecord(entryId, libraryRoot));\n"
+     b"            return shown.Count == 0 ? NoCard : shown[0].Token;\n",
+     b"            CatalogUnfinished global = UnfinishedInstalls(libraryRoot).Find(u => string.Equals(u.Id, entryId, StringComparison.OrdinalIgnoreCase));\n"
+     b"            return global == null ? NoCard : global.Token;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: catfix-1207 C1 "),
+    # The two unbounded planning reads, each restored alone: the stand-in look (both names) and ReadRecord's marker look.
+    ("catfix-1207: N-catalog-oversized-standin-loop-01 the planning look at a stand-in is unbounded again",
+     CATFIX_1207_TICK,
+     b"            byte[] ignored;\n            return CatalogFiles.Read(path, MaximumRecordBytes, out ignored);\n",
+     b"            return CatalogFiles.Observe(path);\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     ("catalog install: catfix-1207 O1 ", "catalog install: catfix-1207 O2 ")),
+    ("catfix-1207: N-catalog-oversized-standin-loop-01 ReadRecord's look at the conflict marker is unbounded again",
+     CATFIX_1207_TICK,
+     b"            byte[] markerBytes;\n"
+     b"            read.ConflictMarkerPresent = CatalogFiles.Read(Path.Combine(folder, ConflictFileName), MaximumRecordBytes, out markerBytes).State != CatalogFileState.Absent;\n",
+     b"            read.ConflictMarkerPresent = CatalogFiles.Observe(Path.Combine(folder, ConflictFileName)).State != CatalogFileState.Absent;\n",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: catfix-1207 O2 "),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

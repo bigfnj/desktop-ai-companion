@@ -931,6 +931,7 @@ namespace DesktopAICompanion
                     (installedTomb ?? "installed") + "; " + (tombCard == null ? "no card" : string.Join(", ", tombButtons.ToArray())) + ")",
                     installedTomb == null && tombCard != null && tombButtons.Contains("Clear") && tombButtons.Contains("Show what was kept") &&
                     File.Exists(Path.Combine(tombDir, "notes.txt")) && !File.Exists(Path.Combine(tombDir, "animations.xml")));
+                ok &= TombstoneCardLegs(sb, pane, uninstall, library, install, catalogKind, informed, edited);
                 ok &= AvailableCatalogCardLegs(sb, pane, library, created, runTo);
                 ok &= PersonalDirectoryLinkLegs(sb, pane, status, uninstall, library, bytes);
                 ok &= RemovalRefusalLegs(sb, pane, status, uninstall, library, bytes);
@@ -953,6 +954,120 @@ namespace DesktopAICompanion
                 foreach (string dir in created) if (Directory.Exists(dir)) gone = false;
                 ok &= Check(sb, "catalog uninstall (pane): the legs' library folders were removed", gone);
             }
+            return ok;
+        }
+
+        /// <summary>catfix-1207 legs on real tombstone cards, painted by the pane's own Reload and clicked through their own
+        /// buttons. E1 (N-catalog-tombstone-edited-main-01): an uninstall that keeps an edited main leaves the Installed card
+        /// and a kept-files card that says the companion is still installed; A6 above stays the removed-main control. K1 and
+        /// K2 (N-catalog-kept-card-stale-token-01): Show what was kept lists an unchanged tombstone's files, and gives the
+        /// stale answer, lists no other generation's file and repaints for a card whose entry was installed again, or changed
+        /// while the list was read.</summary>
+        private static bool TombstoneCardLegs(StringBuilder sb, Wpf.CompanionsPaneControl pane, MethodInfo uninstall, string library,
+            Func<string, string> install, Func<string, bool> catalogKind, List<string> informed, byte[] edited)
+        {
+            bool ok = true;
+            Type paneType = typeof(Wpf.CompanionsPaneControl);
+            MethodInfo reload = paneType.GetMethod("Reload", BindingFlags.Instance | BindingFlags.NonPublic);
+            var cardGrid = (Panel)paneType.GetField("_grid", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pane);
+            var pets = (DesktopAICompanion.Options.CompanionsController)paneType.GetField("_pets", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pane);
+            Func<string, Border> tombCardOf = delegate (string id)
+            {
+                Border found = null;
+                foreach (UIElement child in cardGrid.Children)
+                {
+                    var b = child as Border;
+                    if (b != null && b.BorderBrush == System.Windows.Media.Brushes.OrangeRed && TextOf(child).Exists(t => t.IndexOf("“" + id + "”", StringComparison.Ordinal) >= 0)) found = b;
+                }
+                return found;
+            };
+            Func<Border, string, Button> buttonNamed = delegate (Border card, string name)
+            {
+                var panel = card == null ? null : card.Child as Panel;
+                if (panel == null) return null;
+                foreach (UIElement e in panel.Children)
+                {
+                    var button = e as Button;
+                    if (button != null && Equals(button.Content, name)) return button;
+                }
+                return null;
+            };
+            Func<Border, string> clickShowKept = delegate (Border card)
+            {
+                informed.Clear();
+                Button show = buttonNamed(card, "Show what was kept");
+                if (show == null) return "no button";
+                show.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                return informed.Count > 0 ? informed[informed.Count - 1] : "nothing shown";
+            };
+
+            // E1: the edited main stays, so the companion stays installed and its Installed card is painted beside the
+            // kept-files card, which says so and never that it was uninstalled.
+            const string tombEdited = "dp-wpf-cat-tomb-edited";
+            string editedDir = Path.Combine(library, tombEdited);
+            string installedEdited = install(tombEdited);
+            File.WriteAllBytes(Path.Combine(editedDir, "animations.xml"), edited);
+            informed.Clear();
+            if (catalogKind(tombEdited)) uninstall.Invoke(pane, new object[] { tombEdited, "Tomb edited" });
+            string editedSaid = informed.Count > 0 ? informed[informed.Count - 1] : "";
+            reload.Invoke(pane, null);
+            int installedAt = pets.State == null ? -1 : pets.State.Installed.FindIndex(r => string.Equals(r.Id, tombEdited, StringComparison.OrdinalIgnoreCase));
+            var installedCard = installedAt >= 0 && installedAt < cardGrid.Children.Count ? cardGrid.Children[installedAt] as Border : null;
+            Border editedTomb = tombCardOf(tombEdited);
+            string editedTombText = editedTomb == null ? "no card" : string.Join(" ", TextOf(editedTomb).ToArray());
+            ok &= Check(sb, "catalog uninstall (pane): catfix-1207 E1 an uninstall that keeps an edited main leaves its Installed card and a kept-files card that says it is still installed, never that it was uninstalled (" +
+                (installedEdited ?? "installed") + "; " + editedSaid.Split('\n')[0] + " | " + editedTombText + ")",
+                installedEdited == null && File.Exists(Path.Combine(editedDir, "animations.xml")) &&
+                CompanionProvenance.HashFile(Path.Combine(editedDir, "animations.xml")) == CompanionProvenance.HashBytes(edited) &&
+                editedSaid.IndexOf("is still installed", StringComparison.Ordinal) >= 0 &&
+                installedCard != null && installedCard.BorderBrush == System.Windows.Media.Brushes.Gray && ButtonsIn(installedCard).Contains("Uninstall") &&
+                editedTomb != null &&
+                editedTombText.IndexOf("“" + tombEdited + "” is still installed: the app removed what it could show it wrote and kept the files it cannot, " +
+                    tombEdited + "\\animations.xml among them, in your companion library.", StringComparison.Ordinal) >= 0 &&
+                editedTombText.IndexOf("was uninstalled", StringComparison.Ordinal) < 0 &&
+                ButtonsIn(editedTomb).Contains("Clear") && ButtonsIn(editedTomb).Contains("Show what was kept"));
+
+            // K1 and K2: a tombstone of a removed main with a personal file kept.
+            const string keptStale = "dp-wpf-cat-kept-stale";
+            string staleDir = Path.Combine(library, keptStale);
+            string installedStale = install(keptStale);
+            File.WriteAllText(Path.Combine(staleDir, "notes.txt"), "mine");
+            informed.Clear();
+            if (catalogKind(keptStale)) uninstall.Invoke(pane, new object[] { keptStale, "Kept stale" });
+            reload.Invoke(pane, null);
+            Border first = tombCardOf(keptStale);
+            string unchangedShown = clickShowKept(first);
+            string notesRow = "- " + keptStale + "\\notes.txt (not written by the app)\n";
+            ok &= Check(sb, "catalog uninstall (pane): catfix-1207 K1 an unchanged tombstone card's Show what was kept lists the files it kept (" +
+                (installedStale ?? "installed") + "; " + unchangedShown.Replace("\n", " ") + ")",
+                installedStale == null && first != null && !File.Exists(Path.Combine(staleDir, "animations.xml")) &&
+                unchangedShown.StartsWith("Kept in your companion library for you to remove:\n", StringComparison.Ordinal) &&
+                unchangedShown.IndexOf(notesRow, StringComparison.Ordinal) >= 0);
+
+            // A change while the list is read: a record-family file appears once the list is built.
+            string setAsideCopy = Path.Combine(staleDir, CatalogTickInstall.RecordFileName + ".damaged");
+            CatalogTickInstall.KeptListedSeam = delegate (string id) { File.WriteAllText(setAsideCopy, "{ appeared while the list was read"); };
+            string duringShown;
+            try { duringShown = clickShowKept(first); }
+            finally { CatalogTickInstall.KeptListedSeam = null; }
+            bool duringReplaced = first != null && !cardGrid.Children.Contains(first);
+            File.Delete(setAsideCopy);
+            reload.Invoke(pane, null);
+            Border second = tombCardOf(keptStale);
+
+            // A card that outlived its tombstone: the entry installed again (through Execute, which writes and records the
+            // main file), then a personal file added beside it.
+            string reinstalled = install(keptStale);
+            File.WriteAllText(Path.Combine(staleDir, "later.txt"), "a personal file added after the reinstall");
+            string afterShown = clickShowKept(second);
+            bool afterReplaced = second != null && !cardGrid.Children.Contains(second);
+            string staleText = CatalogTickInstall.ShowStaleText(keptStale);
+            ok &= Check(sb, "catalog uninstall (pane): catfix-1207 K2 a tombstone card whose entry was installed again, or changed while its list was read, gives the stale answer, lists no other generation's file and is repainted (" +
+                (reinstalled ?? "reinstalled") + "; " + duringShown.Replace("\n", " ") + " | " + afterShown.Replace("\n", " ") + ")",
+                reinstalled == null && second != null &&
+                duringShown == staleText && duringReplaced &&
+                afterShown == staleText && afterReplaced && afterShown.IndexOf("later.txt", StringComparison.Ordinal) < 0 &&
+                CatalogTickInstall.KindOf(keptStale, library).Kind == CatalogKind.Recorded);
             return ok;
         }
 

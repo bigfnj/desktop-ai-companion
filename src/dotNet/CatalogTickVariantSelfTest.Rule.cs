@@ -458,6 +458,117 @@ namespace DesktopAICompanion
                   string.Join(", ", fiveAsk.Questions.ConvertAll(w => w.Shown).ToArray()) + ")",
                   fiveAsk.Questions.Count == 1 && fiveAsk.Questions[0].File == EntryId + "/animations.xml");
 
+            // N-catalog-unrecorded-write-promise-01 (catfix-1207): a first install's main file is created and its row's save
+            // then fails, through the fault after the write (U1) and as a save that returns a failure because another program
+            // holds the record against replacement (U2). Each leaves the new bytes, the prior pending record with no row for
+            // the file, and an answer (the formatter the pane shows) that never says the write was recorded and does say the
+            // next attempt asks before replacing that file; with any hold released, the retry asks one question, naming it.
+            string uTail = ". The app wrote " + EntryId + "\\animations.xml but could not record that it did, so the next attempt asks before replacing that file.";
+            Func<TickInstallOutcome, string> uAnswer = delegate (TickInstallOutcome o)
+            {
+                string status;
+                return o.Error == null ? "no error: " + (o.Refusal ?? (o.Complete ? "complete" : "not complete")) :
+                    CatalogTickInstall.UnfinishedText("Tick pet", o, false, out status);
+            };
+            Func<TickInstallOutcome, string, bool> uLeft = delegate (TickInstallOutcome o, string answer)
+            {
+                CatalogInstallRecord r = recordNow();
+                fresh();
+                TickInstallPlan uRetry = plan(f.Variant);
+                return o.Error != null && !o.Complete && sha(mainFile) == shaOf(f.Main) &&
+                    r != null && r.Pending != null && CatalogTickInstall.ProvenSha(r, EntryId + "/animations.xml") == null &&
+                    answer == "Couldn't finish downloading Tick pet: " + o.Error + uTail &&
+                    answer.IndexOf("recorded;", StringComparison.Ordinal) < 0 &&
+                    uRetry.Questions.Count == 1 && uRetry.Questions[0].File == EntryId + "/animations.xml" &&
+                    CatalogTickInstall.ReplaceQuestion(uRetry, "Tick pet").IndexOf("- " + EntryId + "\\animations.xml (", StringComparison.Ordinal) >= 0;
+            };
+            clear();
+            TickInstallOutcome uFault = run(plan(f.Variant), f.Bytes, faultAt("record:after-write:" + EntryId));
+            string uFaultSaid = uAnswer(uFault);
+            check("catalog install: catfix-1207 U1 a created main file whose row a fault kept out of the record is not said to be recorded; the answer says the next attempt asks, and it asks once, naming it (" +
+                  uFaultSaid + ")", uLeft(uFault, uFaultSaid));
+            clear();
+            FileStream uHold = null;
+            TickInstallOutcome uHeld;
+            try
+            {
+                uHeld = run(plan(f.Variant), f.Bytes, new CatalogSeams
+                {
+                    Fault = delegate (string step)
+                    {
+                        if (step == "record:after-write:" + EntryId && uHold == null)
+                            uHold = new FileStream(recordFile, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    },
+                });
+            }
+            finally { if (uHold != null) uHold.Dispose(); }
+            string uHeldSaid = uAnswer(uHeld);
+            check("catalog install: catfix-1207 U2 a created main file whose row's save failed with the record held is not said to be recorded; the answer says the next attempt asks, and it asks once, naming it (" +
+                  uHeldSaid + ")", uHold != null && uLeft(uHeld, uHeldSaid));
+
+            // N-catalog-card-token-library-scan-01 (catfix-1207): Cancel, Clear and Show what stays check the selected card's
+            // token from that entry alone. With two unrelated companions installed, every look the checks make
+            // (UnfinishedLookSeam, which fires for each id UnfinishedInstalls reads a record and a main file for) names no other
+            // id. Each card's token is the one the pane's whole list gives it; each unchanged card still completes; a changed
+            // entry and a folder removed since its card was built are still refused.
+            var cOthers = new List<string>();
+            Action<string> cCount = delegate (string id) { if (!string.Equals(id, EntryId, StringComparison.OrdinalIgnoreCase)) cOthers.Add(id); };
+            Action cUnrelated = delegate { place("dp-unrelated-a", f.Main); place("dp-unrelated-b", f.Edited); };
+            Func<string> cListed = delegate
+            {
+                CatalogUnfinished card = CatalogTickInstall.UnfinishedInstalls(library).Find(u => string.Equals(u.Id, EntryId, StringComparison.OrdinalIgnoreCase));
+                return card == null ? "no card" : card.Token;
+            };
+            Func<string, TickInstallOutcome> cCancel = delegate (string token)
+            {
+                CatalogTickInstall.UnfinishedLookSeam = cCount;
+                try { return CatalogTickInstall.Cancel(EntryId, token, library, null); }
+                finally { CatalogTickInstall.UnfinishedLookSeam = null; }
+            };
+            Func<string, List<CatalogLeft>> cShow = delegate (string token)
+            {
+                CatalogTickInstall.UnfinishedLookSeam = cCount;
+                try { return CatalogTickInstall.StayingFor(EntryId, token, library); }
+                finally { CatalogTickInstall.UnfinishedLookSeam = null; }
+            };
+            var cSaid = new List<string>();
+            unfinished();
+            cUnrelated();
+            TickInstallOutcome cPending = cCancel(cListed());
+            bool cPendingDone = cPending.Refusal == null && cPending.Error == null && cPending.Complete;
+            cSaid.Add("cancel: " + (cPending.Refusal ?? cPending.Error ?? "done"));
+            reset();
+            File.WriteAllText(Path.Combine(mainDir, "notes.txt"), "mine");
+            CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, null);
+            cUnrelated();
+            string cTombToken = cListed();
+            TickInstallOutcome cClear = cCancel(cTombToken);
+            bool cClearDone = cTombToken.StartsWith(CatalogUnfinishedState.Tombstone + "|", StringComparison.Ordinal) &&
+                cClear.Refusal == null && cClear.Error == null && File.Exists(Path.Combine(mainDir, "notes.txt"));
+            cSaid.Add("clear: " + (cClear.Refusal ?? cClear.Error ?? "done"));
+            clear();
+            Directory.CreateDirectory(mainDir);
+            File.WriteAllText(recordFile, "{ damaged");
+            File.WriteAllText(Path.Combine(mainDir, "left.txt"), "kept");
+            cUnrelated();
+            string cShowToken = cListed();
+            List<CatalogLeft> cShown = cShow(cShowToken);
+            File.WriteAllText(recordFile, "{ damaged, and changed since the card");
+            List<CatalogLeft> cChanged = cShow(cShowToken);
+            cSaid.Add("show: " + (cShown == null ? "refused" : cShown.Count + " listed") + "; changed: " + (cChanged == null ? "refused" : "listed"));
+            unfinished();
+            cUnrelated();
+            string cGoneToken = cListed();
+            Directory.Delete(mainDir, true);
+            TickInstallOutcome cGone = cCancel(cGoneToken);
+            cSaid.Add("removed: " + (cGone.Refusal ?? cGone.Error ?? "done"));
+            check("catalog install: catfix-1207 C1 Cancel, Clear and Show what stays check the selected card's token without looking at any other companion, still complete for an unchanged card, and still refuse a changed or removed entry (" +
+                  string.Join("; ", cSaid.ToArray()) + "; other ids looked at: " + (cOthers.Count == 0 ? "none" : string.Join(", ", cOthers.ToArray())) + ")",
+                  cOthers.Count == 0 && cPendingDone && cClearDone &&
+                  cShown != null && cShown.Exists(l => l.Path == EntryId + "\\left.txt") && cChanged == null &&
+                  cGone.Refusal == CatalogTickInstall.StaleCardText(EntryId) && cGone.Removed.Count == 0);
+            clear();
+
             // ---- item 6: the record is observed before every action, after its callback -------------------------------
             reset();
             TickInstallOutcome sixOut = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, new CatalogSeams
@@ -846,19 +957,148 @@ namespace DesktopAICompanion
             Func<byte[], string> seen12 = delegate (byte[] b) { return b == null ? "none" : "sha256 " + shaOf(b).Substring(0, 12) + "..."; };
             string legacyBothText = CatalogTickInstall.RefusalText("Tick pet", legacyBothOut);
             // The stopped answer's opening and boundary are the R7 and R8 checks' (cat9 Q1: one owner each); this one owns the
-            // whole answer's words once the check above has it reached with that shape.
-            bool legacyBothShaped = legacyBothReached &&
-                legacyBothText.StartsWith("The damaged record of “Tick pet” was copied as " + legacyBothCopy + " and a fresh record was written; ", StringComparison.Ordinal) &&
-                legacyBothText.EndsWith(". The app stopped there, before installing or updating any of the companion's files.", StringComparison.Ordinal);
+            // whole answer's words once the check above has it reached. catfix-1207 (N-catalog-setaside-result-subject-01): gated
+            // on the reach alone, never on the opening it checks, which let a wrong subject pass; with no record the stand-in
+            // the question named is the subject.
             check("catalog install: R11 a set-aside whose fresh record could not be taken back is said as done: the copy by name, the fresh record written, and why the app stopped, never that it was not set aside (" +
                   legacyBothText + ")",
-                  !legacyBothShaped ||
-                  legacyBothText == "The damaged record of “Tick pet” was copied as " + legacyBothCopy + " and a fresh record was written; the unreleased " +
+                  !legacyBothReached ||
+                  legacyBothText == "The file " + EntryId + "\\catalog.pack.json, found where the app has no install record for “Tick pet”, was copied as " +
+                      legacyBothCopy + " and a fresh record was written; the unreleased " +
                       "build's record changed while it was being set aside (Changed: catalog.pack.json holds other bytes than the app expected (" +
                       seen12(new UTF8Encoding(false).GetBytes("{ newer }")) + ")), and the fresh record could not be taken back (the record was not " +
                       "removed: Changed: catalog.install.json holds other bytes than the app expected (" +
                       seen12(new UTF8Encoding(false).GetBytes("{ another writer }")) + ")); its copy is kept as catalog.pack.json.damaged. The app " +
                       "stopped there, before installing or updating any of the companion's files.");
+
+            // N-catalog-setaside-result-subject-01 (catfix-1207): with no install record and the main file present, a yes to the
+            // question about a readable stand-in (catalog.pack.json, or a conflict marker alone) and a no to the replace question
+            // after it end with an answer, read from the formatter the pane shows (UnfinishedText), that names the stand-in and
+            // its kept copy and never a damaged record (SA1); an error in Execute after the set-aside opens the same way (SA2).
+            // The main file's bytes and the kept copy's are checked apart from the words. The damaged-record (R10 "an error
+            // after a set-aside") and in-conflict ("which read whole but was in conflict") answers keep their own checks.
+            var saOneSaid = new List<string>();
+            var saTwoSaid = new List<string>();
+            bool saOne = true, saTwo = true;
+            foreach (string standIn in new[] { CatalogTickInstall.UnreleasedRecordFileName, CatalogTickInstall.ConflictFileName })
+            {
+                string standInPath = Path.Combine(mainDir, standIn);
+                string standInText = "{ \"schema\": 2, \"stand-in\": \"" + standIn + "\" }";
+                string subject = "The file " + EntryId + "\\" + standIn + ", found where the app has no install record for “Tick pet”,";
+                Func<List<string>, bool> askedInOrder = delegate (List<string> questions)
+                {
+                    return questions.Count == 2 &&
+                        questions[0].StartsWith("The app found no install record for “Tick pet”. It found a readable file at " + standIn + " instead.", StringComparison.Ordinal) &&
+                        questions[1].StartsWith("Updating “Tick pet” replaces your changes to these files", StringComparison.Ordinal);
+                };
+
+                clear();
+                place(EntryId, f.Main);
+                File.WriteAllText(standInPath, standInText);
+                TickInstallPlan noPlan = plan(f.Variant);
+                var noOut = new TickInstallOutcome();
+                var noAsked = new List<string>();
+                CatalogConsent noConsent = CatalogTickInstall.Ask(ref noPlan, delegate { return plan(f.Variant); }, library, "Tick pet",
+                    delegate (string q) { noAsked.Add(q); return noAsked.Count == 1; }, noOut);
+                string noShown;
+                string noText = noOut.Refusal == null ? "no refusal" : CatalogTickInstall.UnfinishedText("Tick pet", noOut, false, out noShown);
+                string noKept = noOut.SetAsideAs;
+                saOneSaid.Add(noText);
+                saOne &= noConsent == null && askedInOrder(noAsked) && noKept != null &&
+                    noKept.StartsWith(EntryId + "\\" + standIn + ".", StringComparison.Ordinal) &&
+                    textAt(Path.Combine(library, noKept)) == standInText && sha(mainFile) == shaOf(f.Main) &&
+                    noText.StartsWith(subject + " was set aside as " + noKept, StringComparison.Ordinal) &&
+                    noText.EndsWith(". " + CatalogTickInstall.StoppedBefore + ": " + noOut.Refusal + ".", StringComparison.Ordinal) &&
+                    noText.IndexOf("damaged record", StringComparison.OrdinalIgnoreCase) < 0;
+
+                clear();
+                place(EntryId, f.Main);
+                File.WriteAllText(standInPath, standInText);
+                TickInstallPlan errPlan = plan(f.Variant);
+                var errAsk = new TickInstallOutcome();
+                var errAsked = new List<string>();
+                CatalogConsent errConsent = CatalogTickInstall.Ask(ref errPlan, delegate { return plan(f.Variant); }, library, "Tick pet",
+                    delegate (string q) { errAsked.Add(q); return true; }, errAsk);
+                TickInstallOutcome errRun = errConsent == null ? null : CatalogTickInstall.Execute(errPlan, f.Bytes, errConsent, library, f.Bundled, new CatalogSeams
+                {
+                    Fault = delegate (string step) { if (step == "execute:check:" + EntryId) File.AppendAllText(recordFile, " "); },
+                }, errAsk);
+                string errStatus;
+                string errText = errRun == null || errRun.Error == null ? "no error: " + (errAsk.Refusal ?? "consented") :
+                    CatalogTickInstall.UnfinishedText("Tick pet", errRun, false, out errStatus);
+                string errKept = errRun == null ? null : errRun.SetAsideAs;
+                saTwoSaid.Add(errText);
+                saTwo &= errRun != null && !errRun.Complete && askedInOrder(errAsked) && errKept != null &&
+                    errKept.StartsWith(EntryId + "\\" + standIn + ".", StringComparison.Ordinal) &&
+                    textAt(Path.Combine(library, errKept)) == standInText && sha(mainFile) == shaOf(f.Main) &&
+                    errText.StartsWith(subject + " was set aside as " + errKept + ". Couldn't finish downloading Tick pet: ", StringComparison.Ordinal) &&
+                    errText.IndexOf("damaged record", StringComparison.OrdinalIgnoreCase) < 0;
+            }
+            check("catalog install: catfix-1207 SA1 with no install record, a yes to setting a readable stand-in aside and a no to the replace end with an answer naming that file and its kept copy, never a damaged record (" +
+                  string.Join(" | ", saOneSaid.ToArray()) + ")", saOne);
+            check("catalog install: catfix-1207 SA2 with no install record, an error after a stand-in was set aside opens by naming that file and its kept copy, never a damaged record (" +
+                  string.Join(" | ", saTwoSaid.ToArray()) + ")", saTwo);
+            clear();
+
+            // N-catalog-oversized-standin-loop-01 (catfix-1207): with no record, a stand-in of 1,048,577 bytes (one past the
+            // 1 MiB a record may be) is never read through in the whole planning pass and Ask (CatalogFiles.PayloadReadSeam
+            // counts each file read to be hashed), no set-aside is asked, its bytes stay, and the answer names the file and
+            // the limit; at exactly 1,048,576 bytes it is asked about and set aside as before, its copy identical and a fresh
+            // record written. StandInObserveSeam stays null: it would replace the very look under test. O1 is catalog.pack.json,
+            // O2 a lone conflict marker.
+            var oSaid = new List<string>[] { new List<string>(), new List<string>() };
+            var oOk = new[] { true, true };
+            string[] oNames = { CatalogTickInstall.UnreleasedRecordFileName, CatalogTickInstall.ConflictFileName };
+            for (int oi = 0; oi < oNames.Length; oi++)
+            {
+                string oName = oNames[oi];
+                string oPath = Path.Combine(mainDir, oName);
+                foreach (int oSize in new[] { 1024 * 1024 + 1, 1024 * 1024 })
+                {
+                    clear();
+                    place(EntryId, f.Main);
+                    var oBytes = new byte[oSize];
+                    for (int b = 0; b < oBytes.Length; b++) oBytes[b] = (byte)'x';
+                    File.WriteAllBytes(oPath, oBytes);
+                    int oReads = 0;
+                    var oAsked = new List<string>();
+                    var oOut = new TickInstallOutcome();
+                    CatalogConsent oConsent;
+                    CatalogFiles.PayloadReadSeam = delegate (string p)
+                    {
+                        if (p.EndsWith("\\" + oName, StringComparison.OrdinalIgnoreCase)) oReads++;
+                    };
+                    try
+                    {
+                        TickInstallPlan oPlan = plan(f.Variant);
+                        oConsent = CatalogTickInstall.Ask(ref oPlan, delegate { return plan(f.Variant); }, library, "Tick pet",
+                            delegate (string q) { oAsked.Add(q); return true; }, oOut);
+                    }
+                    finally { CatalogFiles.PayloadReadSeam = null; }
+                    string oText = oOut.Refusal != null ? CatalogTickInstall.RefusalText("Tick pet", oOut) : "consented; set aside as " + (oOut.SetAsideAs ?? "nothing");
+                    oSaid[oi].Add(oSize + " bytes: " + oReads + " reads, " + oAsked.Count + " questions; " + oText);
+                    if (oSize > 1024 * 1024)
+                        oOk[oi] &= oReads == 0 && oAsked.Count == 0 && oConsent == null && oOut.SetAsideAs == null &&
+                            sha(oPath) == shaOf(oBytes) && sha(mainFile) == shaOf(f.Main) &&
+                            oText == CatalogTickInstall.NotInstalledText + "the app found no install record, and the file at the name " + oName +
+                                " is larger than 1 MiB (1048576 bytes), the most the app reads of a record, so the app did not read it." &&
+                            oText.IndexOf("while you were deciding", StringComparison.Ordinal) < 0;
+                    else
+                    {
+                        CatalogRecordRead oRecord = CatalogTickInstall.ReadRecord(EntryId, library);
+                        oOk[oi] &= oAsked.Count == 2 &&
+                            oAsked[0].StartsWith("The app found no install record for “Tick pet”. It found a readable file at " + oName + " instead.", StringComparison.Ordinal) &&
+                            oConsent != null && oOut.SetAsideAs == EntryId + "\\" + oName + ".damaged" &&
+                            sha(oPath + ".damaged") == shaOf(oBytes) && !File.Exists(oPath) &&
+                            oRecord.Status == CatalogRecordStatus.Valid && sha(mainFile) == shaOf(f.Main);
+                    }
+                }
+            }
+            check("catalog install: catfix-1207 O1 a catalog.pack.json one byte past 1 MiB is never read, asked about or set aside, and is named with the limit; at exactly 1 MiB it is set aside as before (" +
+                  string.Join(" | ", oSaid[0].ToArray()) + ")", oOk[0]);
+            check("catalog install: catfix-1207 O2 a lone conflict marker one byte past 1 MiB is never read, asked about or set aside, and is named with the limit; at exactly 1 MiB it is set aside as before (" +
+                  string.Join(" | ", oSaid[1].ToArray()) + ")", oOk[1]);
+            clear();
 
             // The peer's confinement covers the lease's own folder: a library.locks that is a link elsewhere is refused, and
             // no lock file is made at its target.
@@ -1327,14 +1567,13 @@ namespace DesktopAICompanion
             // never "nothing was set aside" (planning in the same action can keep a displaced backup), and the copy this
             // set-aside made, by name, with what is known of it. The opening and boundary are the R4 and R9 checks'; this one
             // owns the words once the answer has that shape (cat9 Q1).
-            bool leftCopyShaped = leftCopy.SetAsideLeft == copyShown &&
-                leftCopyText.StartsWith("The damaged record of “Tick pet” was copied, but ", StringComparison.Ordinal) &&
-                leftCopyText.EndsWith(". The app stopped before installing or updating any of the companion's files.", StringComparison.Ordinal);
+            // catfix-1207 (N-catalog-setaside-result-subject-01): gated on the reach alone (the R4 check's), never on the opening
+            // it checks; with no record the stand-in the question named is the subject.
             Func<string, string> text12 = delegate (string s) { return "sha256 " + shaOf(new UTF8Encoding(false).GetBytes(s)).Substring(0, 12) + "..."; };
             check("catalog install: R11 a download stopped by a set-aside that left its copy says the selected record was not set aside and names the copy this set-aside made, never that nothing was set aside (" +
                   leftCopyText + ")",
-                  !leftCopyShaped ||
-                  leftCopyText == "The damaged record of “Tick pet” was copied, but the unreleased build's record changed while it was being set aside " +
+                  leftCopy.SetAsideLeft != copyShown ||
+                  leftCopyText == "The file " + EntryId + "\\catalog.pack.json, found where the app has no install record for “Tick pet”, was copied, but the unreleased build's record changed while it was being set aside " +
                       "(Changed: catalog.pack.json holds other bytes than the app expected (" + text12("{ newer }") +
                       ")), so the record was not set aside; the copy this set-aside made of it was not confirmed removed: the copy it made is still there as " +
                       copyShown + " (InUse: catalog.pack.json.damaged is in use by another program; try again when it is closed). The app stopped before " +
@@ -1531,6 +1770,43 @@ namespace DesktopAICompanion
                   s1Kind + "; " + said(s1.Left) + ")",
                   s1Kind.Kind == CatalogKind.Legacy && s1.Complete && !File.Exists(mainFile) && !File.Exists(stampFile) &&
                   File.Exists(Path.Combine(mainDir, "notes.txt")) && lists(s1.Left, EntryId + "\\notes.txt", CatalogLeftReason.NotWritten));
+
+            // N-catalog-uninstall-tmp-origin-01 (catfix-1207): the uninstall question and its result call a leading-dot ".tmp"
+            // or ".replaced" name an interrupted write's only in the writers' own shape, and then only as possible; a personal
+            // name with the suffix alone, or a near miss of the shape, is not written by the app. Every one stays, bytes intact.
+            clear();
+            place(EntryId, f.ClassicBytes);
+            CompanionProvenance.WriteStamp(mainDir, shaOf(f.ClassicBytes));
+            const string tmpHex = "0123456789abcdef0123456789abcdef";
+            // The near misses: a GUID with a letter past f (no case variant: the file system would fold it onto the valid name),
+            // and one a digit short.
+            string[] tmpPersonal = { ".notes.tmp", ".notes.replaced", ".animations.xml." + tmpHex.Substring(0, 31) + "g.tmp",
+                                     ".animations.xml." + tmpHex.Substring(1) + ".replaced" };
+            string[] tmpShaped = { ".animations.xml." + tmpHex + ".tmp", ".animations.xml." + tmpHex + ".replaced" };
+            foreach (string n in tmpPersonal) File.WriteAllText(Path.Combine(mainDir, n), "kept " + n);
+            foreach (string n in tmpShaped) File.WriteAllText(Path.Combine(mainDir, n), "kept " + n);
+            string tmpAsked = null;
+            TickInstallOutcome tmpOut = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, delegate (string q) { tmpAsked = q; return true; }, null);
+            Func<string[], string, bool> tmpEach = delegate (string[] names, string why)
+            {
+                foreach (string n in names)
+                {
+                    string row = EntryId + "\\" + n + " (" + why + ")";
+                    if (textAt(Path.Combine(mainDir, n)) != "kept " + n || tmpAsked == null ||
+                        tmpAsked.IndexOf("- " + row + "\n", StringComparison.Ordinal) < 0 ||
+                        !tmpOut.Left.Exists(l => l.ToString() == row))
+                        return false;
+                }
+                return true;
+            };
+            bool tmpRemoved = tmpOut.Complete && !File.Exists(mainFile) && !File.Exists(stampFile);
+            check("catalog install: catfix-1207 T1 an uninstall says a personal leading-dot .tmp or .replaced name, and a near miss of the writers' shape, is not written by the app, and keeps it (" +
+                  said(tmpOut.Left) + ")",
+                  tmpRemoved && tmpEach(tmpPersonal, "not written by the app"));
+            check("catalog install: catfix-1207 T2 an uninstall says a name in the writers' .tmp or .replaced shape is named like an interrupted write's leftover, never that the app wrote it, and keeps it (" +
+                  said(tmpOut.Left) + ")",
+                  tmpRemoved && tmpEach(tmpShaped, "named like a file an interrupted write leaves, but the app has no record that it wrote it") &&
+                  tmpAsked.IndexOf("left by an interrupted write", StringComparison.Ordinal) < 0);
             clear();
             place(EntryId, f.ClassicBytes);
             CompanionProvenance.WriteStamp(mainDir, shaOf(f.Main));

@@ -369,6 +369,10 @@ namespace DesktopAICompanion
         public string Error;
         /// <summary>The record changed at the first Execute check, before it wrote any companion files.</summary>
         public bool RecordChangedBeforeWriting;
+        /// <summary>A file Execute created whose row was not saved when it stopped, as "id\\name" (the row's save failed, or
+        /// a fault came first): unproven on the next attempt, which asks before replacing it, so the answer says that and
+        /// not that what was done is recorded (N-catalog-unrecorded-write-promise-01, catfix-1207).</summary>
+        public string UnrecordedWrite;
         /// <summary>A damaged record was set aside during this operation: where its copy was kept ("id\\name").</summary>
         public string SetAsideAs;
         /// <summary>A set-aside that did not happen but left the copy it made (not confirmed removed): "id\\name" as it was
@@ -384,6 +388,11 @@ namespace DesktopAICompanion
         /// review of 0d823e9e; round 9, review of c9540453: only the stopped answer had it). Set on the yes, from what the
         /// question was about, and carried by Execute with <see cref="SetAsideAs"/>.</summary>
         public bool SetAsideInConflict;
+        /// <summary>The third thing a set-aside can be agreed to for (N-catalog-setaside-result-subject-01, catfix-1207): with
+        /// no install record, the readable stand-in the question named, as "id\\name" (catalog.pack.json, or a conflict marker
+        /// alone). Set on the yes with <see cref="SetAsideInConflict"/> and carried by Execute the same way; every answer
+        /// that names the set-aside then names this file, never "the damaged record".</summary>
+        public string SetAsideStandIn;
         /// <summary>A marker the set-aside could not move, as "id\\name (why)".</summary>
         public string MarkerLeft;
         /// <summary>The marker was observed during the set-aside. The replan did not observe it, or Execute has run since.</summary>
@@ -433,6 +442,10 @@ namespace DesktopAICompanion
         /// <summary>The readable stand-in observed in a folder without a canonical record.</summary>
         public string StandInName;
         public bool RecordAbsent;
+        /// <summary>A Tombstone card whose entry still has its animations.xml (an uninstall kept an edited main file): the
+        /// companion is still installed and has its own card, so this one must not say it was uninstalled
+        /// (N-catalog-tombstone-edited-main-01, catfix-1207).</summary>
+        public bool MainKept;
     }
 
     /// <summary>
@@ -684,7 +697,10 @@ namespace DesktopAICompanion
             CatalogFileObservation seen = CatalogFiles.Read(path, MaximumRecordBytes, out raw);
             var read = new CatalogRecordRead();
             string folder = Path.GetDirectoryName(path);
-            read.ConflictMarkerPresent = CatalogFiles.Observe(Path.Combine(folder, ConflictFileName)).State != CatalogFileState.Absent;
+            // N-catalog-oversized-standin-loop-01 (catfix-1207): its presence under the record's bound, so a marker past 1 MiB
+            // is not read through to be hashed.
+            byte[] markerBytes;
+            read.ConflictMarkerPresent = CatalogFiles.Read(Path.Combine(folder, ConflictFileName), MaximumRecordBytes, out markerBytes).State != CatalogFileState.Absent;
             if (!read.ConflictMarkerPresent) read.IntentState = CatalogFiles.Observe(Path.Combine(folder, IntentFileName)).State;
             read.RecordNameNotAFile = seen.State == CatalogFileState.NotAFile;
             if (seen.State == CatalogFileState.Absent) { read.Status = CatalogRecordStatus.Absent; return read; }
@@ -1285,6 +1301,9 @@ namespace DesktopAICompanion
         /// the call marks the legs that mean a restart.</summary>
         internal static void ResetForSelfTest()
         {
+            KeptListedSeam = null;
+            UnfinishedLookSeam = null;
+            CatalogFiles.PayloadReadSeam = null;
         }
 
         internal static void Step(CatalogSeams seams, string step)
@@ -1524,6 +1543,11 @@ namespace DesktopAICompanion
             if (!plainFile && seen != null && seen.State == CatalogFileState.Hashed) return StandInProblem(name);
             if (!plainFile && seen != null && seen.State == CatalogFileState.Unreadable)
                 return "the app could not read what is at the name " + name + ": " + seen.Reason;
+            // N-catalog-oversized-standin-loop-01 (catfix-1207): a stand-in past the most the app reads of a record is said as
+            // that, with the limit; it was not read, and no set-aside is offered for it.
+            if (seen != null && seen.TooLarge)
+                return "the file at the name " + name + " is larger than 1 MiB (" + MaximumRecordBytes.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                    " bytes), the most the app reads of a record, so the app did not read it";
             if (plainFile && seen != null && seen.State == CatalogFileState.Unreadable)
                 return "the app could not read the file at the name " + name + ": " + seen.Reason;
             // Round 9 (Codex D's review of c9540453): by what the look found, not by what the listing said before it. Gone
@@ -1549,7 +1573,11 @@ namespace DesktopAICompanion
         private static CatalogFileObservation ObserveStandIn(string path)
         {
             Func<string, CatalogFileObservation> seam = StandInObserveSeam;
-            return seam != null ? seam(path) : CatalogFiles.Observe(path);
+            if (seam != null) return seam(path);
+            // N-catalog-oversized-standin-loop-01 (catfix-1207): under the bound SetAside reads it with, so a stand-in past
+            // 1 MiB is refused unread here, and never offered for a set-aside that would then refuse it on every retry.
+            byte[] ignored;
+            return CatalogFiles.Read(path, MaximumRecordBytes, out ignored);
         }
 
         /// <summary>Why a folder with no record of its own is damaged by its record family, in the order the plan would
@@ -1691,6 +1719,31 @@ namespace DesktopAICompanion
             return true;
         }
 
+        /// <summary>The detail of a <see cref="CatalogLeftReason.PartialWrite"/> outside the record family: a name in the
+        /// writers' shape, which a personal file can also take (N-catalog-uninstall-tmp-origin-01).</summary>
+        internal const string PossiblePartialWrite = "writer-shaped";
+
+        /// <summary>Whether <paramref name="name"/> has the shape the app's writers give a temporary or a backup file: "." +
+        /// a target name + "." + a 32-character lowercase hexadecimal GUID + ".tmp" or ".replaced" (CatalogFolder's
+        /// WriteIfUnchanged, AtomicFile, SecureDownload). A leading dot and the suffix alone (".notes.tmp") is not that shape
+        /// (N-catalog-uninstall-tmp-origin-01, catfix-1207).</summary>
+        internal static bool IsWriterShapedLeftover(string name)
+        {
+            if (name == null || !name.StartsWith(".", StringComparison.Ordinal)) return false;
+            string suffix = name.EndsWith(".tmp", StringComparison.Ordinal) ? ".tmp"
+                : name.EndsWith(".replaced", StringComparison.Ordinal) ? ".replaced" : null;
+            if (suffix == null || name.Length < 1 + 1 + 1 + 32 + suffix.Length) return false;
+            string inner = name.Substring(1, name.Length - 1 - suffix.Length);
+            int cut = inner.LastIndexOf('.');
+            if (cut < 1 || inner.Length - cut - 1 != 32) return false;
+            for (int i = cut + 1; i < inner.Length; i++)
+            {
+                char c = inner[i];
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+            }
+            return true;
+        }
+
         /// <summary>
         /// The disposable temporaries of a folder with no record that holds nothing else (N-audit-1201-F-C45, round 2): a
         /// first record write killed before its rename leaves one, and an uninstall before the fix removed the record and
@@ -1812,7 +1865,12 @@ namespace DesktopAICompanion
                 // a record that read whole, in conflict, is copied by the same name.
                 case CatalogLeftReason.SetAside: return detail == ConflictFileName ? "a conflict marker the app set aside" : "a record the app set aside";
                 case CatalogLeftReason.YourCopy: return "your copy, kept when an update replaced the file";
-                case CatalogLeftReason.PartialWrite: return "left by an interrupted write";
+                // N-catalog-uninstall-tmp-origin-01 (catfix-1207): a name outside the record family in the writers' shape is
+                // said as that shape, with no claim about who wrote it.
+                case CatalogLeftReason.PartialWrite:
+                    return detail == PossiblePartialWrite
+                        ? "named like a file an interrupted write leaves, but the app has no record that it wrote it"
+                        : "left by an interrupted write";
                 case CatalogLeftReason.Unreadable: return "could not be read: " + (detail ?? "");
                 case CatalogLeftReason.InUse: return "in use by another program; try again when it is closed";
                 case CatalogLeftReason.Link: return "a folder or a link, not a file the app wrote";
@@ -2050,6 +2108,10 @@ namespace DesktopAICompanion
         /// damaged one, as the question said (round 8 for the stopped answer; round 9 for every answer).</summary>
         private static string SetAsideSubject(string display, TickInstallOutcome outcome)
         {
+            // N-catalog-setaside-result-subject-01 (catfix-1207): three states, as the question was asked: no record and the
+            // named stand-in, a record in conflict, or a damaged record.
+            if (outcome.SetAsideStandIn != null)
+                return "The file " + outcome.SetAsideStandIn + ", found where the app has no install record for “" + display + "”,";
             return outcome.SetAsideInConflict
                 ? "The record of what the app installed for “" + display + "”, which read whole but was in conflict,"
                 : "The damaged record of “" + display + "”";
@@ -2098,6 +2160,8 @@ namespace DesktopAICompanion
             // that failed after a set-aside said nothing of the copy).
             string head = SetAsideSentence(display, installed) + "Couldn't finish " + (isUpdate ? "updating " : "downloading ") + display + ": ";
             string tail = installed.RecordChangedBeforeWriting ? ". The next attempt checks the companion library again."
+                : installed.UnrecordedWrite != null
+                ? ". The app wrote " + installed.UnrecordedWrite + " but could not record that it did, so the next attempt asks before replacing that file."
                 : ". What was done is recorded; " + (isUpdate ? "Update" : "Download") + " again finishes it.";
             shown = head + Wpf.PaneText.Short(installed.Error) + tail;
             return head + installed.Error + tail;
@@ -2149,9 +2213,14 @@ namespace DesktopAICompanion
             // of 5f9d620a, Q1.4): and only as a file; KeepAs makes no folder, so a folder of that name is a folder.
             else if (IsKeptCopyOf(name, FileName) || IsKeptCopyOf(name, StampFileName))
                 left.Reason = listed.Folder ? CatalogLeftReason.Link : CatalogLeftReason.YourCopy;
-            else if (name.StartsWith(".", StringComparison.Ordinal) &&
-                     (name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".replaced", StringComparison.OrdinalIgnoreCase)))
+            // N-catalog-uninstall-tmp-origin-01 (catfix-1207): only the shape the app's writers make is said to be an
+            // interrupted write's, and then only as possible, since a personal file can take any name. Any other leading-dot
+            // name ending ".tmp" or ".replaced" (".notes.tmp") is a file the app did not write, and falls through to that.
+            else if (IsWriterShapedLeftover(name))
+            {
                 left.Reason = CatalogLeftReason.PartialWrite;
+                left.Detail = PossiblePartialWrite;
+            }
             // Round 9 (Codex D's review of c9540453): only a plain file at the main name may be one an interrupted write left;
             // the writer makes a file there, so a folder at that name is a folder the app did not write.
             else if (plannedNoRow && string.Equals(name, FileName, StringComparison.OrdinalIgnoreCase))
@@ -2535,6 +2604,10 @@ namespace DesktopAICompanion
                 // What the yes was to, kept for every answer that names the set-aside, through the replan and Execute (round 9,
                 // Codex D's review of c9540453, Q1: only the stopped answer had it).
                 outcome.SetAsideInConflict = plan.Record != null && plan.Record.Status == CatalogRecordStatus.Valid && plan.Record.Conflict;
+                // N-catalog-setaside-result-subject-01 (catfix-1207): with no record, the yes was to the stand-in the question
+                // named ("The app found no install record ... a readable file at <name>"), and the answers name it.
+                outcome.SetAsideStandIn = plan.Record != null && plan.Record.Status == CatalogRecordStatus.Absent
+                    ? plan.Entry + "\\" + plan.SetAsideFile : null;
                 string kept;
                 string refused;
                 string markerLeft;
@@ -2870,7 +2943,11 @@ namespace DesktopAICompanion
             TickInstallOutcome done = Execute(plan, bytesByKey, consent, libraryRoot, bundledRoot, seams);
             if (asked != null && done.SetAsideAs == null) done.SetAsideAs = asked.SetAsideAs;
             // Round 9 (Codex D's review of c9540453, Q1): and what the set-aside was of, for the error's opening sentence.
-            if (asked != null && asked.SetAsideAs != null && done.SetAsideAs == asked.SetAsideAs) done.SetAsideInConflict = asked.SetAsideInConflict;
+            if (asked != null && asked.SetAsideAs != null && done.SetAsideAs == asked.SetAsideAs)
+            {
+                done.SetAsideInConflict = asked.SetAsideInConflict;
+                done.SetAsideStandIn = asked.SetAsideStandIn;
+            }
             // Round 10 (Codex D's review of d937db83, Q2): a conflict marker the set-aside could not move, said as what happened
             // then; the marker may be gone by now, so nothing is said of whether the companion is still in conflict.
             if (asked != null && asked.SetAsideAs != null && done.SetAsideAs == asked.SetAsideAs && asked.MarkerLeft != null)
@@ -3105,9 +3182,14 @@ namespace DesktopAICompanion
                 record.Pending.Replacing.RemoveAll(r => string.Equals(r.File, w.File, StringComparison.OrdinalIgnoreCase));
                 record.Written.RemoveAll(r => string.Equals(r.File, w.File, StringComparison.OrdinalIgnoreCase));
                 record.Written.Add(new CatalogWrittenRow { File = w.File, Sha256 = sha, Proof = "write" });
+                // N-catalog-unrecorded-write-promise-01 (catfix-1207): a file this write created, with no replace intent kept, is
+                // unproven until its row is saved; a stop before that (a fault, or a save that failed) must not be answered
+                // with "What was done is recorded", because the next attempt asks before replacing it.
+                if (!intent) outcome.UnrecordedWrite = w.Shown;
                 Step(seams, "record:after-write:" + (w.Name == FileName ? w.Id : w.File));
                 string persisted = guard.Write(record, seams, outcome.Left);
                 if (persisted != null) return persisted;
+                outcome.UnrecordedWrite = null;
                 if (!outcome.Written.Contains(w.Id) && w.Name == FileName) outcome.Written.Add(w.Id);
                 return null;
             }
@@ -3223,9 +3305,18 @@ namespace DesktopAICompanion
         /// </summary>
         internal static string CardToken(string entryId, string libraryRoot)
         {
-            CatalogUnfinished card = UnfinishedInstalls(libraryRoot).Find(u => string.Equals(u.Id, entryId, StringComparison.OrdinalIgnoreCase));
-            return card == null ? NoCard : card.Token;
+            // N-catalog-card-token-library-scan-01 (catfix-1207): the selected card alone, built as StayingFor builds it, never
+            // the whole library's list, which read every record and hashed every other companion's main file on the UI thread
+            // (under the lease, for Cancel). The same card for the same entry; NoCard for an id that is not a safe one, for no
+            // library, and for a folder removed since the card was built (its listing is empty, so no card is made).
+            if (!SecureDownload.IsSafeId(entryId) || string.IsNullOrEmpty(libraryRoot)) return NoCard;
+            List<CatalogUnfinished> shown = UnfinishedInstalls(libraryRoot, entryId, ReadRecord(entryId, libraryRoot));
+            return shown.Count == 0 ? NoCard : shown[0].Token;
         }
+
+        /// <summary>Self-test only: called with each id <see cref="UnfinishedInstalls(string)"/> looks at, before its record is
+        /// read and its main file observed, so a case can count what a token check opens. Null in the product.</summary>
+        internal static Action<string> UnfinishedLookSeam;
 
         /// <summary>The token of an entry no card lists (a completed install, a plain folder).</summary>
         internal const string NoCard = "no card";
@@ -3819,6 +3910,8 @@ namespace DesktopAICompanion
             var found = new List<CatalogUnfinished>();
             foreach (string id in onlyId != null ? new List<string> { onlyId } : LibraryIds(libraryRoot))
             {
+                Action<string> look = UnfinishedLookSeam;
+                if (look != null) look(id);
                 CatalogRecordRead read = onlyRead ?? ReadRecord(id, libraryRoot);
                 bool mainAbsent = CatalogFiles.Observe(MemberPath(libraryRoot, id, FileName)).State == CatalogFileState.Absent;
                 CatalogUnfinished card = null;
@@ -3826,7 +3919,7 @@ namespace DesktopAICompanion
                 if (read.Status == CatalogRecordStatus.Valid)
                 {
                     if (read.Conflict && mainAbsent) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Damaged, Reason = ConflictProblem, InConflict = true };
-                    else if (read.Record.IsTombstone) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Tombstone };
+                    else if (read.Record.IsTombstone) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Tombstone, MainKept = !mainAbsent };
                     else if (read.Record.Pending != null) card = new CatalogUnfinished { Id = id, State = CatalogUnfinishedState.Pending, Reason = read.Record.Pending.Operation };
                     if (card == null) continue;
                     family = FamilyNames(libraryRoot, id);
@@ -3875,8 +3968,36 @@ namespace DesktopAICompanion
         /// reason; with no valid record, every file in the entry's folder as one the app cannot show it wrote.</summary>
         internal static List<CatalogLeft> Kept(string entryId, string libraryRoot)
         {
-            var left = new List<CatalogLeft>();
+            return KeptOf(entryId, libraryRoot, ReadRecord(entryId, libraryRoot));
+        }
+
+        /// <summary>Show what was kept for the tombstone card that showed <paramref name="token"/>
+        /// (N-catalog-kept-card-stale-token-01, catfix-1207), as <see cref="StayingFor"/> does for Show what stays: null when
+        /// the entry is no longer what that card showed, checked first from the very read the list is built from and again
+        /// once the list is built, so neither a card that outlived its tombstone (the entry installed again meanwhile) nor a
+        /// change while the list was read lists another generation's files under the card's "kept" heading. Read only.</summary>
+        internal static List<CatalogLeft> KeptFor(string entryId, string token, string libraryRoot)
+        {
+            if (!SecureDownload.IsSafeId(entryId) || string.IsNullOrEmpty(libraryRoot)) return null;
             CatalogRecordRead read = ReadRecord(entryId, libraryRoot);
+            List<CatalogUnfinished> shown = UnfinishedInstalls(libraryRoot, entryId, read);
+            if (shown.Count == 0 || shown[0].State != CatalogUnfinishedState.Tombstone ||
+                !string.Equals(shown[0].Token, token, StringComparison.Ordinal))
+                return null;
+            List<CatalogLeft> left = KeptOf(entryId, libraryRoot, read);
+            Action<string> seam = KeptListedSeam;
+            if (seam != null) seam(entryId);
+            if (!StillShows(entryId, token, libraryRoot)) return null;
+            return left;
+        }
+
+        /// <summary>Self-test only: runs once <see cref="KeptFor"/> has built its list and before it looks again, so a
+        /// change while the list is read can be made at that moment. Null in the product.</summary>
+        internal static Action<string> KeptListedSeam;
+
+        private static List<CatalogLeft> KeptOf(string entryId, string libraryRoot, CatalogRecordRead read)
+        {
+            var left = new List<CatalogLeft>();
             if (read.Status != CatalogRecordStatus.Valid)
             {
                 // Round 11 (cat10 R11-4 c): with a record that could not be read, or none, the reason says that; "its record
