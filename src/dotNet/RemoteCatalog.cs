@@ -715,8 +715,11 @@ namespace DesktopAICompanion
         /// worse trade.</summary>
         private static Task<byte[]> FetchSharedBytesAsync(bool proxySignIn, CancellationToken cancellationToken)
         {
-            return FetchSharedBytesAsync(proxySignIn, cancellationToken, FetchBytesAsync);
+            return FetchSharedBytesAsync(proxySignIn, cancellationToken, SharedTransportForSelfTest ?? FetchBytesAsync);
         }
+
+        // Loaded-pane tests supply catalog bytes through the same cache, forced refresh and parser as a real fetch.
+        internal static Func<bool, CancellationToken, Task<byte[]>> SharedTransportForSelfTest;
 
         /// <summary>
         /// Bumped by <see cref="InvalidateShared"/> (marathon 2026-12-01, F-A36). A fetch publishes its bytes only into the

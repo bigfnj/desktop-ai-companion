@@ -51,7 +51,7 @@ namespace DesktopAICompanion
     /// bytes a replace displaced were kept.</summary>
     /// <remarks>Conflict: a replace happened but cannot be accounted for: the replaced file does not read back as the
     /// bytes written, or the bytes it displaced could not be found. Never a success (Codex B's round-one review).</remarks>
-    internal enum CatalogActResult { Done, AlreadyAbsent, Changed, InUse, Unreadable, NotAFile, Unsafe, Exists, NotEmpty, Conflict }
+    internal enum CatalogActResult { Done, AlreadyAbsent, Changed, InUse, Unreadable, NotAFile, Unsafe, Exists, NotEmpty, Conflict, ReadOnly }
 
     internal sealed class CatalogAct
     {
@@ -263,13 +263,15 @@ namespace DesktopAICompanion
         /// Remove <paramref name="name"/> only if it still holds <paramref name="expectedSha"/>: opened exclusively
         /// (GENERIC_READ | DELETE, no sharing, the link itself and never its target), refused when it is a folder or a
         /// link, hashed through that handle, and on a match marked for deletion through the SAME handle, so no other
-        /// writer can come between the bytes proved and the bytes removed.
+        /// writer can come between the bytes proved and the bytes removed. The optional callback runs with that handle
+        /// still open, before disposition. Windows can grant DELETE on a read-only file and still refuse its disposition,
+        /// so a read-only file stays in place without calling back.
         /// </summary>
-        internal CatalogAct RemoveIfUnchanged(string name, string expectedSha)
+        internal CatalogAct RemoveIfUnchanged(string name, string expectedSha, Func<string> beforeDelete = null)
         {
             string path = Join(name);
             CatalogAct refused;
-            SafeFileHandle handle = CatalogFiles.OpenProven(path, FinalPath, out refused);
+            SafeFileHandle handle = CatalogFiles.OpenProven(path, FinalPath, out refused, out FileAttributes attributes);
             if (handle == null) return refused;
             using (handle)
             {
@@ -277,6 +279,10 @@ namespace DesktopAICompanion
                 if (now.State != CatalogFileState.Hashed) return CatalogFiles.Act(CatalogActResult.Unreadable, now, name + " " + now);
                 if (!string.Equals(now.Hash, expectedSha, StringComparison.OrdinalIgnoreCase))
                     return CatalogFiles.Act(CatalogActResult.Changed, now, name + " holds other bytes than the app expected (" + now + ")");
+                if (beforeDelete != null && (attributes & FileAttributes.ReadOnly) != 0)
+                    return CatalogFiles.Act(CatalogActResult.ReadOnly, now, name + " is " + CatalogFiles.ReadOnlyRemovalReason);
+                string refusal = beforeDelete?.Invoke();
+                if (refusal != null) return CatalogFiles.Act(CatalogActResult.Unsafe, now, refusal);
                 int error = CatalogFiles.MarkForDeletion(handle);
                 if (error != 0) return CatalogFiles.Act(CatalogActResult.Unreadable, now, name + " could not be removed: " + CatalogFiles.Win32Message(error));
             }
@@ -296,7 +302,7 @@ namespace DesktopAICompanion
         {
             destination = null;
             CatalogAct refused;
-            SafeFileHandle handle = CatalogFiles.OpenProven(Join(name), FinalPath, out refused);
+            SafeFileHandle handle = CatalogFiles.OpenProven(Join(name), FinalPath, out refused, out _);
             if (handle == null) return refused;
             using (handle)
             {
@@ -724,6 +730,7 @@ namespace DesktopAICompanion
         private const int MaximumListDepth = 32;
 
         internal const string InUseReason = "in use by another program; try again when it is closed";
+        internal const string ReadOnlyRemovalReason = "read-only. Clear the read-only attribute and try again";
         internal const string LinkReason = "a folder or a link, not a file the app wrote";
 
         /// <summary>Self-test only, null in the product: where WriteIfUnchanged puts its temporary file, given the held
@@ -1421,9 +1428,10 @@ namespace DesktopAICompanion
         /// <summary>The exclusive open a removal or rename proves through: GENERIC_READ | DELETE, no sharing, the link itself.
         /// Null with the reason when the path is absent, held by another program after the retries, a folder or a link,
         /// unreadable, or not directly in <paramref name="folderFinal"/>.</summary>
-        internal static SafeFileHandle OpenProven(string path, string folderFinal, out CatalogAct refused)
+        internal static SafeFileHandle OpenProven(string path, string folderFinal, out CatalogAct refused, out FileAttributes attributes)
         {
             refused = null;
+            attributes = 0;
             for (int attempt = 1; ; attempt++)
             {
                 SafeFileHandle handle = CreateFile(path, GenericRead | Delete, 0, IntPtr.Zero, OpenExisting,
@@ -1452,6 +1460,7 @@ namespace DesktopAICompanion
                         refused = Act(CatalogActResult.Unsafe, null, Path.GetFileName(path) + " " + outside);
                         return null;
                     }
+                    attributes = (FileAttributes)information.FileAttributes;
                     return handle;
                 }
                 int failure = Marshal.GetLastWin32Error();

@@ -75,6 +75,7 @@ namespace DesktopAICompanion.Wpf
         // The most recent successful catalog fetch, so a download can re-diff locally without re-fetching.
         private RemoteCatalog _lastCatalog;
         private CancellationTokenSource _netCts;
+        internal System.Net.Http.HttpMessageHandler AssetTransportForSelfTest { get; set; }
 
         private readonly Func<Screen[]> _screens;
         internal Func<string, bool, bool> SavePetSound { get; set; } =
@@ -402,8 +403,7 @@ namespace DesktopAICompanion.Wpf
                 Inform("Remove unfinished download", details);
             }
             Reload();
-            // As both uninstalls do: a Cancel that removed the entry makes it a download again, so the Available grid already
-            // on screen is diffed again from the cached catalog (no fetch). The status and details above stay as the Cancel set them.
+            // An entry removed by Cancel can be downloaded again. Refresh Available from the cached catalog.
             RenderAvailable(DiffNew());
         }
 
@@ -1093,7 +1093,7 @@ namespace DesktopAICompanion.Wpf
                 // Read when painted: a Cancel or download clicked during the await above changes which ids are local.
                 List<CatalogCompanion> newPets = DiffNew();
                 RenderAvailable(newPets);
-                RenderUpdates(stalePets);
+                stalePets = RenderUpdates(stalePets);
                 // Both counts, and never the bare "you already have every available companion" while an update is
                 // waiting: that exact sentence is what told users everything was current for as long as this
                 // pane diffed by ID alone.
@@ -1335,7 +1335,8 @@ namespace DesktopAICompanion.Wpf
                 {
                     // The host's own Install or Update: the proxy sign-in may go with it (N-audit-1106-387).
                     memberBytes[asset.Key] = await RemoteCatalogClient.DownloadVerifiedAsync(
-                        asset.Url, asset.Sha256, CompanionXmlValidator.MaximumXmlBytes, proxySignIn: true, cancellationToken: _netCts.Token);
+                        asset.Url, asset.Sha256, CompanionXmlValidator.MaximumXmlBytes, proxySignIn: true, cancellationToken: _netCts.Token,
+                        transport: AssetTransportForSelfTest);
                     if (!IsLoaded) return;
                 }
                 if (variant != null)
@@ -1549,17 +1550,41 @@ namespace DesktopAICompanion.Wpf
                 if (!stale.TryGetValue(pet.Id, out seen)) continue;
                 result.Add(new StalePet { Pet = pet, Freshness = seen.Freshness, Text = seen.Text });
             }
+            var classified = StaleClassifiedForSelfTest;
+            if (classified != null) classified(catalog, result.Select(entry => entry.Pet.Id).ToArray());
             return result;
         }
 
-        private void RenderUpdates(List<StalePet> pets)
+        // Lets a loaded-pane test pause the real worker after it classifies the library while the UI handles an uninstall.
+        internal static Action<RemoteCatalog, string[]> StaleClassifiedForSelfTest;
+
+        private List<StalePet> RenderUpdates(List<StalePet> pets)
         {
+            // An uninstall can finish while the worker is hashing. A bundled fallback still has no writable file to update.
+            List<StalePet> current = pets.FindAll(entry => CompanionProvenance.IsInLibrary(entry.Pet.Id));
             _updatesGrid.Children.Clear();
-            bool any = pets.Count > 0;
-            _updatesHeader.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
-            _updatesGrid.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
-            foreach (StalePet entry in pets)
+            foreach (StalePet entry in current)
                 _updatesGrid.Children.Add(BuildUpdateCard(entry));
+            SetUpdatesVisibility();
+            return current;
+        }
+
+        private void PruneUninstalledUpdates()
+        {
+            // Keep surviving buttons, including a disabled one whose update is still downloading.
+            for (int i = _updatesGrid.Children.Count - 1; i >= 0; i--)
+            {
+                var card = (FrameworkElement)_updatesGrid.Children[i];
+                if (!CompanionProvenance.IsInLibrary((string)card.Tag)) _updatesGrid.Children.RemoveAt(i);
+            }
+            SetUpdatesVisibility();
+        }
+
+        private void SetUpdatesVisibility()
+        {
+            Visibility visibility = _updatesGrid.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            _updatesHeader.Visibility = visibility;
+            _updatesGrid.Visibility = visibility;
         }
 
         private FrameworkElement BuildUpdateCard(StalePet entry)
@@ -1595,6 +1620,7 @@ namespace DesktopAICompanion.Wpf
             sp.Children.Add(button);
             return new Border
             {
+                Tag = pet.Id,
                 BorderBrush = Brushes.Gray,
                 BorderThickness = new Thickness(1),
                 Margin = new Thickness(4),
@@ -1893,6 +1919,7 @@ namespace DesktopAICompanion.Wpf
             // Mirror the download path: an uninstalled catalog pet (one that isn't also bundled) re-appears
             // under "available for download" immediately, instead of only after the next "Check for new companions".
             RenderAvailable(DiffNew());
+            PruneUninstalledUpdates();
         }
 
         /// <summary>Nothing, not even a link, is at the library name <paramref name="id"/> any more. False when that cannot
@@ -1908,8 +1935,8 @@ namespace DesktopAICompanion.Wpf
         }
 
         /// <summary>Uninstall a catalog-installed companion: exactly ONE call, CatalogTickInstall.Uninstall, which asks once,
-        /// removes only the files the app can show it wrote (taking a type off the screen first when its animations.xml is
-        /// among them) and lists the rest.
+        /// removes only the files the app can show it wrote, and lists the rest. When removing an existing animations.xml,
+        /// the engine retires its type after proving its bytes through the handle used for removal.
         /// This renders what it did and touches no file of its own.</summary>
         private void UninstallCatalogPet(string id, string name)
         {
@@ -1924,6 +1951,7 @@ namespace DesktopAICompanion.Wpf
                 Inform("Uninstall companion", CatalogTickInstall.ResultText(name, outcome, library));
             Reload();
             RenderAvailable(DiffNew());
+            PruneUninstalledUpdates();
         }
 
         /// <summary>

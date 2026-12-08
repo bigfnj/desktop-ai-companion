@@ -185,6 +185,7 @@ namespace DesktopAICompanion
         ProvenInConflict,
         RecordInConflict,
         StandInWithoutRecord,
+        ReadOnly,
     }
 
     /// <summary>One file or folder left in the library, by its path relative to the library ("fox\notes.txt").</summary>
@@ -1934,6 +1935,7 @@ namespace DesktopAICompanion
                         : "left by an interrupted write";
                 case CatalogLeftReason.Unreadable: return "could not be read: " + (detail ?? "");
                 case CatalogLeftReason.InUse: return "in use by another program; try again when it is closed";
+                case CatalogLeftReason.ReadOnly: return CatalogFiles.ReadOnlyRemovalReason;
                 case CatalogLeftReason.Link: return "a folder or a link, not a file the app wrote";
                 case CatalogLeftReason.RecordInConflict: return "the app's record reads whole, but " + detail;
                 case CatalogLeftReason.StandInWithoutRecord:
@@ -3329,8 +3331,8 @@ namespace DesktopAICompanion
             return w.Shown + ": " + act;
         }
 
-        /// <summary>The removals in one folder (design 2.2 step 5): the callback, when the folder's companion file is among
-        /// them, then the record checked, then each row's file removed through the handle that proves its hash. Done or
+        /// <summary>The removals in one folder (design 2.2 step 5): each row's file removed through the handle that proves
+        /// its hash. A scheduled main that is removable or already gone notifies the screen, then rechecks the record. Done or
         /// already gone drops the row; Changed gives it up (the folder is released, the file listed); in use or unreadable
         /// keeps the row, lists the file and stops.</summary>
         private static string RemoveRows(string id, List<TickRemoval> removals, CatalogInstallRecord record, RecordGuard guard, CatalogSeams seams,
@@ -3340,15 +3342,16 @@ namespace DesktopAICompanion
             foreach (TickRemoval r in removals) if (string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase)) mine.Add(r);
             if (mine.Count == 0) return null;
             mine.Sort(delegate (TickRemoval a, TickRemoval b) { return (a.Name == FileName ? 0 : 1).CompareTo(b.Name == FileName ? 0 : 1); });
-            // The type leaves the screen only when its companion file goes (N-audit-1201-F-C43). A folder whose
-            // animations.xml the user changed keeps it, and the uninstall's question promises the companion stays; its
-            // stamp is still the app's to remove, and that alone must not take the companions off the screen.
-            if (mine.Exists(r => string.Equals(r.Name, FileName, StringComparison.OrdinalIgnoreCase))) BeforeTypeRemoved(seams, id);
             bool changed = false;
             string stop = null;
             CatalogFolderOpen open = CatalogFiles.OpenFolder(guard.Root, id);
             if (open.Result == CatalogActResult.AlreadyAbsent)
             {
+                if (seams?.BeforeTypeRemoved != null && mine.Exists(r => string.Equals(r.Name, FileName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    stop = RetireAbsentMain(id, guard, seams, () => !FolderExists(guard.Root, id));
+                    if (stop != null) return stop + "; nothing more was removed";
+                }
                 foreach (TickRemoval r in mine) record.Written.RemoveAll(w => string.Equals(w.File, r.File, StringComparison.OrdinalIgnoreCase));
                 string gone = guard.Write(record, seams, outcome.Left);
                 return gone;
@@ -3362,7 +3365,21 @@ namespace DesktopAICompanion
                     if (stop != null) { stop += "; nothing more was removed"; break; }
                     Step(seams, "remove:" + id);
                     if (attempted != null) attempted.Add(r.File);
-                    CatalogAct act = folder.RemoveIfUnchanged(r.Name, r.Sha256);
+                    // An edited or held companion stays on screen even when its stamp can be removed. Notify only
+                    // after the main's exclusive delete-capable handle proves its bytes; recheck the record before
+                    // deleting through that same handle in case the callback changed it.
+                    Func<string> beforeDelete = null;
+                    if (string.Equals(r.Name, FileName, StringComparison.OrdinalIgnoreCase) && seams?.BeforeTypeRemoved != null)
+                        beforeDelete = delegate { BeforeTypeRemoved(seams, id); return stop = guard.Check(); };
+                    CatalogAct act = folder.RemoveIfUnchanged(r.Name, r.Sha256, beforeDelete);
+                    if (beforeDelete != null && act.Result == CatalogActResult.AlreadyAbsent)
+                        stop = RetireAbsentMain(id, guard, seams, () => folder.Read(r.Name, 0, out _).State == CatalogFileState.Absent);
+                    if (stop != null)
+                    {
+                        if (attempted != null) attempted.Remove(r.File);
+                        stop += "; nothing more was removed";
+                        break;
+                    }
                     if (act.Succeeded)
                     {
                         record.Written.RemoveAll(w => string.Equals(w.File, r.File, StringComparison.OrdinalIgnoreCase));
@@ -3375,6 +3392,12 @@ namespace DesktopAICompanion
                         changed = true;
                         if (!givenUp.Contains(id)) givenUp.Add(id);
                         outcome.Left.Add(new CatalogLeft { Path = id + "\\" + r.Name, Reason = CatalogLeftReason.Changed });
+                    }
+                    else if (act.Result == CatalogActResult.ReadOnly)
+                    {
+                        outcome.Left.Add(new CatalogLeft { Path = id + "\\" + r.Name, Reason = CatalogLeftReason.ReadOnly });
+                        stop = id + "\\" + r.Name + " is " + CatalogFiles.ReadOnlyRemovalReason;
+                        break;
                     }
                     else
                     {
@@ -3393,6 +3416,19 @@ namespace DesktopAICompanion
                 if (persisted != null) return persisted;
             }
             return stop;
+        }
+
+        // An absent name has no handle to hold. Recheck it at the callback and before giving up its row, so a
+        // replacement that arrives during retirement is left alone with the record still available for a retry.
+        private static string RetireAbsentMain(string id, RecordGuard guard, CatalogSeams seams, Func<bool> stillAbsent)
+        {
+            string stop = guard.Check();
+            if (stop != null) return stop;
+            string changed = id + "\\" + FileName + " could no longer be confirmed absent";
+            if (!stillAbsent()) return changed;
+            BeforeTypeRemoved(seams, id);
+            stop = guard.Check();
+            return stop ?? (stillAbsent() ? null : changed);
         }
 
         // ---- uninstall and cancel (design 2.2, 2.4, amendment A6) -----------------------------------------------------

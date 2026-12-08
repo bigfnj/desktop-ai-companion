@@ -308,6 +308,92 @@ namespace DesktopAICompanion
         private const string EntryId = "dp-tickpet";
         private const string HelperId = "dp-tickpet-helper-b";
 
+        private enum ScheduledMainLoss { FileRemoved, FolderRemoved, ReappearsDuringCallback }
+
+        // The confirmed survey scheduled both types. Losing the helper externally before its removal must
+        // still retire its in-memory type, exactly as a normally removed main retires its own.
+        private static void AbsentScheduledUninstall(Action<string, bool> check, RuleFixture f, Action reset)
+        {
+            foreach (ScheduledMainLoss loss in Enum.GetValues(typeof(ScheduledMainLoss)))
+            {
+                reset();
+                bool missingFolder = loss == ScheduledMainLoss.FolderRemoved;
+                bool reappears = loss == ScheduledMainLoss.ReappearsDuringCallback;
+                string mainDir = Path.Combine(f.Library, EntryId), helperDir = Path.Combine(f.Library, HelperId);
+                string helperFile = Path.Combine(helperDir, "animations.xml");
+                var record = CatalogTickInstall.ReadRecord(EntryId, f.Library).Record;
+                bool installed = record != null && File.Exists(helperFile) &&
+                    CatalogTickInstall.ProvenSha(record, HelperId + "/animations.xml") == CompanionProvenance.HashBytes(f.Helper);
+                var registry = new CompanionTypeRegistry();
+                registry.Add(HelperId, null, null);
+                registry.Add(EntryId, null, null);
+                var other = registry.Add("dp-d11-unrelated", null, null);
+                var calls = new List<string>();
+                bool removedExternally = false;
+                int questions = 0;
+                try
+                {
+                    var seams = new CatalogSeams
+                    {
+                        Fault = delegate (string step)
+                        {
+                            // The confirmed survey has finished but RemoveRows has not opened the folder.
+                            if (missingFolder && step == "temporaries:removed:" + EntryId &&
+                                File.Exists(helperFile) && Directory.GetFileSystemEntries(helperDir).Length == 1)
+                            {
+                                File.Delete(helperFile);
+                                Directory.Delete(helperDir);
+                                removedExternally = true;
+                            }
+                        },
+                        BeforeAct = delegate (string action, string file)
+                        {
+                            if (!missingFolder && action == "remove" && file == HelperId + "/animations.xml" && File.Exists(helperFile))
+                            {
+                                File.Delete(helperFile);
+                                removedExternally = true;
+                            }
+                        },
+                        BeforeTypeRemoved = delegate (string id)
+                        {
+                            string dir = Path.Combine(f.Library, id);
+                            string observed = File.Exists(Path.Combine(dir, "animations.xml")) ? "present" :
+                                Directory.Exists(dir) ? "file absent" : "folder absent";
+                            calls.Add(id + ": " + observed);
+                            StartUp.ForgetInstalledEntry(registry, id);
+                            if (reappears && id == HelperId && observed == "file absent")
+                                File.WriteAllBytes(helperFile, f.Edited);
+                        },
+                    };
+                    var outcome = CatalogTickInstall.Uninstall(EntryId, "Tick pet", f.Library, delegate { questions++; return true; }, seams);
+                    string expected = HelperId + (missingFolder ? ": folder absent" : ": file absent");
+                    CompanionTypeRegistry.Entry remaining;
+                    if (reappears)
+                    {
+                        var saved = CatalogTickInstall.ReadRecord(EntryId, f.Library).Record;
+                        check("catalog install: D11 a main restored during its absent callback keeps the replacement and its pending uninstall row (" +
+                            string.Join(", ", calls) + "; " + (outcome.Error ?? outcome.Refusal ?? "finished") + ")",
+                            installed && questions == 1 && removedExternally && !outcome.Complete && calls.Count == 1 && calls[0] == expected &&
+                            outcome.Error == HelperId + "\\animations.xml could no longer be confirmed absent; nothing more was removed" &&
+                            outcome.Removed.Count == 0 && File.Exists(helperFile) && CompanionProvenance.HashFile(helperFile) == CompanionProvenance.HashBytes(f.Edited) &&
+                            File.Exists(Path.Combine(mainDir, "animations.xml")) && saved?.Pending?.Operation == "uninstall" &&
+                            CatalogTickInstall.ProvenSha(saved, HelperId + "/animations.xml") == CompanionProvenance.HashBytes(f.Helper) &&
+                            !registry.TryGet(HelperId, out remaining) && registry.TryGet(EntryId, out remaining) &&
+                            registry.TryGet(other.Id, out remaining) && ReferenceEquals(remaining, other));
+                        continue;
+                    }
+                    string label = missingFolder ? "a missing scheduled member folder" : "a scheduled main already absent";
+                    check("catalog install: D11 " + label + " retires its type once and leaves the unrelated registry entry (" +
+                        string.Join(", ", calls) + "; " + (outcome.Error ?? outcome.Refusal ?? "finished") + ")",
+                        installed && questions == 1 && removedExternally && outcome.Complete && calls.Count == 2 &&
+                        calls[0] == expected && calls[1] == EntryId + ": present" && !registry.TryGet(HelperId, out remaining) &&
+                        !registry.TryGet(EntryId, out remaining) && registry.TryGet(other.Id, out remaining) && ReferenceEquals(remaining, other) &&
+                        !Directory.Exists(helperDir) && !Directory.Exists(mainDir));
+                }
+                finally { registry.DisposeAll(); }
+            }
+        }
+
         /// <summary>
         /// The proven-files removal rule (design "Proven-files removal rule for every catalog-installed companion", section
         /// 4.1 items 1-10, scope S1-S5, amendments A1, A2, A6, A7 and the adopted set-aside reservation), on the scratch
@@ -962,6 +1048,29 @@ namespace DesktopAICompanion
             check("catalog install: 6 a record rewritten in a callback stops the very action it precedes (" + (sixOut.Error ?? "no stop") + "; " + (sixWrite.Error ?? "no stop") + ")",
                   !sixOut.Complete && sixOut.Error != null && File.Exists(helperFile) && File.Exists(mainFile) && sixOut.Removed.Count == 0 &&
                   !sixWrite.Complete && sha(helperFile) == shaOf(f.Edited));
+
+            reset();
+            int screenChanges = 0;
+            string changedRecord = null;
+            TickInstallOutcome screenStop = CatalogTickInstall.Uninstall(EntryId, "Tick pet", library, yes, new CatalogSeams
+            {
+                BeforeTypeRemoved = delegate (string id)
+                {
+                    if (id != HelperId) return;
+                    screenChanges++;
+                    File.AppendAllText(recordFile, " ");
+                    changedRecord = bytesAt(recordFile);
+                },
+            });
+            check("catalog install: D11 a record changed by the screen callback stops the verified removal and lists the untouched helper (" +
+                  (screenStop.Error ?? "no stop") + ")",
+                  screenChanges == 1 && !screenStop.Complete && screenStop.Removed.Count == 0 &&
+                  screenStop.Error != null && screenStop.Error.StartsWith("the record of what the app installed changed", StringComparison.Ordinal) &&
+                  screenStop.Error.EndsWith("; nothing more was removed", StringComparison.Ordinal) && changedRecord == bytesAt(recordFile) &&
+                  sha(helperFile) == shaOf(f.Helper) && File.Exists(mainFile) &&
+                  screenStop.Left.Exists(item => item.Path == HelperId + "\\animations.xml" && item.Reason == CatalogLeftReason.NotYetRemoved));
+
+            AbsentScheduledUninstall(check, f, reset);
 
             // ---- item 7: a changed or repaired record forces a new plan ------------------------------------------------
             reset();
@@ -1765,9 +1874,10 @@ namespace DesktopAICompanion
             TickInstallOutcome goneHelper;
             var goneSeams = new CatalogSeams
             {
-                BeforeTypeRemoved = delegate (string id)
+                // After the final survey, before OpenFolder holds the helper against deletion.
+                Fault = delegate (string step)
                 {
-                    if (string.Equals(id, HelperId, StringComparison.OrdinalIgnoreCase) && Directory.Exists(helperDir)) Directory.Delete(helperDir, true);
+                    if (step == "temporaries:removed:" + EntryId && Directory.Exists(helperDir)) Directory.Delete(helperDir, true);
                 },
             };
             using (new FileStream(mainFile, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -1795,9 +1905,9 @@ namespace DesktopAICompanion
                 File.WriteAllText(Path.Combine(mainDir, "notes.txt"), "mine");
                 var changing = new CatalogSeams
                 {
-                    BeforeTypeRemoved = delegate (string id)
+                    BeforeAct = delegate (string action, string file)
                     {
-                        if (!string.Equals(id, HelperId, StringComparison.OrdinalIgnoreCase) || !File.Exists(mainFile)) return;
+                        if (action != "remove" || file != HelperId + "/animations.xml" || !File.Exists(mainFile)) return;
                         File.WriteAllBytes(helperCFile, f.Edited);
                         File.Delete(mainFile);
                     },
@@ -1845,9 +1955,9 @@ namespace DesktopAICompanion
             FileStream stampHold = null;
             var odd = new CatalogSeams
             {
-                BeforeTypeRemoved = delegate (string id)
+                BeforeAct = delegate (string action, string file)
                 {
-                    if (!string.Equals(id, HelperId, StringComparison.OrdinalIgnoreCase) || stampHold != null) return;
+                    if (action != "remove" || file != HelperId + "/animations.xml" || stampHold != null) return;
                     File.Delete(helperCFile);
                     Directory.CreateDirectory(helperCFile);
                     stampHold = new FileStream(stampFile, FileMode.Open, FileAccess.Read, FileShare.None);
@@ -1876,9 +1986,9 @@ namespace DesktopAICompanion
                 CatalogConsent.None, library, f.Bundled, null);
             var linking = new CatalogSeams
             {
-                BeforeTypeRemoved = delegate (string id)
+                BeforeAct = delegate (string action, string file)
                 {
-                    if (!string.Equals(id, HelperId, StringComparison.OrdinalIgnoreCase) || linkedC) return;
+                    if (action != "remove" || file != HelperId + "/animations.xml" || linkedC) return;
                     Directory.Move(helperCDir, outsideC);
                     linkedC = MakeJunction(helperCDir, outsideC);
                 },
@@ -1909,9 +2019,9 @@ namespace DesktopAICompanion
                 CatalogConsent.None, library, f.Bundled, null);
             var denying = new CatalogSeams
             {
-                BeforeTypeRemoved = delegate (string id)
+                BeforeAct = delegate (string action, string file)
                 {
-                    if (!string.Equals(id, HelperId, StringComparison.OrdinalIgnoreCase) || deniedC) return;
+                    if (action != "remove" || file != HelperId + "/animations.xml" || deniedC) return;
                     var info = new DirectoryInfo(helperCDir);
                     System.Security.AccessControl.DirectorySecurity acl = FileSystemAclExtensions.GetAccessControl(info);
                     acl.AddAccessRule(listDeny);
@@ -2230,6 +2340,7 @@ namespace DesktopAICompanion
                 new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.PartialWrite, "left by an interrupted write"),
                 new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.Unreadable, "could not be read: R"),
                 new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.InUse, "in use by another program; try again when it is closed"),
+                new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.ReadOnly, "read-only. Clear the read-only attribute and try again"),
                 new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.Link, "a folder or a link, not a file the app wrote"),
                 new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.RecordDamaged, "the app's record of what it installed, which is damaged: R"),
                 new KeyValuePair<CatalogLeftReason, string>(CatalogLeftReason.CannotShow, "the app cannot show it wrote it, because its record is damaged"),
@@ -3377,9 +3488,9 @@ namespace DesktopAICompanion
             Microsoft.Win32.SafeHandles.SafeFileHandle helperCHeld = null;
             var holding = new CatalogSeams
             {
-                BeforeTypeRemoved = delegate (string id)
+                BeforeAct = delegate (string action, string file)
                 {
-                    if (!string.Equals(id, HelperId, StringComparison.OrdinalIgnoreCase) || helperCHeld != null) return;
+                    if (action != "remove" || file != HelperId + "/animations.xml" || helperCHeld != null) return;
                     helperCHeld = HoldFolderUnshared(helperCDir);
                 },
             };

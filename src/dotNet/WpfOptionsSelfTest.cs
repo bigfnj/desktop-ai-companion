@@ -1808,6 +1808,7 @@ namespace DesktopAICompanion
                 ok &= ModulesPaneHostModsRound5(sb);
                 ok &= ModulesPaneHostModsRound6(sb);
                 ok &= ResultDialogHasSettingsOwner(sb);
+                ok &= CatalogUninstallUpdates(sb);
                 // ---- marathon-1201 lane modfix-1207 ----
                 ok &= ModulesPaneInstallRedrawGuarded(sb);
             }
