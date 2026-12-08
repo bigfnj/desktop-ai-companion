@@ -1043,12 +1043,18 @@ CASES = (
      "--module-host-selftest", "dp-module-host-selftest.txt", "no longer hides it"),
 
     # F345: the data root is no longer redirected before the module Inits run.
+    # Measured by marathon-1201 lane modfix round 4 (runs\r5m1; runs\r5m2 is abi180's store row, the same byte mutation,
+    # with the same mutant DLL 3D12BE18D8FC7F95): COLLATERAL with these three and no other. The run keeps the harness
+    # child's own data root, which the abi180 store check and modfix-longname's root check (round 3) refuse as well.
     ("--module-host-selftest runs module Inits against the real data root again",
      MODULE_HOST_SELFTEST,
      b"                Environment.SetEnvironmentVariable(AppPaths.DataRootOverrideEnvironmentVariable, dataRootScratch);\n",
      b"",
      HOST_CSPROJ, HOST_DLL,
-     "--module-host-selftest", "dp-module-host-selftest.txt", "data root isolated for this run"),
+     "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("data root isolated for this run",
+      "abi180: store: the uninstall check runs only against this run's own data root",
+      "modfix-longname: the data root this case deletes under is the scratch root this run made")),
 
     # F328: a throwing responder takes the chain down with it instead of being treated as declined.
     ("a throwing responder aborts the chain",
@@ -18768,13 +18774,18 @@ CASES = (
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "abi180: review: an Allow that could not be recorded is said on a second card"),
+    # Measured by marathon-1201 lane modfix round 4 (runs\r5m2; runs\r5m1 is F345's row, the same byte mutation, with
+    # the same mutant DLL 3D12BE18D8FC7F95): COLLATERAL with these three and no other. The run keeps the harness child's
+    # own data root, which the suite's isolation check and modfix-longname's root check (round 3) refuse as well.
     ("abi180: review: the store self-test runs on a data root it did not isolate",
      os.path.join(REPO, "src", "dotNet", "Plugins", "ModuleHostSelfTest.cs"),
      b'                Environment.SetEnvironmentVariable(AppPaths.DataRootOverrideEnvironmentVariable, dataRootScratch);\n',
      b'',
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     "abi180: store: the uninstall check runs only against this run's own data root"),
+     ("data root isolated for this run",
+      "abi180: store: the uninstall check runs only against this run's own data root",
+      "modfix-longname: the data root this case deletes under is the scratch root this run made")),
     ("abi180: review: Remove of an unusable value answers NothingToRemove",
      os.path.join(REPO, "src", "dotNet", "Plugins", "HostCredentialStore.cs"),
      # Re-pointed by lane fix/final-host-1029: Remove's write path answers Removed outright (N-audit-runner-02), so the
@@ -41958,7 +41969,8 @@ MODFIX_CREDENTIALS = os.path.join(REPO, "src", "dotNet", "Plugins", "HostCredent
 CASES += (
     # N-modules-revocation-log-early-01: a start that never read the removal marker under its lease (unreadable, its lease
     # another holder's or not to be had, unreadable under the lease) forgets as if it had read it with nothing kept, and
-    # its forget claims the uninstall no longer waits while its folder and mark are still there.
+    # its forget says this start saw no pending uninstall naming the id, of a marker it never read, while that marker
+    # still names the id and its folder is still there.
     ("modfix-1207: r4 N-modules-revocation-log-early-01: a start that never read the removal marker forgets as if it had read it",
      PENDING_REMOVALS,
      b'            if (grantsDirectory != null) CompleteRevocations(grantsDirectory, log, seen);\n',

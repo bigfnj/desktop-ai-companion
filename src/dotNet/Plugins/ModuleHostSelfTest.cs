@@ -6893,8 +6893,8 @@ namespace DesktopAICompanion.Plugins
         /// (b) its lease file held by another holder (contended, a 10-second wait), (c) its lease not to be had (the lease
         /// path a folder), (d) unreadable under the lease. Each forgets the answer, logs exactly the line that says it cannot
         /// tell whether the uninstall finished, and claims neither an uninstall done nor one pending. CONTROL: a start that
-        /// read the marker with no line left for X (an earlier start removed it, its forget could not be written) says no
-        /// uninstall of X waits any longer, never that this start uninstalled it.
+        /// read the marker with no line left for X (an earlier start removed it, its forget could not be written) says only
+        /// that this start saw no pending uninstall naming X, never that this start uninstalled it (round 3 wording).
         /// </summary>
         private static bool RevocationLogWithoutTheMarker(StringBuilder sb)
         {
