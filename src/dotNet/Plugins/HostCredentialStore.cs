@@ -1014,6 +1014,23 @@ namespace DesktopAICompanion.Plugins
         /// </summary>
         internal static int CompleteRevocations(string directory, Action<string> log)
         {
+            return CompleteRevocations(directory, log, null);
+        }
+
+        /// <summary>The log line for an answer forgotten (N-modules-revocation-log-early-01): "was uninstalled" only for an
+        /// identity this start does not know to be still waiting for its uninstall.</summary>
+        private static string ForgottenLine(string id, ICollection<string> uninstallPending)
+        {
+            return uninstallPending != null && uninstallPending.Contains(id)
+                ? "credentials: claude-code-signin answer forgotten for '" + id + "'; its uninstall is still pending, and the next start tries it again"
+                : "credentials: claude-code-signin answer forgotten ('" + id + "' was uninstalled)";
+        }
+
+        /// <summary>As above, with <paramref name="uninstallPending"/>: the identities whose revocation this start recorded and
+        /// whose uninstall it could not finish (N-modules-revocation-log-early-01). Their forget is not logged as "was
+        /// uninstalled" while the module's folder is still there and its uninstall still marked.</summary>
+        internal static int CompleteRevocations(string directory, Action<string> log, ICollection<string> uninstallPending)
+        {
             if (string.IsNullOrWhiteSpace(directory)) return 0;
             // No file, no lock: a start on a box where no uninstall ever forgot an answer has nothing outstanding and takes nothing.
             string probe;
@@ -1042,6 +1059,7 @@ namespace DesktopAICompanion.Plugins
                     }
                     bool changed = false;
                     var finished = new List<string>();
+                    var forgotten = new List<string>();   // logged once grants.json is written without them, never before
                     foreach (KeyValuePair<string, string> revocation in revocations)
                     {
                         string id = revocation.Key;
@@ -1055,7 +1073,7 @@ namespace DesktopAICompanion.Plugins
                             if (dropped > 0)
                             {
                                 changed = true;
-                                log?.Invoke("credentials: claude-code-signin answer forgotten ('" + id + "' was uninstalled)");
+                                forgotten.Add(ForgottenLine(id, uninstallPending));
                             }
                         }
                         else log?.Invoke("credentials: the answer given for '" + id + "' after its uninstall is kept");
@@ -1074,6 +1092,10 @@ namespace DesktopAICompanion.Plugins
                             "record could not be written); they count for nothing until they are, at a later start");
                         return revocations.Count;
                     }
+                    // SAID ONCE IT IS TRUE (N-modules-revocation-log-early-01): each forget is logged after grants.json was written
+                    // without the answer. It was logged in the loop above, before the write that can still fail, and a start whose
+                    // write failed then logged both the forget and "could not be forgotten now".
+                    foreach (string line in forgotten) log?.Invoke(line);
                     Action between = BetweenFinishWritesForSelfTest;
                     if (between != null) between();
                     // RETIRED, NOT DELETED (round 3): each finished entry moves to the retired map under its operation, so a

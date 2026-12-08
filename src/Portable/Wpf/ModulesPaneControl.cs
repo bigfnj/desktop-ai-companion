@@ -2119,8 +2119,19 @@ namespace DesktopAICompanion.Wpf
                 _publishing.Remove(module.Id);
                 if (IsUp && (redraw || _draws != drawsAtPress))
                 {
-                    Reload();
-                    RenderAvailable(DiffNew());
+                    // CAUGHT HERE, as Update all's redraw is (N-modules-install-redraw-unguarded-01): nothing above an async
+                    // click handler catches, so a modules folder that passed Directory.Exists and then refused its listing ended
+                    // the app through LastChance, after the install was placed or the reinstall published. Reload catches its own
+                    // listing; DiffNew's did not. Exception, not IOException: a denied listing throws UnauthorizedAccessException.
+                    try
+                    {
+                        Reload();
+                        RenderAvailable(DiffNew());
+                    }
+                    catch (Exception ex)
+                    {
+                        _status.Text = (_status.Text ?? "") + (string.IsNullOrEmpty(_status.Text) ? "" : " ") + "Couldn't list the modules again: " + PaneText.Short(ex.Message);
+                    }
                 }
                 else if (IsUp) install.IsEnabled = true;
             }

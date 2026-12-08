@@ -229,6 +229,8 @@ namespace DesktopAICompanion.Plugins
                 ok &= ConsentPromisesNoUpdate(sb);
                 ok &= UpdateFailureNamesTheUpdate(sb);
                 ok &= EmptyStageIsTold(sb);
+                ok &= RevocationLogWaitsForTheTruth(sb);
+                ok &= RequeueReplacesTheMarker(sb);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
             finally
@@ -6747,12 +6749,173 @@ namespace DesktopAICompanion.Plugins
                 PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, null, (folder, text) => orphanReports.Add(folder));
                 ok &= Check(sb, "modfix-emptystage: CONTROL an update for a module no longer installed is discarded with no notice (reported " +
                     orphanReports.Count + ")",
-                    orphanReports.Count == 0 && !Directory.Exists(orphan) && !Directory.Exists(Path.Combine(modulesRoot, "departed")) && !File.Exists(marker));
+                    // The discarded payload's own deletion is F353's label ("a discarded payload's staging folder is removed"),
+                    // so it is not asserted again here: one mutant, one owner (measured, lanes/modfix-claude/runs/m4).
+                    orphanReports.Count == 0 && !Directory.Exists(Path.Combine(modulesRoot, "departed")) && !File.Exists(marker));
             }
             catch (Exception ex)
             {
                 ok = false;
                 sb.AppendLine("EXC (modfix empty stage): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// N-modules-revocation-log-early-01: at start CompleteRevocations logged "claude-code-signin answer forgotten ('X' was
+        /// uninstalled)" before the grants write was known to have succeeded, and also when X's removal failed that start and
+        /// its folder is still there. Each fixture seeds an Allow for the id, so the forget has an answer to take. (1) The
+        /// module's DLL held so its removal fails after the revocation is recorded: the start's log says the uninstall is still
+        /// pending and never that it was uninstalled. (2) grants.json readable but not replaceable: the read succeeds (the
+        /// grant is still recorded and no "could not be read" line), the log has no forget line for the id and has the
+        /// existing "could not be forgotten now (the grants record could not be written)" line. CONTROL: a healthy removal and
+        /// write log the forget once, as uninstalled.
+        /// </summary>
+        private static bool RevocationLogWaitsForTheTruth(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("modfix-revlog");
+            bool ok = true;
+            try
+            {
+                Func<List<string>, string, int> forgets = delegate (List<string> log, string id)
+                {
+                    return log.FindAll(line => line.StartsWith("credentials: claude-code-signin answer forgotten", StringComparison.Ordinal) &&
+                        line.Contains("'" + id + "'")).Count;
+                };
+
+                // (1) THE REMOVAL FAILS after the revocation is recorded: the module's DLL is held with no sharing.
+                var pending = new RemovalGrantFixture(root, "removal-fails");
+                bool grantedPending = pending.InstallGrantAndMark("aibrain");
+                using (new FileStream(Path.Combine(pending.Modules, "aibrain", "aibrain.dll"), FileMode.Open, FileAccess.Read, FileShare.None))
+                    pending.Start();
+                bool stillThere = Directory.Exists(Path.Combine(pending.Modules, "aibrain")) && PendingModuleRemovals.IsMarked("aibrain", pending.Marker);
+                bool saidPending = pending.Log.Exists(line => line.StartsWith("aibrain was not removed: ", StringComparison.Ordinal) &&
+                                                             line.EndsWith("The uninstall stays marked for the next start.", StringComparison.Ordinal)) &&
+                                   pending.Log.Exists(line => line.StartsWith("credentials: claude-code-signin answer forgotten for 'aibrain'", StringComparison.Ordinal) &&
+                                                             line.Contains("its uninstall is still pending"));
+                bool saidUninstalled = pending.Log.Exists(line => line.Contains("'aibrain' was uninstalled"));
+                ok &= Check(sb, "modfix-revlog: a start whose removal failed after the revocation was recorded logs the uninstall as still pending, never as uninstalled (granted " +
+                    grantedPending + ", still there " + stillThere + ", said pending " + saidPending + ", said uninstalled " + saidUninstalled + "; " +
+                    string.Join(" / ", pending.Log) + ")",
+                    grantedPending && stillThere && saidPending && !saidUninstalled && forgets(pending.Log, "aibrain") == 1);
+
+                // (2) THE GRANTS WRITE FAILS: grants.json can be read and not replaced through the start.
+                var unwritten = new RemovalGrantFixture(root, "write-fails");
+                bool grantedUnwritten = unwritten.InstallGrantAndMark("aibrain");
+                using (new FileStream(unwritten.GrantsFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    unwritten.Start();
+                bool readOk = HostCredentialStore.IsGrantRecordedForSelfTest(unwritten.Grants, "aibrain") == true &&
+                              !unwritten.Log.Exists(line => line.Contains("could not be forgotten now (the grants record could not be read)"));
+                bool saidWriteFailed = unwritten.Log.Exists(line => line.Contains("aibrain") &&
+                    line.Contains("could not be forgotten now (the grants record could not be written)"));
+                ok &= Check(sb, "modfix-revlog: a forget whose grants write failed logs no forget line, only that it could not be forgotten now (granted " +
+                    grantedUnwritten + ", read " + readOk + ", said write failed " + saidWriteFailed + ", forget lines " + forgets(unwritten.Log, "aibrain") + "; " +
+                    string.Join(" / ", unwritten.Log) + ")",
+                    grantedUnwritten && readOk && saidWriteFailed && forgets(unwritten.Log, "aibrain") == 0 &&
+                    !Directory.Exists(Path.Combine(unwritten.Modules, "aibrain")));
+
+                // CONTROL: a healthy removal and write.
+                var healthy = new RemovalGrantFixture(root, "healthy");
+                bool grantedHealthy = healthy.InstallGrantAndMark("aibrain");
+                healthy.Start();
+                ok &= Check(sb, "modfix-revlog: CONTROL a healthy removal and write log the forget once, as uninstalled (granted " + grantedHealthy +
+                    ", forget lines " + forgets(healthy.Log, "aibrain") + ")",
+                    grantedHealthy && forgets(healthy.Log, "aibrain") == 1 &&
+                    healthy.Log.Exists(line => line == "credentials: claude-code-signin answer forgotten ('aibrain' was uninstalled)") &&
+                    HostCredentialStore.IsGrantRecordedForSelfTest(healthy.Grants, "aibrain") == false);
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (modfix revocation log): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// N-modules-update-requeue-inplace-01: when some swaps failed at a launch, the update marker was rewritten IN PLACE with
+        /// only the unfinished ids, so a write cut off after the truncating open left an empty or short marker that the next
+        /// launch read as the whole queue: a lost id got no retry and no notice, and its payload was swept once over an hour
+        /// old. Three marked ids, one that swaps and two that fail on held files, with the requeue write failed once its new
+        /// file is open ("requeue-marker"): (1) the fault fired inside the requeue write; (2) the marker is byte for byte the
+        /// one before the launch, and the next launch, with the holds released and both staged folders aged past
+        /// AbandonedStagingAge, applies both and sweeps neither payload; (3) the already-swapped id left in that marker is
+        /// skipped harmlessly. CONTROL: one of two swaps failing, with no fault, leaves a marker naming exactly that one.
+        /// </summary>
+        private static bool RequeueReplacesTheMarker(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("modfix-requeue");
+            bool ok = true;
+            try
+            {
+                string modulesRoot = Path.Combine(root, "modules"), stagingRoot = Path.Combine(root, "staging");
+                string marker = Path.Combine(root, "pending-module-updates.txt");
+                string done = StageSwapFixture(modulesRoot, stagingRoot, marker, "swaps");
+                string held1 = StageSwapFixture(modulesRoot, stagingRoot, marker, "heldone");
+                string held2 = StageSwapFixture(modulesRoot, stagingRoot, marker, "heldtwo");
+                byte[] before = File.ReadAllBytes(marker);
+                int hits = 0;
+                var firstLog = new List<string>();
+                using (new FileStream(Path.Combine(held1, "heldone.dll"), FileMode.Open, FileAccess.Read, FileShare.None))
+                using (new FileStream(Path.Combine(held2, "heldtwo.dll"), FileMode.Open, FileAccess.Read, FileShare.None))
+                    PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, firstLog.Add, null, delegate (string at)
+                    {
+                        if (at != "requeue-marker") return null;
+                        hits++;
+                        return new IOException("the requeue write is cut off for the test");
+                    });
+                ok &= Check(sb, "modfix-requeue: WITNESS the fault fired inside the launch's requeue write (hits " + hits + "; swapped " +
+                    ReadOr(Path.Combine(done, "swaps.dll")) + "; " + string.Join(" / ", firstLog) + ")",
+                    hits == 1 && ReadOr(Path.Combine(done, "swaps.dll")) == "new" &&
+                    firstLog.Exists(line => line.StartsWith("could not rewrite the update marker: ", StringComparison.Ordinal)));
+                byte[] after = File.Exists(marker) ? File.ReadAllBytes(marker) : new byte[0];
+                bool whole = after.Length == before.Length && after.Length > 0;
+                for (int i = 0; whole && i < after.Length; i++) whole = after[i] == before[i];
+                DateTime old = DateTime.UtcNow - PendingModuleUpdates.AbandonedStagingAge - TimeSpan.FromHours(1);
+                foreach (string id in new[] { "heldone", "heldtwo" })
+                {
+                    string staged = PendingModuleUpdates.StagedDirectory(id, stagingRoot);
+                    if (Directory.Exists(staged)) Directory.SetLastWriteTimeUtc(staged, old);
+                }
+                var nextLog = new List<string>();
+                PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, nextLog.Add, null);
+                string next = "marker kept whole " + whole + ", heldone " + ReadOr(Path.Combine(held1, "heldone.dll")) + ", heldtwo " +
+                    ReadOr(Path.Combine(held2, "heldtwo.dll")) + ", swept " + nextLog.Exists(line => line.StartsWith("removed an abandoned staging folder", StringComparison.Ordinal)) +
+                    ", marker " + (File.Exists(marker) ? "kept" : "gone");
+                // (2) and (3) in one label: the swapped id's harmless skip is read from the very marker (2) keeps, so a mutant
+                // that empties the marker fails both together, and one label owns it.
+                bool skipped = ReadOr(Path.Combine(done, "swaps.dll")) == "new" &&
+                    nextLog.Exists(line => line == "update for 'swaps' had no staged payload; skipped");
+                ok &= Check(sb, "modfix-requeue: a requeue write cut off leaves the marker whole, and the next launch applies both failed updates, sweeps neither and skips the one already swapped (" +
+                    next + ", swapped id skipped " + skipped + "; " + string.Join(" / ", nextLog) + ")",
+                    next == "marker kept whole True, heldone new, heldtwo new, swept False, marker gone" && skipped);
+
+                // CONTROL: one of two swaps fails and nothing is faulted: the marker names exactly that one.
+                string controlMarker = Path.Combine(root, "control.txt");
+                StageSwapFixture(modulesRoot, stagingRoot, controlMarker, "fine");
+                string stuck = StageSwapFixture(modulesRoot, stagingRoot, controlMarker, "stuck");
+                using (new FileStream(Path.Combine(stuck, "stuck.dll"), FileMode.Open, FileAccess.Read, FileShare.None))
+                    PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, controlMarker, null, null);
+                string remaining = File.Exists(controlMarker) ? string.Join(",", File.ReadAllLines(controlMarker)) : "gone";
+                ok &= Check(sb, "modfix-requeue: CONTROL one of two swaps failing leaves a marker naming exactly that one (" + remaining + ")",
+                    remaining == "stuck");
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (modfix requeue): " + ex.GetType().Name + ": " + ex.Message);
             }
             finally
             {

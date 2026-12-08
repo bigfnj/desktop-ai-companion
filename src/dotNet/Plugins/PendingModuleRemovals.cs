@@ -691,9 +691,9 @@ namespace DesktopAICompanion.Plugins
         /// after it was recorded; every start finishes the outstanding ones (HostCredentialStore.CompleteRevocations), and
         /// keeps an answer given after the revocation, which carries the revocation's generation.
         /// </summary>
-        private static void CompleteRevocations(string grantsDirectory, Action<string> log)
+        private static void CompleteRevocations(string grantsDirectory, Action<string> log, ICollection<string> uninstallPending)
         {
-            HostCredentialStore.CompleteRevocations(grantsDirectory, log);
+            HostCredentialStore.CompleteRevocations(grantsDirectory, log, uninstallPending);
         }
 
         internal static IReadOnlyList<string> ProcessPending(
@@ -734,12 +734,15 @@ namespace DesktopAICompanion.Plugins
             string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure,
             string grantsDirectory, Action afterRemovalsForSelfTest)
         {
+            // The identities whose revocation this start recorded and whose removal then failed (N-modules-revocation-log-early-01):
+            // their forget below is logged as an uninstall still pending, never as one done.
+            var uninstallPending = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             IReadOnlyList<string> unfinished = RemovePending(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removed,
-                reportFailure, grantsDirectory);
+                reportFailure, grantsDirectory, uninstallPending);
             if (afterRemovalsForSelfTest != null) afterRemovalsForSelfTest();
             // On every start, whatever the marker said or whether its lease was had: a revocation an earlier start recorded and
             // could not finish stands until this does, and it has its own lock (the grants').
-            if (grantsDirectory != null) CompleteRevocations(grantsDirectory, log);
+            if (grantsDirectory != null) CompleteRevocations(grantsDirectory, log, uninstallPending);
             return unfinished;
         }
 
@@ -750,7 +753,7 @@ namespace DesktopAICompanion.Plugins
 
         private static IReadOnlyList<string> RemovePending(string modulesRoot, string markerPath,
             string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure,
-            string grantsDirectory)
+            string grantsDirectory, ICollection<string> uninstallPending)
         {
             // Under the marker's lock from the snapshot to the final rewrite (F-A33): a mark or an Unmark made meanwhile by a
             // sibling waits and lands after the rewrite, so it is neither erased nor undone by it.
@@ -782,7 +785,7 @@ namespace DesktopAICompanion.Plugins
                 Action<string> underLease = UnderLaunchLeaseForSelfTest;
                 if (underLease != null) underLease(markerPath);
                 IReadOnlyList<string> unfinished = ProcessPendingLocked(modulesRoot, markerPath, moduleDataRoot, stagingRoot, log, removedNow, reportFailure,
-                    grantsDirectory);
+                    grantsDirectory, uninstallPending);
                 if (removed != null) removed.AddRange(removedNow);
                 return unfinished;
             }
@@ -790,7 +793,7 @@ namespace DesktopAICompanion.Plugins
 
         private static IReadOnlyList<string> ProcessPendingLocked(string modulesRoot, string markerPath,
             string moduleDataRoot, string stagingRoot, Action<string> log, List<string> removed, Action<string, string> reportFailure,
-            string grantsDirectory)
+            string grantsDirectory, ICollection<string> uninstallPending)
         {
             // A placement an earlier process left between its durable steps first (round 6): its cancelled uninstall may go back
             // into the marker read next, and run at this start.
@@ -931,6 +934,8 @@ namespace DesktopAICompanion.Plugins
                 {
                     unfinished.Add(id);
                     unfinishedLines.Add(line);
+                    // Its revocation was recorded above, so the start's forget finishes it; it is told as still pending.
+                    if (identity != null && uninstallPending != null) uninstallPending.Add(identity);
                     string reason = FailureReason(ex);
                     string message = installRemoved ? id + " was removed, but its cleanup could not finish: " + reason
                         : id + " was not removed: " + reason;

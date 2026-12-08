@@ -41836,6 +41836,61 @@ CASES += (
      b'',
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      "modfix-emptystage: an empty staged update for an installed module is discarded with exactly one notice on its row"),
+    # Second batch, named "modfix-1207: r2 ..." so --only="modfix-1207: r2 " runs these alone.
+    # N-modules-revocation-log-early-01 (1): the forget says "was uninstalled" whatever the removal did, as before.
+    ("modfix-1207: r2 N-modules-revocation-log-early-01 (1): a forget logs that the module was uninstalled while its uninstall is still pending",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "HostCredentialStore.cs"),
+     b'            return uninstallPending != null && uninstallPending.Contains(id)\n'
+     b'                ? "credentials: claude-code-signin answer forgotten for \'" + id + "\'; its uninstall is still pending, and the next start tries it again"\n'
+     b'                : "credentials: claude-code-signin answer forgotten (\'" + id + "\' was uninstalled)";\n',
+     b'            return "credentials: claude-code-signin answer forgotten (\'" + id + "\' was uninstalled)";\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "modfix-revlog: a start whose removal failed after the revocation was recorded logs the uninstall as still pending"),
+    # N-modules-revocation-log-early-01 (2): the forget is logged before the grants write that can still fail, as before.
+    ("modfix-1207: r2 N-modules-revocation-log-early-01 (2): a forget is logged before the grants write is known to succeed",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "HostCredentialStore.cs"),
+     b'                                forgotten.Add(ForgottenLine(id, uninstallPending));\n',
+     b'                                log?.Invoke(ForgottenLine(id, uninstallPending));\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "modfix-revlog: a forget whose grants write failed logs no forget line"),
+    # N-modules-update-requeue-inplace-01: the launch's requeue opens the live marker itself ahead of the fault point (the
+    # 27aa8071 write, with the seam kept), so a write cut off there leaves it emptied. A bare File.WriteAllLines, which drops
+    # the seam, would instead fail the WITNESS label ("the fault fired inside the launch's requeue write").
+    ("modfix-1207: r2 N-modules-update-requeue-inplace-01: the launch rewrites the update marker in place",
+     PENDING_UPDATES,
+     b'                    try { ReplaceMarker(markerPath, unfinished, faultForSelfTest, "requeue-marker"); }\n',
+     b'                    try { WriteMarkerLines(markerPath, unfinished, faultForSelfTest, "requeue-marker"); }\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "modfix-requeue: a requeue write cut off leaves the marker whole"),
+    # N-modules-install-redraw-unguarded-01: the install's final redraw is unguarded again, so the awaited Task faults.
+    ("modfix-1207: r2 N-modules-install-redraw-unguarded-01: the install's final redraw is unguarded",
+     W2_PANE,
+     b'                    try\n'
+     b'                    {\n'
+     b'                        Reload();\n'
+     b'                        RenderAvailable(DiffNew());\n'
+     b'                    }\n'
+     b'                    catch (Exception ex)\n'
+     b'                    {\n'
+     b'                        _status.Text = (_status.Text ?? "") + (string.IsNullOrEmpty(_status.Text) ? "" : " ") + "Couldn\'t list the modules again: " + PaneText.Short(ex.Message);\n'
+     b'                    }\n',
+     b'                    Reload();\n'
+     b'                    RenderAvailable(DiffNew());\n',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("modfix-redraw: a declined-restart Reinstall whose last listing is refused completes",
+      "modfix-redraw: a fresh Install whose last listing is refused completes")),
+    # The same, with the guard narrowed to IOException: a denied listing throws UnauthorizedAccessException, which passes it.
+    ("modfix-1207: r2 N-modules-install-redraw-unguarded-01: the install's final redraw catches only IOException",
+     W2_PANE,
+     b'                    catch (Exception ex)\n'
+     b'                    {\n'
+     b'                        _status.Text = (_status.Text ?? "") + (string.IsNullOrEmpty(_status.Text) ? "" : " ") + "Couldn\'t list the modules again: "',
+     b'                    catch (IOException ex)\n'
+     b'                    {\n'
+     b'                        _status.Text = (_status.Text ?? "") + (string.IsNullOrEmpty(_status.Text) ? "" : " ") + "Couldn\'t list the modules again: "',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("modfix-redraw: a declined-restart Reinstall whose last listing is refused completes",
+      "modfix-redraw: a fresh Install whose last listing is refused completes")),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
