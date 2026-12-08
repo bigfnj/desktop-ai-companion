@@ -30,8 +30,52 @@ namespace DesktopAICompanion.Plugins
     {
         private const string StagedSuffix = ".staged";
         private const string ReplacedSuffix = ".replaced";
-        /// <summary>The end of an attempt's own folder, "&lt;folder&gt;.&lt;32 hex&gt;.attempt" (N-audit-1201-F-C04).</summary>
+        private const string SupersededSuffix = ".superseded";
+        private const string PriorSuffix = ".prior";
+        private const int AttemptNonceLength = 32;
+        /// <summary>The suffix shared by literal-owner and digest-owner attempt directories.</summary>
         internal const string AttemptSuffix = ".attempt";
+
+        // Every accepted update must also fit the backup name needed at restart.
+        internal static int MaximumUpdateFolderLength => ModuleUpdateDirectories.MaximumNameLength - ReplacedSuffix.Length;
+
+        internal static string UpdateFolderLengthProblem(string folder)
+        {
+            if (folder == null || folder.Length <= MaximumUpdateFolderLength) return null;
+            return $"This folder name is too long for an update ({folder.Length} characters, limit {MaximumUpdateFolderLength}). " +
+                   "Close the app, shorten the folder name, and start it again.";
+        }
+
+        private static void RequireUpdateFolder(string folder)
+        {
+            ModuleUpdateDirectories.RequireName(folder);
+            string problem = UpdateFolderLengthProblem(folder);
+            if (problem != null) throw new InvalidDataException(problem);
+        }
+
+        private static (string Owner, string Separator) AttemptOwner(string folder)
+        {
+            if (folder.Length + 1 + AttemptNonceLength + AttemptSuffix.Length <= ModuleUpdateDirectories.MaximumNameLength)
+                return (folder, ".");
+            return (ModuleRemovalTarget.FolderDigest(folder), ".L");
+        }
+
+        internal static bool IsAttemptFor(string folder, string attemptLeaf)
+        {
+            if (!ModuleUpdateDirectories.IsValidName(folder) || folder.Length > MaximumUpdateFolderLength || attemptLeaf == null) return false;
+            var (owner, separator) = AttemptOwner(folder);
+            int nonceStart = owner.Length + separator.Length;
+            return attemptLeaf.Length == nonceStart + AttemptNonceLength + AttemptSuffix.Length &&
+                attemptLeaf.StartsWith(owner, StringComparison.OrdinalIgnoreCase) &&
+                attemptLeaf.AsSpan(owner.Length, separator.Length).SequenceEqual(separator.AsSpan()) &&
+                Guid.TryParseExact(attemptLeaf.AsSpan(nonceStart, AttemptNonceLength), "N", out _) &&
+                attemptLeaf.EndsWith(AttemptSuffix, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void RequireAttemptFor(string folder, string attemptLeaf)
+        {
+            if (!IsAttemptFor(folder, attemptLeaf)) throw new InvalidDataException("The downloaded copy is not one this attempt staged.");
+        }
 
         private static string FilePath { get { return Path.Combine(AppPaths.DataRoot, "pending-module-updates.txt"); } }
 
@@ -69,7 +113,8 @@ namespace DesktopAICompanion.Plugins
 
         /// <summary>
         /// AN EMPTY FOLDER OF ITS OWN for one install, update or reinstall attempt to unpack into (N-audit-1201-F-C04):
-        /// "&lt;folder&gt;.&lt;32 hex&gt;.attempt" under <paramref name="stagingRoot"/>, new for every call. Every attempt used to
+        /// "&lt;folder&gt;.&lt;32 hex&gt;.attempt" under <paramref name="stagingRoot"/>, new for every call. For a folder of 215 to
+        /// 246 UTF-16 units, "&lt;folder digest&gt;.L&lt;32 hex&gt;.attempt" keeps the component short. Every attempt used to
         /// unpack into the one "&lt;folder&gt;.staged", emptied first by PrepareStagingDirectory, so a second attempt at the same
         /// folder (a row drawn again mid-download, a stale row in another copy of the app, a marker that could not be read
         /// making the row offer Update again) deleted the payload the first had marked, and either one's failure cleanup
@@ -80,7 +125,10 @@ namespace DesktopAICompanion.Plugins
         /// </summary>
         internal static string PrepareAttemptDirectory(string folder, string stagingRoot)
         {
-            string attempt = ModuleUpdateDirectories.Child(stagingRoot, folder, "." + Guid.NewGuid().ToString("N") + AttemptSuffix);
+            RequireUpdateFolder(folder);
+            var (owner, separator) = AttemptOwner(folder);
+            string attempt = ModuleUpdateDirectories.Child(stagingRoot, owner, separator + Guid.NewGuid().ToString("N") + AttemptSuffix);
+            RequireAttemptFor(folder, Path.GetFileName(attempt));
             using (var directories = new ModuleUpdateDirectories())
             {
                 if (directories.Present(attempt, createParents: true)) throw new IOException("A staging folder for this attempt already exists.");
@@ -104,6 +152,7 @@ namespace DesktopAICompanion.Plugins
         internal static void PublishStaged(string folder, string attempt, string reviewedRemoval, string stagingRoot, string markerPath,
             string removalMarkerPath, Action beforeReRead)
         {
+            RequireUpdateFolder(folder);
             PendingModuleRemovals.PublishUnlessRemovedSince(folder, reviewedRemoval, removalMarkerPath, beforeReRead,
                 delegate { PublishStaged(folder, attempt, stagingRoot, markerPath, beforeReRead); });
         }
@@ -125,7 +174,7 @@ namespace DesktopAICompanion.Plugins
         /// supersedes was deleted BEFORE the move, so a move that failed, or a process that ended in between, left a marker
         /// naming a folder with nothing staged, and the next start skipped an update the user had accepted; and the marker
         /// was written in place, so a write that failed part-way could leave a shortened list. Now the earlier payload is set
-        /// aside as "&lt;folder&gt;.superseded" (<see cref="SupersededDirectory"/>) and deleted only once its replacement and the
+        /// aside at <see cref="SupersededDirectory"/> and deleted only once its replacement and the
         /// marker are both committed; a failed move or marker write puts it back. One that a process ending part-way left is
         /// settled by the folder's next publication, or by the launch's swap while the folder is still marked
         /// (<see cref="RecoverSuperseded"/>: put back when nothing is staged, deleted when a payload is); one whose folder is
@@ -138,12 +187,10 @@ namespace DesktopAICompanion.Plugins
         internal static void PublishStaged(string folder, string attempt, string stagingRoot, string markerPath, Action beforeReRead,
             Func<string, Exception> faultForSelfTest)
         {
-            ModuleUpdateDirectories.RequireName(folder);
+            RequireUpdateFolder(folder);
             string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stagingRoot));
             string attemptName = Path.GetFileName(attempt ?? "");
-            if (!attemptName.StartsWith(folder + ".", StringComparison.OrdinalIgnoreCase) ||
-                !attemptName.EndsWith(AttemptSuffix, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("The downloaded copy is not one this attempt staged.");
+            RequireAttemptFor(folder, attemptName);
             ModuleUpdateDirectories.RequireDirectChild(root, Path.GetFullPath(attempt), attemptName);
             using (WriterLease(markerPath))
             {
@@ -158,7 +205,7 @@ namespace DesktopAICompanion.Plugins
                 {
                     if (!directories.Present(attempt)) throw new DirectoryNotFoundException("The downloaded copy is no longer there.");
                     // An earlier publication that ended part-way is settled first: its committed payload is the one in place.
-                    RecoverSuperseded(directories, folder, stagingRoot, null);
+                    RecoverSuperseded(directories, folder, staged, superseded, null);
                     if (directories.Present(staged))
                     {
                         directories.Move(staged, superseded);   // the payload this one supersedes, kept until the commit
@@ -203,24 +250,32 @@ namespace DesktopAICompanion.Plugins
             }
         }
 
-        /// <summary>Where a publication sets aside the payload it supersedes until its own is committed (round 3).</summary>
-        internal static string SupersededDirectory(string moduleId, string stagingRoot)
+        // Keep the shipped spelling wherever it can exist, including the 244-unit boundary.
+        private static string SetAsideSuffix(string folder) =>
+            folder.Length + SupersededSuffix.Length <= ModuleUpdateDirectories.MaximumNameLength ? SupersededSuffix : PriorSuffix;
+
+        internal static bool IsSelectedSetAside(string owner, string suffix)
         {
-            return ModuleUpdateDirectories.Child(stagingRoot, moduleId, SupersededSuffix);
+            return ModuleUpdateDirectories.IsValidName(owner) && owner.Length <= MaximumUpdateFolderLength &&
+                string.Equals(SetAsideSuffix(owner), suffix, StringComparison.OrdinalIgnoreCase);
         }
 
-        private const string SupersededSuffix = ".superseded";
+        /// <summary>Where a publication keeps its predecessor: &lt;folder&gt;.superseded through 244 UTF-16 units,
+        /// &lt;folder&gt;.prior at 245 and 246.</summary>
+        internal static string SupersededDirectory(string moduleId, string stagingRoot)
+        {
+            RequireUpdateFolder(moduleId);
+            return ModuleUpdateDirectories.Child(stagingRoot, moduleId, SetAsideSuffix(moduleId));
+        }
 
         /// <summary>
         /// Settle a publication that ended part-way (round 3): with nothing staged, the set-aside payload is the last one
         /// committed, and goes back to "&lt;folder&gt;.staged"; with a payload staged, that one was committed, and the set-aside
         /// copy goes. Under the update marker's lease, from a publication or the launch. True when something was put back.
         /// </summary>
-        private static bool RecoverSuperseded(ModuleUpdateDirectories directories, string folder, string stagingRoot, Action<string> log)
+        private static bool RecoverSuperseded(ModuleUpdateDirectories directories, string folder, string staged, string superseded, Action<string> log)
         {
-            string superseded = SupersededDirectory(folder, stagingRoot);
             if (!directories.Present(superseded)) return false;
-            string staged = StagedDirectory(folder, stagingRoot);
             if (directories.Present(staged))
             {
                 directories.DeleteIfPresent(superseded);
@@ -672,7 +727,8 @@ namespace DesktopAICompanion.Plugins
             string staged = StagedDirectory(id, stagingRoot);
             string replaced = ReplacedDirectory(id, stagingRoot);
             // A publication that ended part-way left the accepted payload set aside (round 3): it is put back first.
-            RecoverSuperseded(directories, id, stagingRoot, log);
+            string superseded = SupersededDirectory(id, stagingRoot);
+            RecoverSuperseded(directories, id, staged, superseded, log);
             bool hasStaged = directories.Present(staged);
             bool hasBackup = directories.Present(replaced);
             bool installed = directories.Present(install);
@@ -818,7 +874,7 @@ namespace DesktopAICompanion.Plugins
         /// did not finish, neither, or not to be told.</summary>
         internal enum StagedPayload { Staged, SetAside, None, Unknown }
 
-        /// <summary>The update's own folders, looked at (round 4): "&lt;id&gt;.staged", else "&lt;id&gt;.superseded". Unknown when
+        /// <summary>The update's own folders, looked at (round 4): "&lt;id&gt;.staged", else its selected set-aside. Unknown when
         /// either could not be inspected (a file or a link where the folder should be, access refused).</summary>
         internal static StagedPayload ObservePayload(string stagingRoot, string id)
         {
@@ -842,7 +898,7 @@ namespace DesktopAICompanion.Plugins
             {
                 case StagedPayload.Staged: return "It stays staged, and the next start tries again.";
                 case StagedPayload.SetAside:
-                    return "The update is set aside in the staging folder as " + id + SupersededSuffix + "; the next start puts it back " +
+                    return "The update is set aside in the staging folder as " + id + SetAsideSuffix(id) + "; the next start puts it back " +
                            "and tries again.";
                 case StagedPayload.None:
                     return "No staged copy of the update was found, so the next start has nothing to apply; the installed copy " +
@@ -861,7 +917,7 @@ namespace DesktopAICompanion.Plugins
             {
                 case StagedPayload.Staged: return ", and the next start puts it back, then tries the update again.";
                 case StagedPayload.SetAside:
-                    return ", and the update is set aside as " + id + SupersededSuffix + "; the next start puts both back, then tries " +
+                    return ", and the update is set aside as " + id + SetAsideSuffix(id) + "; the next start puts both back, then tries " +
                            "the update again.";
                 case StagedPayload.None:
                     return ". No staged copy of the update was found, so the next start does not put it back by itself; reinstall " +
@@ -881,7 +937,7 @@ namespace DesktopAICompanion.Plugins
         /// cannot reach. Age gates the second so a fresh unmarked folder, which a sibling process could be
         /// writing, is left alone. An unmarked <c>.replaced</c> with NO install folder is left too: it may be
         /// the only copy of that module left, and the marked recovery path above is what puts it back. An attempt's own
-        /// <c>&lt;folder&gt;.&lt;hex&gt;.attempt</c> (N-audit-1201-F-C04) older than the same age goes too.
+        /// <c>.attempt</c> directory (literal or digest owner) older than the same age goes too.
         /// </summary>
         private static void SweepStrands(string modulesRoot, string stagingRoot, List<string> keepStaged, Action<string> log)
         {
@@ -912,13 +968,15 @@ namespace DesktopAICompanion.Plugins
                         }
                         // A payload a publication set aside (round 3): a marked one was settled by its swap above; one left for
                         // an unmarked folder goes once its replacement is staged, or by age, as an unmarked .staged does.
-                        if (name.EndsWith(SupersededSuffix, StringComparison.OrdinalIgnoreCase))
+                        string asideSuffix = name.EndsWith(PriorSuffix, StringComparison.OrdinalIgnoreCase) ? PriorSuffix :
+                            name.EndsWith(SupersededSuffix, StringComparison.OrdinalIgnoreCase) ? SupersededSuffix : null;
+                        if (asideSuffix != null)
                         {
-                            string owner = name.Substring(0, name.Length - SupersededSuffix.Length);
-                            if (keep.Contains(owner)) continue;
+                            string owner = name.Substring(0, name.Length - asideSuffix.Length);
+                            if (keep.Contains(owner) || !IsSelectedSetAside(owner, asideSuffix)) continue;
                             try
                             {
-                                string aside = ModuleUpdateDirectories.Child(stagingRoot, owner, SupersededSuffix);
+                                string aside = ModuleUpdateDirectories.Child(stagingRoot, owner, asideSuffix);
                                 bool replacedSince = directories.Present(StagedDirectory(owner, stagingRoot));
                                 if (!replacedSince && DateTime.UtcNow - Directory.GetLastWriteTimeUtc(aside) < AbandonedStagingAge) continue;
                                 directories.DeleteIfPresent(aside);

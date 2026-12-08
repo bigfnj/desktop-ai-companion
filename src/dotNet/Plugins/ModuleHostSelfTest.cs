@@ -234,6 +234,7 @@ namespace DesktopAICompanion.Plugins
                 ok &= RequeueReplacesTheMarker(sb);
                 ok &= LongFolderUninstallRefusesAForeignRoot(sb, dataRootScratch);
                 ok &= LongFolderUninstallCleanup(sb, dataRootScratch);
+                ok &= LongFolderUpdates(sb, scratch, Path.Combine(modulesRoot, "testmodule"), dataRootScratch);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
             finally
@@ -7195,17 +7196,241 @@ namespace DesktopAICompanion.Plugins
                 !ran && lines.Length == 1 && lines[0].StartsWith("FAIL: modfix-longname: the data root this case deletes under is the scratch root this run made", StringComparison.Ordinal));
         }
 
+        private static bool LongFolderUpdates(StringBuilder sb, string scratch, string bundled, string privateData)
+        {
+            if (!AppPaths.IsDataRootOverridden || !SamePath(privateData, AppPaths.DataRoot))
+                return Check(sb, "long alias fixtures require the module-host data override", false);
+            string root = Directory.CreateDirectory(Path.Combine(scratch, "ml")).FullName;
+            string dll = Path.Combine(bundled, "TestModule.dll");
+            bool ok = WpfOptionsSelfTest.LongFolderUpdates(sb, root, dll);
+            void Run(string label, Action exercise)
+            {
+                try { exercise(); }
+                catch (Exception ex)
+                {
+                    sb.AppendLine("  " + label + " " + ex.GetType().Name + ": " + ex.Message);
+                    ok &= Check(sb, label, false);
+                    return;
+                }
+                ok &= Check(sb, label, true);
+            }
+            Run("UPDATE_ALIAS_246_RESTART", () => LongAliasRestart(root, dll, 246, ".prior"));
+            Run("UPDATE_ALIAS_244_SUPERSEDED", () => LongAliasRestart(root, dll, 244, ".superseded"));
+            Run("UPDATE_ALIAS_245_PUBLICATION", () => LongAliasRollback(root, dll));
+            Run("UPDATE_ALIAS_214_LEGACY_ATTEMPT", () =>
+            {
+                string alias = new string('a', 214);
+                string attempt = PendingModuleUpdates.PrepareAttemptDirectory(alias, Path.Combine(root, "legacy"));
+                string leaf = Path.GetFileName(attempt);
+                RequireAliasResult(Directory.Exists(attempt) && leaf.Length == 255 &&
+                    leaf.StartsWith(alias + ".", StringComparison.Ordinal) && leaf.EndsWith(".attempt", StringComparison.Ordinal) &&
+                    Guid.TryParseExact(leaf.Substring(215, 32), "N", out _), "expected the original folder, separator and 32-hex nonce");
+            });
+            Run("UPDATE_ALIAS_COMPACT_OWNER", () =>
+            {
+                // Only strings go to the predicate publication uses. No directory belongs to either synthetic owner.
+                string owner = new string('x', 214) + "a";
+                string other = new string('x', 214) + "b";
+                string leaf = SyntheticCompactAttempt(owner);
+                RequireAliasResult(PendingModuleUpdates.IsAttemptFor(owner.ToUpperInvariant(), leaf), "case-variant owner refused");
+                RequireAliasResult(!PendingModuleUpdates.IsAttemptFor(other, leaf), "different owner accepted");
+            });
+            Run("UPDATE_ALIAS_DISTINCT_ATTEMPTS", () =>
+            {
+                string alias = "distinct-attempt-" + new string('q', 198);
+                string stage = Path.Combine(root, "later");
+                string first = PendingModuleUpdates.PrepareAttemptDirectory(alias, stage);
+                string leaf = Path.GetFileName(first);
+                RequireAliasResult(leaf.Length == 106 && Guid.TryParseExact(leaf.Substring(66, 32), "N", out _) &&
+                    SyntheticCompactAttempt(alias, leaf.Substring(66, 32)) == leaf, "prepared compact attempt has the wrong spelling");
+                File.WriteAllText(Path.Combine(first, "payload"), "first");
+                string second = PendingModuleUpdates.PrepareAttemptDirectory(alias, stage);
+                File.WriteAllText(Path.Combine(second, "payload"), "second");
+                RequireAliasResult(!SamePath(first, second) && ReadOr(Path.Combine(first, "payload")) == "first",
+                    "preparing the second attempt changed the first");
+                string marker = Path.Combine(root, "later.txt");
+                PendingModuleUpdates.PublishStaged(alias, first, stage, marker, null);
+                RequireAliasResult(!Directory.Exists(first) && ReadOr(Path.Combine(stage, alias + ".staged", "payload")) == "first" &&
+                    ReadOr(Path.Combine(second, "payload")) == "second" && HasOnlyAlias(marker, alias), "publication affected the later attempt");
+            });
+            Run("UPDATE_ALIAS_246_UNINSTALL", () => LongAliasUninstall(root, dll));
+            Run("UPDATE_ALIAS_PRIOR_SWEEP", () => LongAliasSweep(root, new string('p', 246), true));
+            Run("UPDATE_ALIAS_UNRELATED_PRIOR", () => LongAliasSweep(root, new string('n', 244), false));
+            Run("UPDATE_ALIAS_PREPARE_LIMIT", () => LongAliasLimit(root, false));
+            Run("UPDATE_ALIAS_PUBLISH_LIMIT", () => LongAliasLimit(root, true));
+            return ok;
+        }
+
+        private static void RequireAliasResult(bool condition, string detail)
+        {
+            if (!condition) throw new InvalidOperationException(detail);
+        }
+
+        private static string SyntheticCompactAttempt(string owner, string nonce = "00112233445566778899aabbccddeeff")
+        {
+            byte[] folded = Encoding.UTF8.GetBytes(owner.ToUpperInvariant());
+            return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(folded)) + ".L" + nonce + ".attempt";
+        }
+
+        private static bool HasOnlyAlias(string marker, string alias)
+        {
+            string[] lines = File.ReadAllLines(marker);
+            return lines.Length == 1 && lines[0] == alias;
+        }
+
+        private static void WriteAliasPayload(string path, string fixtureDll, string version)
+        {
+            Directory.CreateDirectory(path);
+            File.Copy(fixtureDll, Path.Combine(path, "TestModule.dll"));
+            File.WriteAllText(Path.Combine(path, "version.txt"), version);
+        }
+
+        private static void LongAliasRestart(string root, string dll, int length, string suffix)
+        {
+            string home = Path.Combine(root, "start" + length), alias = new string('r', length);
+            string modules = Path.Combine(home, "m"), stage = Path.Combine(home, "s"), marker = Path.Combine(home, "q");
+            string install = Path.Combine(modules, alias), setAside = Path.Combine(stage, alias + suffix);
+            WriteAliasPayload(install, dll, "old");
+            ModuleInfo info = AdmitLongAliasAndRelease(modules, alias, out bool released);
+            RequireAliasResult(info?.Id == "testmodule" && released, "could not admit and release the installed alias");
+            // Never ask the production selector what to seed. This is the layout an interrupted publication left.
+            WriteAliasPayload(setAside, dll, "accepted");
+            File.WriteAllLines(marker, new[] { alias });
+            var log = new List<string>();
+            var failures = new List<string>();
+            PendingModuleUpdates.ProcessPending(modules, stage, marker, log.Add, (id, error) => failures.Add(error));
+            RequireAliasResult(failures.Count == 0 && ReadOr(Path.Combine(install, "version.txt")) == "accepted" &&
+                File.ReadAllBytes(Path.Combine(install, "TestModule.dll")).AsSpan().SequenceEqual(File.ReadAllBytes(dll)) &&
+                !Directory.Exists(Path.Combine(modules, "testmodule")) && !Directory.Exists(setAside) &&
+                !Directory.Exists(Path.Combine(stage, alias + ".staged")) && !Directory.Exists(Path.Combine(stage, alias + ".replaced")) &&
+                !File.Exists(marker), "first start: " + string.Join(" / ", log));
+            log.Clear();
+            PendingModuleUpdates.ProcessPending(modules, stage, marker, log.Add, (id, error) => failures.Add(error));
+            RequireAliasResult(log.Count == 0 && failures.Count == 0 && !File.Exists(marker) &&
+                ReadOr(Path.Combine(install, "version.txt")) == "accepted", "second start: " + string.Join(" / ", log));
+        }
+
+        private static void LongAliasRollback(string root, string dll)
+        {
+            string home = Path.Combine(root, "pub"), alias = new string('p', 245);
+            string modules = Path.Combine(home, "m"), stage = Path.Combine(home, "s"), marker = Path.Combine(home, "q");
+            string install = Path.Combine(modules, alias), staged = Path.Combine(stage, alias + ".staged");
+            string prior = Path.Combine(stage, alias + ".prior");
+            WriteAliasPayload(install, dll, "installed");
+            string accepted = PendingModuleUpdates.PrepareAttemptDirectory(alias, stage);
+            WriteAliasPayload(accepted, dll, "first");
+            PendingModuleUpdates.PublishStaged(alias, accepted, stage, marker, null);
+            RequireAliasResult(HasOnlyAlias(marker, alias) && ReadOr(Path.Combine(staged, "version.txt")) == "first",
+                "the first publication did not commit its bytes and the full marker");
+            string later = PendingModuleUpdates.PrepareAttemptDirectory(alias, stage);
+            WriteAliasPayload(later, dll, "second");
+            var injected = new IOException("private 245 publication move fault");
+            bool sawPrior = false, sawFault = false;
+            try
+            {
+                PendingModuleUpdates.PublishStaged(alias, later, stage, marker, null, step =>
+                {
+                    if (step != "publish-move") return null;
+                    sawPrior = ReadOr(Path.Combine(prior, "version.txt")) == "first";
+                    return injected;
+                });
+            }
+            catch (IOException ex) when (ReferenceEquals(ex, injected)) { sawFault = true; }
+            RequireAliasResult(sawPrior && sawFault && !Directory.Exists(prior) && HasOnlyAlias(marker, alias) &&
+                ReadOr(Path.Combine(staged, "version.txt")) == "first" && ReadOr(Path.Combine(later, "version.txt")) == "second",
+                "the failed move did not restore its previous publication");
+            var log = new List<string>();
+            var failures = new List<string>();
+            PendingModuleUpdates.ProcessPending(modules, stage, marker, log.Add, (id, error) => failures.Add(error));
+            RequireAliasResult(failures.Count == 0 && ReadOr(Path.Combine(install, "version.txt")) == "first" && !File.Exists(marker) &&
+                !Directory.Exists(staged) && !Directory.Exists(prior) && !Directory.Exists(Path.Combine(stage, alias + ".replaced")),
+                "restart after rollback: " + string.Join(" / ", log));
+        }
+
+        private static void LongAliasUninstall(string root, string dll)
+        {
+            string home = Path.Combine(root, "remove"), alias = new string('u', 246);
+            string modules = Path.Combine(home, "m"), stage = Path.Combine(home, "s"), data = Path.Combine(home, "d");
+            string install = Path.Combine(modules, alias), prior = Path.Combine(stage, alias + ".prior"), marker = Path.Combine(home, "removals");
+            WriteAliasPayload(install, dll, "installed");
+            ModuleInfo info = AdmitLongAliasAndRelease(modules, alias, out bool released);
+            RequireAliasResult(info?.Id == "testmodule" && released, "could not admit and release the installed alias");
+            WriteAliasPayload(prior, dll, "earlier update");
+            string prefs = Directory.CreateDirectory(Path.Combine(data, info.Id)).FullName;
+            File.WriteAllText(Path.Combine(prefs, "settings.json"), "{}");
+            PendingModuleRemovals.MarkForRemoval(alias, info.Id, marker);
+            string receipt = ModuleRemovalTarget.ReceiptPath(marker, alias);
+            var removed = new List<string>();
+            var failures = new List<string>();
+            bool sawReceipt = false;
+            PendingModuleRemovals.ProcessPending(modules, marker, data, stage, line => sawReceipt |= File.Exists(receipt),
+                removed, (id, error) => failures.Add(error));
+            RequireAliasResult(removed.Count == 1 && removed[0] == info.Id && failures.Count == 0 && sawReceipt &&
+                !File.Exists(receipt) && !PendingModuleRemovals.IsMarked(alias, marker) && !Directory.Exists(install) &&
+                !Directory.Exists(prefs) && !Directory.Exists(prior), "the uninstall left its private state: " + string.Join(" / ", failures));
+            removed.Clear();
+            PendingModuleRemovals.ProcessPending(modules, marker, data, stage, null, removed, (id, error) => failures.Add(error));
+            RequireAliasResult(removed.Count == 0 && failures.Count == 0, "second start repeated the uninstall");
+        }
+
+        private static void LongAliasSweep(string root, string owner, bool shouldRemove)
+        {
+            string home = Path.Combine(root, shouldRemove ? "sweep" : "keep");
+            string modules = Directory.CreateDirectory(Path.Combine(home, "m")).FullName;
+            string stage = Path.Combine(home, "s");
+            // An empty, private directory in both cases. Only the owner's length decides whether .prior belongs to the updater.
+            string prior = Directory.CreateDirectory(Path.Combine(stage, owner + ".prior")).FullName;
+            Directory.SetLastWriteTimeUtc(prior, DateTime.UtcNow - PendingModuleUpdates.AbandonedStagingAge - TimeSpan.FromMinutes(5));
+            PendingModuleUpdates.ProcessPending(modules, stage, Path.Combine(home, "q"), null);
+            RequireAliasResult(Directory.Exists(prior) == !shouldRemove, shouldRemove ? "eligible .prior survived" : "unrelated .prior disappeared");
+            if (!shouldRemove)
+                RequireAliasResult(!PendingModuleUpdates.IsSelectedSetAside(owner, ".prior"), "the naming rule selected .prior for a legacy owner");
+        }
+
+        private static void LongAliasLimit(string root, bool publish)
+        {
+            foreach (int length in new[] { 247, 248 })
+            {
+                string home = Path.Combine(root, (publish ? "publish" : "prepare") + length), alias = new string('g', length);
+                string stage = Directory.CreateDirectory(Path.Combine(home, "s")).FullName;
+                string marker = Path.Combine(home, "q"), previous = Path.Combine(stage, "keep");
+                File.WriteAllText(previous, "already here");
+                File.WriteAllText(marker, "another-module\r\n");
+                string message = null;
+                try
+                {
+                    if (publish)
+                        PendingModuleUpdates.PublishStaged(alias, Path.Combine(stage, SyntheticCompactAttempt(alias)), stage, marker, null);
+                    else
+                        PendingModuleUpdates.PrepareAttemptDirectory(alias, stage);
+                }
+                catch (InvalidDataException ex) { message = ex.Message; }
+                string expected = $"This folder name is too long for an update ({length} characters, limit 246). " +
+                    "Close the app, shorten the folder name, and start it again.";
+                RequireAliasResult(message == expected && ReadOr(marker) == "another-module\r\n" &&
+                    Directory.GetFileSystemEntries(stage).Length == 1 && ReadOr(previous) == "already here",
+                    $"length {length}: " + (message ?? "no refusal"));
+            }
+        }
+
         /// <summary>The id the REAL loader admits the module in <paramref name="folder"/> under, through a CompanionHost of its
         /// own, then every module shut down and the loader disposed. NoInlining, so nothing of the load stays reachable from the
         /// caller's frame and its collectible load context can go.</summary>
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-        private static string AdmitOnce(string modulesRoot, string folder)
+        private static string AdmitOnce(string modulesRoot, string folder, bool readInfo, out ModuleInfo info)
         {
+            info = null;
             var host = new CompanionHost(null);
             using (var loader = new ModuleHost())
             {
                 loader.LoadFrom(modulesRoot, host, delegate { });
                 string id = loader.AdmittedIdOf(folder);
+                if (readInfo && id != null)
+                {
+                    IModule module = FindModule(loader, id);
+                    if (module != null && string.Equals(Wpf.ModulesPaneControl.LoadedFolderOf(module), folder, StringComparison.OrdinalIgnoreCase))
+                        info = module.Info;
+                }
                 loader.ShutdownAll(delegate { });
                 return id;
             }
@@ -7215,9 +7440,22 @@ namespace DesktopAICompanion.Plugins
         /// to delete it): <paramref name="released"/> says whether it could, within about a second.</summary>
         private static string AdmitAndRelease(string modulesRoot, string folder, out bool released)
         {
-            string id = AdmitOnce(modulesRoot, folder);
+            string id = AdmitOnce(modulesRoot, folder, false, out _);
+            released = WaitForModuleDllRelease(modulesRoot, folder);
+            return id;
+        }
+
+        internal static ModuleInfo AdmitLongAliasAndRelease(string modulesRoot, string folder, out bool released)
+        {
+            string admitted = AdmitOnce(modulesRoot, folder, true, out ModuleInfo info);
+            released = WaitForModuleDllRelease(modulesRoot, folder);
+            return string.Equals(admitted, info?.Id, StringComparison.OrdinalIgnoreCase) ? info : null;
+        }
+
+        private static bool WaitForModuleDllRelease(string modulesRoot, string folder)
+        {
             string dll = ModuleHost.FindModuleDll(Path.Combine(modulesRoot, folder));
-            released = false;
+            bool released = false;
             for (int attempt = 0; attempt < 20 && !released && dll != null; attempt++)
             {
                 GC.Collect();
@@ -7227,7 +7465,7 @@ namespace DesktopAICompanion.Plugins
                 catch (IOException) { System.Threading.Thread.Sleep(50); }
                 catch (UnauthorizedAccessException) { System.Threading.Thread.Sleep(50); }
             }
-            return id;
+            return released;
         }
 
         /// <summary>A setting saved for <paramref name="id"/> the way its module saves one, CompanionHost.GetSettings, and the

@@ -9018,7 +9018,8 @@ Decisions a later reader could take for defects, or re-propose:
   too. (That count was this pane's alone and was compared outside any lease; round 3, below, replaces it.) The pane owns a folder from an Install,
   Update or Reinstall press until that attempt publishes or gives up: rows drawn meanwhile hold its buttons, a press on one
   drawn before is refused, and the rows are drawn again when the attempt ends. Each attempt unpacks into a folder of its own
-  (`<folder>.<32 hex>.attempt`, `PendingModuleUpdates.PrepareAttemptDirectory`) and its cleanup deletes only that; the
+  (`PendingModuleUpdates.PrepareAttemptDirectory`). Its name is `<folder>.<32 hex>.attempt` through 214 UTF-16 code units
+  and `<folder digest>.L<32 hex>.attempt` for folders of 215 to 246 units. Cleanup removes only that attempt. The
   payload becomes `<folder>.staged` only through `PublishStaged`, one step under the update marker's lease that reads the
   marker first (one that cannot be read refuses before the staged payload is touched), replaces any older payload and adds
   the marker line. So two attempts at one folder, in one copy of the app or two, publish one after the other and never into
@@ -9120,7 +9121,8 @@ Decisions a later reader could take for defects, or re-propose:
 - **The last accepted update survives a publication that fails (round 3, the review's sixth point).** `PublishStaged`
   deleted the payload it superseded before its own move, and wrote the marker in place, so a failed move, a process that
   ended in between, or a marker write that failed part-way lost an update the user had accepted. Now the earlier payload is
-  set aside as `<folder>.superseded` and deleted only once the new one is in place and the marker names it; the marker is
+  set aside as `<folder>.superseded` through 244 UTF-16 code units or `<folder>.prior` for 245 and 246. It is deleted
+  only once the new payload is in place and the marker names it. The marker is
   written whole beside itself and swapped over (ModuleKit's `AtomicFile.ReplaceExisting`, which `AtomicFile.TryWriteAllText`
   uses for the settings files). A failed move or marker write puts the earlier payload back. A set-aside copy left by a
   process that ended in between is settled by the next publication for that folder, or by the launch that applies its
@@ -9198,7 +9200,8 @@ Decisions a later reader could take for defects, or re-propose:
   folder-missing and refused-payload notices are as they were.
   Round 4 (the review's fifth point): a swap's notice says what it found of the update's payload, never "It stays staged"
   without looking (`PendingModuleUpdates.ObservePayload`): staged, and the next start tries again; set aside as
-  `<id>.superseded`, and the next start puts it back first; none, so the next start has nothing to apply (and, with the
+  `<id>.superseded` or `<id>.prior` according to the physical folder length, and the next start puts it back first. With
+  no staged or set-aside payload the next start has nothing to apply (and, with the
   module's folder missing, does not put the previous copy back by itself), and the notice says to update or reinstall from
   the catalog; or that the app could not check.
 

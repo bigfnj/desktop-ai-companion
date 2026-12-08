@@ -248,6 +248,7 @@
     <Compile Include="dotNet\WpfOptionsSelfTest.TickSwitches.cs" />
     <Compile Include="dotNet\WpfOptionsSelfTest.OptionsUi.cs" />
     <Compile Include="dotNet\WpfOptionsSelfTest.CatalogUninstall.cs" />
+    <Compile Include="dotNet\WpfOptionsSelfTest.LongFolderUpdate.cs" />
     <Compile Include="dotNet\WpfOptionsSelfTest.RemovalRefusals.cs" />
     <Compile Include="dotNet\WpfOptionsSelfTest.UnknownRemovalTag.cs" />
     <Compile Include="dotNet\Plugins\ModuleHost.cs" />

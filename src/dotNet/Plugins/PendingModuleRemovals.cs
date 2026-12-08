@@ -700,7 +700,7 @@ namespace DesktopAICompanion.Plugins
         /// at all (N-modules-long-folder-suffix-01, part b).</summary>
         private static bool SiblingCanExist(string folder, string suffix)
         {
-            return folder.Length + suffix.Length <= 255;
+            return folder.Length + suffix.Length <= ModuleUpdateDirectories.MaximumNameLength;
         }
 
         internal static IReadOnlyList<string> ProcessPending(
@@ -938,7 +938,7 @@ namespace DesktopAICompanion.Plugins
                         string staged = SiblingCanExist(id, ".staged") ? PendingModuleUpdates.StagedDirectory(id, stagingRoot) : null;
                         if (staged != null && Directory.Exists(staged)) Directory.Delete(staged, true);
                         // ...and a payload a publication had set aside (round 3, PendingModuleUpdates.SupersededDirectory).
-                        string superseded = SiblingCanExist(id, ".superseded") ? PendingModuleUpdates.SupersededDirectory(id, stagingRoot) : null;
+                        string superseded = id.Length <= PendingModuleUpdates.MaximumUpdateFolderLength ? PendingModuleUpdates.SupersededDirectory(id, stagingRoot) : null;
                         if (superseded != null && Directory.Exists(superseded)) Directory.Delete(superseded, true);
                     }
                     if (log != null) log("removed pending-uninstalled module '" + id + "'" +
