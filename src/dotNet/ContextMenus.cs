@@ -687,22 +687,39 @@ namespace DesktopAICompanion
             return parent;
         }
 
-        private static void SavePetSpeech(Func<LocalData, bool> save)
+        // Returns the line it logged (which the Shift-start debug window shows), or null when the save succeeded. When the
+        // save met an unreadable settings file the line names it (N-settings-unreadable-refusal-01).
+        private static string SavePetSpeech(Func<LocalData, bool> save)
         {
             string failure = "Could not save the tray speech settings.";
+            LocalData data = Program.MyData;
+            int attemptsBefore = data != null ? data.SaveAttempts : 0;
             try
             {
-                LocalData data = Program.MyData;
-                if (data != null && save(data)) return;
+                if (data != null && save(data)) return null;
             }
             catch (Exception ex) { failure += " " + ex.Message; }
+            failure = data != null ? data.DescribeSaveFailureSince(failure, attemptsBefore) : failure;
             StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.error, failure);
+            return failure;
+        }
+
+        /// <summary>A tray speech choice's save, as its menu item makes it, for the self-tests: the line logged, or null.</summary>
+        internal static string SavePetSpeechForSelfTest(Func<LocalData, bool> save)
+        {
+            return SavePetSpeech(save);
+        }
+
+        /// <summary>The tray's "Reset all companions to the default", for the self-tests: the line logged, or null.</summary>
+        internal static string ResetAllPetSpeechForSelfTest()
+        {
+            return ResetAllPetSpeech();
         }
 
         /// <summary>Clear the stored per-pet speech choices and the all-pets choice in one save.</summary>
-        private static void ResetAllPetSpeech()
+        private static string ResetAllPetSpeech()
         {
-            SavePetSpeech(data =>
+            return SavePetSpeech(data =>
             {
                 using (LocalData.Batch batch = data.BeginBatch(reapplyUnchanged: true))
                 {

@@ -31,12 +31,18 @@ namespace DesktopAICompanion
         /// false on its own thread reads that setter's reason. Each user-visible caller shows it through
         /// <see cref="DescribeSaveFailure"/>.
         /// </summary>
-        public string LastSaveRefusal { get; private set; }
+        public string LastSaveRefusal { get { return t_lastSaveRefusal; } }
 
-        /// <summary>How many durable writes this instance has asked the store for. A caller that cannot tell whether
+        /// <summary>How many durable writes have been asked of the store on this thread. A caller that cannot tell whether
         /// a false came from this store (the settings window's Apply, which also applies module panes) compares it before
         /// and after.</summary>
-        public int SaveAttempts { get; private set; }
+        public int SaveAttempts { get { return t_saveAttempts; } }
+
+        // Per thread, not per process (N-settings-unreadable-refusal-01, review finding 6): an operation runs on one thread,
+        // so the count it compares and the refusal it then reads are its own writes'. A background writer, such as the
+        // catalog check's SetPetUpdateResult, moves only its own thread's.
+        [ThreadStatic] private static int t_saveAttempts;
+        [ThreadStatic] private static string t_lastSaveRefusal;
 
         /// <summary><paramref name="message"/>, followed by <see cref="LastSaveRefusal"/> when there is one.</summary>
         public string DescribeSaveFailure(string message)
@@ -45,12 +51,20 @@ namespace DesktopAICompanion
             return string.IsNullOrEmpty(refusal) ? message : message + " " + refusal;
         }
 
-        // Every durable write goes through here, so LastSaveRefusal always describes the latest one.
+        /// <summary><paramref name="message"/>, followed by the refusal only when this thread asked the store for a write
+        /// since <paramref name="attemptsBefore"/>: the shared formatter for a failure line, so an older refusal is never
+        /// borrowed.</summary>
+        public string DescribeSaveFailureSince(string message, int attemptsBefore)
+        {
+            return SaveAttempts != attemptsBefore ? DescribeSaveFailure(message) : message;
+        }
+
+        // Every durable write goes through here, so LastSaveRefusal always describes this thread's latest one.
         private bool SaveToStore(AppSettingsDocument settings, SettingsWriteIntent writes)
         {
-            SaveAttempts++;
+            t_saveAttempts++;
             bool saved = _store.Save(settings, writes);
-            LastSaveRefusal = saved ? null : _store.LastSaveRefusal;
+            t_lastSaveRefusal = saved ? null : _store.LastSaveRefusal;
             return saved;
         }
 

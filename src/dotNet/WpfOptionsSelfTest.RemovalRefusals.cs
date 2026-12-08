@@ -112,19 +112,29 @@ namespace DesktopAICompanion
                 questions = 0;
                 removals = 0;
                 CompanionsPaneControl.AskSeam = delegate { questions++; return false; };
-                string heldBefore;
+                // The reason a held folder gives, observed by opening it here while it is held, once per timing: the shown
+                // status must carry exactly that reason, not any nonempty text (review finding 3).
+                string ObservedHoldReason()
+                {
+                    CatalogFolderOpen probe = CatalogFiles.OpenFolder(library, sibling);
+                    using (probe.Folder) return probe.Folder == null ? probe.Reason ?? "" : "(the held folder opened)";
+                }
+                string heldBefore, reasonBefore;
                 using (CatalogTickVariantSelfTest.HoldFolderUnshared(neighbor))
                 {
+                    reasonBefore = ObservedHoldReason();
                     status.Text = "";
                     if (madeLink) uninstall.Invoke(pane, new object[] { linkId, "Personal link" });
                     heldBefore = status.Text;
                 }
                 bool heldBeforeQuestion = questions == 0 && removals == 0;
                 Microsoft.Win32.SafeHandles.SafeFileHandle heldFolder = null;
+                string reasonDuring = null;
                 CompanionsPaneControl.AskSeam = delegate
                 {
                     questions++;
                     heldFolder = CatalogTickVariantSelfTest.HoldFolderUnshared(neighbor);
+                    reasonDuring = ObservedHoldReason();
                     return true;
                 };
                 string heldAfter;
@@ -135,15 +145,14 @@ namespace DesktopAICompanion
                     heldAfter = status.Text;
                 }
                 finally { heldFolder?.Dispose(); }
-                bool Named(string said)
+                bool Named(string said, string reason)
                 {
-                    return said.StartsWith(heldPrefix, StringComparison.Ordinal) && said.Length > heldPrefix.Length + 1 &&
-                        said.EndsWith(".", StringComparison.Ordinal);
+                    return !string.IsNullOrEmpty(reason) && said == heldPrefix + reason + ".";
                 }
-                ok &= Check(sb, "catalog uninstall (pane): a sibling folder that cannot be held is refused naming the selected companion and the sibling, before and after confirmation (" +
-                    heldBefore + " | " + heldAfter + ")",
-                    madeLink && heldBeforeQuestion && Named(heldBefore) && questions == 1 && heldFolder != null && removals == 0 && Named(heldAfter) &&
-                    Directory.Exists(link) && File.ReadAllText(sentinel) == "link target");
+                ok &= Check(sb, "catalog uninstall (pane): a sibling folder that cannot be held is refused naming the selected companion and the sibling, with the observed reason, before and after confirmation (" +
+                    heldBefore + " | " + heldAfter + " | observed: " + reasonBefore + " | " + reasonDuring + ")",
+                    madeLink && heldBeforeQuestion && Named(heldBefore, reasonBefore) && questions == 1 && heldFolder != null && removals == 0 &&
+                    Named(heldAfter, reasonDuring) && Directory.Exists(link) && File.ReadAllText(sentinel) == "link target");
             }
             finally
             {

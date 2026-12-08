@@ -3648,7 +3648,7 @@ Assert-True ($applyCountAt -ge 0 -and $applyCallAt -gt $applyCountAt -and $apply
     'the settings window''s Apply names an unreadable settings file: it counts the writes before Apply and its dialog text comes from ApplyFailureText')
 $dropBody = Get-MethodBody (Remove-LineComments $formPetSource) 'private void Form2_DragDrop(object sender, DragEventArgs e)' @("`n        private ", "`n        internal ", "`n        public ")
 $dropCountAt = $dropBody.IndexOf('int attemptsBefore = data != null ? data.SaveAttempts : 0;')
-$dropCallAt = $dropBody.IndexOf('if (!Program.Mainthread.LoadNewXMLFromString(candidate, false))')
+$dropCallAt = $dropBody.IndexOf('Program.Mainthread.LoadNewXMLFromString(candidate,')
 $dropLineAt = $dropBody.IndexOf('DroppedPetRejectedText(data, attemptsBefore),')
 Assert-True ($dropCountAt -ge 0 -and $dropCallAt -gt $dropCountAt -and $dropLineAt -gt $dropCallAt) (
     'a dropped pet whose save is refused names an unreadable settings file: the drop counts the writes before LoadNewXMLFromString and its dialog text comes from DroppedPetRejectedText')
@@ -3673,9 +3673,44 @@ Assert-True (
     ([regex]::Matches($petSizeSetter, '\breturn\b')).Count -eq 1 -and
     $petSizeSetter -cmatch 'bool changed = Program\.MyData\.SetPetScalePercent\(id \?\? "", percent\);' -and
     $petSizeSetter -cmatch 'return changed;' -and
+    ([regex]::Matches($petSizeSetter, '\bchanged\b')).Count -eq 2 -and
     $soundCountAt -ge 0 -and $soundSetAt -gt $soundCountAt -and $soundLineAt -gt $soundSetAt -and
     $sizeCountAt -ge 0 -and $sizeSetAt -gt $sizeCountAt -and $sizeLineAt -gt $sizeSetAt
 ) 'the sound link and size slider name an unreadable settings file: StartUp returns the store''s own result, and each control counts the writes before its setter and reports through UnconfirmedSetting'
+# The debug-window routes (the lead's round-3 ruling: the Shift-start debug window is on screen). The tray's two routes are
+# driven by --preferences-selection-selftest through their real SavePetSpeech; the three host routes run only in a live
+# host, so the self-test drives their StartUp helper after the same write and these grade that each caller counts this
+# thread's writes before its write and logs through that helper. ORDER is asserted, from comment-stripped slices.
+$r3Stops = @("`n        private ", "`n        internal ", "`n        public ")
+$r3Tray = Remove-LineComments $contextMenuSource
+$r3TraySave = Get-MethodBody $r3Tray 'private static string SavePetSpeech(Func<LocalData, bool> save)' $r3Stops
+$r3TrayCount = $r3TraySave.IndexOf('int attemptsBefore = data != null ? data.SaveAttempts : 0;')
+# Each call is anchored on its name alone, here and below: the call's arguments and result belong to older assertions
+# (w2-hostrt-a, stale-pet-xml) whose rows mutate them, and a full-line anchor here would fail first on those mutants.
+$r3TrayCall = $r3TraySave.IndexOf('save(data)')
+$r3TrayText = $r3TraySave.IndexOf('failure = data != null ? data.DescribeSaveFailureSince(failure, attemptsBefore) : failure;')
+$r3TrayLog = $r3TraySave.IndexOf('StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.error, failure);')
+Assert-True ($r3TrayCount -ge 0 -and $r3TrayCall -gt $r3TrayCount -and $r3TrayText -gt $r3TrayCall -and $r3TrayLog -gt $r3TrayText) (
+    'the tray speech save names an unreadable settings file: it counts the writes before the save and logs its line through DescribeSaveFailureSince')
+$r3Mix = Get-MethodBody $startUpCodeHost 'private void PersistMix()' $r3Stops
+$r3MixCount = $r3Mix.IndexOf('int attemptsBefore = Program.MyData.SaveAttempts;')
+$r3MixCall = $r3Mix.IndexOf('Program.MyData.PersistObservedPetMix(')
+$r3MixLog = $r3Mix.IndexOf('AddDebugInfo(DEBUG_TYPE.error, MixSaveFailureText(Program.MyData, attemptsBefore));')
+Assert-True ($r3MixCount -ge 0 -and $r3MixCall -gt $r3MixCount -and $r3MixLog -gt $r3MixCall) (
+    'the on-screen mix save names an unreadable settings file: PersistMix counts the writes before its save and logs MixSaveFailureText')
+$r3Load = Get-MethodBody $startUpCodeHost 'internal static void LoadActivePet(' $r3Stops
+$r3LoadCount = $r3Load.IndexOf('int commitAttemptsBefore = Program.MyData != null ? Program.MyData.SaveAttempts : 0;')
+$r3LoadCall = $r3Load.IndexOf('persisted = ActiveCompanionSource.Commit(')
+$r3LoadLog = $r3Load.IndexOf('if (!persisted) AddDebugInfo(DEBUG_TYPE.warning, Program.MyData.DescribeSaveFailureSince(persistWarning, commitAttemptsBefore));')
+Assert-True ($r3LoadCount -ge 0 -and $r3LoadCall -gt $r3LoadCount -and $r3LoadLog -gt $r3LoadCall) (
+    'the startup pet commit names an unreadable settings file: LoadActivePet counts the writes before Commit and logs its warning through DescribeSaveFailureSince')
+$r3Stage = Get-MethodBody $startUpCodeHost 'public bool LoadNewXMLFromString(' $r3Stops
+$r3StageCount = $r3Stage.IndexOf('int stagedAttemptsBefore = Program.MyData.SaveAttempts;')
+$r3StageCall = $r3Stage.IndexOf('Program.MyData.TrySetPetAssets(strXml,')
+$r3StageThrow = $r3Stage.IndexOf('throw new IOException(StagedPetSaveFailureText(Program.MyData, stagedAttemptsBefore));')
+$r3StageLog = $r3Stage.IndexOf('AddDebugInfo(DEBUG_TYPE.error, "Could not activate the staged pet: " + ex.Message);')
+Assert-True ($r3StageCount -ge 0 -and $r3StageCall -gt $r3StageCount -and $r3StageThrow -gt $r3StageCall -and $r3StageLog -gt $r3StageThrow) (
+    'the staged-pet write names an unreadable settings file: it counts the writes before TrySetPetAssets and its refusal carries StagedPetSaveFailureText to the debug line')
 
 # UninstallPet is contained by the one library rule (RA-315): the last inline copy of the containment F337
 # folded into CompanionProvenance.SafeLibraryDirectory kept accepting what the install and download paths
@@ -10427,11 +10462,11 @@ Assert-True ($persistMixBody -cmatch 'if \(!Program\.MyData\.PersistObservedPetM
 $traySpeechStops = @(([char]10 + '        private '), ([char]10 + '        internal '), ([char]10 + '        public '))
 $traySpeechCode = Remove-LineComments $contextMenuSource
 $traySpeechMenu = Get-MethodBody $traySpeechCode 'private static ToolStripMenuItem BuildSpeechSourceMenu(' $traySpeechStops
-$traySpeechSave = Get-MethodBody $traySpeechCode 'private static void SavePetSpeech(Func<LocalData, bool> save)' $traySpeechStops
-$traySpeechReset = Get-MethodBody $traySpeechCode 'private static void ResetAllPetSpeech()' $traySpeechStops
+$traySpeechSave = Get-MethodBody $traySpeechCode 'private static string SavePetSpeech(Func<LocalData, bool> save)' $traySpeechStops
+$traySpeechReset = Get-MethodBody $traySpeechCode 'private static string ResetAllPetSpeech()' $traySpeechStops
 Assert-True ($traySpeechMenu -cmatch 'child\.Click \+= delegate \{ SavePetSpeech\(data => data\.SetTriggerSpeechModule\(key, chosen\)\); \};'
 ) 'w2-hostrt-a: the tray speech choice passes the setter result to its status handler'
-Assert-True ($traySpeechSave -cmatch 'if \(data != null && save\(data\)\) return;\s*\}\s*catch \(Exception ex\) \{ failure \+= " " \+ ex\.Message; \}\s*StartUp\.AddDebugInfo\(StartUp\.DEBUG_TYPE\.error, failure\);' -and
+Assert-True ($traySpeechSave -cmatch 'if \(data != null && save\(data\)\) return null;\s*\}\s*catch \(Exception ex\) \{ failure \+= " " \+ ex\.Message; \}\s*failure = [^;\r\n]+;\s*StartUp\.AddDebugInfo\(StartUp\.DEBUG_TYPE\.error, failure\);' -and
     $traySpeechSave -cnotmatch 'MessageBox|ShowBalloon|ShowDialog'
 ) 'w2-hostrt-a: a refused tray speech save reports the existing diagnostic'
 Assert-True ($traySpeechReset -cmatch 'SavePetSpeech\(data =>\s*\{\s*using \(LocalData\.Batch batch = data\.BeginBatch\(reapplyUnchanged: true\)\)\s*\{\s*foreach \(string key in data\.TriggerSpeechPetIds\(\)\)\s*if \(!data\.SetTriggerSpeechModule\(key, ""\)\) return false;\s*return data\.SetTriggerSpeechModule\("", ""\) && batch\.Commit\(\);'

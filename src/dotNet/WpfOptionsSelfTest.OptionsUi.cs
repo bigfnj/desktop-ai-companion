@@ -34,13 +34,6 @@ namespace DesktopAICompanion
         {
             const string speaker = "defaultSpeakingCompanion", module = "triggerSpeech", device = "audioDevice";
             const string missingModule = "absent-module";
-            // V04 grades a display-name collision, not the wording, so the colliding name is whatever label the builder
-            // gives a saved module that is not loaded; the wording is graded by TriggerSpeechWithoutResponderCase.
-            List<string> missingLabels;
-            Dictionary<string, string> missingLabelToModule, missingModuleToLabel;
-            Wpf.OptionsShell.BuildTriggerSpeechOptions(out missingLabels, out missingLabelToModule, out missingModuleToLabel,
-                missingModule, () => new List<KeyValuePair<string, string>>(), () => new List<KeyValuePair<string, string>>());
-            string missingLabel = missingModuleToLabel[missingModule];
             const string audioId = "21111111-1111-1111-1111-111111111111";
             const string missingAudio = "31111111-1111-1111-1111-111111111111";
             const string newerAudio = "41111111-1111-1111-1111-111111111111";
@@ -52,6 +45,20 @@ namespace DesktopAICompanion
             bool ok = true;
             try
             {
+                // V04 grades a display-name collision, not the wording, so the colliding name is whatever label the builder
+                // gives a saved module that is not loaded; the wording is graded by TriggerSpeechWithoutResponderCase. A
+                // missing registration is named here rather than thrown out of the fixture.
+                List<string> missingLabels;
+                Dictionary<string, string> missingLabelToModule, missingModuleToLabel;
+                Wpf.OptionsShell.BuildTriggerSpeechOptions(out missingLabels, out missingLabelToModule, out missingModuleToLabel,
+                    missingModule, () => new List<KeyValuePair<string, string>>(), () => new List<KeyValuePair<string, string>>());
+                string missingLabel;
+                if (!missingModuleToLabel.TryGetValue(missingModule, out missingLabel))
+                    throw new InvalidOperationException("V04 fixture: BuildTriggerSpeechOptions registered no moduleToLabel entry for the saved module '" +
+                        missingModule + "'");
+                if (!missingLabelToModule.ContainsKey(missingLabel) || !missingLabels.Contains(missingLabel))
+                    throw new InvalidOperationException("V04 fixture: the label '" + missingLabel + "' for '" + missingModule +
+                        "' has no labelToModule entry or is not in the option list");
                 Directory.CreateDirectory(scratch);
                 AppPaths.LibraryOverrideForSelfTest = scratch;
                 LocalData data = Program.MyData = ReadDisk();
@@ -149,12 +156,13 @@ namespace DesktopAICompanion
             // Its own stores, after the shared fixture, so a throw above cannot skip it and it cannot skip a check above.
             bool speakerCase = AbsentChoiceDefaultCase(sb, speakerField: true);
             bool deviceCase = AbsentChoiceDefaultCase(sb, speakerField: false);
+            bool noDeviceCase = AbsentChoiceDefaultCase(sb, speakerField: false, noEnumeratedDevices: true);
             bool silentModule = TriggerSpeechWithoutResponderCase(sb);
             bool copyLeg = CorruptPrimaryLeg(sb, copyFails: true);
             bool deleteLeg = CorruptPrimaryLeg(sb, copyFails: false);
             bool unreadable = UnreadableRefusalCases(sb);
             bool traySpeech = TraySpeechInstalledCase(sb);
-            return ok && speakerCase && deviceCase && silentModule && copyLeg && deleteLeg && unreadable && traySpeech;
+            return ok && speakerCase && deviceCase && noDeviceCase && silentModule && copyLeg && deleteLeg && unreadable && traySpeech;
         }
 
         internal const string UnreadableApplyLabel = "unreadable refusal: Preferences Apply names the unreadable settings file";
@@ -170,6 +178,13 @@ namespace DesktopAICompanion
         internal const string UnreadableSizeLabel = "unreadable refusal: a companion's size slider names the unreadable settings file";
         internal const string UnreadableScreenLabel = "unreadable refusal: a companion's screen choice names the unreadable settings file";
         internal const string StaleRefusalLabel = "stale refusal: a card setter that made no store write does not show an earlier refusal";
+        internal const string UnreadableTraySpeechLabel = "unreadable refusal: a tray speech choice names the unreadable settings file";
+        internal const string UnreadableTrayResetLabel = "unreadable refusal: the tray's Reset all companions names the unreadable settings file";
+        internal const string UnreadableMixLabel = "unreadable refusal: the on-screen mix save names the unreadable settings file";
+        internal const string UnreadableStartupCommitLabel = "unreadable refusal: the startup pet commit names the unreadable settings file";
+        internal const string UnreadableStagedPetLabel = "unreadable refusal: the staged-pet write names the unreadable settings file";
+        internal const string WorkerRefusalLabel =
+            "refusal attribution: a background worker's refused write does not attach to the settings window's Apply";
 
         /// <summary>
         /// N-settings-unreadable-refusal-01. While settings.json is unreadable every save is refused, and the callers said a
@@ -332,6 +347,56 @@ namespace DesktopAICompanion
                     if (data.SaveAttempts != before) return "the switch's setter asked the store for a write";
                     return pane.StatusTextForSelfTest;
                 }, named: false);
+            // The debug-window routes (the lead's ruling: the Shift-start debug window is on screen). The two tray routes run
+            // their real code through ForSelfTest wrappers that return the line logged; the three host routes compose their
+            // line in a StartUp helper, driven here after the same write, and a hardening assertion holds each caller to it.
+            ok &= UnreadableCase(sb, UnreadableTraySpeechLabel, "Could not save the tray speech settings.", (data, scratch) =>
+                // As the tray's source item saves it (ContextMenus.BuildSpeechSourceMenu: child.Click).
+                ContextMenus.SavePetSpeechForSelfTest(d => d.SetTriggerSpeechModule("", "fixture-module")) ?? "(the save succeeded)");
+            ok &= UnreadableCase(sb, UnreadableTrayResetLabel, "Could not save the tray speech settings.", (data, scratch) =>
+                ContextMenus.ResetAllPetSpeechForSelfTest() ?? "(the reset succeeded)");
+            ok &= UnreadableCase(sb, UnreadableMixLabel, StartUp.MixSaveFailure, (data, scratch) =>
+            {
+                int before = data.SaveAttempts;
+                if (data.PersistObservedPetMix(new List<CompanionCountEntry> { new CompanionCountEntry { Id = "fixture-mix", Count = 2 } }))
+                    return "the mix was saved";
+                return StartUp.MixSaveFailureText(data, before);
+            });
+            ok &= UnreadableCase(sb, UnreadableStartupCommitLabel, "The active pet could not be persisted; ", (data, scratch) =>
+            {
+                // As LoadActivePet commits its choice: Commit with the store's SetXml, then the warning through the formatter.
+                int before = data.SaveAttempts;
+                var choice = new ActiveCompanionSource.Choice { Xml = "<animations/>", Source = "", Kind = ActiveCompanionSource.Kind.CompanionFile };
+                string keptAt, warning;
+                if (ActiveCompanionSource.Commit(choice, "fixture-commit", data.SetXml, scratch, out keptAt, out warning))
+                    return "the commit saved";
+                return data.DescribeSaveFailureSince(warning ?? "(no warning)", before);
+            });
+            ok &= UnreadableCase(sb, UnreadableStagedPetLabel, "Could not activate the staged pet: " + StartUp.StagedPetSaveFailure,
+                (data, scratch) =>
+                {
+                    // As LoadNewXMLFromString stages a pet: TrySetPetAssets, then the IOException its catch logs.
+                    int before = data.SaveAttempts;
+                    if (data.TrySetPetAssets("<animations/>", "", "", "")) return "the staged pet was saved";
+                    return "Could not activate the staged pet: " + StartUp.StagedPetSaveFailureText(data, before);
+                });
+            // Review finding 6: the settings window's Apply on a pane that fails without a host write, while a worker (the
+            // catalog check's SetPetUpdateResult) makes a refused write between the window's count and its read.
+            ok &= UnreadableCase(sb, WorkerRefusalLabel, Wpf.OptionsWindow.ApplyFailedText, (data, scratch) =>
+            {
+                int before = data.SaveAttempts;
+                bool workerSaved = true;
+                string workerRefusal = null;
+                var worker = new System.Threading.Thread(() =>
+                {
+                    workerSaved = data.SetPetUpdateResult(DateTimeOffset.UtcNow);
+                    workerRefusal = data.LastSaveRefusal;
+                });
+                worker.Start();
+                worker.Join();
+                if (workerSaved || string.IsNullOrEmpty(workerRefusal)) return "the worker's write was not refused for an unreadable file";
+                return Wpf.OptionsWindow.ApplyFailureText(data, before);
+            }, named: false);
             return ok;
         }
 
@@ -358,8 +423,10 @@ namespace DesktopAICompanion
                 string shown = drive(data, scratch) ?? "(null)";
                 string full = Path.GetFullPath(path);
                 bool stillUnreadable = File.ReadAllBytes(path).AsSpan().SequenceEqual(damaged);
+                // The full path as a whole token: after ": " and before ". ". A text naming settings.json.bak, or any path
+                // that merely starts with the primary's, does not pass (review finding 5).
                 bool text = named
-                    ? shown.StartsWith(generic, StringComparison.Ordinal) && shown.Contains(full, StringComparison.Ordinal)
+                    ? shown.StartsWith(generic, StringComparison.Ordinal) && shown.Contains(": " + full + ". ", StringComparison.Ordinal)
                     : shown == generic && !shown.Contains("settings.json", StringComparison.OrdinalIgnoreCase);
                 ok = Check(sb, label + " (shown '" + shown + "'; file still unreadable " + stillUnreadable + ")", text && stillUnreadable);
             }
@@ -424,7 +491,7 @@ namespace DesktopAICompanion
                     ContextMenus.DisposeItemTree(menu);
                     string kept = ReadDisk().GetTriggerSpeechModule("");
                     bool worded = installed
-                        ? shown == silentName + Wpf.OptionsShell.TriggerSpeechSilentSuffix
+                        ? shown == "Silent Module (installed, does not answer a right-click)"
                         : shown.StartsWith(absentId + " ", StringComparison.Ordinal) && shown.EndsWith(" not loaded", StringComparison.Ordinal);
                     ok &= Check(sb, (installed ? TraySilentModuleLabel : TrayAbsentModuleLabel) + " (shown '" + shown + "', kept '" + kept + "')",
                         worded && marked && kept == id);
@@ -592,7 +659,8 @@ namespace DesktopAICompanion
                 foreach (bool installed in new[] { true, false })
                 {
                     string id = installed ? silentId : absentId;
-                    string expected = installed ? silentName + Wpf.OptionsShell.TriggerSpeechSilentSuffix : absentId + " (not loaded)";
+                    // Written here, not taken from OptionsShell.TriggerSpeechSilentSuffix, so a change to that wording fails.
+                    string expected = installed ? "Silent Module (installed, does not answer a right-click)" : absentId + " (not loaded)";
                     if (!data.SetTriggerSpeechModule("", id)) throw new IOException("Could not seed the saved module.");
                     string shown = pane.Load()[module];
                     bool listed = pane.Schema.Single(f => f.Id == module).Options.Contains(shown);
@@ -622,6 +690,8 @@ namespace DesktopAICompanion
             "absent choice: First companion on screen chosen over an absent saved speaker is saved";
         internal const string AbsentDeviceDefaultLabel =
             "absent choice: the default device chosen over an absent saved audio device is saved";
+        internal const string AbsentDeviceNoEnumerationLabel =
+            "absent choice: with no devices enumerated, the system default is offered beside an absent saved device and saves an empty id";
 
         /// <summary>
         /// N-settings-absent-choice-default-01. A saved speaker whose pet is not on screen, or a saved output device that
@@ -633,14 +703,17 @@ namespace DesktopAICompanion
         /// value (the pet or device may return), and that choosing the default then stores "" (and, for the device, that
         /// the runtime is told "").
         /// </summary>
-        private static bool AbsentChoiceDefaultCase(StringBuilder sb, bool speakerField)
+        // noEnumeratedDevices (review finding 2): the device enumeration returned nothing, so the system default is not
+        // among the listed devices; Preferences must still offer it beside the absent saved device, and choosing it saves "".
+        private static bool AbsentChoiceDefaultCase(StringBuilder sb, bool speakerField, bool noEnumeratedDevices = false)
         {
             const string absentSpeaker = "absent-speaker";
             const string absentAudio = "51111111-1111-1111-1111-111111111111";
             string field = speakerField ? "defaultSpeakingCompanion" : "audioDevice";
             string fallback = speakerField ? Wpf.OptionsShell.SpeakerDefaultLabel : "System default";
             string absentValue = speakerField ? absentSpeaker : absentAudio;
-            string label = speakerField ? AbsentSpeakerDefaultLabel : AbsentDeviceDefaultLabel;
+            string label = speakerField ? AbsentSpeakerDefaultLabel
+                : noEnumeratedDevices ? AbsentDeviceNoEnumerationLabel : AbsentDeviceDefaultLabel;
             var scratch = Path.Combine(Path.GetTempPath(), "dp-pref-absent-" + Guid.NewGuid().ToString("N"));
             var path = Path.Combine(scratch, "settings.json");
             LocalData previous = Program.MyData;
@@ -655,8 +728,9 @@ namespace DesktopAICompanion
                 LocalData data = Program.MyData = ReadDisk();
                 if (!(speakerField ? data.SetDefaultSpeakingPet(absentSpeaker) : data.SetAudioDeviceId(absentAudio)))
                     throw new IOException("Could not seed the absent choice.");
-                var devices = new[] { new KeyValuePair<string, string>(Guid.Empty.ToString(), "System default"),
-                    new KeyValuePair<string, string>("21111111-1111-1111-1111-111111111111", "Fixture output") };
+                var devices = noEnumeratedDevices ? new KeyValuePair<string, string>[0]
+                    : new[] { new KeyValuePair<string, string>(Guid.Empty.ToString(), "System default"),
+                        new KeyValuePair<string, string>("21111111-1111-1111-1111-111111111111", "Fixture output") };
                 var audioChanges = new List<string>();
                 var pane = Wpf.OptionsShell.BuildPreferencesPane(devices, () => new List<KeyValuePair<string, string>>(),
                     audioChanges.Add,

@@ -4881,8 +4881,8 @@ CASES = (
     (
         "w2-hostrt-a: a refused tray speech save is reported as a success",
         os.path.join(REPO, "src", "dotNet", "ContextMenus.cs"),
-        b"if (data != null && save(data)) return;",
-        b"if (data != null) { save(data); return; }",
+        b"if (data != null && save(data)) return null;",
+        b"if (data != null) { save(data); return null; }",
         "w2-hostrt-a: a refused tray speech save reports the existing diagnostic",
     ),
     (
@@ -9294,6 +9294,33 @@ CASES += (
      b"                registry.DropIfUnused(entry);\n            return changed;\n",
      b"                registry.DropIfUnused(entry);\n            return true;\n",
      "the sound link and size slider name an unreadable settings file"),
+    # Round 3 (G line 78): the same wrong success by a reassignment, which kept the declaration, one return and its text.
+    ("setref-1207: StartUp's size setter overwrites the store's result before returning it",
+     STARTUP,
+     b"                registry.DropIfUnused(entry);\n            return changed;\n",
+     b"                registry.DropIfUnused(entry);\n            changed = true;\n            return changed;\n",
+     "the sound link and size slider name an unreadable settings file"),
+    # Round 3: the debug-window routes. Each puts its caller back on the bare line and must fail only its own assertion.
+    ("setref-1207: the tray speech save logs its bare line",
+     os.path.join(REPO, "src", "dotNet", "ContextMenus.cs"),
+     b"            failure = data != null ? data.DescribeSaveFailureSince(failure, attemptsBefore) : failure;\n",
+     b"            failure = data != null ? failure : failure;\n",
+     "the tray speech save names an unreadable settings file"),
+    ("setref-1207: PersistMix logs the bare mix line",
+     STARTUP,
+     b"AddDebugInfo(DEBUG_TYPE.error, MixSaveFailureText(Program.MyData, attemptsBefore));",
+     b"AddDebugInfo(DEBUG_TYPE.error, MixSaveFailure);",
+     "the on-screen mix save names an unreadable settings file"),
+    ("setref-1207: the startup pet commit logs its bare warning",
+     STARTUP,
+     b"if (!persisted) AddDebugInfo(DEBUG_TYPE.warning, Program.MyData.DescribeSaveFailureSince(persistWarning, commitAttemptsBefore));",
+     b"if (!persisted) AddDebugInfo(DEBUG_TYPE.warning, persistWarning);",
+     "the startup pet commit names an unreadable settings file"),
+    ("setref-1207: the staged-pet write throws its bare line",
+     STARTUP,
+     b"throw new IOException(StagedPetSaveFailureText(Program.MyData, stagedAttemptsBefore));",
+     b"throw new IOException(StagedPetSaveFailure);",
+     "the staged-pet write names an unreadable settings file"),
 )
 
 def repair_stranded_mutant():

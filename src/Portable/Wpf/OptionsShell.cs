@@ -830,6 +830,9 @@ namespace DesktopAICompanion.Wpf
         /// <summary>The label of a saved output device that is not among the devices listed now.</summary>
         internal const string AbsentDeviceLabel = "Saved output device (not available now)";
 
+        /// <summary>The picker's system-default entry when the enumeration lists none.</summary>
+        internal const string SystemDefaultDeviceLabel = "System default";
+
         /// <summary>
         /// The "Sound output device" options: each listed device under a unique display name mapped to its GUID, in the
         /// order listed (the first is the default device), and, when <paramref name="savedGuid"/> is a specific device
@@ -842,7 +845,13 @@ namespace DesktopAICompanion.Wpf
             names = new List<string>();
             nameToGuid = new Dictionary<string, string>(StringComparer.Ordinal);
             guidToName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (KeyValuePair<string, string> kv in devices)
+            // The system default (Guid.Empty, stored as "") is always a choice. The enumeration can return no default
+            // entry, or none at all (AudioOutput.EnumerateDevices), and an absent saved device would then be the only
+            // option, with no way back to the default (N-settings-absent-choice-default-01, review finding 2).
+            var listed = new List<KeyValuePair<string, string>>(devices);
+            if (!listed.Any(kv => Guid.TryParse(kv.Key, out Guid listedGuid) && listedGuid == Guid.Empty))
+                listed.Insert(0, new KeyValuePair<string, string>(Guid.Empty.ToString(), SystemDefaultDeviceLabel));
+            foreach (KeyValuePair<string, string> kv in listed)
             {
                 string baseName = string.IsNullOrEmpty(kv.Value) ? kv.Key : kv.Value;
                 string display = baseName;
