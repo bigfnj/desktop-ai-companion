@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, sys.argv[1])
 import run_landing_python as driver
@@ -22,11 +22,22 @@ def has_contents(path, expected):
 
 
 def exercise(parent, mode):
-    outside = parent / 'sibling'
-    outside.mkdir()
-    sentinel = outside / 'marker.txt'
-    sentinel.write_bytes(b'keep')
+    sibling = parent / 'sibling'
+    sentinel = parent / 'sibling-owner.txt'
     run_root = None
+    scan_attempts = []
+
+    class JunctionOS:
+        # Return actual DirEntry attributes from the two ordinary directories the driver may open.
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+        def scandir(self, directory):
+            directory = Path(directory)
+            scan_attempts.append(directory)
+            if run_root is None or directory not in (run_root / 'b', run_root / 'b' / 'cache'):
+                raise RuntimeError('fixture stopped an unexpected directory scan')
+            return os.scandir(directory)
 
     def run_child(name, env):
         nonlocal run_root
@@ -37,7 +48,9 @@ def exercise(parent, mode):
             (link / 'cache' / 'part.tmp').write_bytes(b'child output')
             (link / 'loose.tmp').touch()
             if mode == 'junction':
-                driver.make_junction(link / 'cache' / 'sibling-link', outside, env)
+                sibling.mkdir()
+                sentinel.write_bytes(b'keep')
+                driver.make_junction(link / 'cache' / 'sibling-link', sibling, env)
             if mode == 'replaced-backing':
                 backing = run_root / 'b'
                 backing.rename(parent / 'original-backing')
@@ -49,7 +62,13 @@ def exercise(parent, mode):
 
     stdout, stderr = io.StringIO(), io.StringIO()
     failure = None
-    with patch.dict(os.environ, TEMP=str(parent)), patch.object(driver, 'run_units', run_child), \
+    stop_descent = Mock(side_effect=RuntimeError('fixture stopped unexpected recursive cleanup'))
+    guard = contextlib.nullcontext()
+    if mode == 'junction':
+        guard = patch.object(driver, 'os', JunctionOS())
+    elif mode in ('replaced-backing', 'failed-child'):
+        guard = patch.object(driver, 'remove_ordinary_contents', stop_descent)
+    with guard, patch.dict(os.environ, TEMP=str(parent)), patch.object(driver, 'run_units', run_child), \
             patch.object(driver, 'check_catalog', return_value='fixture catalog passed'), \
             contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
         try:
@@ -65,16 +84,18 @@ def exercise(parent, mode):
             raise RuntimeError('LANDING_TEMP_ORDINARY_LEFTOVERS: ' + str(failure))
     elif mode == 'junction':
         if (not failure or 'reparse point in landing TEMP backing' not in failure or cleaned
+                or set(scan_attempts) != {backing, backing / 'cache'} or not sibling.is_dir() or any(sibling.iterdir())
                 or not has_contents(sentinel, b'keep') or not has_contents(backing / 'loose.tmp', b'')
                 or not has_contents(backing / 'cache' / 'part.tmp', b'child output')):
             raise RuntimeError('LANDING_TEMP_JUNCTION_TARGET_PRESERVED: ' + str(failure))
     elif mode == 'replaced-backing':
         if (not failure or 'landing TEMP backing identity changed during cleanup' not in failure or cleaned
-                or not has_contents(backing / 'replacement-marker.txt', b'keep replacement')):
+                or stop_descent.call_count != 0 or not has_contents(backing / 'replacement-marker.txt', b'keep replacement')):
             raise RuntimeError('LANDING_TEMP_REPLACED_BACKING_PRESERVED: ' + str(failure))
     elif (failure != 'synthetic child failure' or cleaned or 'landing TEMP cleanup failed at' not in stderr.getvalue()
-          or not has_contents(backing / 'cache' / 'part.tmp', b'child output')):
-        raise RuntimeError('LANDING_TEMP_CHILD_FAILURE_PRESERVED: ' + str(failure))
+          or stop_descent.call_count != 0 or not has_contents(backing / 'cache' / 'part.tmp', b'child output')):
+        raise RuntimeError('LANDING_TEMP_CHILD_FAILURE_PRESERVED: ' + str(failure)
+                           + f' (recursive cleanup calls: {stop_descent.call_count})')
 
 
 try:

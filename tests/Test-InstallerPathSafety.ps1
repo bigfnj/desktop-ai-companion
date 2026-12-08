@@ -31,6 +31,7 @@ function Refuses([scriptblock]$Action) {
     Check ($message -ceq 'native_output_reparse_refused') 'actual entry point refuses the junction before effects'
 }
 $bodyPassed = $false
+$cleanupProblems = New-Object System.Collections.Generic.List[string]
 try {
     # Exercise public parameter binding and the pair check. The private copy has no
     # packaging inputs, so even a broken guard stops before creating any build output.
@@ -57,8 +58,10 @@ try {
         })
         Check ($failures.Count -eq 0) ('WIX_ROOT_PAIR_WHITESPACE: ' + ($failures -join ', '))
     } finally {
-        [IO.File]::Delete($probe)
-        [IO.Directory]::Delete($probeDirectory, $false)
+        try { [IO.File]::Delete($probe) }
+        catch { $cleanupProblems.Add("the installer probe could not be removed: $probe ($($_.Exception.Message))") }
+        try { [IO.Directory]::Delete($probeDirectory, $false) }
+        catch { $cleanupProblems.Add("the installer probe directory could not be removed: $probeDirectory ($($_.Exception.Message))") }
     }
     # Run the installer's own selection statements before it opens the locked WiX tool.
     . (Join-Path $repo 'packaging\WixToolchainPolicy.ps1')
@@ -86,9 +89,10 @@ try {
         $env:DOTNET_CLI_HOME = Join-Path $scratch 'cli'
         $WixToolRoot = ' '
         $WixExtensionRoot = "`t"
-        . $resolveRoots
-        Check ($resolvedWixToolRoot -ceq (Join-Path $env:DOTNET_CLI_HOME '.dotnet\tools') -and
-            $resolvedWixExtensionRoot -ceq (Join-Path $env:USERPROFILE '.wix\extensions')) 'both blank WiX roots resolve to their global defaults'
+        $blankRootError = $null
+        try { . $resolveRoots } catch { $blankRootError = $_.Exception.Message }
+        Check ($null -eq $blankRootError -and $resolvedWixToolRoot -ceq (Join-Path $env:DOTNET_CLI_HOME '.dotnet\tools') -and
+            $resolvedWixExtensionRoot -ceq (Join-Path $env:USERPROFILE '.wix\extensions')) "WIX_BLANK_ROOT_DEFAULTS: both blank WiX roots resolve to their global defaults. $blankRootError"
     }
     finally {
         $env:USERPROFILE = $savedProfile
@@ -132,7 +136,6 @@ finally {
     # A target that is not exactly as this run made it (sentinel changed or gone, or anything beside it) is KEPT,
     # since what reached it is the evidence, and its path is said. Problems only throw when the checks themselves
     # passed, because then they are the only failure there is.
-    $cleanupProblems = New-Object System.Collections.Generic.List[string]
     # Remove only this retained fixture's link itself, never its target tree.
     try { if ([IO.Directory]::Exists($junction)) { [IO.Directory]::Delete($junction, $false) } }
     catch { $cleanupProblems.Add("the junction could not be removed: $junction ($($_.Exception.Message))") }
@@ -150,7 +153,7 @@ finally {
     }
     if ($cleanupProblems.Count -gt 0) {
         if ($bodyPassed) { throw ('Test-InstallerPathSafety.ps1: ' + ($cleanupProblems -join '; ')) }
-        foreach ($problem in $cleanupProblems) { Write-Warning ('Test-InstallerPathSafety.ps1: ' + $problem) }
+        foreach ($problem in $cleanupProblems) { Write-Warning ('Test-InstallerPathSafety.ps1: ' + $problem) -WarningAction Continue }
     }
 }
 $report = [ordered]@{ Result='PASS'; Checks=$checks; CompilerInvoked=$false; NativeBinaryLaunched=$false; OutsideTargetUnchanged=$true }
