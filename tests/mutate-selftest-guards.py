@@ -41893,6 +41893,29 @@ CASES += (
       "modfix-redraw: a fresh Install whose last listing is refused completes")),
 )
 
+# Third batch, named "modfix-1207: r3 ..." so --only="modfix-1207: r3 " runs these alone.
+# N-modules-long-folder-suffix-01, part (b): the uninstall's cleanup builds a sibling name over 255 characters again. A
+# 245-character folder's ".superseded" is 256, and a 255-character folder's ".replaced" is 264, so each mutant strands its
+# own folder's line and receipt, and the stuck line deletes the reinstalled module's data at the next start, which is (3).
+CASES += (
+    ("modfix-1207: r3 N-modules-long-folder-suffix-01 (b): the uninstall's cleanup builds .superseded for any folder",
+     PENDING_REMOVALS,
+     b'                        string superseded = SiblingCanExist(id, ".superseded") ? PendingModuleUpdates.SupersededDirectory(id, stagingRoot) : null;\n',
+     b'                        string superseded = PendingModuleUpdates.SupersededDirectory(id, stagingRoot);\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     # The 255 folder fails too: its .replaced and .staged are skipped, and then this unconditional .superseded is refused.
+     ("modfix-longname: a 245-character module folder's uninstall clears",
+      "modfix-longname: a 255-character module folder's uninstall clears",
+      "modfix-longname: the same identity installed again under a short folder keeps its data file")),
+    ("modfix-1207: r3 N-modules-long-folder-suffix-01 (b): the uninstall's cleanup builds .replaced for any folder",
+     PENDING_REMOVALS,
+     b'                        string replaced = SiblingCanExist(id, ".replaced") ? PendingModuleUpdates.ReplacedDirectory(id, stagingRoot) : null;\n',
+     b'                        string replaced = PendingModuleUpdates.ReplacedDirectory(id, stagingRoot);\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("modfix-longname: a 255-character module folder's uninstall clears",
+      "modfix-longname: the same identity installed again under a short folder keeps its data file")),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this

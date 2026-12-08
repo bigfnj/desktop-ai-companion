@@ -231,6 +231,7 @@ namespace DesktopAICompanion.Plugins
                 ok &= EmptyStageIsTold(sb);
                 ok &= RevocationLogWaitsForTheTruth(sb);
                 ok &= RequeueReplacesTheMarker(sb);
+                ok &= LongFolderUninstallCleanup(sb);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
             finally
@@ -6916,6 +6917,97 @@ namespace DesktopAICompanion.Plugins
             {
                 ok = false;
                 sb.AppendLine("EXC (modfix requeue): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// N-modules-long-folder-suffix-01, part (b), the uninstall: cleanup after a removal built "&lt;folder&gt;.replaced",
+        /// ".staged" and ".superseded" through ModuleUpdateDirectories.Child, which refuses a name over 255 characters, so a
+        /// module folder of 245 to 255 characters was removed and then its line and receipt kept with "its cleanup could not
+        /// finish", and every later start removed the module's data folder again, a reinstall's included. Under a shallow
+        /// private root, a fixture module uninstalled from a 245-character and from a 255-character folder, with no staging
+        /// artefacts, has its folder, marker line and receipt cleared at the first start, and the second start reports
+        /// nothing; then, with the same identity installed under a short folder holding a file in its data folder, a further
+        /// start keeps that file. CONTROL: a 244-character folder's ".superseded" sibling (255 characters) is still deleted.
+        /// </summary>
+        private static bool LongFolderUninstallCleanup(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("modfix-longname");
+            bool ok = true;
+            try
+            {
+                var outcomes = new Dictionary<int, string>();
+                var keptData = new List<string>();
+                foreach (int length in new[] { 245, 255 })
+                {
+                    string home = Directory.CreateDirectory(Path.Combine(root, "u" + length)).FullName;
+                    string modules = Path.Combine(home, "m"), data = Path.Combine(home, "d"), stage = Path.Combine(home, "s");
+                    string marker = Path.Combine(home, "removals.txt");
+                    Directory.CreateDirectory(stage);
+                    string alias = new string('l', length);
+                    string install = Directory.CreateDirectory(Path.Combine(modules, alias)).FullName;
+                    File.WriteAllText(Path.Combine(install, "longmod.dll"), "fixture for module discovery");
+                    string moduleData = Directory.CreateDirectory(Path.Combine(data, CompanionHost.SafeId("longmod"))).FullName;
+                    File.WriteAllText(Path.Combine(moduleData, "settings.json"), "{}");
+                    PendingModuleRemovals.MarkForRemoval(alias, "longmod", marker);
+                    var first = new List<string>();
+                    var firstReports = new List<string>();
+                    PendingModuleRemovals.ProcessPending(modules, marker, data, stage, first.Add, null, (folder, message) => firstReports.Add(message));
+                    string cleared = "folder " + Directory.Exists(install) + ", marked " + PendingModuleRemovals.IsMarked(alias, marker) +
+                        ", receipt " + File.Exists(ModuleRemovalTarget.ReceiptPath(marker, alias)) + ", reports " + firstReports.Count;
+                    var second = new List<string>();
+                    var secondReports = new List<string>();
+                    PendingModuleRemovals.ProcessPending(modules, marker, data, stage, second.Add, null, (folder, message) => secondReports.Add(message));
+                    outcomes[length] = cleared + "; second start reports " + secondReports.Count +
+                        (firstReports.Count + secondReports.Count > 0 ? " [" + string.Join(" / ", firstReports) + " / " + string.Join(" / ", secondReports) + "]" : "");
+
+                    // (3) The same identity installed again under a short folder, with a file in its data folder: a further start
+                    // keeps it. The stuck line deleted it at every start.
+                    string reinstalled = Directory.CreateDirectory(Path.Combine(modules, "longmod")).FullName;
+                    File.WriteAllText(Path.Combine(reinstalled, "longmod.dll"), "fixture for module discovery");
+                    string again = Directory.CreateDirectory(Path.Combine(data, CompanionHost.SafeId("longmod"))).FullName;
+                    File.WriteAllText(Path.Combine(again, "keep.txt"), "reinstalled data " + length);
+                    PendingModuleRemovals.ProcessPending(modules, marker, data, stage, null, null, null);
+                    keptData.Add(length + " " + ReadOr(Path.Combine(again, "keep.txt")));
+                }
+                const string clean = "folder False, marked False, receipt False, reports 0; second start reports 0";
+                ok &= Check(sb, "modfix-longname: a 245-character module folder's uninstall clears its folder, marker line and receipt at the first start, and the next start reports nothing (" +
+                    outcomes[245] + ")", outcomes[245] == clean);
+                ok &= Check(sb, "modfix-longname: a 255-character module folder's uninstall clears its folder, marker line and receipt at the first start, and the next start reports nothing (" +
+                    outcomes[255] + ")", outcomes[255] == clean);
+                ok &= Check(sb, "modfix-longname: the same identity installed again under a short folder keeps its data file through a further start (" +
+                    string.Join("; ", keptData) + ")",
+                    keptData.Count == 2 && keptData[0] == "245 reinstalled data 245" && keptData[1] == "255 reinstalled data 255");
+
+                // CONTROL: a 244-character folder's ".superseded" sibling is 255 characters, can exist, and still goes.
+                string controlHome = Directory.CreateDirectory(Path.Combine(root, "u244")).FullName;
+                string controlModules = Path.Combine(controlHome, "m"), controlData = Path.Combine(controlHome, "d"), controlStage = Path.Combine(controlHome, "s");
+                string controlMarker = Path.Combine(controlHome, "removals.txt");
+                string shorter = new string('l', 244);
+                string controlInstall = Directory.CreateDirectory(Path.Combine(controlModules, shorter)).FullName;
+                File.WriteAllText(Path.Combine(controlInstall, "longmod.dll"), "fixture for module discovery");
+                Directory.CreateDirectory(controlData);
+                string aside = Directory.CreateDirectory(Path.Combine(controlStage, shorter + ".superseded")).FullName;
+                File.WriteAllText(Path.Combine(aside, "longmod.dll"), "set aside");
+                PendingModuleRemovals.MarkForRemoval(shorter, "longmod", controlMarker);
+                var controlReports = new List<string>();
+                PendingModuleRemovals.ProcessPending(controlModules, controlMarker, controlData, controlStage, null, null, (folder, message) => controlReports.Add(message));
+                ok &= Check(sb, "modfix-longname: CONTROL a 244-character folder's .superseded sibling (" + Path.GetFileName(aside).Length +
+                    " characters) is still deleted with its uninstall (sibling " + (Directory.Exists(aside) ? "kept" : "gone") + ", reports " + controlReports.Count + ")",
+                    Path.GetFileName(aside).Length == 255 && !Directory.Exists(aside) && !Directory.Exists(controlInstall) && controlReports.Count == 0 &&
+                    !PendingModuleRemovals.IsMarked(shorter, controlMarker));
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (modfix long folder uninstall): " + ex.GetType().Name + ": " + ex.Message);
             }
             finally
             {

@@ -696,6 +696,13 @@ namespace DesktopAICompanion.Plugins
             HostCredentialStore.CompleteRevocations(grantsDirectory, log, uninstallPending);
         }
 
+        /// <summary>Whether "&lt;folder&gt;&lt;suffix&gt;" fits in one path component (255 characters), and so can be on disk
+        /// at all (N-modules-long-folder-suffix-01, part b).</summary>
+        private static bool SiblingCanExist(string folder, string suffix)
+        {
+            return folder.Length + suffix.Length <= 255;
+        }
+
         internal static IReadOnlyList<string> ProcessPending(
             string modulesRoot,
             string markerPath,
@@ -916,13 +923,17 @@ namespace DesktopAICompanion.Plugins
                     // nobody's copy, and a leftover .staged for it would only be discarded by the update path.
                     if (!string.IsNullOrEmpty(stagingRoot))
                     {
-                        string replaced = PendingModuleUpdates.ReplacedDirectory(id, stagingRoot);
-                        if (Directory.Exists(replaced)) Directory.Delete(replaced, true);
-                        string staged = PendingModuleUpdates.StagedDirectory(id, stagingRoot);
-                        if (Directory.Exists(staged)) Directory.Delete(staged, true);
+                        // A SIBLING NAME OVER 255 CHARACTERS CANNOT EXIST (N-modules-long-folder-suffix-01, part b), so it is
+                        // absent, not an error. Child refuses to build one, and that refusal, after the folder and the data
+                        // folder were already gone, kept the line and its receipt: every later start then deleted the module's
+                        // data folder again, a reinstall's included. Each sibling is asked about only when its name can exist.
+                        string replaced = SiblingCanExist(id, ".replaced") ? PendingModuleUpdates.ReplacedDirectory(id, stagingRoot) : null;
+                        if (replaced != null && Directory.Exists(replaced)) Directory.Delete(replaced, true);
+                        string staged = SiblingCanExist(id, ".staged") ? PendingModuleUpdates.StagedDirectory(id, stagingRoot) : null;
+                        if (staged != null && Directory.Exists(staged)) Directory.Delete(staged, true);
                         // ...and a payload a publication had set aside (round 3, PendingModuleUpdates.SupersededDirectory).
-                        string superseded = PendingModuleUpdates.SupersededDirectory(id, stagingRoot);
-                        if (Directory.Exists(superseded)) Directory.Delete(superseded, true);
+                        string superseded = SiblingCanExist(id, ".superseded") ? PendingModuleUpdates.SupersededDirectory(id, stagingRoot) : null;
+                        if (superseded != null && Directory.Exists(superseded)) Directory.Delete(superseded, true);
                     }
                     if (log != null) log("removed pending-uninstalled module '" + id + "'" +
                         (identity == null ? "; its data and sign-in grant were kept, since no loaded module proved which id it was"
