@@ -46,6 +46,8 @@ namespace DesktopAICompanion.RemembranceModule
                 try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); } catch { }
             }
             RunWindowTimeout(check);
+            check("captions reader: the timed-out window raises Closed exactly once on its owning thread",
+                WindowTimeoutStopsWorker(duringShow: true, useRealWindow: true));
             RunReader(check);
             RunUniqueness(check);
             RunTeamsLayout(check);
@@ -57,19 +59,37 @@ namespace DesktopAICompanion.RemembranceModule
         {
             bool before = WindowTimeoutStopsWorker(duringShow: false);
             bool during = WindowTimeoutStopsWorker(duringShow: true);
-            check("captions reader: timeouts before or during display release the worker and close an abandoned display", before && during);
+            check("captions reader: a timeout releases the worker and invokes the registered cleanup only after display starts", before && during);
+            check("captions reader: the worker records an unexpected abandoned-display cleanup failure", WindowCloseFailureIsRecorded());
         }
 
-        private static bool WindowTimeoutStopsWorker(bool duringShow)
+        private static bool WindowCloseFailureIsRecorded()
+        {
+            SyntheticCaptionsWindow partial = null;
+            using (var result = SyntheticCaptionsWindow.Open(TimeSpan.FromSeconds(3), null, window =>
+            {
+                partial = window;
+                window.OwnDisplay(() => { throw new FormatException(); });
+                throw new InvalidOperationException();
+            }, null, out Thread worker, out string failure))
+            {
+                return worker.Join(TimeSpan.FromSeconds(3)) && result == null && failure == nameof(InvalidOperationException) &&
+                    partial?.AbandonedCloseFailure == nameof(FormatException);
+            }
+        }
+
+        private static bool WindowTimeoutStopsWorker(bool duringShow, bool useRealWindow = false)
         {
             var parked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var showRequested = new TaskCompletionSource<Dispatcher>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var bound = TimeSpan.FromSeconds(3);
+            var bound = TimeSpan.FromSeconds(useRealWindow ? 20 : 3);
             bool parkedBeforeWait = false, resumed = false;
+            bool openedWithHandle = false, closedBeforeWorkerExit = false;
             int closes = 0;
             Thread closedOn = null;
             Thread worker = null;
+            void Closed() { closedOn = Thread.CurrentThread; closes++; }
             void HoldWorker()
             {
                 parked.SetResult(true);
@@ -82,15 +102,22 @@ namespace DesktopAICompanion.RemembranceModule
                 using (var result = SyntheticCaptionsWindow.Open(TimeSpan.FromMilliseconds(25), beforeOpen, window =>
                 {
                     showRequested.SetResult(Dispatcher.CurrentDispatcher);
+                    if (useRealWindow)
+                    {
+                        window.ShowForTimeoutCheck((sender, args) => Closed(),
+                            () => { closedBeforeWorkerExit = closes == 1 && closedOn == Thread.CurrentThread; });
+                        openedWithHandle = window.Handle != IntPtr.Zero;
+                    }
+                    else window.OwnDisplay(Closed);
                     if (duringShow) HoldWorker();
-                }, window => { closedOn = Thread.CurrentThread; closes++; },
-                    () => { parkedBeforeWait = parked.Task.Wait(bound); }, out worker, out string failure))
+                }, () => { parkedBeforeWait = parked.Task.Wait(bound); }, out worker, out string failure))
                 {
                     // Only a returned Open releases the parked worker. Join observes its own cleanup before ours can run.
                     release.SetResult(true);
                     bool exited = worker.Join(bound);
                     return result == null && failure != null && failure.StartsWith("the window did not open within ", StringComparison.Ordinal) &&
                         parkedBeforeWait && exited && resumed && showRequested.Task.IsCompleted == duringShow &&
+                        (!useRealWindow || (openedWithHandle && closedBeforeWorkerExit)) &&
                         (duringShow ? closes == 1 && closedOn == worker : closes == 0);
                 }
             }
@@ -99,7 +126,7 @@ namespace DesktopAICompanion.RemembranceModule
                 release.TrySetResult(true);
                 if (worker != null && worker.IsAlive)
                 {
-                    // The broken path pumps the actual dispatcher. Stop it even if Show is only reached after our bound.
+                    // The broken path can still be pumping. Stop it even if Show is only reached after our bound.
                     _ = showRequested.Task.ContinueWith(task => task.Result.BeginInvokeShutdown(DispatcherPriority.Send), TaskScheduler.Default);
                     worker.Join(bound);
                 }

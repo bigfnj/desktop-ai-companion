@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -85,6 +86,7 @@ namespace DesktopAICompanion.RemembranceModule
         }
 
         private Window _window;
+        private Action _closeDisplay;
         private ListBox _list;
         /// <summary>The window's content when it was opened for several regions: the captions list first, then each added.</summary>
         private StackPanel _regions;
@@ -92,6 +94,7 @@ namespace DesktopAICompanion.RemembranceModule
         private Thread _thread;
 
         public IntPtr Handle { get; private set; }
+        internal string AbandonedCloseFailure { get; private set; }
 
         /// <summary>The window, open and laid out; null with <paramref name="failure"/> saying why (by exception type).</summary>
         public static SyntheticCaptionsWindow Open(out string failure) { return Open(false, false, out failure); }
@@ -107,12 +110,12 @@ namespace DesktopAICompanion.RemembranceModule
         private static SyntheticCaptionsWindow Open(bool several, bool teamsShape, out string failure)
         {
             return Open(TimeSpan.FromSeconds(20), null, window => window.Show(several, teamsShape),
-                window => window._window?.Close(), null, out _, out failure);
+                null, out _, out failure);
         }
 
-        // The timeout check gates the worker and substitutes nonvisual display and cleanup on the real STA.
+        // Show registers the display's Close on this STA before publishing ownership to the caller.
         internal static SyntheticCaptionsWindow Open(TimeSpan timeout, Action beforeOpen, Action<SyntheticCaptionsWindow> show,
-            Action<SyntheticCaptionsWindow> closeAbandoned, Action beforeWait, out Thread worker, out string failure)
+            Action beforeWait, out Thread worker, out string failure)
         {
             var made = new SyntheticCaptionsWindow();
             var ready = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -128,7 +131,14 @@ namespace DesktopAICompanion.RemembranceModule
                     if (ready.TrySetResult(null)) { Dispatcher.Run(); return; }
                 }
                 catch (Exception ex) { ready.TrySetResult(ex.GetType().Name); }
-                try { closeAbandoned(made); } catch (InvalidOperationException) { }
+                try { made._closeDisplay?.Invoke(); }
+                catch (Exception ex)
+                {
+                    made.AbandonedCloseFailure = ex.GetType().Name;
+                    // The opener may already have returned its timeout; report a later failure on the owning STA.
+                    try { Trace.TraceWarning("Remembrance captions self-test: abandoned display close failed ({0}).", made.AbandonedCloseFailure); }
+                    catch (Exception) { } // A failing trace listener must not throw out of the background thread.
+                }
             });
             worker.SetApartmentState(ApartmentState.STA);
             worker.IsBackground = true;
@@ -149,6 +159,22 @@ namespace DesktopAICompanion.RemembranceModule
             }
             made.Settle();
             return made;
+        }
+
+        // The nonvisual trial registers its own display. The worker follows the same cleanup path for either display.
+        internal void OwnDisplay(Action close) { _closeDisplay = close; }
+
+        // Observe the real close while its STA is still running, before teardown could raise Closed independently.
+        internal void ShowForTimeoutCheck(EventHandler closed, Action afterRegisteredClose)
+        {
+            Show(false, false);
+            _window.Closed += closed;
+            Action registeredClose = _closeDisplay;
+            OwnDisplay(() =>
+            {
+                registeredClose();
+                afterRegisteredClose();
+            });
         }
 
         private void Show(bool several, bool teamsShape)
@@ -177,6 +203,7 @@ namespace DesktopAICompanion.RemembranceModule
                 Focusable = false,
                 Content = content,
             };
+            OwnDisplay(_window.Close);
             _window.Show();
             Handle = new WindowInteropHelper(_window).Handle;
         }

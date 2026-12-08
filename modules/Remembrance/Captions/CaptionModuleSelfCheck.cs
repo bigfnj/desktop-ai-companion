@@ -93,6 +93,7 @@ namespace DesktopAICompanion.RemembranceModule
                 module._pane.InfoChanged += OnRefresh;
                 Tick(4);
                 int changeRefreshes = refreshes;
+                TimeSpan sinceAfterReasonChange = session.Log.StateSince;
                 int gaps = session.Log.GapCount, version = session.Log.Version;
                 Tick(5);
                 Tick(6);
@@ -117,28 +118,37 @@ namespace DesktopAICompanion.RemembranceModule
                     return cursor == CaptionLog.Stamp(TimeSpan.FromSeconds(last));
                 }
 
-                // A reason can also change before the third unreadable observation confirms the gap.
+                string layoutReason = CaptionLog.GapReason(CaptionState.NotReadable, CaptionRead.LayoutWhy);
+                string ambiguousReason = CaptionLog.GapReason(CaptionState.NotReadable, CaptionRead.AmbiguousWhy);
+                check("captions: CAPTION_GAP_REASON_SPANS", source.Reads == 6 && Covers(layoutReason, 1, 4) && Covers(ambiguousReason, 4, 7) &&
+                    saved.Any(line => line.EndsWith("Reading ended when the recording stopped, at 00:00:07.", StringComparison.Ordinal)));
+                check("captions: CAPTION_GAP_REASON_REFRESH", changeRefreshes == 1 && refreshes == 1);
+                check("captions: CAPTION_GAP_IDENTICAL_READS", repeatsUnchanged);
+
+                // The third observation confirms the gap. Its history starts with the first observed cause,
+                // including a cause that already ended while the confirmation was pending.
                 var pending = new CaptionLog();
                 pending.Apply(layout, TimeSpan.FromSeconds(1), true);
                 pending.Apply(ambiguous, TimeSpan.FromSeconds(2), true);
                 pending.Apply(ambiguous, TimeSpan.FromSeconds(3), true);
                 var history = pending.Entries;
-                string layoutReason = CaptionLog.GapReason(CaptionState.NotReadable, CaptionRead.LayoutWhy);
-                string ambiguousReason = CaptionLog.GapReason(CaptionState.NotReadable, CaptionRead.AmbiguousWhy);
-                check("CAPTION_GAP_REASON_SPANS", source.Reads == 6 && Covers(layoutReason, 1, 4) && Covers(ambiguousReason, 4, 7) &&
-                    saved.Any(line => line.EndsWith("Reading ended when the recording stopped, at 00:00:07.", StringComparison.Ordinal)) &&
-                    pending.StateSince == TimeSpan.FromSeconds(1) && history.Count == 2 &&
+                check("captions: CAPTION_GAP_PENDING_REASONS", history.Count == 2 &&
+                    history[0].Kind == CaptionLog.EntryKind.Gap && history[1].Kind == CaptionLog.EntryKind.Gap &&
                     history[0].At == TimeSpan.FromSeconds(1) && history[0].Until == TimeSpan.FromSeconds(2) && history[0].Why == CaptionRead.LayoutWhy &&
-                    history[1].At == TimeSpan.FromSeconds(2) && history[1].Why == CaptionRead.AmbiguousWhy);
-                check("CAPTION_GAP_REASON_REFRESH", changeRefreshes == 1 && refreshes == 1);
-                check("CAPTION_GAP_IDENTICAL_READS", repeatsUnchanged);
+                    history[1].At == TimeSpan.FromSeconds(2) && history[1].Until == null && history[1].Why == CaptionRead.AmbiguousWhy);
+
+                // Both cause changes keep the start of the unreadable state. A readable answer begins a new state.
+                TimeSpan sinceAfterConfirmation = pending.StateSince;
+                pending.Apply(Lines(), TimeSpan.FromSeconds(5), true);
+                check("captions: CAPTION_GAP_STATE_SINCE", sinceAfterReasonChange == TimeSpan.FromSeconds(1) &&
+                    sinceAfterConfirmation == TimeSpan.FromSeconds(1) && pending.State == CaptionState.Reading &&
+                    pending.StateSince == TimeSpan.FromSeconds(5));
             }
             finally { Directory.Delete(scratch, true); }
         }
 
         internal static void SelfCheckCaptionsInModule(Action<string, bool> check)
         {
-            SelfCheckCaptionGapReasons(check);
             string scratch = Path.Combine(Path.GetTempPath(), "dp-remembrance-captions-module-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             SynchronizationContext previous = SynchronizationContext.Current;
             var ui = new RecorderSelfCheck.QueueSynchronizationContext();
@@ -200,6 +210,7 @@ namespace DesktopAICompanion.RemembranceModule
             };
             try
             {
+                SelfCheckCaptionGapReasons(check);
                 SynchronizationContext.SetSynchronizationContext(ui);
                 Directory.CreateDirectory(scratch);
                 byte[] silence100ms = new byte[3200];
