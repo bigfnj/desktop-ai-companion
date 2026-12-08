@@ -46,8 +46,9 @@ foreach ($nGraded in @(0, 1, $SelfTestFlags.Count)) {
 $selection = One { param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -ceq '$bad' }
 $genuine = @(foreach ($prefix in '', '    ', '  [sample] ') {
     foreach ($kind in 'FAIL', 'EXC', 'SKIP') { $prefix + $kind + ': genuine diagnostic' }
-})
-$lines = @('NOTE: an earlier run said FAIL: example', '  [sample] NOTE: quoting EXC: sample') +
+}) + @('CACHE EXC: InvalidDataException: bad header', '  [fortunes] IMPORT CLEANUP EXC: still locked')
+$lines = @('NOTE: an earlier run said FAIL: example', '  [sample] NOTE: quoting EXC: sample',
+    'the log said FAIL: quoted') +
     $genuine + @('PASS: a literal SKIP: is data')
 . ([scriptblock]::Create($selection.Extent.Text))
 $detailLines = @($bad | ForEach-Object { $_.Line })
