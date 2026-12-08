@@ -2072,8 +2072,20 @@ namespace DesktopAICompanion.Plugins
                             if (bundled.Result != CatalogActResult.AlreadyAbsent) { error = "'" + typeId + "': " + bundled.Reason; return false; }
                         }
                     }
-                    if (CatalogTickInstall.KindOf(typeId, libraryRoot).Kind != CatalogKind.NotCatalog)
-                    { error = "'" + typeId + "' belongs to a catalog install. Choose another id."; return false; }
+                    CatalogRecordRead own = CatalogTickInstall.ReadRecord(typeId, libraryRoot);
+                    CatalogEntryKind catalog = CatalogTickInstall.KindOfRead(typeId, libraryRoot, own);
+                    if (catalog.Kind != CatalogKind.NotCatalog)
+                    {
+                        if (catalog.Kind == CatalogKind.Damaged && own.Status != CatalogRecordStatus.Valid)
+                        {
+                            string reason = "the catalog status of its folder or pack could not be verified";
+                            if (catalog.ReadableStandIn != null) reason = "its folder contains a file named " + catalog.ReadableStandIn;
+                            else if (own.Damaged) reason = "its catalog record could not be verified";
+                            error = "Studio cannot use '" + typeId + "' because " + reason + ". Choose another id.";
+                        }
+                        else error = "'" + typeId + "' belongs to a catalog install. Choose another id.";
+                        return false;
+                    }
                     string changed = "'" + typeId + "' changed while you were deciding. Review it and try Install again.";
                     CatalogFolderOpen open = CatalogFiles.OpenFolder(libraryRoot, typeId);
                     if (open.Result == CatalogActResult.AlreadyAbsent)

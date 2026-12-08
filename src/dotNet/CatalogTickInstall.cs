@@ -1149,7 +1149,7 @@ namespace DesktopAICompanion
         /// decides and what the caller says of that record come from ONE read (N-audit-1201-F-C36, round 5: the removal
         /// survey and Show what stays each read the record again, and a record that changed in between gave a heading and
         /// a list from two different records). The id is a safe id under a library root.</summary>
-        private static CatalogEntryKind KindOfRead(string id, string libraryRoot, CatalogRecordRead own)
+        internal static CatalogEntryKind KindOfRead(string id, string libraryRoot, CatalogRecordRead own)
         {
             if (own.Status == CatalogRecordStatus.Valid)
             {

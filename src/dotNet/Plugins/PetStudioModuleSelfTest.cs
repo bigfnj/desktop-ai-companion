@@ -672,6 +672,7 @@ namespace DesktopAICompanion.Plugins
             File.WriteAllText(Path.Combine(catalogDir, CatalogTickInstall.StampFileName), "catalog stamp");
             bool nowCatalog = !Apply("catalog-fox", "would replace a catalog companion", approved) && error.Contains("'catalog-fox'") &&
                 error.Contains("belongs to a catalog install") && File.ReadAllText(catalogXml) == "before catalog";
+            sb.AppendLine("INFO: Studio response to a catalog.sha256 containing 'catalog stamp': " + error);
             // A record can reserve a helper that has no folder. Folder existence alone cannot authorize creating it.
             string owner = Path.Combine(library, "pack");
             Directory.CreateDirectory(owner);
@@ -682,6 +683,35 @@ namespace DesktopAICompanion.Plugins
                 error.Contains("catalog") && !Directory.Exists(Path.Combine(library, "reserved"));
             ok &= Check(sb, "studio host install: catalog ids and reserved members are refused by name at the write",
                 inspectedPlain && nowCatalog && reserved);
+
+            bool RefusesInspection(string id, string message) => !Apply(id, null, null) && error == message;
+            bool recordedOwner = RefusesInspection("pack", "'pack' belongs to a catalog install. Choose another id.");
+            File.WriteAllText(Path.Combine(owner, CatalogTickInstall.ConflictFileName), "conflict");
+            ok &= Check(sb, "studio host install: a valid catalog record proves ownership even while in conflict",
+                recordedOwner && RefusesInspection("pack", "'pack' belongs to a catalog install. Choose another id."));
+
+            string standInDir = Directory.CreateDirectory(Path.Combine(library, "studio-standin")).FullName;
+            File.WriteAllText(Path.Combine(standInDir, "catalog.pack.json"), "a note");
+            bool packStandIn = RefusesInspection("studio-standin",
+                "Studio cannot use 'studio-standin' because its folder contains a file named catalog.pack.json. Choose another id.");
+            string markerDir = Directory.CreateDirectory(Path.Combine(library, "studio-marker")).FullName;
+            File.WriteAllText(Path.Combine(markerDir, "catalog.install.json.conflict"), "a note");
+            ok &= Check(sb, "studio host install: readable stand-ins are refused by filename without assigning ownership",
+                packStandIn && RefusesInspection("studio-marker",
+                    "Studio cannot use 'studio-marker' because its folder contains a file named catalog.install.json.conflict. Choose another id."));
+
+            string mainDir = Directory.CreateDirectory(Path.Combine(library, "studio-main")).FullName;
+            string helperDir = Directory.CreateDirectory(Path.Combine(library, "studio-helper")).FullName;
+            File.WriteAllText(Path.Combine(mainDir, CatalogTickInstall.FileName),
+                "<animations><header><pack id='studio-pack' member='main'/></header></animations>");
+            File.WriteAllText(Path.Combine(helperDir, CatalogTickInstall.FileName),
+                "<animations><header><pack id='studio-pack' member='helper'/></header></animations>");
+            File.WriteAllText(Path.Combine(mainDir, CatalogTickInstall.RecordFileName), "{damaged");
+            bool siblingRefused = RefusesInspection("studio-helper",
+                "Studio cannot use 'studio-helper' because the catalog status of its folder or pack could not be verified. Choose another id.");
+            ok &= Check(sb, "studio host install: damaged catalog records are refused without assigning ownership to either pack member",
+                siblingRefused && RefusesInspection("studio-main",
+                    "Studio cannot use 'studio-main' because its catalog record could not be verified. Choose another id."));
 
             Directory.CreateDirectory(Path.Combine(bundled, "bundled-pet"));
             bool bundledRefused = !Apply("bundled-pet", "would shadow", null) && error.Contains("'bundled-pet'") && error.Contains("bundled");
@@ -695,6 +725,95 @@ namespace DesktopAICompanion.Plugins
                 ok &= Check(sb, "studio host install: a held library lease refuses a new write",
                     other != null && !Apply("busy-pet", "would create while busy", null) && error == CatalogTickInstall.BusyText &&
                     !Directory.Exists(Path.Combine(library, "busy-pet")));
+
+            var hashCounts = new List<string>();
+            bool CountBackupHashes(int occupiedNames, bool contest)
+            {
+                string id = contest ? "hash-race" : "hash-" + occupiedNames;
+                string dir = Path.Combine(library, id);
+                const string original = "displaced Studio definition";
+                byte[] originalBytes = Encoding.UTF8.GetBytes(original);
+                if (!Apply(id, original, null) || !Apply(id, null, null))
+                {
+                    hashCounts.Add(id + " setup failed: " + error);
+                    return false;
+                }
+                string approvedHash = seen;
+                var existing = Enumerable.Range(1, occupiedNames).Select(n => new byte[] { 0xff, 0, (byte)n, 0xfe }).ToArray();
+                for (int n = 1; n <= occupiedNames; n++) File.WriteAllBytes(KeptAt(dir, n), existing[n - 1]);
+                const string draft = "new Studio definition";
+
+                string backupPath = null, heldFolder = null;
+                var hook = new CatalogWriteHooks { BeforeReplace = intent =>
+                {
+                    heldFolder = intent.OperationFolder;
+                    backupPath = Path.Combine(heldFolder, intent.Backup);
+                } };
+                int observations = 0, proofs = 0;
+                long observedBytes = 0, provenBytes = 0;
+                Microsoft.Win32.SafeHandles.SafeFileHandle firstProof = null;
+                bool claimed = false, stillHeldOnRetry = false, installed;
+                var priorDigest = CatalogFiles.DigestComputedForSelfTest;
+                var priorBind = CatalogFiles.BindSeam;
+                try
+                {
+                    CatalogFiles.DigestComputedForSelfTest = (handle, bytes) =>
+                    {
+                        if (backupPath == null || !string.Equals(CatalogFiles.FinalPathOf(handle), backupPath, StringComparison.OrdinalIgnoreCase)) return;
+                        // KeepDisplaced observes the backup with read sharing. KeepAs proves it with an exclusive handle.
+                        try
+                        {
+                            using (File.Open(backupPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { }
+                            observations++;
+                            observedBytes += bytes;
+                        }
+                        catch (IOException ex) when ((ex.HResult & 0xffff) == 32)
+                        {
+                            proofs++;
+                            provenBytes += bytes;
+                            if (firstProof == null) firstProof = handle;
+                        }
+                    };
+                    if (contest) CatalogFiles.BindSeam = (folder, identity) =>
+                    {
+                        if (firstProof != null && !firstProof.IsClosed && string.Equals(folder, heldFolder, StringComparison.OrdinalIgnoreCase))
+                        {
+                            // Another writer gets the free first name immediately before the non-overwriting rename.
+                            if (!claimed)
+                            {
+                                using (var other = new FileStream(KeptAt(dir, 1), FileMode.CreateNew, FileAccess.Write))
+                                    other.WriteByte(42);
+                                claimed = true;
+                            }
+                            else stillHeldOnRetry = true;
+                        }
+                        return priorBind == null ? identity : priorBind(folder, identity);
+                    };
+                    installed = Apply(id, draft, approvedHash, hook);
+                }
+                finally
+                {
+                    CatalogFiles.DigestComputedForSelfTest = priorDigest;
+                    if (contest) CatalogFiles.BindSeam = priorBind;
+                }
+                hashCounts.Add(id + " observed " + observations + "/" + observedBytes + " bytes, proved " + proofs + "/" + provenBytes + " bytes");
+                int slot = occupiedNames + (contest ? 2 : 1);
+                string destination = KeptAt(dir, slot);
+                string canonical = Path.Combine(dir, CatalogTickInstall.FileName);
+                bool copiesIntact = Enumerable.Range(1, occupiedNames).All(n =>
+                    File.Exists(KeptAt(dir, n)) && File.ReadAllBytes(KeptAt(dir, n)).SequenceEqual(existing[n - 1]));
+                return installed && observations == 1 && observedBytes == originalBytes.Length &&
+                    proofs == 1 && provenBytes == originalBytes.Length && copiesIntact &&
+                    File.Exists(canonical) && File.ReadAllBytes(canonical).SequenceEqual(Encoding.UTF8.GetBytes(draft)) &&
+                    kept == Path.GetFileName(destination) && File.Exists(destination) && File.ReadAllBytes(destination).SequenceEqual(originalBytes) &&
+                    (!contest || (claimed && stillHeldOnRetry && File.Exists(KeptAt(dir, 1)) &&
+                                  File.ReadAllBytes(KeptAt(dir, 1)).SequenceEqual(new byte[] { 42 })));
+            }
+            bool emptyNames = CountBackupHashes(0, false);
+            bool fiveNames = CountBackupHashes(5, false);
+            bool contestedName = CountBackupHashes(0, true);
+            ok &= Check(sb, "studio host keep-as: one backup observation and one held proof preserve the bytes with zero, five or a contested kept name (" +
+                string.Join("; ", hashCounts) + ")", emptyNames && fiveNames && contestedName);
 
             // N-studio-replacement-copies-01: retention across both names. Every numbered name is taken, the copy written
             // earliest is kept-500 (not kept-1, so the choice is by age and not by number), and the next successful
