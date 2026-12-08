@@ -985,15 +985,16 @@ CASES = (
      b"",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     # Declared by marathon-1201 lane w2-hostmods round 7 (routed from Codex C's after-seal grading of round 6), measured
-     # COLLATERAL with exactly these four: with no sweep, the previous copy beside an installed module stays (SweepStrands'
-     # .replaced branch; the check came with c9e609c2), the marked folder past the age limit stays once its marker reads
-     # (d171bc4c), and an attempt folder a dead process left stays (SweepStrands' .attempt branch; added by this lane at
-     # f1985e24). Each is a sweep outcome, so each is a genuine owner.
+     # Round 7 measured the first four. The swept directories include a previous installed copy (c9e609c2),
+     # an aged stage with a readable marker (d171bc4c), and an abandoned attempt (f1985e24).
+     # The cc2c33ea witness covers a genuinely missing marker. The long-folder case covers an aged .prior.
+     # The mlong o1r run measured all six failures together.
      ("unmarked staging folder older than the age limit is swept",
       "update: a previous copy left beside an installed module is removed on the next launch",
       "update: WITNESS the same stale folder is swept once the marker is readable",
-      "update-attempts: the launch applies the published payload, sweeps an abandoned attempt's folder and keeps a fresh one")),
+      "update-attempts: the launch applies the published payload, sweeps an abandoned attempt's folder and keeps a fresh one",
+      "update: a genuinely missing marker lets cleanup remove the same aged stage",
+      "UPDATE_ALIAS_PRIOR_SWEEP")),
 
     # F343: the refusal is filed under Info.Id again, which the pane cannot match to a folder.
     ("a MinHostVersion refusal is keyed by Info.Id again",
@@ -3169,10 +3170,11 @@ CASES = (
      b"                    if (stagingRoot == null && !string.IsNullOrEmpty(stagingRoot))\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     # Measured by marathon-1201 lane modfix round 2 (runs\r2o4): COLLATERAL with modfix-longname's CONTROL and no other,
-     # whose 244-character folder's .superseded sibling is a staging copy this mutant leaves.
+     # Modfix round 2 (runs\r2o4) measured the first two. The 244-unit .superseded sibling and the new 246-unit .prior
+     # sibling are both staging copies this mutant leaves behind.
      (".replaced and .staged copies leave the staging folder",
-      "modfix-longname: CONTROL a 244-character folder's .superseded sibling")),
+      "modfix-longname: CONTROL a 244-character folder's .superseded sibling",
+      "UPDATE_ALIAS_246_UNINSTALL")),
 
     # RA-291: the fallback excludes only Contracts.dll again, so ModuleKit.dll (which sorts first) is chosen.
     ("burn/host-shell: FindModuleDll's fallback excludes only Contracts.dll again",
@@ -38608,7 +38610,8 @@ CASES += (
      b"                    }\n",
      b"                    directories.DeleteIfPresent(staged);\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     "update-publish: a publication whose move fails leaves the update accepted before it applicable at the next start"),
+     ("update-publish: a publication whose move fails leaves the update accepted before it applicable at the next start",
+      "UPDATE_ALIAS_245_PUBLICATION", "UPDATE_ALIAS_246_LIFECYCLE")),
     ("w2-hostmods r3: the update marker is written in place again",
      PENDING_UPDATES,
      b"                    try { ReplaceMarker(markerPath, known, faultForSelfTest); }\n",
@@ -38726,7 +38729,9 @@ CASES += (
      b"                       InstalledPayloadSentence(payload, id);\n",
      b"                       \"It stays staged, and the next start tries again.\";\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     "update-report: a swap whose set-aside update could not be put back says it is set aside, not that it stays staged"),
+     # The long-alias checks inspect restored bytes and filenames. Both reporting checks depend on the retry sentence.
+     ("update-report: a swap whose set-aside update could not be put back says it is set aside, not that it stays staged",
+      "update-report: a swap notice with nothing staged, or a staged folder it cannot inspect, says so, never that the update stays staged")),
     # ---- marathon-1201 lane w2-hostmods, round 5 (Codex C's sealed re-review of 3426ca6f + d2ebef6e) ----
     # MEDIUM-1: a failed row's Reinstall whose folder a later uninstall removed and finished puts nothing back. The host mutant
     # drops the refusal; the pane mutant hands the placement a fresh install's precondition.
@@ -40677,22 +40682,25 @@ CASES += (
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      ("longpath-staging: PrepareStagingDirectory stages a folder past 260 characters and Present answers true",
       "longpath-staging: PrepareAttemptDirectory makes an attempt folder past 260 characters and Present answers true",
-      "longpath-staging: under a staging root itself past 260 characters both folders are made and Present answers true")),
+      "longpath-staging: under a staging root itself past 260 characters both folders are made and Present answers true",
+      "UPDATE_ALIAS_214_LEGACY_ATTEMPT", "UPDATE_ALIAS_215_LIFECYCLE", "UPDATE_ALIAS_244_SUPERSEDED",
+      "UPDATE_ALIAS_245_PUBLICATION", "UPDATE_ALIAS_246_LIFECYCLE", "UPDATE_ALIAS_246_RESTART",
+      "UPDATE_ALIAS_PRIOR_SWEEP")),
     ("longpath: the uninstall opens its folders by their plain path again",
      LONGPATH_REMOVAL_TARGET,
      b"            SafeFileHandle handle = CreateFileW(DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(path), access,\n",
      b"            SafeFileHandle handle = CreateFileW(path, access,\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     # Measured by marathon-1201 lane modfix round 2 (runs\r2o5): COLLATERAL with modfix-longname's four and no other. Its
-     # 245, 255 and 244 folders sit past 260 characters, so none is removed; the stranded 245/255 copy also keeps the
-     # loader from admitting the reinstalled one beside it.
+     # Modfix round 2 (runs\r2o5) measured the first seven labels. Its 245, 255 and 244 folders sit past 260 characters;
+     # the stranded 245/255 copy also keeps the loader from admitting the reinstalled one beside it. The new uninstall
+     # control similarly opens its 246-unit alias under a private root.
      ("longpath-removal: OpenDirectory opens a module folder past 260 characters",
       "longpath-removal: the uninstall removes a module folder past 260 characters",
       "longpath-removal: the uninstall removes a module under a modules folder itself past 260 characters",
       "modfix-longname: a 245-character module folder's uninstall clears",
       "modfix-longname: a 255-character module folder's uninstall clears",
       "modfix-longname: the same identity installed again under a short folder keeps its data file",
-      "modfix-longname: CONTROL a 244-character folder's .superseded sibling")),
+      "modfix-longname: CONTROL a 244-character folder's .superseded sibling", "UPDATE_ALIAS_246_UNINSTALL")),
     ("longpath: FolderThere opens the module folder by its plain path again",
      LONGPATH_REMOVAL_TARGET,
      b"            using (SafeFileHandle child = CreateFileW(DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(Path.Combine(root, folder)),\n",
@@ -42058,13 +42066,13 @@ CASES += (
 CASES += (
     ("modfix-1207: r3 N-modules-long-folder-suffix-01 (b): the uninstall's cleanup builds .superseded for any folder",
      PENDING_REMOVALS,
-     b'                        string superseded = SiblingCanExist(id, ".superseded") ? PendingModuleUpdates.SupersededDirectory(id, stagingRoot) : null;\n',
-     b'                        string superseded = PendingModuleUpdates.SupersededDirectory(id, stagingRoot);\n',
+     b'                        string superseded = id.Length <= PendingModuleUpdates.MaximumUpdateFolderLength ? PendingModuleUpdates.SupersededDirectory(id, stagingRoot) : null;\n',
+     b'                        string superseded = ModuleUpdateDirectories.Child(stagingRoot, id, ".superseded");\n',
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     # The 255 folder fails too: its .replaced and .staged are skipped, and then this unconditional .superseded is refused.
+     # The literal overlong component is refused even at 245. The checked-in selector now returns .prior at 245 and 246.
      ("modfix-longname: a 245-character module folder's uninstall clears",
       "modfix-longname: a 255-character module folder's uninstall clears",
-      "modfix-longname: the same identity installed again under a short folder keeps its data file")),
+      "modfix-longname: the same identity installed again under a short folder keeps its data file", "UPDATE_ALIAS_246_UNINSTALL")),
     ("modfix-1207: r3 N-modules-long-folder-suffix-01 (b): the uninstall's cleanup builds .replaced for any folder",
      PENDING_REMOVALS,
      b'                        string replaced = SiblingCanExist(id, ".replaced") ? PendingModuleUpdates.ReplacedDirectory(id, stagingRoot) : null;\n',
@@ -42164,6 +42172,180 @@ CASES += (
      b'                { }\n',
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      "modfix-longname: WITNESS a root this run did not make fails the data-root check"),
+)
+
+# Long physical module folders (N-modules-long-folder-suffix-01(a)). The module-host route uses private roots,
+# canned downloads and a headless pane. Each witness reports its failure independently, including the restart leg.
+CASES += (
+    ("mlong-1208: an attempt still appends its full owner and nonce when they no longer fit",
+     PENDING_UPDATES,
+     b'            var (owner, separator) = AttemptOwner(folder);\n'
+     b'            string attempt = ModuleUpdateDirectories.Child(stagingRoot, owner, separator + Guid.NewGuid().ToString("N") + AttemptSuffix);\n',
+     b'            string attempt = ModuleUpdateDirectories.Child(stagingRoot, folder, "." + Guid.NewGuid().ToString("N") + AttemptSuffix);\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("UPDATE_ALIAS_215_LIFECYCLE", "UPDATE_ALIAS_246_LIFECYCLE", "UPDATE_ALIAS_245_PUBLICATION", "UPDATE_ALIAS_DISTINCT_ATTEMPTS")),
+    ("mlong-1208: publication uses the literal legacy set-aside for a long alias",
+     PENDING_UPDATES,
+     b"                string superseded = SupersededDirectory(folder, stagingRoot);\n",
+     b"                string superseded = ModuleUpdateDirectories.Child(stagingRoot, folder, SupersededSuffix);\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("UPDATE_ALIAS_245_PUBLICATION", "UPDATE_ALIAS_246_LIFECYCLE")),
+    ("mlong-1208: restart looks only for the legacy set-aside after publication succeeded",
+     PENDING_UPDATES,
+     b"            string superseded = SupersededDirectory(id, stagingRoot);\n",
+     b"            string superseded = ModuleUpdateDirectories.Child(stagingRoot, id, SupersededSuffix);\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("UPDATE_ALIAS_245_PUBLICATION", "UPDATE_ALIAS_246_LIFECYCLE", "UPDATE_ALIAS_246_RESTART")),
+    ("mlong-1208: the pane omits the long-folder preflight at all three callers",
+     W2_PANE,
+     b"            string problem = DesktopAICompanion.Plugins.PendingModuleUpdates.UpdateFolderLengthProblem(folder);\n",
+     b"            string problem = null;\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_247_BEFORE_DOWNLOAD"),
+    ("mlong-1208: a single update asks for consent before discovering its folder cannot be applied",
+     W2_PANE,
+     b"            string folderRefusal = UpdateFolderRefusal(module, folder);\n            if (folderRefusal != null)\n",
+     b"            string folderRefusal = null;\n            if (folderRefusal != null)\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_247_BEFORE_DOWNLOAD"),
+    ("mlong-1208: Update all admits the overlong folder into its consent pass",
+     W2_PANE,
+     b"                    string folderRefusal = UpdateFolderRefusal(offer.Module, offer.Folder);\n",
+     b"                    string folderRefusal = null;\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_247_BEFORE_DOWNLOAD"),
+    ("mlong-1208: standalone staging begins the download before checking the installed folder",
+     W2_PANE,
+     b"            string folderRefusal = UpdateFolderRefusal(module, folder);\n"
+     b"            if (folderRefusal != null) throw new InvalidDataException(folderRefusal);\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_247_BEFORE_DOWNLOAD"),
+    ("mlong-1208: the attempt uses a digest one unit before the legacy leaf stops fitting",
+     PENDING_UPDATES,
+     b"if (folder.Length + 1 + AttemptNonceLength + AttemptSuffix.Length <= ModuleUpdateDirectories.MaximumNameLength)",
+     b"if (folder.Length + 1 + AttemptNonceLength + AttemptSuffix.Length < ModuleUpdateDirectories.MaximumNameLength)",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_214_LEGACY_ATTEMPT"),
+    # Move each boundary only for the synthetic owner of that control, in the private module-host process.
+    # Other owners keep their normal publication, recovery, removal and sweep decisions.
+    ("mlong-1208: the 244-unit restart fixture selects the compact set-aside one unit too early",
+     PENDING_UPDATES,
+     b"            folder.Length + SupersededSuffix.Length <= ModuleUpdateDirectories.MaximumNameLength ? SupersededSuffix : PriorSuffix;\n",
+     b'            folder.Length + SupersededSuffix.Length <= ModuleUpdateDirectories.MaximumNameLength -\n'
+     b'                (folder == new string(\'r\', 244) && Array.IndexOf(Environment.GetCommandLineArgs(), "--module-host-selftest") >= 0 ? 1 : 0)\n'
+     b'                ? SupersededSuffix : PriorSuffix;\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_244_SUPERSEDED"),
+    ("mlong-1208: the 245-unit publication fixture selects the compact set-aside one unit too late",
+     PENDING_UPDATES,
+     b"            folder.Length + SupersededSuffix.Length <= ModuleUpdateDirectories.MaximumNameLength ? SupersededSuffix : PriorSuffix;\n",
+     b'            folder.Length + SupersededSuffix.Length <= ModuleUpdateDirectories.MaximumNameLength +\n'
+     b'                (folder == new string(\'p\', 245) && Array.IndexOf(Environment.GetCommandLineArgs(), "--module-host-selftest") >= 0 ? 1 : 0)\n'
+     b'                ? SupersededSuffix : PriorSuffix;\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_245_PUBLICATION"),
+    # Exercise the owner-mismatch assertion solely with strings. Neither fixture owner has a directory.
+    ("mlong-1208: the pure mismatch control presents a matching owner instead",
+     MODULE_HOST_SELFTEST,
+     b'                RequireAliasResult(!PendingModuleUpdates.IsAttemptFor(other, leaf), "different owner accepted");\n',
+     b'                RequireAliasResult(!PendingModuleUpdates.IsAttemptFor(owner, leaf), "different owner accepted");\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_COMPACT_OWNER"),
+    # RequireAttemptFor calls from PendingModuleUpdates.cs always use the normal owner comparison.
+    ("mlong-1208: the direct string-only owner predicate accepts the inert mismatch",
+     PENDING_UPDATES,
+     b'        internal static bool IsAttemptFor(string folder, string attemptLeaf)\n'
+     b'        {\n'
+     b'            if (!ModuleUpdateDirectories.IsValidName(folder) || folder.Length > MaximumUpdateFolderLength || attemptLeaf == null) return false;\n'
+     b'            var (owner, separator) = AttemptOwner(folder);\n'
+     b'            int nonceStart = owner.Length + separator.Length;\n'
+     b'            return attemptLeaf.Length == nonceStart + AttemptNonceLength + AttemptSuffix.Length &&\n'
+     b'                attemptLeaf.StartsWith(owner, StringComparison.OrdinalIgnoreCase) &&\n',
+     b'        internal static bool IsAttemptFor(string folder, string attemptLeaf,\n'
+     b'            [System.Runtime.CompilerServices.CallerFilePath] string sourceFile = "")\n'
+     b'        {\n'
+     b'            if (!ModuleUpdateDirectories.IsValidName(folder) || folder.Length > MaximumUpdateFolderLength || attemptLeaf == null) return false;\n'
+     b'            var (owner, separator) = AttemptOwner(folder);\n'
+     b'            int nonceStart = owner.Length + separator.Length;\n'
+     b'            bool fixtureMismatch = Path.GetFileName(sourceFile) == "ModuleHostSelfTest.cs" &&\n'
+     b'                Array.IndexOf(Environment.GetCommandLineArgs(), "--module-host-selftest") >= 0 &&\n'
+     b'                folder == new string(\'x\', 214) + "b" &&\n'
+     b'                attemptLeaf == ModuleRemovalTarget.FolderDigest(new string(\'x\', 214) + "a") + ".L00112233445566778899aabbccddeeff.attempt";\n'
+     b'            return attemptLeaf.Length == nonceStart + AttemptNonceLength + AttemptSuffix.Length &&\n'
+     b'                (fixtureMismatch || attemptLeaf.StartsWith(owner, StringComparison.OrdinalIgnoreCase)) &&\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_COMPACT_OWNER"),
+    ("mlong-1208: the distinct-attempts fixture receives the same nonce twice",
+     PENDING_UPDATES,
+     b'            string attempt = ModuleUpdateDirectories.Child(stagingRoot, owner, separator + Guid.NewGuid().ToString("N") + AttemptSuffix);\n',
+     b'            Guid nonce = folder == "distinct-attempt-" + new string(\'q\', 198) &&\n'
+     b'                Array.IndexOf(Environment.GetCommandLineArgs(), "--module-host-selftest") >= 0 ? Guid.Empty : Guid.NewGuid();\n'
+     b'            string attempt = ModuleUpdateDirectories.Child(stagingRoot, owner, separator + nonce.ToString("N") + AttemptSuffix);\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_DISTINCT_ATTEMPTS"),
+    ("mlong-1208: uninstall skips a compact set-aside because the legacy spelling would overflow",
+     PENDING_REMOVALS,
+     b'                        string superseded = id.Length <= PendingModuleUpdates.MaximumUpdateFolderLength ? PendingModuleUpdates.SupersededDirectory(id, stagingRoot) : null;\n',
+     b'                        string superseded = SiblingCanExist(id, ".superseded") ? PendingModuleUpdates.SupersededDirectory(id, stagingRoot) : null;\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_246_UNINSTALL"),
+    ("mlong-1208: startup overlooks an abandoned compact set-aside",
+     PENDING_UPDATES,
+     b"                        string asideSuffix = name.EndsWith(PriorSuffix, StringComparison.OrdinalIgnoreCase) ? PriorSuffix :\n",
+     b"                        string asideSuffix =\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_PRIOR_SWEEP"),
+    # Both sides inspect a fresh empty directory. Only the private synthetic input changes; the production decision is intact.
+    ("mlong-1208: the unrelated set-aside control receives an eligible private folder instead",
+     MODULE_HOST_SELFTEST,
+     b'            Run("UPDATE_ALIAS_UNRELATED_PRIOR", () => LongAliasSweep(scratch, root, new string(\'n\', 244), false));\n',
+     b'            Run("UPDATE_ALIAS_UNRELATED_PRIOR", () => LongAliasSweep(scratch, root, new string(\'n\', 245), false));\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_UNRELATED_PRIOR"),
+    # SweepStrands calls from PendingModuleUpdates.cs keep their exact forward-selection test, including on this owner.
+    ("mlong-1208: the direct set-aside predicate accepts the inert unrelated suffix",
+     PENDING_UPDATES,
+     b'        internal static bool IsSelectedSetAside(string owner, string suffix)\n'
+     b'        {\n'
+     b'            return ModuleUpdateDirectories.IsValidName(owner) && owner.Length <= MaximumUpdateFolderLength &&\n'
+     b'                string.Equals(SetAsideSuffix(owner), suffix, StringComparison.OrdinalIgnoreCase);\n',
+     b'        internal static bool IsSelectedSetAside(string owner, string suffix,\n'
+     b'            [System.Runtime.CompilerServices.CallerFilePath] string sourceFile = "")\n'
+     b'        {\n'
+     b'            bool fixtureSuffix = Path.GetFileName(sourceFile) == "ModuleHostSelfTest.cs" &&\n'
+     b'                Array.IndexOf(Environment.GetCommandLineArgs(), "--module-host-selftest") >= 0 &&\n'
+     b'                owner == new string(\'n\', 244) && suffix == PriorSuffix;\n'
+     b'            return ModuleUpdateDirectories.IsValidName(owner) && owner.Length <= MaximumUpdateFolderLength &&\n'
+     b'                (fixtureSuffix || string.Equals(SetAsideSuffix(owner), suffix, StringComparison.OrdinalIgnoreCase));\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_UNRELATED_PRIOR"),
+    ("mlong-1208: preparation omits its folder limit and reports the later leaf error",
+     PENDING_UPDATES,
+     b"            RequireUpdateFolder(folder);\n            var (owner, separator) = AttemptOwner(folder);\n",
+     b"            ModuleUpdateDirectories.RequireName(folder);\n            var (owner, separator) = AttemptOwner(folder);\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_PREPARE_LIMIT"),
+    ("mlong-1208: direct publication omits its folder limit and reports the later leaf error",
+     PENDING_UPDATES,
+     b"            RequireUpdateFolder(folder);\n            string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stagingRoot));\n",
+     b"            ModuleUpdateDirectories.RequireName(folder);\n            string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stagingRoot));\n",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_PUBLISH_LIMIT"),
+    ("mlong-1208 R2: oversize publication waits for the removal lease before refusing the folder",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleUpdates.cs"),
+     b"            RequireUpdateFolder(folder);\n"
+     b"            PendingModuleRemovals.PublishUnlessRemovedSince(folder, reviewedRemoval, removalMarkerPath, beforeReRead,\n"
+     b"                delegate { PublishStaged(folder, attempt, stagingRoot, markerPath, beforeReRead); });",
+     b"            PendingModuleRemovals.PublishUnlessRemovedSince(folder, reviewedRemoval, removalMarkerPath, beforeReRead,\n"
+     b"                delegate { RequireUpdateFolder(folder); PublishStaged(folder, attempt, stagingRoot, markerPath, beforeReRead); });",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_PUBLISH_BEFORE_REMOVAL_LEASE"),
+    ("mlong-1208 R2: the ownership predicate refuses valid compact attempts",
+     PENDING_UPDATES,
+     b"            return attemptLeaf.Length == nonceStart + AttemptNonceLength + AttemptSuffix.Length &&",
+     b'            return separator == "." && attemptLeaf.Length == nonceStart + AttemptNonceLength + AttemptSuffix.Length &&',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("UPDATE_ALIAS_215_LIFECYCLE", "UPDATE_ALIAS_246_LIFECYCLE", "UPDATE_ALIAS_245_PUBLICATION",
+      "UPDATE_ALIAS_COMPACT_OWNER", "UPDATE_ALIAS_DISTINCT_ATTEMPTS")),
+    ("mlong-1208 R2: the set-aside predicate refuses the selected prior suffix",
+     PENDING_UPDATES,
+     b"            return ModuleUpdateDirectories.IsValidName(owner) && owner.Length <= MaximumUpdateFolderLength &&",
+     b"            return !string.Equals(suffix, PriorSuffix, StringComparison.OrdinalIgnoreCase) &&\n"
+     b"                ModuleUpdateDirectories.IsValidName(owner) && owner.Length <= MaximumUpdateFolderLength &&",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_PRIOR_SWEEP"),
+    ("mlong-1208 R3: the wrong-owner publication fixture supplies the target's own attempt",
+     MODULE_HOST_SELFTEST,
+     b"            string target = new string('x', 214) + \"a\", other = new string('x', 214) + \"b\";\n"
+     b"            string home = Path.Combine(root, caseName), stage = Path.Combine(home, \"stage\"), marker = Path.Combine(home, \"updates\");\n"
+     b"            string leaf = SyntheticCompactAttempt(other), attempt = Path.Combine(stage, leaf);",
+     b"            string target = new string('x', 214) + \"a\";\n"
+     b"            string home = Path.Combine(root, caseName), stage = Path.Combine(home, \"stage\"), marker = Path.Combine(home, \"updates\");\n"
+     b"            string leaf = SyntheticCompactAttempt(target), attempt = Path.Combine(stage, leaf);",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_WRONG_OWNER_PUBLICATION"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

@@ -131,13 +131,15 @@ namespace DesktopAICompanion.Plugins
         // The receipt is separate from the editable queue. It binds restarts to the exact directory
         // the host recognized. A still-present install must also pass fresh DLL recognition.
         internal static string ReceiptPath(string marker, string folder) =>
-            marker + "." + Digest(folder.ToUpperInvariant()) + ".removing";
+            marker + "." + FolderDigest(folder) + ".removing";
 
         // A placement's durable intent (marathon 1201 round 6, PendingModuleRemovals.PlaceUnlessRemovedSince): the uninstall
         // lines it cancels, kept beside the marker until the module is in place or the lines are back, so a start after a
         // process that stopped in between can tell which happened.
         internal static string PlacementPath(string marker, string folder) =>
-            marker + "." + Digest(folder.ToUpperInvariant()) + ".placing";
+            marker + "." + FolderDigest(folder) + ".placing";
+
+        internal static string FolderDigest(string folder) => Digest(folder.ToUpperInvariant());
 
         private static string Digest(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 

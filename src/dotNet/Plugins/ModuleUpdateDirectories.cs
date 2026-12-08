@@ -12,6 +12,7 @@ namespace DesktopAICompanion.Plugins
     // The leaves themselves have to move; check them before each move or cleanup.
     internal sealed class ModuleUpdateDirectories : IDisposable
     {
+        internal const int MaximumNameLength = 255;
         private readonly Dictionary<string, SafeFileHandle> parents = new Dictionary<string, SafeFileHandle>(StringComparer.Ordinal);
 
         internal static void RequireName(string id)
@@ -21,7 +22,7 @@ namespace DesktopAICompanion.Plugins
         }
 
         internal static bool IsValidName(string id) => !string.IsNullOrWhiteSpace(id) && id == id.Trim() &&
-            !id.EndsWith(".", StringComparison.Ordinal) && id.Length <= 255 &&
+            !id.EndsWith(".", StringComparison.Ordinal) && id.Length <= MaximumNameLength &&
             id.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && id == Path.GetFileName(id) &&
             !SecureDownload.IsReservedDeviceName(id);
 
@@ -30,7 +31,7 @@ namespace DesktopAICompanion.Plugins
             RequireName(id);
             string parent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
             string name = id + suffix;
-            if (name.Length > 255) throw new InvalidDataException("The module folder name is too long to stage an update.");
+            if (name.Length > MaximumNameLength) throw new InvalidDataException("The module folder name is too long to stage an update.");
             string path = Path.GetFullPath(Path.Combine(parent, name));
             RequireDirectChild(parent, path, name);
             return path;

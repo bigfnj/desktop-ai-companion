@@ -1108,6 +1108,12 @@ namespace DesktopAICompanion.Wpf
                 _status.Text = (module.Name ?? module.Id) + " is already downloading.";
                 return;
             }
+            string folderRefusal = UpdateFolderRefusal(module, folder);
+            if (folderRefusal != null)
+            {
+                _status.Text = folderRefusal;
+                return;
+            }
 
             // The user's removal choice at the press (N-audit-1201-F-C04): an uninstall that already waited is the update's to
             // cancel (F352, the row says so); one confirmed or marked after the press is the user's later choice, and wins.
@@ -1429,6 +1435,8 @@ namespace DesktopAICompanion.Wpf
             string installDir = DesktopAICompanion.Plugins.ModuleUpdateDirectories.Child(ModulesRoot(), folder, string.Empty);
             if (!Directory.Exists(installDir))
                 throw new InvalidDataException(module.Name + " is not installed.");
+            string folderRefusal = UpdateFolderRefusal(module, folder);
+            if (folderRefusal != null) throw new InvalidDataException(folderRefusal);
 
             // The catalog's SHA-256 is checked inside the download (RemoteCatalogClient.DownloadVerifiedAsync,
             // behind the shipped seam), so a payload that does not match never reaches the staging folder.
@@ -1451,6 +1459,18 @@ namespace DesktopAICompanion.Wpf
                 throw;
             }
             return staged;
+        }
+
+        private static string UpdateFolderRefusal(CatalogModule module, string folder)
+        {
+            string problem = DesktopAICompanion.Plugins.PendingModuleUpdates.UpdateFolderLengthProblem(folder);
+            return problem == null ? null : "Couldn't update " + (module.Name ?? module.Id) + ": " + problem;
+        }
+
+        // Keep both attempts before either publication in the module-host lifecycle fixture.
+        internal Task<string> StageUpdateForSelfTest(CatalogModule module, string folder, CancellationToken token)
+        {
+            return StageUpdateAsync(module, folder, token);
         }
 
         // ---- Update all ---------------------------------------------------------------------
@@ -1602,6 +1622,12 @@ namespace DesktopAICompanion.Wpf
                     if (offer.BeingRemoved)
                     {
                         lines[i] = "✗ Left " + name + " as it is. It is set to be uninstalled at the next start.";
+                        continue;
+                    }
+                    string folderRefusal = UpdateFolderRefusal(offer.Module, offer.Folder);
+                    if (folderRefusal != null)
+                    {
+                        lines[i] = "✗ " + folderRefusal;
                         continue;
                     }
                     ModulePermissions added;
