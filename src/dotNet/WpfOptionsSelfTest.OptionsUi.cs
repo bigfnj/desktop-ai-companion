@@ -145,7 +145,234 @@ namespace DesktopAICompanion
             bool silentModule = TriggerSpeechWithoutResponderCase(sb);
             bool copyLeg = CorruptPrimaryLeg(sb, copyFails: true);
             bool deleteLeg = CorruptPrimaryLeg(sb, copyFails: false);
-            return ok && speakerCase && deviceCase && silentModule && copyLeg && deleteLeg;
+            bool unreadable = UnreadableRefusalCases(sb);
+            bool traySpeech = TraySpeechInstalledCase(sb);
+            return ok && speakerCase && deviceCase && silentModule && copyLeg && deleteLeg && unreadable && traySpeech;
+        }
+
+        internal const string UnreadableApplyLabel = "unreadable refusal: Preferences Apply names the unreadable settings file";
+        internal const string UnreadableBuiltInSoundLabel = "unreadable refusal: Use the built-in sound names the unreadable settings file";
+        internal const string UnreadableSoundChoiceLabel = "unreadable refusal: a chosen notification sound names the unreadable settings file";
+        internal const string UnreadableResetLabel = "unreadable refusal: Reset to default settings names the unreadable settings file";
+        internal const string UnreadableEggLabel = "unreadable refusal: the Companions pane's Arrive as an egg names the unreadable settings file";
+        internal const string UnreadableSwitchLabel = "unreadable refusal: a Companions pane switch names the unreadable settings file";
+        internal const string UnreadableUseLabel = "unreadable refusal: Use names the unreadable settings file";
+        internal const string UnreadableUseRestoreLabel = "unreadable refusal: a Use whose restore is refused names the unreadable settings file";
+        internal const string UnreadableDropLabel = "unreadable refusal: a dropped pet whose save is refused names the unreadable settings file";
+
+        /// <summary>
+        /// N-settings-unreadable-refusal-01. While settings.json is unreadable every save is refused, and the callers said a
+        /// generic "could not be saved" or nothing. One case per user-visible caller, each on its own private store whose
+        /// settings.json is made unreadable after the load: each drives the caller as the user would reach it and asserts the
+        /// text it shows starts with that caller's own words and names the file. Three callers compose their text in a
+        /// helper because the shown surface is a MessageBox or needs a running host: the window's Apply
+        /// (OptionsWindow.ApplyFailureText), the pane's Use (CompanionsPaneControl.UseResultText) and a dropped pet
+        /// (FormCompanion.DroppedPetRejectedText); their cases drive the real write and then that helper. Not run here: the
+        /// Companions pane's size, sound and screen controls (they reach the store through Program.Mainthread or a private
+        /// row; they share the egg and switch rows' UnconfirmedSetting, which those two cases grade).
+        /// </summary>
+        private static bool UnreadableRefusalCases(StringBuilder sb)
+        {
+            var noPairs = new List<KeyValuePair<string, string>>();
+            OptionsPane Prefs() { return Wpf.OptionsShell.BuildPreferencesPane(new KeyValuePair<string, string>[0], () => noPairs, null,
+                () => new List<CompanionCountEntry>(), () => noPairs); }
+            bool ok = true;
+            ok &= UnreadableCase(sb, UnreadableApplyLabel, Wpf.OptionsWindow.ApplyFailedText, (data, scratch) =>
+            {
+                var pane = Prefs();
+                pane.Load();
+                int before = data.SaveAttempts;
+                bool saved = pane.Save(new Dictionary<string, string> { { "speech", data.GetSpeechEnabled() ? "false" : "true" } });
+                // A module pane's Apply writes no host settings: the attempt count does not move and the text stays generic.
+                string modulePane = Wpf.OptionsWindow.ApplyFailureText(data, data.SaveAttempts);
+                if (saved) return "the Apply saved";
+                if (modulePane != Wpf.OptionsWindow.ApplyFailedText) return "a module pane's text was '" + modulePane + "'";
+                return Wpf.OptionsWindow.ApplyFailureText(data, before);
+            });
+            ok &= UnreadableCase(sb, UnreadableBuiltInSoundLabel, "✗ that couldn't be saved; the notification sound is unchanged.",
+                (data, scratch) => Prefs().Actions.Single(a => a.Label == "Use the built-in sound").InvokeAsync().Result);
+            ok &= UnreadableCase(sb, UnreadableSoundChoiceLabel, "✗ that path couldn't be saved.", (data, scratch) =>
+            {
+                string wav = Path.Combine(scratch, "chime.wav");
+                File.WriteAllBytes(wav, AudioOutputSelfTest.PcmWav(AudioOutputSelfTest.Tone(44100, 2, 4410), 44100, 2));
+                return Wpf.OptionsShell.ApplyNotificationSoundChoice(wav);
+            });
+            ok &= UnreadableCase(sb, UnreadableResetLabel, "Reset failed: the settings could not be saved, so nothing was changed.",
+                (data, scratch) =>
+                {
+                    // Reset writes the Run key once its commit succeeds. A probe proves the store refuses first, so this
+                    // case can never reach the registry, whatever a mutant does to the refusal.
+                    if (data.SetVolume(data.GetVolume() > 0.5f ? 0.25 : 0.75) || data.LastSaveRefusal == null)
+                        return "the probe save was not refused for an unreadable file, so Reset was not run";
+                    return Wpf.OptionsShell.ResetToDefaultSettingsForSelfTest();
+                });
+            ok &= UnreadableCase(sb, UnreadableEggLabel,
+                "Couldn't confirm the requested change to Arrive as an egg for Fixture egg. The current value is on.", (data, scratch) =>
+                {
+                    var pane = new Wpf.CompanionsPaneControl(() => new System.Windows.Forms.Screen[0]);
+                    var box = (System.Windows.Controls.CheckBox)pane.BuildEggArrivalRow("fixture-egg", "Fixture egg", true);
+                    if (box.IsChecked != true) return "the egg box did not start on";
+                    box.IsChecked = false;
+                    return pane.StatusTextForSelfTest;
+                });
+            ok &= UnreadableCase(sb, UnreadableSwitchLabel,
+                "Couldn't confirm the requested change to Breeding for Fixture tick. The current value is on.", (data, scratch) =>
+                {
+                    var pane = new Wpf.CompanionsPaneControl(() => new System.Windows.Forms.Screen[0]);
+                    var rows = new List<Shimeji.TickSettingRow> {
+                        new Shimeji.TickSettingRow { Key = Shimeji.TickTypeSwitches.Breeding, Label = "Breeding", DefaultOn = true } };
+                    var panel = (System.Windows.Controls.Panel)pane.BuildTickSwitchRows("fixture-tick", "Fixture tick", rows);
+                    var box = (System.Windows.Controls.CheckBox)panel.Children[0];
+                    if (box.IsChecked != true) return "the switch did not start on";
+                    box.IsChecked = false;
+                    return pane.StatusTextForSelfTest;
+                });
+            foreach (bool restore in new[] { false, true })
+            {
+                ok &= UnreadableCase(sb, restore ? UnreadableUseRestoreLabel : UnreadableUseLabel,
+                    restore ? "Couldn't apply that companion: Couldn't apply the companion or restore the previous active companion choice."
+                            : "Couldn't apply that companion: Could not save the active companion choice.", (data, scratch) =>
+                    {
+                        const string picked = "fixture-picked";
+                        string path = Path.Combine(scratch, "settings.json");
+                        string folder = Path.Combine(scratch, picked);
+                        Directory.CreateDirectory(folder);
+                        File.WriteAllText(Path.Combine(folder, "animations.xml"), "<animations><header><name>Fixture</name></header></animations>");
+                        byte[] damaged = File.ReadAllBytes(path);
+                        var runtime = new RecordingUsePetRuntime();
+                        if (restore)
+                        {
+                            // The choice is saved first; the file turns unreadable while the runtime refuses, so the restore
+                            // is what is refused.
+                            File.WriteAllBytes(path, UnreadableGood ?? new byte[0]);
+                            runtime.BeforeRefusal = () => File.WriteAllBytes(path, damaged);
+                        }
+                        // As the pane's Use button does it: count the writes, Use, then compose its status line.
+                        int before = data.SaveAttempts;
+                        Options.OpResult used = new Options.CompanionsController(runtime).UsePet(picked);
+                        if (used.Ok) return "the Use succeeded";
+                        return Wpf.CompanionsPaneControl.WithSaveRefusal(
+                            "Couldn't apply that companion: " + Wpf.PaneText.Short(used.Message), data, before);
+                    });
+            }
+            ok &= UnreadableCase(sb, UnreadableDropLabel, FormCompanion.DroppedPetRejected, (data, scratch) =>
+            {
+                // A drop reaches the store through LoadNewXMLFromString's TrySetPetAssets, which needs a running host;
+                // the same write is made here, then the drop's dialog text is composed as Form2_DragDrop composes it.
+                int before = data.SaveAttempts;
+                if (data.TrySetPetAssets("<animations/>", "", "", "")) return "the staged pet was saved";
+                string text = FormCompanion.DroppedPetRejectedText(data, before);
+                // A drop refused before any save (an XML the host rejects) keeps the plain text.
+                string early = FormCompanion.DroppedPetRejectedText(data, data.SaveAttempts);
+                return early == FormCompanion.DroppedPetRejected ? text : "a drop refused before saving showed '" + early + "'";
+            });
+            return ok;
+        }
+
+        // The readable settings bytes UnreadableCase saw before it damaged the file, for a case that restores them.
+        [ThreadStatic] private static byte[] UnreadableGood;
+
+        private static bool UnreadableCase(StringBuilder sb, string label, string generic, Func<LocalData, string, string> drive)
+        {
+            var scratch = Path.Combine(Path.GetTempPath(), "dp-pref-unread-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Combine(scratch, "settings.json");
+            LocalData previous = Program.MyData;
+            string library = AppPaths.LibraryOverrideForSelfTest;
+            byte[] damaged = new UTF8Encoding(false).GetBytes("{ \"schemaVersion\": 2, \"volume\": ");
+            bool ok;
+            try
+            {
+                Directory.CreateDirectory(scratch);
+                AppPaths.LibraryOverrideForSelfTest = scratch;
+                LocalData data = Program.MyData = new LocalData(new AppSettingsStore(path, new string[0]));
+                UnreadableGood = File.ReadAllBytes(path);
+                File.WriteAllBytes(path, damaged);
+                string shown = drive(data, scratch) ?? "(null)";
+                string full = Path.GetFullPath(path);
+                bool stillUnreadable = File.ReadAllBytes(path).AsSpan().SequenceEqual(damaged);
+                ok = Check(sb, label + " (shown '" + shown + "'; file still unreadable " + stillUnreadable + ")",
+                    shown.StartsWith(generic, StringComparison.Ordinal) && shown.Contains(full, StringComparison.Ordinal) && stillUnreadable);
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXC: " + label + ": " + ex.GetType().Name + ": " + ex.Message);
+                ok = false;
+            }
+            finally
+            {
+                UnreadableGood = null;
+                Program.MyData = previous;
+                AppPaths.LibraryOverrideForSelfTest = library;
+                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
+                catch (IOException ex) { sb.AppendLine("EXC: " + label + " cleanup: " + ex.Message); ok = false; }
+                catch (UnauthorizedAccessException ex) { sb.AppendLine("EXC: " + label + " cleanup: " + ex.Message); ok = false; }
+            }
+            return ok;
+        }
+
+        internal const string TraySilentModuleLabel =
+            "tray speech: a saved module that is installed but has no responder is labelled installed and keeps its ID";
+        internal const string TrayAbsentModuleLabel =
+            "tray speech: a saved module that is not installed is labelled not installed and keeps its ID";
+
+        /// <summary>
+        /// N-tray-trigger-speech-installed-01. The tray's Pet Speech submenu labelled a saved module with no responder "not
+        /// installed" whatever the reason, so a loaded module that registers no responder read as not installed. Built as
+        /// the tray builds it (BuildTriggerSpeechOptions without a saved module, then BuildSpeechSourceMenu for the
+        /// all-companions entry), on a private store: a loaded module without a responder, then one that is not loaded.
+        /// Each reads the first item's label and the stored ID after the build.
+        /// </summary>
+        private static bool TraySpeechInstalledCase(StringBuilder sb)
+        {
+            const string silentId = "silent-module", silentName = "Silent Module", absentId = "gone-module";
+            var scratch = Path.Combine(Path.GetTempPath(), "dp-tray-silent-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Combine(scratch, "settings.json");
+            LocalData previous = Program.MyData;
+            LocalData ReadDisk() { return new LocalData(new AppSettingsStore(path, new string[0])); }
+            bool ok = true;
+            try
+            {
+                Directory.CreateDirectory(scratch);
+                LocalData data = Program.MyData = ReadDisk();
+                var responders = new List<KeyValuePair<string, string>> {
+                    new KeyValuePair<string, string>("speaking-module", "Speaking Module") };
+                var loaded = new List<KeyValuePair<string, string>> {
+                    new KeyValuePair<string, string>("speaking-module", "Speaking Module"),
+                    new KeyValuePair<string, string>(silentId, silentName) };
+                List<string> labels;
+                Dictionary<string, string> labelToModule, moduleToLabel;
+                Wpf.OptionsShell.BuildTriggerSpeechOptions(out labels, out labelToModule, out moduleToLabel, null, () => responders, () => loaded);
+                foreach (bool installed in new[] { true, false })
+                {
+                    string id = installed ? silentId : absentId;
+                    if (!data.SetTriggerSpeechModule("", id)) throw new IOException("Could not seed the saved module.");
+                    System.Windows.Forms.ToolStripMenuItem menu =
+                        ContextMenus.BuildSpeechSourceMenuForSelfTest("All companions", "", labels, labelToModule, moduleToLabel, () => loaded);
+                    var first = menu.DropDownItems.Count > 0 ? menu.DropDownItems[0] as System.Windows.Forms.ToolStripMenuItem : null;
+                    string shown = first != null ? first.Text ?? "" : "(none)";
+                    bool marked = first != null && first.Checked && !first.Enabled;
+                    ContextMenus.DisposeItemTree(menu);
+                    string kept = ReadDisk().GetTriggerSpeechModule("");
+                    bool worded = installed
+                        ? shown == silentName + Wpf.OptionsShell.TriggerSpeechSilentSuffix
+                        : shown.StartsWith(absentId + " ", StringComparison.Ordinal) && shown.EndsWith(" not installed", StringComparison.Ordinal);
+                    ok &= Check(sb, (installed ? TraySilentModuleLabel : TrayAbsentModuleLabel) + " (shown '" + shown + "', kept '" + kept + "')",
+                        worded && marked && kept == id);
+                }
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXC: tray speech without a responder: " + ex.GetType().Name + ": " + ex.Message);
+                ok = false;
+            }
+            finally
+            {
+                Program.MyData = previous;
+                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
+                catch (IOException ex) { sb.AppendLine("EXC: tray speech cleanup: " + ex.Message); ok = false; }
+                catch (UnauthorizedAccessException ex) { sb.AppendLine("EXC: tray speech cleanup: " + ex.Message); ok = false; }
+            }
+            return ok;
         }
 
         internal const string CorruptCopyFailsLabel =

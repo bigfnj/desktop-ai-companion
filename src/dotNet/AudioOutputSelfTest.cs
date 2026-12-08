@@ -814,7 +814,7 @@ namespace DesktopAICompanion
         /// WavAudio because the host does not reference ModuleKit (that library ships inside each MODULE).
         /// Keeping the fixture independent also means a bug in that helper cannot make the host's decoder look
         /// correct -- WavAudio is asserted separately in CoreTests.</summary>
-        private static byte[] PcmWav(float[] interleaved, int sampleRate, int channels)
+        internal static byte[] PcmWav(float[] interleaved, int sampleRate, int channels)
         {
             if (interleaved == null) return null;
             int dataBytes = interleaved.Length * 2;
@@ -1174,7 +1174,7 @@ namespace DesktopAICompanion
         }
 
         /// <summary>Interleaved sine, loud enough that a decode failure would not look like success.</summary>
-        private static float[] Tone(int sampleRate, int channels, int frames)
+        internal static float[] Tone(int sampleRate, int channels, int frames)
         {
             var buf = new float[frames * channels];
             for (int f = 0; f < frames; f++)

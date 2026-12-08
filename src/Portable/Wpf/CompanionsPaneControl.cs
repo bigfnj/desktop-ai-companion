@@ -546,8 +546,11 @@ namespace DesktopAICompanion.Wpf
                 var use = new Button { Content = "Use", Width = 48, Margin = new Thickness(0, 0, 5, 0) };
                 use.Click += delegate
                 {
+                    LocalData data = Program.MyData;
+                    int attemptsBefore = data != null ? data.SaveAttempts : 0;
                     OpResult r = _pets.UsePet(addId);
-                    _status.Text = r.Ok ? (row.DisplayName + " is now your companion.") : ("Couldn't apply that companion: " + PaneText.Short(r.Message));
+                    _status.Text = r.Ok ? (row.DisplayName + " is now your companion.")
+                        : WithSaveRefusal("Couldn't apply that companion: " + PaneText.Short(r.Message), data, attemptsBefore);
                     Reload();
                 };
                 btns.Children.Add(use);
@@ -821,11 +824,30 @@ namespace DesktopAICompanion.Wpf
             return line;
         }
 
+        // Each card control calls this right after its setter, on the same thread, so the settings' last refusal is that
+        // setter's: when settings.json could not be read it is named here (N-settings-unreadable-refusal-01).
         private static string UnconfirmedSetting(string setting, string displayName, string current)
         {
-            if (current == null) return "Couldn't save " + setting + " for " + displayName + ".";
-            return "Couldn't confirm the requested change to " + setting + " for " + displayName + ". The current value is " + current + ".";
+            string text = current == null
+                ? "Couldn't save " + setting + " for " + displayName + "."
+                : "Couldn't confirm the requested change to " + setting + " for " + displayName + ". The current value is " + current + ".";
+            LocalData data = Program.MyData;
+            return data != null ? data.DescribeSaveFailure(text) : text;
         }
+
+        /// <summary>
+        /// A failed Use's status line, <paramref name="text"/>, with the settings' refusal after it when settings.json could
+        /// not be read (N-settings-unreadable-refusal-01). After the shortened message, not inside it, so the 200-character
+        /// cut cannot take the file's name. Only a Use that asked the store for a write since
+        /// <paramref name="attemptsBefore"/> can carry one: an older refusal is never borrowed.
+        /// </summary>
+        internal static string WithSaveRefusal(string text, LocalData data, int attemptsBefore)
+        {
+            return data != null && data.SaveAttempts != attemptsBefore ? data.DescribeSaveFailure(text) : text;
+        }
+
+        /// <summary>The pane's status line, for the self-tests that drive a card control without a window.</summary>
+        internal string StatusTextForSelfTest { get { return _status.Text; } }
 
         private static string SavedWithoutReadback(string setting, string displayName)
         {

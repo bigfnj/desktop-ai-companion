@@ -3628,6 +3628,30 @@ Assert-True (
     $buildCardBody -cnotmatch 'max companions reached\?' -and
     $buildCardBody -cnotmatch '"Couldn''t apply that companion\."'
 ) 'the Use and Add buttons show the controller''s reason on failure, not a guess'
+# N-settings-unreadable-refusal-01 (lane setref-1207): a failed Use names an unreadable settings.json. The Use button counts
+# the settings writes BEFORE UsePet and passes its failure line through WithSaveRefusal, whose text
+# --preferences-selection-selftest grades on a real refused write; this grades that the button is wired to it. ORDER is
+# asserted: the count, then UsePet, then the line, so a count taken after the Use (which never sees a refusal) fails here.
+$useCountAt = $buildCardBody.IndexOf('int attemptsBefore = data != null ? data.SaveAttempts : 0;')
+$useCallAt = $buildCardBody.IndexOf('OpResult r = _pets.UsePet(addId);')
+$useLineAt = $buildCardBody.IndexOf('WithSaveRefusal("Couldn''t apply that companion: " + PaneText.Short(r.Message), data, attemptsBefore)')
+Assert-True ($useCountAt -ge 0 -and $useCallAt -gt $useCountAt -and $useLineAt -gt $useCallAt) (
+    'the Use button names an unreadable settings file: it counts the writes before UsePet and its failure line goes through WithSaveRefusal')
+# The same wiring for the two callers whose surface is a MessageBox: the settings window's Apply (ApplyFailureText) and a pet
+# dropped on a companion (DroppedPetRejectedText). Their text is graded by --preferences-selection-selftest; the order of
+# count, call and dialog is asserted here, each from its own comment-stripped method slice.
+$applyCurrentBody = Get-MethodBody $optionsWindowCodeHost 'private void ApplyCurrent()' @("`n        private ", "`n        internal ", "`n        public ", "`n    }")
+$applyCountAt = $applyCurrentBody.IndexOf('int attemptsBefore = data != null ? data.SaveAttempts : 0;')
+$applyCallAt = $applyCurrentBody.IndexOf('try { ok = _current.Apply(); }')
+$applyLineAt = $applyCurrentBody.IndexOf('MessageBox.Show(this, ApplyFailureText(data, attemptsBefore),')
+Assert-True ($applyCountAt -ge 0 -and $applyCallAt -gt $applyCountAt -and $applyLineAt -gt $applyCallAt) (
+    'the settings window''s Apply names an unreadable settings file: it counts the writes before Apply and its dialog text comes from ApplyFailureText')
+$dropBody = Get-MethodBody (Remove-LineComments $formPetSource) 'private void Form2_DragDrop(object sender, DragEventArgs e)' @("`n        private ", "`n        internal ", "`n        public ")
+$dropCountAt = $dropBody.IndexOf('int attemptsBefore = data != null ? data.SaveAttempts : 0;')
+$dropCallAt = $dropBody.IndexOf('if (!Program.Mainthread.LoadNewXMLFromString(candidate, false))')
+$dropLineAt = $dropBody.IndexOf('DroppedPetRejectedText(data, attemptsBefore),')
+Assert-True ($dropCountAt -ge 0 -and $dropCallAt -gt $dropCountAt -and $dropLineAt -gt $dropCallAt) (
+    'a dropped pet whose save is refused names an unreadable settings file: the drop counts the writes before LoadNewXMLFromString and its dialog text comes from DroppedPetRejectedText')
 
 # UninstallPet is contained by the one library rule (RA-315): the last inline copy of the containment F337
 # folded into CompanionProvenance.SafeLibraryDirectory kept accepting what the install and download paths
@@ -10248,10 +10272,10 @@ Assert-True ($rtSurface -cmatch 'if \(covers\(window\)\) return true;\s*\}\s*if 
 $rtActions = Get-MethodBody $modalSource 'private static List<PaneAction> BuildPreferencesActions()' $rtMethodEnd
 $rtBuiltIn = Get-MethodBody $rtActions 'useBuiltIn.InvokeAsync = delegate' @('PaneAction reset =')
 Assert-True ($rtBuiltIn -cmatch 'bool saved = data\.SetNotificationSoundPath\(""\);' -and
-    $rtBuiltIn -cmatch 'if \(!saved \|\| !string\.IsNullOrEmpty\(data\.GetNotificationSoundPath\(\)\)\)\s*return System\.Threading\.Tasks\.Task\.FromResult\(\s*"[^"]*couldn''t be saved;[^"]*"\);') (
+    $rtBuiltIn -cmatch 'if \(!saved \|\| !string\.IsNullOrEmpty\(data\.GetNotificationSoundPath\(\)\)\)\s*return System\.Threading\.Tasks\.Task\.FromResult\(\s*(?:data\.DescribeSaveFailure\(\s*)?"[^"]*couldn''t be saved;[^"]*"\)') (
     'w2-hostrt-a: the built-in sound action reports a refused save even if its readback is already empty')
 $rtSoundChoice = Get-MethodBody $modalSource 'internal static string ApplyNotificationSoundChoice(' $rtMethodEnd
-Assert-True ($rtSoundChoice -cmatch 'bool persisted = data\.SetNotificationSoundPath\(path\);\s*string saved = data\.GetNotificationSoundPath\(\);\s*if \(!persisted \|\| !string\.Equals\(saved, \(path \?\? ""\)\.Trim\(\), StringComparison\.OrdinalIgnoreCase\)\)\s*return "[^"]*couldn''t be saved\.";' ) (
+Assert-True ($rtSoundChoice -cmatch 'bool persisted = data\.SetNotificationSoundPath\(path\);\s*string saved = data\.GetNotificationSoundPath\(\);\s*if \(!persisted \|\| !string\.Equals\(saved, \(path \?\? ""\)\.Trim\(\), StringComparison\.OrdinalIgnoreCase\)\)\s*return (?:data\.DescribeSaveFailure\()?"[^"]*couldn''t be saved\."\)?;' ) (
     'w2-hostrt-a: the notification sound choice reports a refused save even when its normalized path matches')
 Assert-True ($companionsPaneCodeHost -cmatch 'SavePetSound \{ get; set; \} =\s*\(id, enabled\) => Program\.Mainthread != null && Program\.Mainthread\.SetPetSound\(id, enabled\);' -and
     $soundClick -cmatch 'saved = SavePetSound\(addId, wanted\);' -and
@@ -10370,7 +10394,7 @@ Assert-True ($intentChecked -ge 37 -and $intentChecked -eq [regex]::Matches($leg
 ) ('w2-hostrt-a: settings setters mark the fields their apply writes. Mismatches: ' + ($intentBadSetters -join ', '))
 
 $intentUpdate = [regex]::Match($legacyCandidatesCode, '(?ms)^        private bool Update\([^\r\n]*\)\r?\n        \{.*?^        \}').Value
-Assert-True ($intentUpdate -cmatch 'if \(_store\.Save\(_batchBefore, mergeWrites\)\)\s*\{\s*_batchWrites\.Except\(writes\);\s*return true;\s*\}\s*_settings = liveBefore;\s*_batchBefore = pointBefore;\s*return false;'
+Assert-True ($intentUpdate -cmatch 'if \(SaveToStore\(_batchBefore, mergeWrites\)\)\s*\{\s*_batchWrites\.Except\(writes\);\s*return true;\s*\}\s*_settings = liveBefore;\s*_batchBefore = pointBefore;\s*return false;'
 ) 'w2-hostrt-a: a successful write-through retires its matching batch field intent and a refusal preserves it'
 Assert-True ($persistMixBody -cmatch 'if \(!Program\.MyData\.PersistObservedPetMix\(OnScreenMix\(\)\)\)\s*AddDebugInfo' -and
     $persistMixBody -cnotmatch '\bSetPetMix\('

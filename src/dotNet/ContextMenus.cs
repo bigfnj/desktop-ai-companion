@@ -617,6 +617,19 @@ namespace DesktopAICompanion
             foreach (ToolStripItem prior in stale) DisposeItemTree(prior);
         }
 
+        /// <summary>The tray's speech source submenu for --preferences-selection-selftest, with the loaded modules given rather
+        /// than read from the running host (N-tray-trigger-speech-installed-01).</summary>
+        internal static ToolStripMenuItem BuildSpeechSourceMenuForSelfTest(
+            string title,
+            string routingKey,
+            System.Collections.Generic.List<string> labels,
+            System.Collections.Generic.Dictionary<string, string> labelToModule,
+            System.Collections.Generic.Dictionary<string, string> moduleToLabel,
+            Func<IEnumerable<KeyValuePair<string, string>>> loadedModules)
+        {
+            return BuildSpeechSourceMenu(title, routingKey, labels, labelToModule, moduleToLabel, loadedModules);
+        }
+
         /// <summary>One pet's source list, ticked on the effective choice. Clicking writes it live -- the
         /// arbitration reads the preference at fire time, so there is nothing to invalidate.</summary>
         private static ToolStripMenuItem BuildSpeechSourceMenu(
@@ -624,7 +637,8 @@ namespace DesktopAICompanion
             string routingKey,
             System.Collections.Generic.List<string> labels,
             System.Collections.Generic.Dictionary<string, string> labelToModule,
-            System.Collections.Generic.Dictionary<string, string> moduleToLabel)
+            System.Collections.Generic.Dictionary<string, string> moduleToLabel,
+            Func<IEnumerable<KeyValuePair<string, string>>> loadedModules = null)
         {
             var parent = new ToolStripMenuItem { Text = title };
             string current = "";
@@ -649,8 +663,11 @@ namespace DesktopAICompanion
             // A source the user chose and then uninstalled leaves that pet permanently silent, because an
             // explicit choice is a restriction rather than a preference. Say so instead of showing the default
             // as ticked, which would claim behaviour the runtime does not have.
+            // A saved module that is loaded but registered no responder is installed, and is labelled as the Preferences
+            // pane labels it (N-tray-trigger-speech-installed-01); only a module that is not loaded is "not installed".
             if (current.Length > 0 && !moduleToLabel.ContainsKey(current))
             {
+                string loadedName = DesktopAICompanion.Wpf.OptionsShell.LoadedModuleName(current, loadedModules);
                 parent.DropDownItems.Insert(0, new ToolStripSeparator());
                 parent.DropDownItems.Insert(0, new ToolStripMenuItem
                 {
@@ -658,6 +675,8 @@ namespace DesktopAICompanion
                     Enabled = false,
                     Checked = true,
                 });
+                if (loadedName != null)
+                    parent.DropDownItems[0].Text = loadedName + DesktopAICompanion.Wpf.OptionsShell.TriggerSpeechSilentSuffix;
             }
 
             if (parent.DropDownItems.Count == 0)

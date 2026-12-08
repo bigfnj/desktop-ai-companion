@@ -918,7 +918,7 @@ namespace DesktopAICompanion.Wpf
 
         /// <summary>The display name of the loaded module <paramref name="moduleId"/> (its id when it has no name), or null
         /// when no loaded module has that id. <paramref name="loadedModules"/> null reads the running host's modules.</summary>
-        private static string LoadedModuleName(string moduleId, Func<IEnumerable<KeyValuePair<string, string>>> loadedModules)
+        internal static string LoadedModuleName(string moduleId, Func<IEnumerable<KeyValuePair<string, string>>> loadedModules)
         {
             try
             {
@@ -1002,8 +1002,8 @@ namespace DesktopAICompanion.Wpf
                 bool saved = data.SetNotificationSoundPath("");
                 useBuiltIn.ReloadPaneAfter = !wasBuiltIn;
                 if (!saved || !string.IsNullOrEmpty(data.GetNotificationSoundPath()))
-                    return System.Threading.Tasks.Task.FromResult(
-                        "✗ that couldn't be saved; the notification sound is unchanged.");
+                    return System.Threading.Tasks.Task.FromResult(data.DescribeSaveFailure(
+                        "✗ that couldn't be saved; the notification sound is unchanged."));
                 return System.Threading.Tasks.Task.FromResult(wasBuiltIn
                     ? "Using the built-in sound." : "✓ back to the built-in sound.");
             };
@@ -1235,9 +1235,13 @@ namespace DesktopAICompanion.Wpf
             // showing the requested path even though the durable write was refused.
             string saved = data.GetNotificationSoundPath();
             if (!persisted || !string.Equals(saved, (path ?? "").Trim(), StringComparison.OrdinalIgnoreCase))
-                return "✗ that path couldn't be saved.";
+                return data.DescribeSaveFailure("✗ that path couldn't be saved.");
             return "✓ notification sound set: " + DescribeNotificationSound(saved);
         }
+
+        /// <summary>The Reset action's body without its confirmation dialog, for --preferences-selection-selftest, which
+        /// drives it only once a probe save has been refused (N-settings-unreadable-refusal-01).</summary>
+        internal static string ResetToDefaultSettingsForSelfTest() { return ResetToDefaultSettings(); }
 
         /// <summary>Restore the preferences shown on this page to their defaults. Scoped on purpose: the
         /// pet payload (loaded pet XML/images), per-pet sizes/mutes, and the AI Brain module's own settings
@@ -1311,7 +1315,7 @@ namespace DesktopAICompanion.Wpf
                     ready &= data.SetRandomDrop(def.RandomDropEnabled ?? false, def.RandomDropMinutes ?? 15, def.RandomDropJitterMinutes ?? 3);
 
                     if (!ready || !batch.Commit())
-                        return "Reset failed: the settings could not be saved, so nothing was changed.";
+                        return data.DescribeSaveFailure("Reset failed: the settings could not be saved, so nothing was changed.");
                 }
 
                 // RE-APPLIED, exactly as Save does it and for the same reason. Writing the five settings

@@ -24,6 +24,36 @@ namespace DesktopAICompanion
         /// (AppSettingsStore.LastRecoveryNotice); null on an ordinary load.</summary>
         public string SettingsRecoveryNotice { get; private set; }
 
+        /// <summary>
+        /// Why this instance's last durable write refused, naming the file, when settings.json could not be read
+        /// (AppSettingsStore.LastSaveRefusal, N-settings-unreadable-refusal-01); null after a write that succeeded or refused
+        /// for another reason. Set under the same lock as the write, so a caller that reads it right after a setter answered
+        /// false on its own thread reads that setter's reason. Each user-visible caller shows it through
+        /// <see cref="DescribeSaveFailure"/>.
+        /// </summary>
+        public string LastSaveRefusal { get; private set; }
+
+        /// <summary>How many durable writes this instance has asked the store for. A caller that cannot tell whether
+        /// a false came from this store (the settings window's Apply, which also applies module panes) compares it before
+        /// and after.</summary>
+        public int SaveAttempts { get; private set; }
+
+        /// <summary><paramref name="message"/>, followed by <see cref="LastSaveRefusal"/> when there is one.</summary>
+        public string DescribeSaveFailure(string message)
+        {
+            string refusal = LastSaveRefusal;
+            return string.IsNullOrEmpty(refusal) ? message : message + " " + refusal;
+        }
+
+        // Every durable write goes through here, so LastSaveRefusal always describes the latest one.
+        private bool SaveToStore(AppSettingsDocument settings, SettingsWriteIntent writes)
+        {
+            SaveAttempts++;
+            bool saved = _store.Save(settings, writes);
+            LastSaveRefusal = saved ? null : _store.LastSaveRefusal;
+            return saved;
+        }
+
         public LocalData()
             : this(new AppSettingsStore(AppPaths.SettingsFile, BuildLegacyCandidates()))
         {
@@ -984,7 +1014,7 @@ namespace DesktopAICompanion
                 var writes = new SettingsWriteIntent();
                 writes.AddFields(nameof(AppSettingsDocument.Xml), nameof(AppSettingsDocument.Images),
                     nameof(AppSettingsDocument.Icon), nameof(AppSettingsDocument.XmlSource));
-                if (_store.Save(_settings, writes)) return true;
+                if (SaveToStore(_settings, writes)) return true;
                 _settings = before;
                 return false;
             }
@@ -1117,7 +1147,7 @@ namespace DesktopAICompanion
                 _batchDirty = false;
                 _batchAbandoned = false;
                 if (!dirty) return !abandoned;
-                if (commit && !abandoned && _store.Save(_settings, writes)) return true;
+                if (commit && !abandoned && SaveToStore(_settings, writes)) return true;
                 _settings = before;
                 return false;
             }
@@ -1168,7 +1198,7 @@ namespace DesktopAICompanion
                     _settings = _batchBefore;
                     try { if (changed()) apply(); _settings.Normalize(); }
                     finally { _batchBefore = _settings; _settings = live; }
-                    if (_store.Save(_batchBefore, mergeWrites))
+                    if (SaveToStore(_batchBefore, mergeWrites))
                     {
                         _batchWrites.Except(writes);
                         return true;
@@ -1180,7 +1210,7 @@ namespace DesktopAICompanion
                 AppSettingsDocument before = CloneSettings(_settings);
                 if (different) apply();
                 _settings.Normalize();
-                if (_store.Save(_settings, mergeWrites)) return true;
+                if (SaveToStore(_settings, mergeWrites)) return true;
                 _settings = before;
                 return false;
             }
