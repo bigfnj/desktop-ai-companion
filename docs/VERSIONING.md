@@ -45,6 +45,11 @@ types.
 `ModuleInfo.Version`, a string literal in each `modules/<Name>/<Name>Module.cs`. Plain `MAJOR.MINOR.PATCH`,
 independent of the host and of every other module.
 
+The committed-ZIP freshness check reads the literal from the module DLL. It recognizes a directly returned
+`ModuleInfo` initializer or a get-only `Info` auto-property whose constructors each initialize the property
+with the same version. Any other direct call to the `ModuleInfo.Version` setter in that DLL makes the ZIP
+unverifiable, including a write in a helper type or on an unrelated `ModuleInfo` instance.
+
 - **PATCH** — a fix, a UI tidy, or **picking up a change from source-linked code**. That last one is not
   optional and is the most common reason a number moves: a module that source-links the converter engine goes
   stale the moment that engine changes, and `Test-ModulePublishFreshness.ps1` fails CI until it is republished.

@@ -82,6 +82,15 @@ CASES = tuple(
     for edition in ("desktop", "pwsh")
 ) + (
     (
+        "pack-1207: version reader accepts later setters",
+        os.path.join(REPO, "packaging", "ModulePayloadVersion.cs"),
+        b"        if (CountVersionWrites(pe, metadata) != versions.Count)\n"
+        b'            throw new InvalidDataException("ModuleInfo.Version is written outside the recognized Info initializer.");\n',
+        b"",
+        os.path.join(TESTS, "Test-ModulePublishFreshnessRules.ps1"), "desktop",
+        "FRESHNESS_RULES_MODULE_ZIP_VERSION_REASSIGN:",
+    ),
+    (
         "petload r2: accept any NOT RUN as a valid shard verdict",
         os.path.join(REPO, "tools", "agentbroker", "Invoke-MutationShards.ps1"),
         b"        elseif ($row.Groups['outcome'].Value -ceq 'NOT RUN' -and $id -cin $allowedWithheld) {\n            Assert-Fixed ($row.Groups['details'].Value.Contains('DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1')) 'withheld_reason_invalid'\n",
