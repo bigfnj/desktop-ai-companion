@@ -1033,7 +1033,9 @@ namespace DesktopAICompanion.Plugins
         /// <summary>The log line for an answer forgotten (N-modules-revocation-log-early-01). The forget itself is true once
         /// grants.json is written; what it says of the uninstall needs evidence of its own: "was uninstalled" only for an
         /// identity this start removed, "still pending" for one whose line it kept, and nothing either way when it never read
-        /// the marker (null: unreadable, its lease another copy's or not to be had, or unreadable under the lease).</summary>
+        /// the marker (null: unreadable, its lease another copy's or not to be had, or unreadable under the lease). Otherwise
+        /// only what this start saw (round 3, Codex G): a folder-only line names no identity, and the marker's lease is let go
+        /// before the grants sweep, so another copy may mark or remove the id in between; neither is "no uninstall waits".</summary>
         private static string ForgottenLine(string id, UninstallsSeen seen)
         {
             if (seen == null)
@@ -1042,7 +1044,7 @@ namespace DesktopAICompanion.Plugins
                 return "credentials: claude-code-signin answer forgotten for '" + id + "'; its uninstall is still pending, and the next start tries it again";
             if (seen.RemovedNow.Contains(id))
                 return "credentials: claude-code-signin answer forgotten ('" + id + "' was uninstalled)";
-            return "credentials: claude-code-signin answer forgotten for '" + id + "'; no uninstall of it waits any longer";
+            return "credentials: claude-code-signin answer forgotten for '" + id + "'; this start saw no pending uninstall naming this id";
         }
 
         /// <summary>As above, with <paramref name="seen"/>, what this start's removal pass saw of its uninstalls, or null when

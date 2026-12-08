@@ -232,7 +232,8 @@ namespace DesktopAICompanion.Plugins
                 ok &= RevocationLogWaitsForTheTruth(sb);
                 ok &= RevocationLogWithoutTheMarker(sb);
                 ok &= RequeueReplacesTheMarker(sb);
-                ok &= LongFolderUninstallCleanup(sb);
+                ok &= LongFolderUninstallRefusesAForeignRoot(sb, dataRootScratch);
+                ok &= LongFolderUninstallCleanup(sb, dataRootScratch);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
             finally
@@ -6966,8 +6967,8 @@ namespace DesktopAICompanion.Plugins
                 bool removedEarlier = !Directory.Exists(Path.Combine(earlier.Modules, "aibrain")) && !PendingModuleRemovals.IsMarked("aibrain", earlier.Marker);
                 earlier.Log.Clear();
                 earlier.Start();
-                const string noLonger = "credentials: claude-code-signin answer forgotten for 'aibrain'; no uninstall of it waits any longer";
-                ok &= Check(sb, "modfix-revlog: CONTROL a start that read the marker with no line left for an id removed earlier says no uninstall of it waits (granted " +
+                const string noLonger = "credentials: claude-code-signin answer forgotten for 'aibrain'; this start saw no pending uninstall naming this id";
+                ok &= Check(sb, "modfix-revlog: CONTROL a start that read the marker with no line left for an id removed earlier says only that it saw no pending uninstall naming the id (granted " +
                     grantedEarlier + ", removed earlier " + removedEarlier + "; " + string.Join(" / ", earlier.Log) + ")",
                     grantedEarlier && removedEarlier && earlier.Log.FindAll(line => line == noLonger).Count == 1 &&
                     !earlier.Log.Exists(line => line.StartsWith("credentials: claude-code-signin answer forgotten", StringComparison.Ordinal) && line != noLonger) &&
@@ -7083,8 +7084,15 @@ namespace DesktopAICompanion.Plugins
         /// same module installed again under its short folder, admitted again, with a setting saved the same way, keeps it
         /// through a further start. CONTROL: a 244-character folder's ".superseded" sibling (255 characters) is still deleted.
         /// </summary>
-        private static bool LongFolderUninstallCleanup(StringBuilder sb)
+        private static bool LongFolderUninstallCleanup(StringBuilder sb, string expectedDataRoot)
         {
+            // THE DATA ROOT FIRST (round 3, Codex G): the removals below delete settings under AppPaths.DataRoot, which a
+            // process that touched AppPaths before this self-test bound elsewhere. Checked against the root this run made
+            // before anything is created or deleted; a mismatch fails here by name and the case does nothing else.
+            bool own = AppPaths.IsDataRootOverridden && SamePath(AppPaths.DataRoot, expectedDataRoot);
+            if (!Check(sb, "modfix-longname: the data root this case deletes under is the scratch root this run made, checked before anything is created or deleted (expected " +
+                    (expectedDataRoot ?? "none") + ", data root " + AppPaths.DataRoot + ")", own))
+                return false;
             string root = SelfTestScratch.Create("modfix-longname");
             bool ok = true;
             try
@@ -7169,6 +7177,22 @@ namespace DesktopAICompanion.Plugins
                     sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
             }
             return ok;
+        }
+
+        /// <summary>WITNESS for the data-root check above (round 3): the same case handed a root this run did not make fails
+        /// that check by name and stops there, so it makes, admits, saves and removes nothing. Its lines go to a buffer of
+        /// its own, read here, so the refusal it is meant to produce is not a FAIL of this run.</summary>
+        private static bool LongFolderUninstallRefusesAForeignRoot(StringBuilder sb, string expectedDataRoot)
+        {
+            var inner = new StringBuilder();
+            bool ran;
+            try { ran = LongFolderUninstallCleanup(inner, (expectedDataRoot ?? "") + "-not-this-run"); }
+            catch (Exception ex) { ran = true; inner.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
+            string[] lines = inner.ToString().Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            return Check(sb, "modfix-longname: WITNESS a root this run did not make fails the data-root check by name and the case does nothing else (returned " +
+                // The inner verdict words are spelled out, so no "FAIL: " sits inside this run's own report as text.
+                ran + ", lines " + lines.Length + ": " + string.Join(" / ", lines).Replace("FAIL: ", "failed: ").Replace("PASS: ", "passed: ") + ")",
+                !ran && lines.Length == 1 && lines[0].StartsWith("FAIL: modfix-longname: the data root this case deletes under is the scratch root this run made", StringComparison.Ordinal));
         }
 
         /// <summary>The id the REAL loader admits the module in <paramref name="folder"/> under, through a CompanionHost of its

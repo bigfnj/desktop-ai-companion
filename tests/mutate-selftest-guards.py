@@ -41968,16 +41968,16 @@ CASES += (
       "modfix-revlog: (b) a start whose removal marker lease another holder has",
       "modfix-revlog: (c) a start whose removal marker lease cannot be had",
       "modfix-revlog: (d) a start whose removal marker turns unreadable under its lease")),
-    # The identities of the lines kept for the next start are not told as pending, so a failed removal's forget says no
-    # uninstall of it waits any longer.
+    # The identities of the lines kept for the next start are not told as pending, so a failed removal's forget says only
+    # that this start saw no pending uninstall naming it.
     ("modfix-1207: r4 N-modules-revocation-log-early-01: a line kept for the next start is not told as pending",
      PENDING_REMOVALS,
      b'                if (keptIdentity != null) seen.Pending.Add(keptIdentity);\n',
      b'',
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      "modfix-revlog: a start whose removal failed after the revocation was recorded logs the uninstall as still pending"),
-    # The identities removed this start are not told as uninstalled, so a healthy removal's forget says only that no
-    # uninstall of it waits.
+    # The identities removed this start are not told as uninstalled, so a healthy removal's forget says only that this
+    # start saw no pending uninstall naming it.
     ("modfix-1207: r4 N-modules-revocation-log-early-01: a removal done this start is not told as uninstalled",
      PENDING_REMOVALS,
      b'                if (seen != null) seen.RemovedNow.UnionWith(removedNow);   // each identity whose folder went this start\n',
@@ -41987,7 +41987,7 @@ CASES += (
     # A forget for an id this start neither kept nor removed claims it was uninstalled, as round 1 did for every id.
     ("modfix-1207: r4 N-modules-revocation-log-early-01: a forget for an id this start neither kept nor removed says it was uninstalled",
      MODFIX_CREDENTIALS,
-     b'            return "credentials: claude-code-signin answer forgotten for \'" + id + "\'; no uninstall of it waits any longer";\n',
+     b'            return "credentials: claude-code-signin answer forgotten for \'" + id + "\'; this start saw no pending uninstall naming this id";\n',
      b'            return "credentials: claude-code-signin answer forgotten (\'" + id + "\' was uninstalled)";\n',
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      "modfix-revlog: CONTROL a start that read the marker with no line left for an id removed earlier"),
@@ -42019,6 +42019,28 @@ CASES += (
       "modfix-consent: the update question for a catalog entry declaring two unknown permissions is exactly",
       "modfix-consent: the reinstall question for a catalog entry declaring one unknown permission is exactly",
       "modfix-consent: the reinstall question for a catalog entry declaring two unknown permissions is exactly")),
+)
+
+# Fifth batch, round 3 (the lead, 5:28 am 2026-12-08, after Codex G's delta read), named "modfix-1207: r5 ..." so
+# --only="modfix-1207: r5 " runs these alone. N-modules-long-folder-suffix-01 (b): the long-folder case checks the data
+# root it deletes under against the root this run made, before it creates or deletes anything.
+CASES += (
+    # The check takes any overridden root again, so the case handed a root this run did not make carries on.
+    ("modfix-1207: r5 N-modules-long-folder-suffix-01 (b): the long-folder case takes any overridden data root",
+     MODULE_HOST_SELFTEST,
+     b'            bool own = AppPaths.IsDataRootOverridden && SamePath(AppPaths.DataRoot, expectedDataRoot);\n',
+     b'            bool own = AppPaths.IsDataRootOverridden;\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "modfix-longname: WITNESS a root this run did not make fails the data-root check"),
+    # The check is still made and still fails by name, but the case no longer stops at it.
+    ("modfix-1207: r5 N-modules-long-folder-suffix-01 (b): the long-folder case carries on past a failed data-root check",
+     MODULE_HOST_SELFTEST,
+     b'                    (expectedDataRoot ?? "none") + ", data root " + AppPaths.DataRoot + ")", own))\n'
+     b'                return false;\n',
+     b'                    (expectedDataRoot ?? "none") + ", data root " + AppPaths.DataRoot + ")", own))\n'
+     b'                { }\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "modfix-longname: WITNESS a root this run did not make fails the data-root check"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
