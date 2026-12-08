@@ -1923,8 +1923,10 @@ namespace DesktopAICompanion
                 string recovery = Path.Combine(directory, name);
                 File.Copy(_filePath, recovery, false);
                 copied = recovery;
-                File.Delete(_filePath);
+                // Named as soon as the copy exists, so a delete that fails still leaves the copy named
+                // (N-settings-recovery-file-unset-01).
                 LastRecoveryFile = recovery;
+                File.Delete(_filePath);
             }
             catch
             {

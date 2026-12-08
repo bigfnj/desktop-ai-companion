@@ -435,6 +435,9 @@ namespace DesktopAICompanion.Wpf
             // Apply posts all three labels, including fallbacks for unavailable choices. Compare against
             // this pane's display snapshot even if the tray has since changed the same LocalData object.
             string shownSpeaker = null, shownModule = null, shownDevice = null;
+            // Run at startup, as Load showed it. The Run-key value is shared by every copy of the app, so an Apply that
+            // leaves the box as shown leaves the value alone (N-settings-run-at-startup-redirect-01).
+            bool? shownStartup = null;
 
             return new OptionsPane
             {
@@ -539,7 +542,9 @@ namespace DesktopAICompanion.Wpf
                             ? curName
                             : (deviceNames.Count > 0 ? deviceNames[0] : "");
                     }
-                    d["runAtStartup"] = StartupRegistration.IsEnabled() ? "true" : "false";
+                    bool startupRegistered = StartupRegistration.IsEnabled();
+                    shownStartup = startupRegistered;
+                    d["runAtStartup"] = startupRegistered ? "true" : "false";
                     if (data != null)
                     {
                         d["randomDrop"] = data.GetRandomDropEnabled() ? "true" : "false";
@@ -593,10 +598,15 @@ namespace DesktopAICompanion.Wpf
                     // the store's own result must keep meaning what the "could not be saved" dialog says. The
                     // refusal is said in its own words below, after the store has been written.
                     bool startupOk = true;
-                    if (values.TryGetValue("runAtStartup", out s) && bool.TryParse(s, out b))
+                    // Only a box changed from what Load showed is written: another copy may have registered or removed
+                    // the shared value since, and an untouched box must not undo that.
+                    if (values.TryGetValue("runAtStartup", out s) && bool.TryParse(s, out b) && b != shownStartup)
                     {
                         StartupRegistration.Set(b);
                         startupOk = StartupRegistration.IsEnabled() == b;
+                        // The registry is not the store: a write that read back is the new baseline even if the batch
+                        // below fails, so unticking after that Apply is still a change.
+                        if (startupOk) shownStartup = b;
                     }
                     // ONE durable write for the whole page (F361). Each setter below used to write the full
                     // 1.17 MB document on its own, 22 times per Apply. Inside the batch the setters apply in

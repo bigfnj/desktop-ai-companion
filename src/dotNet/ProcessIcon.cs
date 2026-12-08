@@ -527,7 +527,19 @@ namespace DesktopAICompanion
             StartUp main = Program.Mainthread;
             if (main == null)
             {
-                Application.Exit();
+                // Before Program publishes Mainthread no KillSheeps follows, so the icon removes itself here, which
+                // also refuses the queued startup notice the presence timer would flush (N-startup-early-close-balloon-01).
+                // A tray handler can already have Settings or About open under a nested pump; it is closed, and the
+                // loop is ended whatever either step throws.
+                try { Dispose(); }
+                catch (Exception ex)
+                {
+                    StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.error,
+                        "orderly exit: tray icon removal failed: " + ex.GetType().Name);
+                }
+                try { Wpf.OptionsShell.CloseOpenWindow(); }
+                catch { }
+                finally { Application.Exit(); }
                 return;
             }
             // The same call ContextMenus.Exit_Click makes. KillSheeps disposes the tray icon as its

@@ -1065,14 +1065,9 @@ namespace DesktopAICompanion
                     // ...and a symlink too, where the OS allows one to be made. No SKIP either way: the
                     // junction above already covers the property, so this is an extra rather than the
                     // only coverage, and a check that vanishes on some machines is not a check.
-                    string linkPath = Path.Combine(revealRoot, "shortcut.log");
-                    bool linkMade = false;
-                    try { File.CreateSymbolicLink(linkPath, outsideFile); linkMade = true; } catch { }
-                    ok &= Check(sb, linkMade
-                            ? "RevealsPath refuses a symlink inside the root whose target is outside it"
-                            : "RevealsPath refuses a symlink (DEGRADED: this account cannot create one, junction case covered it)",
-                        !linkMade
-                        || DesktopAICompanion.Wpf.PaneView.ResolveRevealTarget(linkPath, revealRoot, out refusal) == null);
+                    int symlinkLegRunsBefore = symlinkLegRuns;
+                    ok &= RevealSymlinkLeg(sb, revealRoot, outsideFile);
+                    ok &= RevealSymlinkLegWitness(sb, revealRoot, outsideFile, symlinkLegRunsBefore);
 
                     // The ROOT reached through a junction (F376). The escape check above compares the
                     // FILE's resolved path against the root, so the root has to be resolved the same way:
@@ -1857,6 +1852,74 @@ namespace DesktopAICompanion
         }
 
         private static bool Check(StringBuilder sb, string name, bool cond) { sb.AppendLine((cond ? "PASS: " : "FAIL: ") + name); return cond; }
+
+        internal const string SymlinkLegCheck = "RevealsPath refuses a symlink inside the root whose target is outside it";
+        internal const string SymlinkLegDegradedLine =
+            "NOTE: DEGRADED: RevealsPath symlink leg: this account cannot create a symbolic link, so only the junction case covered a reparse point inside the root";
+        internal const string SymlinkLegWitnessLabel =
+            "RevealsPath symlink leg: a run that cannot create a symbolic link says so on a line of its own that the self-test runner counts, and claims no pass";
+        // ERROR_PRIVILEGE_NOT_HELD (1314) as the HRESULT .NET puts on the IOException: no Developer Mode and not elevated.
+        private const int ErrorPrivilegeNotHeld = unchecked((int)0x80070522);
+        // The witness's seam: the failure the link's creation is made to throw instead of creating it. Null in the app.
+        [ThreadStatic] private static Exception symlinkFailureForSelfTest;
+        // How many times the leg ran, so the witness can tell the real run went through it.
+        private static int symlinkLegRuns;
+
+        /// <summary>N-ci-wpf-inline-degraded-01 (setstart-1208). The symlink leg of the RevealsPath checks: a symlink inside the
+        /// root whose target is outside it is refused.</summary>
+        private static bool RevealSymlinkLeg(StringBuilder sb, string revealRoot, string outsideFile)
+        {
+            symlinkLegRuns++;
+            string linkPath = Path.Combine(revealRoot, "shortcut.log");
+            string refusal;
+            try
+            {
+                if (symlinkFailureForSelfTest != null) throw symlinkFailureForSelfTest;
+                File.CreateSymbolicLink(linkPath, outsideFile);
+            }
+            catch (IOException ex) when (ex.HResult == ErrorPrivilegeNotHeld)
+            {
+                // Only the missing privilege is a degraded run, said on a line of its own that the runner counts and
+                // that claims no pass; the junction case above still covered a reparse point inside the root.
+                sb.AppendLine(SymlinkLegDegradedLine);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                return Check(sb, SymlinkLegCheck + " (the link could not be made: " + ex.GetType().Name + " 0x" +
+                    ex.HResult.ToString("X8") + ": " + ex.Message + ")", false);
+            }
+            return Check(sb, SymlinkLegCheck,
+                DesktopAICompanion.Wpf.PaneView.ResolveRevealTarget(linkPath, revealRoot, out refusal) == null);
+        }
+
+        /// <summary>The leg's witness, right after the real run: that run went through the leg, and the leg, made to meet the
+        /// missing privilege, writes exactly one line, the one the self-test runner counts as degraded (its pattern, written
+        /// here), and no pass; made to meet any other failure, it writes a failure and no degraded line.</summary>
+        private static bool RevealSymlinkLegWitness(StringBuilder sb, string revealRoot, string outsideFile, int runsBefore)
+        {
+            bool realRun = symlinkLegRuns == runsBefore + 1;
+            var degraded = new StringBuilder();
+            var other = new StringBuilder();
+            bool degradedResult, otherResult;
+            try
+            {
+                symlinkFailureForSelfTest = new IOException("fixture: a required privilege is not held by the client", ErrorPrivilegeNotHeld);
+                degradedResult = RevealSymlinkLeg(degraded, revealRoot, outsideFile);
+                symlinkFailureForSelfTest = new UnauthorizedAccessException("fixture: access is denied");
+                otherResult = RevealSymlinkLeg(other, revealRoot, outsideFile);
+            }
+            finally { symlinkFailureForSelfTest = null; }
+            string[] lines = degraded.ToString().Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+            bool counted = lines.Length == 1 && lines[0] == SymlinkLegDegradedLine &&
+                System.Text.RegularExpressions.Regex.IsMatch(lines[0], @"^\s*(\[[^\]]*\]\s*)?(NOTE:\s*)?DEGRADED:");
+            string otherText = other.ToString();
+            bool otherFails = !otherResult && otherText.StartsWith("FAIL: " + SymlinkLegCheck, StringComparison.Ordinal) &&
+                !otherText.Contains("DEGRADED") && !otherText.Contains("PASS");
+            return Check(sb, SymlinkLegWitnessLabel + " (real run through the leg " + realRun + "; privilege missing: returned " +
+                degradedResult + ", wrote [" + string.Join(" | ", lines) + "]; another failure: returned " + otherResult + ", wrote [" +
+                otherText.Trim() + "])", realRun && degradedResult && counted && otherFails);
+        }
 
         /// <summary>What a failing pixel check adds to its line when a render it read came back blank: it names the state,
         /// so a gate run from a disconnected or minimized session reads as that and not as a host regression.</summary>

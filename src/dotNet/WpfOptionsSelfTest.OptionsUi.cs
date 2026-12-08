@@ -151,6 +151,8 @@ namespace DesktopAICompanion
 
         /// <summary>Deletes a parent ClaimStartupParent created (null: nothing was claimed, so nothing is deleted) and
         /// says if any of it is left, as a check failure.</summary>
+        // The whole tree goes because the self-test is the sole writer of its own fresh GUID-named branded parent (marathon
+        // row 732): the claim's REG_CREATED_NEW_KEY receipt says this run created it, and nothing else writes under that name.
         private static bool ReleaseStartupParent(StringBuilder sb, string claimed)
         {
             if (claimed == null) return true;
@@ -189,6 +191,11 @@ namespace DesktopAICompanion
             ok &= StartupGuardControl(sb, StartupReadbackFaultControlLabel, runKey, fault: "readback");
             ok &= StartupGuardControl(sb, StartupRestoreFaultControlLabel, runKey, fault: "restore");
             ok &= StartupGuardControl(sb, StartupOwnershipControlLabel, runKey, preExisting: true);
+            // setstart-1208 A7: each in a wrapper, so a control that throws fails its own label and no other.
+            ok &= ContainedGuardControl(sb, StartupForeignControlLabel,
+                () => StartupGuardControl(sb, StartupForeignControlLabel, runKey, foreignOccupant: true));
+            ok &= ContainedGuardControl(sb, StartupReadFaultControlLabel,
+                () => StartupGuardControl(sb, StartupReadFaultControlLabel, runKey, preExisting: true, readFault: "parent"));
             // The case-level check: an identity case handed a key that is not the run-wide redirect refuses before it seeds.
             var inner = new StringBuilder();
             bool ran = LoadedModuleIdentityCase(inner, IdentityKind.ChangedId, never);
@@ -199,20 +206,75 @@ namespace DesktopAICompanion
             return ok;
         }
 
+        internal const string StartupForeignControlLabel =
+            "startup guard control: a branded parent another owner creates after the absence check is left to that owner and runs no case";
+        internal const string StartupReadFaultControlLabel =
+            "startup guard control: a read that throws after the run is a failure naming the read, and the control's own parent is still deleted";
+
+        private static bool ContainedGuardControl(StringBuilder sb, string label, Func<bool> control)
+        {
+            try { return control(); }
+            catch (Exception ex) { return Check(sb, label + " (escaped the control: " + ex.GetType().Name + ": " + ex.Message + ")", false); }
+        }
+
+        // The control's own claim, made the way ClaimStartupParent makes the guard's: one RegCreateKeyEx, kept only when Windows
+        // says this call created the key. That disposition is the receipt the control's cleanup deletes by (setstart-1208, A7).
+        private static bool ClaimControlParent(string parent)
+        {
+            if (!IsSelfTestParentName(parent)) return false;
+            IntPtr key;
+            int disposition;
+            if (RegCreateKeyEx(Microsoft.Win32.Registry.CurrentUser.Handle, parent, 0, null, 0, KeyWrite, IntPtr.Zero,
+                    out key, out disposition) != 0) return false;
+            RegCloseKey(key);
+            return disposition == RegCreatedNewKey;
+        }
+
+        private static void StartupReadFault(string readFault, string step)
+        {
+            if (readFault == step) throw new InvalidOperationException("injected " + step + " read fault (startup guard control)");
+        }
+
+        // A read after the run: a throw is this control's failure, naming the read, and never skips the cleanup.
+        private static string StartupControlRead(string failures, string readFault, string step, Action read)
+        {
+            try
+            {
+                StartupReadFault(readFault, step);
+                read();
+                return failures;
+            }
+            catch (Exception ex) { return (failures == null ? "" : failures + "; ") + "the " + step + " read threw " + ex.GetType().Name + ": " + ex.Message; }
+        }
+
         private static bool StartupGuardControl(StringBuilder sb, string label, string runKey, string inherited = null,
-            bool omitSet = false, string fault = null, bool preExisting = false)
+            bool omitSet = false, string fault = null, bool preExisting = false, bool foreignOccupant = false, string readFault = null)
         {
             string parent = SelfTestRegistryParentPrefix + Guid.NewGuid().ToString("N");
             var inner = new StringBuilder();
-            bool result = false, entered = false;
-            string threw = null, after = null;
+            bool result = false, entered = false, owned = false, foreignReceipt = false, parentLeft = false, cleaned = true, unownedLeft = false;
+            string threw = null, after = null, sentinel = null, readFailure = null, cleanupFailure = null;
             using (var existing = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false))
                 if (existing != null) return Check(sb, label + " (not run: its fresh parent HKCU\\" + parent + " already exists)", false);
             try
             {
+                // The control's sentinel parent is claimed, never created-or-opened: a key that is already there is not this
+                // control's, so it runs nothing and deletes nothing.
                 if (preExisting)
+                {
+                    owned = ClaimControlParent(parent);
+                    if (!owned) throw new InvalidOperationException("HKCU\\" + parent + " was not created by this control");
                     using (var made = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(parent + @"\SelfTest\Run"))
                         made.SetValue("sentinel", "kept");
+                }
+                // The seam: another owner creates the parent between the absence check and the run, with its own receipt.
+                if (foreignOccupant)
+                {
+                    foreignReceipt = ClaimControlParent(parent);
+                    if (foreignReceipt)
+                        using (var made = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(parent + @"\SelfTest\Run"))
+                            made.SetValue("sentinel", "foreign");
+                }
                 if (inherited != null) Environment.SetEnvironmentVariable(StartupTestKeyVariable, inherited);
                 startupParentForSelfTest = parent;
                 omitStartupSetForSelfTest = omitSet;
@@ -228,28 +290,175 @@ namespace DesktopAICompanion
                 after = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
                 Environment.SetEnvironmentVariable(StartupTestKeyVariable, runKey);
             }
-            bool parentLeft;
-            string sentinel = null;
-            using (var left = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) parentLeft = left != null;
-            using (var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent + @"\SelfTest\Run", false))
-                if (run != null) sentinel = run.GetValue("sentinel") as string;
-            // The parent was absent when this control began, so whatever is there now this control or its guard made.
-            bool cleaned = true;
             try
             {
-                Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);
-                using (var gone = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) cleaned = gone == null;
+                readFailure = StartupControlRead(readFailure, readFault, "parent", () => {
+                    using (var left = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) parentLeft = left != null; });
+                readFailure = StartupControlRead(readFailure, readFault, "sentinel", () => {
+                    using (var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent + @"\SelfTest\Run", false))
+                        if (run != null) sentinel = run.GetValue("sentinel") as string; });
             }
-            catch (Exception) { cleaned = false; }
+            finally
+            {
+                // Only a parent this control holds a receipt for is deleted, and the guard releases its own claim. A parent
+                // still here with no receipt is another owner's: it is named in the line below and left.
+                try
+                {
+                    if (owned)
+                    {
+                        Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);
+                        using (var gone = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) cleaned = gone == null;
+                    }
+                    else
+                        using (var unowned = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) unownedLeft = unowned != null;
+                }
+                catch (Exception ex) { cleaned = false; cleanupFailure = ex.GetType().Name + ": " + ex.Message; }
+            }
+            // The other owner, after the control's cleanup: its sentinel is still there, and it removes its parent by its receipt.
+            bool foreignKept = false, foreignRemoved = true;
+            if (foreignReceipt)
+            {
+                using (var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent + @"\SelfTest\Run", false))
+                    foreignKept = run != null && run.GetValue("sentinel") as string == "foreign";
+                try
+                {
+                    Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);
+                    using (var gone = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) foreignRemoved = gone == null;
+                }
+                catch (Exception) { foreignRemoved = false; }
+            }
             string text = inner.ToString();
-            bool expected = !result && threw == null;
+            bool expected = !result && threw == null && cleaned && cleanupFailure == null && unownedLeft == foreignOccupant &&
+                (readFault == null ? readFailure == null : readFailure != null && readFailure.Contains("the " + readFault + " read threw"));
             if (inherited != null) expected &= !entered && after == inherited && !parentLeft && text.Contains("FAIL: startup guard control run ('");
             else if (fault == "readback") expected &= !entered && after == runKey && !parentLeft && text.Contains("injected readback fault");
             else if (fault == "restore") expected &= entered && after == parent + @"\SelfTest\Run" && !parentLeft && text.Contains(StartupRestoreLabel);
-            else if (preExisting) expected &= !entered && after == runKey && sentinel == "kept" && text.Contains("already existed and is left intact");
+            else if (foreignOccupant) expected &= foreignReceipt && !owned && !entered && after == runKey && sentinel == "foreign" &&
+                foreignKept && foreignRemoved && text.Contains("already existed and is left intact");
+            else if (preExisting) expected &= owned && !entered && after == runKey && sentinel == "kept" && text.Contains("already existed and is left intact");
             return Check(sb, label + " (result " + result + ", entered " + entered + ", threw " + (threw ?? "nothing") + ", redirect after '" +
-                after + "', parent left " + parentLeft + ", sentinel '" + (sentinel ?? "(none)") + "', control cleanup " + cleaned + ")",
-                expected && cleaned);
+                after + "', parent left " + parentLeft + ", sentinel '" + (sentinel ?? "(none)") + "', receipt " + owned +
+                ", unowned parent left " + unownedLeft + (foreignReceipt ? ", other owner's sentinel kept " + foreignKept + ", removed by its owner " + foreignRemoved : "") +
+                ", read failure '" + (readFailure ?? "none") + "', control cleanup " + cleaned + (cleanupFailure != null ? " (" + cleanupFailure + ")" : "") + ")",
+                expected);
+        }
+
+        internal const string StartupKeepsOtherLabel =
+            "run at startup: an Apply that changes only the volume keeps another copy's registration";
+        internal const string StartupNoRestoreLabel =
+            "run at startup: an Apply that changes only the volume does not put back a registration another copy removed";
+        internal const string StartupKeepsAddedLabel =
+            "run at startup: an Apply that changes only the volume keeps a registration another copy added after Load";
+        internal const string StartupUntickLabel = "run at startup: unticking and applying removes the registration";
+        internal const string StartupTickLabel = "run at startup: ticking and applying registers this copy's executable";
+        internal const string StartupFailedSaveLabel =
+            "run at startup: after an Apply whose registry write held but whose settings save failed, unticking and applying removes the registration";
+
+        private enum StartupApplyKind { KeepsOther, NoRestore, KeepsAdded, Untick, Tick, FailedSave }
+
+        // N-settings-run-at-startup-redirect-01 (setstart-1208). Every Apply posts every field, so the Run-key value (shared by
+        // every copy of the app) was rewritten to this copy, or removed, on an Apply that never touched the box.
+        private static bool RunAtStartupApplyCases(StringBuilder sb, string expectedRunKey)
+        {
+            bool ok = RunAtStartupApplyCase(sb, StartupApplyKind.KeepsOther, expectedRunKey);
+            ok &= RunAtStartupApplyCase(sb, StartupApplyKind.NoRestore, expectedRunKey);
+            ok &= RunAtStartupApplyCase(sb, StartupApplyKind.KeepsAdded, expectedRunKey);
+            ok &= RunAtStartupApplyCase(sb, StartupApplyKind.Untick, expectedRunKey);
+            ok &= RunAtStartupApplyCase(sb, StartupApplyKind.Tick, expectedRunKey);
+            ok &= RunAtStartupApplyCase(sb, StartupApplyKind.FailedSave, expectedRunKey);
+            return ok;
+        }
+
+        /// <summary>One case on its own private store and its own claimed scratch key (refused unless the run-wide redirect is
+        /// exactly this run's key). The pane posts every field Load returned except Info fields, as Apply does. The run-wide
+        /// key must hold no value at the end, so a case whose own redirect was lost would show here.</summary>
+        private static bool RunAtStartupApplyCase(StringBuilder sb, StartupApplyKind kind, string expectedRunKey)
+        {
+            const string other = @"""C:\fixture\other-copy\DesktopAICompanion.exe""";
+            string label = kind == StartupApplyKind.KeepsOther ? StartupKeepsOtherLabel
+                : kind == StartupApplyKind.NoRestore ? StartupNoRestoreLabel
+                : kind == StartupApplyKind.KeepsAdded ? StartupKeepsAddedLabel
+                : kind == StartupApplyKind.Untick ? StartupUntickLabel
+                : kind == StartupApplyKind.Tick ? StartupTickLabel : StartupFailedSaveLabel;
+            string runWide = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
+            if (!StartupRedirectIsExactly(runWide, expectedRunKey))
+                return Check(sb, label + " (not run: the run-wide startup redirect is not this run's key)", false);
+            var scratch = Path.Combine(Path.GetTempPath(), "dp-pref-startup-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Combine(scratch, "settings.json");
+            LocalData previous = Program.MyData;
+            string library = AppPaths.LibraryOverrideForSelfTest;
+            string detail = "(not run)";
+            bool ok = false, passed = false;
+            try
+            {
+                Directory.CreateDirectory(scratch);
+                AppPaths.LibraryOverrideForSelfTest = scratch;
+                LocalData data = Program.MyData = new LocalData(new AppSettingsStore(path, new string[0]));
+                if (!data.SetVolume(0.5)) throw new IOException("Could not write the case's settings.");
+                ok = RunWithStartupRedirect(sb, "startup isolation guard: the run-at-startup case's own claimed scratch key is in effect before it seeds", ownRunKey =>
+                {
+                    string Value()
+                    {
+                        using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(ownRunKey, false))
+                            return key == null ? null : key.GetValue(StartupRegistration.ValueName) as string;
+                    }
+                    void Seed(string seed)
+                    {
+                        using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ownRunKey))
+                        {
+                            if (seed == null) key.DeleteValue(StartupRegistration.ValueName, false);
+                            else key.SetValue(StartupRegistration.ValueName, seed);
+                        }
+                    }
+                    bool seeded = kind == StartupApplyKind.KeepsOther || kind == StartupApplyKind.NoRestore || kind == StartupApplyKind.Untick;
+                    Seed(seeded ? other : null);
+                    var pane = Wpf.OptionsShell.BuildPreferencesPane(new KeyValuePair<string, string>[0],
+                        () => new List<KeyValuePair<string, string>>(), null, () => new List<CompanionCountEntry>());
+                    IReadOnlyDictionary<string, string> shown = pane.Load();
+                    var info = new HashSet<string>(pane.Schema.Where(f => f.Kind == SettingKind.Info).Select(f => f.Id));
+                    var post = shown.Where(p => !info.Contains(p.Key)).ToDictionary(p => p.Key, p => p.Value);
+                    string shownStartup = shown.TryGetValue("runAtStartup", out string s) ? s : "(absent)";
+                    post["volume"] = shown["volume"] == "3" ? "4" : "3";
+                    if (kind == StartupApplyKind.NoRestore) Seed(null);         // another copy unregistered after Load
+                    if (kind == StartupApplyKind.KeepsAdded) Seed(other);       // another copy registered after Load
+                    if (kind == StartupApplyKind.Untick) post["runAtStartup"] = "false";
+                    if (kind == StartupApplyKind.Tick || kind == StartupApplyKind.FailedSave) post["runAtStartup"] = "true";
+                    bool applied, firstApplied = true, firstValueHeld = true;
+                    if (kind == StartupApplyKind.FailedSave)
+                    {
+                        // The settings file is held open without write or delete sharing, so the JSON save fails while the
+                        // registry write before it holds; then the lock is released and the box is unticked and applied again.
+                        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                            firstApplied = pane.Save(post);
+                        firstValueHeld = Value() != null;
+                        post["runAtStartup"] = "false";
+                    }
+                    applied = pane.Save(post);
+                    string value = Value();
+                    string mine = "\"" + System.Windows.Forms.Application.ExecutablePath + "\"";
+                    bool expectedValue = kind == StartupApplyKind.KeepsOther || kind == StartupApplyKind.KeepsAdded ? value == other
+                        : kind == StartupApplyKind.Tick ? value == mine : value == null;
+                    detail = "(Load showed '" + shownStartup + "', Apply " + applied +
+                        (kind == StartupApplyKind.FailedSave ? ", first Apply " + firstApplied + " with the registry value " + (firstValueHeld ? "written" : "absent") : "") +
+                        ", the case's key now holds " + (value ?? "no value") + ")";
+                    passed = applied && expectedValue && shownStartup == (seeded ? "true" : "false") &&
+                        (kind != StartupApplyKind.FailedSave || (!firstApplied && firstValueHeld));
+                    return true;
+                });
+            }
+            catch (Exception ex) { detail = "(threw " + ex.GetType().Name + ": " + ex.Message + ")"; }
+            finally
+            {
+                Program.MyData = previous;
+                AppPaths.LibraryOverrideForSelfTest = library;
+            }
+            try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
+            catch (Exception ex) { detail += " (cleanup: " + ex.GetType().Name + ": " + ex.Message + ")"; passed = false; }
+            string runWideValue;
+            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(expectedRunKey, false))
+                runWideValue = key == null ? null : key.GetValue(StartupRegistration.ValueName) as string;
+            return Check(sb, label + " " + detail + (runWideValue != null ? " (the run-wide key holds " + runWideValue + ")" : ""),
+                ok && passed && runWideValue == null);
         }
 
         // Exercise the schema's Load/Save without a window or hardware. Post the three enum
@@ -393,8 +602,9 @@ namespace DesktopAICompanion
             bool ownInfoMissing = LoadedModuleIdentityCase(sb, IdentityKind.OwnInfoMissing, startupRunKey);
             bool responderNames = ResponderNamesCase(sb);
             bool startupGuard = StartupGuardControls(sb, startupRunKey);
+            bool runAtStartup = RunAtStartupApplyCases(sb, startupRunKey);
             return ok && speakerCase && deviceCase && noDeviceCase && silentModule && copyLeg && deleteLeg && unreadable && traySpeech &&
-                throwingNeighbour && changedId && ownInfoThrows && ownInfoMissing && responderNames && startupGuard;
+                throwingNeighbour && changedId && ownInfoThrows && ownInfoMissing && responderNames && startupGuard && runAtStartup;
         }
 
         internal const string UnreadableApplyLabel = "unreadable refusal: Preferences Apply names the unreadable settings file";
@@ -797,6 +1007,8 @@ namespace DesktopAICompanion
 
         internal const string CorruptCopyFailsLabel =
             "settings recovery: an unreadable settings.json whose copy fails is left as it was, saves refuse while it stays unreadable, and resume once it is absent";
+        internal const string CorruptDeleteNamesCopyLabel =
+            "settings recovery: an unreadable settings.json whose delete fails after its copy is named by LastRecoveryFile";
         internal const string CorruptDeleteFailsLabel =
             "settings recovery: an unreadable settings.json whose delete fails after its copy leaves both, saves refuse while it stays unreadable, and resume once it reads";
 
@@ -888,6 +1100,11 @@ namespace DesktopAICompanion
                     "; settings.json.bak now holds " + backup + ")",
                     originalKept && (copyFails ? copies.Length == 0 : copyKept) && noticeTrue && !savedUnreadable && stillUnreadable &&
                     savedAfter && Math.Abs(reread - 0.7) < 0.001);
+                // N-settings-recovery-file-unset-01 (setstart-1208): the copy that was made is named even though the delete failed.
+                if (!copyFails)
+                    ok &= Check(sb, CorruptDeleteNamesCopyLabel + " (recovery copies " + copies.Length + "; LastRecoveryFile " +
+                        (store.LastRecoveryFile ?? "null") + ")",
+                        copies.Length == 1 && string.Equals(store.LastRecoveryFile, copies[0], StringComparison.Ordinal));
             }
             catch (Exception ex)
             {

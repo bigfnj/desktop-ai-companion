@@ -43293,6 +43293,104 @@ CASES += (
      b"            if (disposition == 0)\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
      "startup guard control: a branded parent that already exists is left intact and runs no case"),
+
+    # setstart-1208 (marathon row 734). N-settings-run-at-startup-redirect-01: the Preferences Save writes the shared Run-key
+    # value only when the box changed from what Load showed, and a write that read back is the new baseline even when the
+    # settings batch then fails (AMENDMENTS A2). Each case has its own claimed scratch key under the run-wide redirect.
+    ("setstart-1208: the Preferences Save writes the Run key whatever Load showed",
+     PREFERENCES_SHELL,
+     b'                    if (values.TryGetValue("runAtStartup", out s) && bool.TryParse(s, out b) && b != shownStartup)\n',
+     b'                    if (values.TryGetValue("runAtStartup", out s) && bool.TryParse(s, out b))\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     ("run at startup: an Apply that changes only the volume keeps another copy's registration",
+      "run at startup: an Apply that changes only the volume does not put back a registration another copy removed",
+      "run at startup: an Apply that changes only the volume keeps a registration another copy added after Load")),
+    ("setstart-1208: a Run-key write that read back is not the new baseline",
+     PREFERENCES_SHELL,
+     b"                        if (startupOk) shownStartup = b;\n",
+     b"                        if (startupOk) { }\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "run at startup: after an Apply whose registry write held but whose settings save failed, unticking and applying removes the registration"),
+    ("setstart-1208: the Preferences Save compares the box with the Run key now, not with what Load showed",
+     PREFERENCES_SHELL,
+     b'                    if (values.TryGetValue("runAtStartup", out s) && bool.TryParse(s, out b) && b != shownStartup)\n',
+     b'                    if (values.TryGetValue("runAtStartup", out s) && bool.TryParse(s, out b) && b != StartupRegistration.IsEnabled())\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     ("run at startup: an Apply that changes only the volume does not put back a registration another copy removed",
+      "run at startup: an Apply that changes only the volume keeps a registration another copy added after Load")),
+    # N-settings-recovery-file-unset-01 (AMENDMENTS A1): the copy is named before the delete is tried.
+    ("setstart-1208: the recovery copy is named only after the delete succeeds",
+     APPSETTINGS_STORE,
+     b"                copied = recovery;\n"
+     b"                // Named as soon as the copy exists, so a delete that fails still leaves the copy named\n"
+     b"                // (N-settings-recovery-file-unset-01).\n"
+     b"                LastRecoveryFile = recovery;\n"
+     b"                File.Delete(_filePath);\n",
+     b"                copied = recovery;\n"
+     b"                File.Delete(_filePath);\n"
+     b"                LastRecoveryFile = recovery;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "settings recovery: an unreadable settings.json whose delete fails after its copy is named by LastRecoveryFile"),
+    # N-startup-early-close-balloon-01 (AMENDMENTS A3): a WM_CLOSE before Mainthread exists removes the icon itself.
+    ("setstart-1208: an orderly exit before Mainthread leaves the icon and its queued notice",
+     os.path.join(REPO, "src", "dotNet", "ProcessIcon.cs"),
+     b"                try { Dispose(); }\n",
+     b"                try { }\n",
+     HOST_CSPROJ, HOST_DLL, "--startup-exit-selftest", "dp-startup-exit-selftest.txt",
+     "C31 WM_CLOSE inside a pumping constructor sends no queued startup notice"),
+    # N-ci-wpf-inline-degraded-01 (AMENDMENTS A4): the symlink leg's missing privilege is a counted NOTE: DEGRADED: line
+    # and no pass, keyed on ERROR_PRIVILEGE_NOT_HELD alone, and the real RevealsPath run goes through the leg.
+    ("setstart-1208: the symlink leg reports a missing privilege inside a pass label again",
+     WPF_SELFTEST,
+     b"                sb.AppendLine(SymlinkLegDegradedLine);\n"
+     b"                return true;\n",
+     b'                return Check(sb, "RevealsPath refuses a symlink (DEGRADED: this account cannot create one, junction case covered it)", true);\n',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "RevealsPath symlink leg: a run that cannot create a symbolic link says so on a line of its own"),
+    ("setstart-1208: the symlink leg degrades on any failure to make the link",
+     WPF_SELFTEST,
+     b"            catch (IOException ex) when (ex.HResult == ErrorPrivilegeNotHeld)\n",
+     b"            catch (Exception ex) when (ex != null)\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "RevealsPath symlink leg: a run that cannot create a symbolic link says so on a line of its own"),
+    ("setstart-1208: the RevealsPath run makes its symlink check inline again",
+     WPF_SELFTEST,
+     b"                    ok &= RevealSymlinkLeg(sb, revealRoot, outsideFile);\n",
+     b'                    string linkPath = Path.Combine(revealRoot, "shortcut.log");\n'
+     b"                    bool linkMade = false;\n"
+     b"                    try { File.CreateSymbolicLink(linkPath, outsideFile); linkMade = true; } catch { }\n"
+     b"                    ok &= Check(sb, linkMade\n"
+     b'                            ? "RevealsPath refuses a symlink inside the root whose target is outside it"\n'
+     b'                            : "RevealsPath refuses a symlink (DEGRADED: this account cannot create one, junction case covered it)",\n'
+     b"                        !linkMade\n"
+     b"                        || DesktopAICompanion.Wpf.PaneView.ResolveRevealTarget(linkPath, revealRoot, out refusal) == null);\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "RevealsPath symlink leg: a run that cannot create a symbolic link says so on a line of its own"),
+    # AMENDMENTS A7 (setref-r7-H1): the guard's own controls delete only a parent they hold a receipt for, and a read
+    # after the run cannot skip that cleanup.
+    ("setstart-1208: A7 the control's cleanup deletes its parent without a receipt",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b"                    if (owned)\n"
+     b"                    {\n"
+     b"                        Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);\n",
+     b"                    Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);\n"
+     b"                    if (owned)\n"
+     b"                    {\n"
+     b"                        Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "startup guard control: a branded parent another owner creates after the absence check is left to that owner"),
+    ("setstart-1208: A7 a control's read moves back before its protected cleanup",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b"            try\n"
+     b"            {\n"
+     b'                readFailure = StartupControlRead(readFailure, readFault, "parent", () => {\n'
+     b"                    using (var left = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) parentLeft = left != null; });\n",
+     b'            StartupReadFault(readFault, "parent");\n'
+     b"            using (var left = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) parentLeft = left != null;\n"
+     b"            try\n"
+     b"            {\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "startup guard control: a read that throws after the run is a failure naming the read"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
