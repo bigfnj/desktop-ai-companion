@@ -41452,31 +41452,47 @@ CASES += (
      b"UnconfirmedSetting(label, displayName, stored ? \"on\" : \"off\")",
      b"\"Couldn't save \" + label + \" for \" + displayName + \"; it is unchanged.\"",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "pane settings: egg arrival reports the current switch after a refused save"),
+     # Declared by setref-1207 R3 (cold review codexg, integration audit): measured COLLATERAL on ecf115c9 with exactly
+     # the labels after the first, which are this branch's newer cases reaching the same mutant (run r6e).
+     ("pane settings: egg arrival reports the current switch after a refused save",
+      "unreadable refusal: the Companions pane's Arrive as an egg names the unreadable settings file")),
     ("pane-fu: the type switch status claims nothing changed",
      W2_CATALOG_PANE,
      b"UnconfirmedSetting(r.Label, displayName, Program.MyData == null ? null : (stored ? \"on\" : \"off\"))",
      b"\"Couldn't save \" + r.Label + \" for \" + displayName + \"; it is unchanged.\"",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "pane settings: a type switch reports its current value or a failed save"),
+     # Declared by setref-1207 R3 (cold review codexg, integration audit): measured COLLATERAL on ecf115c9 with exactly
+     # the labels after the first, which are this branch's newer cases reaching the same mutant (run r6e).
+     ("pane settings: a type switch reports its current value or a failed save",
+      "unreadable refusal: a Companions pane switch names the unreadable settings file",
+      "stale refusal: a card setter that made no store write does not show an earlier refusal")),
     ("pane-fu: the sound setting status claims nothing changed",
      W2_CATALOG_PANE,
      b"UnconfirmedSetting(\"the sound setting\", displayName, observed)",
      b"\"Couldn't save the sound setting for \" + displayName + \"; it is unchanged.\"",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "pane settings: sound reports its current value or a failed save"),
+     # Declared by setref-1207 R3 (cold review codexg, integration audit): measured COLLATERAL on ecf115c9 with exactly
+     # the labels after the first, which are this branch's newer cases reaching the same mutant (run r6e).
+     ("pane settings: sound reports its current value or a failed save",
+      "unreadable refusal: a companion's sound link names the unreadable settings file")),
     ("pane-fu: the size status claims nothing changed",
      W2_CATALOG_PANE,
      b"UnconfirmedSetting(\"the size\", displayName, observed)",
      b"\"Couldn't save the size for \" + displayName + \"; it is unchanged.\"",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "pane settings: size reports the newer effective percent or a failed save"),
+     # Declared by setref-1207 R3 (cold review codexg, integration audit): measured COLLATERAL on ecf115c9 with exactly
+     # the labels after the first, which are this branch's newer cases reaching the same mutant (run r6e).
+     ("pane settings: size reports the newer effective percent or a failed save",
+      "unreadable refusal: a companion's size slider names the unreadable settings file")),
     ("pane-fu: the screen status claims nothing changed",
      W2_CATALOG_PANE,
      b"UnconfirmedSetting(\"the screen\", displayName, observed)",
      b"\"Couldn't save the screen for \" + displayName + \"; it is unchanged.\"",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "pane settings: screen reports the effective choice or a failed save"),
+     # Declared by setref-1207 R3 (cold review codexg, integration audit): measured COLLATERAL on ecf115c9 with exactly
+     # the labels after the first, which are this branch's newer cases reaching the same mutant (run r6e).
+     ("pane settings: screen reports the effective choice or a failed save",
+      "unreadable refusal: a companion's screen choice names the unreadable settings file")),
     ("pane-fu: r3 safe identity comparison also refuses the matching control",
      COMPANION_HOST,
      b"                        if (!string.Equals(classifiedIdentity, current.Identity, StringComparison.Ordinal))",
