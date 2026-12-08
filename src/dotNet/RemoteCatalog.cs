@@ -1480,12 +1480,6 @@ namespace DesktopAICompanion
         /// and from the widening question without a word. <paramref name="unknown"/> counts the names dropped, and the pane
         /// says the module asks for that many permissions this app cannot name.
         /// </summary>
-        internal static bool TryParsePermissions(string text, out ModulePermissions permissions)
-        {
-            int unknown;
-            return TryParsePermissions(text, out permissions, out unknown);
-        }
-
         internal static bool TryParsePermissions(string text, out ModulePermissions permissions, out int unknown)
         {
             permissions = ModulePermissions.None;
