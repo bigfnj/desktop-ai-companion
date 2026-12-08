@@ -41802,6 +41802,17 @@ CASES += (
      HOST_CSPROJ, HOST_DLL, "--pet-roster-selftest", "dp-pet-roster-selftest.txt", "C20_FAREWELL_OWNER"),
 )
 
+# This distinct selector times and grades the real module-host self-test in a 200-character TEMP.
+MODULE_HOST_DEEP_TEMP = "MODULE-HOST-DEEP-TEMP"
+CASES += (
+    ("tools-1207: deep module host uses the junction fixture working directory",
+     MODULE_HOST_SELFTEST,
+     b"WorkingDirectory = Environment.SystemDirectory,",
+     b"WorkingDirectory = Path.GetDirectoryName(target),",
+     HOST_CSPROJ, HOST_DLL, MODULE_HOST_DEEP_TEMP, "dp-module-host-selftest.txt",
+     ("UPDATE_JUNCTION_FIXTURE_CREATED", "REMOVAL_JUNCTION_FIXTURE_CREATED")),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this
@@ -42121,6 +42132,8 @@ def documents_watch_notice():
 def desktop_resource(flag, environ=None):
     """Return the Windows resource reserved by this self-test, if it uses one."""
     # MODULE-SELFTESTS delegates each launch to PowerShell, which takes the lock in its own process.
+    if flag == MODULE_HOST_DEEP_TEMP:
+        flag = "--module-host-selftest"
     resource = DESKTOP_RESOURCES.get(flag.casefold())
     if resource is None:
         return None
@@ -42263,6 +42276,12 @@ def write(path, data):
 RELEASE_PUBLICATION_PROPERTIES = ("-p:EnableSourceLink=false", "-p:EmbedUntrackedSources=false", "-p:EmbedAllSources=false")
 
 
+def module_host_deep_temp():
+    # GetTempPath includes the trailing separator and counts Windows UTF-16 code units.
+    prefix_units = len((RUN_TEMP + os.sep).encode("utf-16-le")) // 2
+    return os.path.join(RUN_TEMP, "d" * max(1, 200 - prefix_units - 1))
+
+
 def run_isolated_child(launch, command, *, env=None, attended=False, **options):
     """Give every child fresh app data apart from TEMP. CoreTests also gets fresh TEMP.
 
@@ -42289,6 +42308,11 @@ def run_isolated_child(launch, command, *, env=None, attended=False, **options):
     else:
         data_root = tempfile.mkdtemp(prefix="d-", dir=RUN_DATA)
         child_env = mutation_process.private_child_environment(base_env, RUN_TEMP, data_root)
+        if command == [EXE, MODULE_HOST_DEEP_TEMP]:
+            command = [EXE, "--module-host-selftest"]
+            child_temp = module_host_deep_temp()
+            os.makedirs(child_temp, exist_ok=True)
+            child_env.update(TEMP=child_temp, TMP=child_temp)
     # Script routes such as TEMPLATE invoke dotnet with the environment they inherit.
     mutation_process.set_isolated_build_environment(child_env)
     result = launch(command, env=child_env, **options)
@@ -42386,7 +42410,8 @@ def selftest(flag, marker, *, attended=False):
         if result[0] is not None:
             BASELINE_SECONDS.setdefault(flag, time.monotonic() - started)
         return result
-    path = os.path.join(RUN_TEMP, marker)
+    marker_root = module_host_deep_temp() if flag == MODULE_HOST_DEEP_TEMP else RUN_TEMP
+    path = os.path.join(marker_root, marker)
     try:
         os.remove(path)
     except OSError:

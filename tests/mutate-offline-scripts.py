@@ -437,6 +437,66 @@ CASES += tuple(
 )
 
 
+# Tools lane, December 7. Script checks execute in a fresh interpreter for each mutation.
+CASES += (
+    (
+        "tools-1207: catalog dead child uses the stall budget again",
+        os.path.join(REPO, "packaging", "Test-ContentCatalogIntegrity.ps1"),
+        b"$timeoutProbeFull $deadChildBudgetMs @('cmd.exe', '/c', 'exit 1')",
+        b"$timeoutProbeFull $stallBudgetMs @('cmd.exe', '/c', 'exit 1')",
+        os.path.join(TESTS, "Test-CatalogDeadChild.ps1"), "pwsh",
+        "CATALOG_DEAD_CHILD_DELAYED_EXIT:",
+    ),
+    (
+        "tools-1207: WiX build resolves defaults before explicit roots",
+        os.path.join(REPO, "installer", "build-installer.ps1"),
+        b"$resolvedWixToolRoot = if ([string]::IsNullOrWhiteSpace($WixToolRoot)) {\n"
+        b"    Get-DesktopAICompanionDotnetGlobalToolRoot\n"
+        b"} else {\n"
+        b"    [IO.Path]::GetFullPath($WixToolRoot)\n"
+        b"}\n"
+        b"$resolvedWixExtensionRoot = if ([string]::IsNullOrWhiteSpace($WixExtensionRoot)) {\n"
+        b"    Get-DesktopAICompanionWixGlobalExtensionRoot\n"
+        b"} else {\n"
+        b"    [IO.Path]::GetFullPath($WixExtensionRoot)\n"
+        b"}\n",
+        b"$resolvedWixToolRoot = Get-DesktopAICompanionDotnetGlobalToolRoot\n"
+        b"if (-not [string]::IsNullOrWhiteSpace($WixToolRoot)) { $resolvedWixToolRoot = [IO.Path]::GetFullPath($WixToolRoot) }\n"
+        b"$resolvedWixExtensionRoot = Get-DesktopAICompanionWixGlobalExtensionRoot\n"
+        b"if (-not [string]::IsNullOrWhiteSpace($WixExtensionRoot)) { $resolvedWixExtensionRoot = [IO.Path]::GetFullPath($WixExtensionRoot) }\n",
+        os.path.join(TESTS, "Test-InstallerPathSafety.ps1"), "pwsh",
+        "both explicit WiX roots resolve with an empty USERPROFILE.",
+    ),
+    (
+        "tools-1207: freshness cleanup exhausts its original six attempts",
+        os.path.join(REPO, "tests", "Test-ModulePublishFreshnessRules.ps1"),
+        b"$maxAttempts = 21",
+        b"$maxAttempts = 6",
+        os.path.join(TESTS, "Test-ModulePublishFreshnessRules.ps1"), "pwsh",
+        "FRESHNESS_RULES_CLEANUP_LONG_SHARE: removes an owned fixture after a sharing violation lasts beyond the original retry budget",
+    ),
+    (
+        "tools-1207: gate skips the junction TEMP Python leg",
+        os.path.join(REPO, "tests", "run-gate.ps1"),
+        b"    Write-Host '=== landing Python checks under a junction TEMP' -ForegroundColor Cyan\n"
+        b"    try { & (Join-Path $repoRoot 'tests\\run-landing-set.ps1') -JunctionPythonOnly }\n"
+        b"    catch { $failures.Add('run-landing-set.ps1: ' + $_.Exception.Message) }\n"
+        b"\n",
+        b"",
+        os.path.join(TESTS, "Test-GateDispatchContracts.ps1"), "pwsh",
+        "run-gate.ps1: LANDING_JUNCTION_PYTHON_IS_GATED",
+    ),
+    (
+        "tools-1207: landing omits the Worker suite for a Worker.Tests change",
+        os.path.join(REPO, "tests", "run-landing-set.ps1"),
+        b"'tests/AgentBroker.Worker.Tests/'",
+        b"'tests/NoMatchingWorkerFixtureDirectory/'",
+        os.path.join(TESTS, "Test-LandingSetCoverage.ps1"), "pwsh",
+        "LANDING_REQUIRED_WORKER_OMISSION_IS_REFUSED",
+    ),
+)
+
+
 # The floor fixture exercises raw failure-marker publication without launching the host.
 HOST_MARKER_OUTPUT = b"[IO.File]::AppendAllText($env:GITHUB_OUTPUT, 'host_marker_directory=' + $target + [Environment]::NewLine)"
 CASES += tuple(
