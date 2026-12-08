@@ -47,7 +47,8 @@ namespace DesktopAICompanion
             {
                 // V04 grades a display-name collision, not the wording, so the colliding name is whatever label the builder
                 // gives a saved module that is not loaded; the wording is graded by TriggerSpeechWithoutResponderCase. A
-                // missing registration is named here rather than thrown out of the fixture.
+                // missing map registration is named here rather than thrown out of the fixture; whether the label is
+                // listed is V04's own check below.
                 List<string> missingLabels;
                 Dictionary<string, string> missingLabelToModule, missingModuleToLabel;
                 Wpf.OptionsShell.BuildTriggerSpeechOptions(out missingLabels, out missingLabelToModule, out missingModuleToLabel,
@@ -56,9 +57,9 @@ namespace DesktopAICompanion
                 if (!missingModuleToLabel.TryGetValue(missingModule, out missingLabel))
                     throw new InvalidOperationException("V04 fixture: BuildTriggerSpeechOptions registered no moduleToLabel entry for the saved module '" +
                         missingModule + "'");
-                if (!missingLabelToModule.ContainsKey(missingLabel) || !missingLabels.Contains(missingLabel))
-                    throw new InvalidOperationException("V04 fixture: the label '" + missingLabel + "' for '" + missingModule +
-                        "' has no labelToModule entry or is not in the option list");
+                if (!missingLabelToModule.ContainsKey(missingLabel))
+                    throw new InvalidOperationException("V04 fixture: BuildTriggerSpeechOptions registered no labelToModule entry for the label '" +
+                        missingLabel + "' of the saved module '" + missingModule + "'");
                 Directory.CreateDirectory(scratch);
                 AppPaths.LibraryOverrideForSelfTest = scratch;
                 LocalData data = Program.MyData = ReadDisk();

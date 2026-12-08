@@ -38143,7 +38143,10 @@ CASES += (
      b'            if (data != null && !data.SetActivePetId(petId))\n                return OpResult.Fail("Could not save the active companion choice.");\n',
      b'            if (data != null) data.SetActivePetId(petId);\n',
      HOST_CSPROJ, HOST_DLL, '--wpf-options-selftest', 'dp-wpf-options-selftest.txt',
-     "options-ui active choice: a refused active-id save stops activation and a refused rollback is reported"),
+     # Declared by setref-1207 R3 (cold review codexg, integration audit): measured COLLATERAL on ecf115c9 with exactly
+     # the labels after the first, which are this branch's newer cases reaching the same mutant (run r6d).
+     ("options-ui active choice: a refused active-id save stops activation and a refused rollback is reported",
+      "unreadable refusal: Use names the unreadable settings file")),
     ("w2-hostrt-a: C27 a visible bubble stays up during stand-down",
      os.path.join(REPO, "src", "dotNet", "FormSpeech.cs"),
      b'            if (suppressed && visible) dismiss();\n',
@@ -40763,12 +40766,21 @@ CASES += (
      b'&& s != shownDevice && nameToGuid.TryGetValue(s, out devGuid)',
      b'&& nameToGuid.TryGetValue(s, out devGuid)',
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     "C21 unrelated Apply preserves the audio device"),
+     # Declared by setref-1207 R3 (cold review codexg, integration audit): measured COLLATERAL on ecf115c9 with exactly
+     # the labels after the first, which are this branch's newer cases reaching the same mutant (run r6a).
+     ("C21 unrelated Apply preserves the audio device",
+      "absent choice: the default device chosen over an absent saved audio device is saved",
+      "absent choice: with no devices enumerated, the system default is offered beside an absent saved device and saves an empty id")),
     ("w2-hostrt-b: missing module is omitted from the dropdown", PREFERENCES_SHELL,
      b'                labels.Add(missing);\n',
      b'',
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     "V04 missing module is a selectable option even on a display-name collision"),
+     # Declared by setref-1207 R3 (cold review codexg, integration audit): WRONG on ecf115c9 (run r6b) because the V04
+     # setup threw on the unlisted label; with that throw limited to the map registrations, these are this branch's
+     # newer wording cases reaching the same mutant (run r7b).
+     ("V04 missing module is a selectable option even on a display-name collision",
+      "trigger speech: a saved module that is installed but has no responder is shown as installed and keeps its ID",
+      "trigger speech: a saved module that is not loaded is shown as not loaded and keeps its ID")),
     ("w2-hostrt-b: missing module displays the default label", PREFERENCES_SHELL,
      b'd["triggerSpeech"] = shownModule = speechModuleToLabel.TryGetValue(savedModule ?? "", out savedLabel)',
      b'd["triggerSpeech"] = shownModule = speechModuleToLabel.TryGetValue(savedModule ?? "", out savedLabel) && !string.Equals(savedLabel, savedModule + " (not loaded)", StringComparison.Ordinal)',
@@ -41482,7 +41494,10 @@ CASES += (
      b'                            ? "Nothing was removed: " + refusal + "."',
      b'                            ? "Nothing was removed: the companion changed."',
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "catalog uninstall (pane): an unreadable sibling record explains the refusal before and after confirmation"),
+     # Declared by setref-1207 R3 (cold review codexg, integration audit): measured COLLATERAL on ecf115c9 with exactly
+     # the labels after the first, which are this branch's newer cases reaching the same mutant (run r6c).
+     ("catalog uninstall (pane): an unreadable sibling record explains the refusal before and after confirmation",
+      "catalog uninstall (pane): a sibling folder that cannot be held is refused naming the selected companion and the sibling")),
 )
 
 # DELTA-REVIEW F1/F5 (marathon-1201 pane-followups-review-claude): fail-open counterparts, run by a Claude agent.
