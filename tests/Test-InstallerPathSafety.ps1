@@ -31,12 +31,43 @@ function Refuses([scriptblock]$Action) {
     Check ($message -ceq 'native_output_reparse_refused') 'actual entry point refuses the junction before effects'
 }
 $bodyPassed = $false
+$cleanupProblems = New-Object System.Collections.Generic.List[string]
 try {
+    # Exercise public parameter binding and the pair check. The private copy has no
+    # packaging inputs, so even a broken guard stops before creating any build output.
+    $installerScript = Join-Path $repo 'installer\build-installer.ps1'
+    $probeDirectory = [IO.Directory]::CreateDirectory((Join-Path $scratch 'installer')).FullName
+    $probe = Join-Path $probeDirectory 'build-installer.ps1'
+    $missingPolicy = 'Staging path-safety policy is missing: ' + (Join-Path $scratch 'packaging\StagingPathSafety.ps1')
+    $pairError = 'WixToolRoot and WixExtensionRoot must be supplied together, or not at all: a private bootstrap installs both.'
+    try {
+        [IO.File]::Copy($installerScript, $probe)
+        $failures = @(foreach ($case in @(
+            @{ Name='blank tool, private extensions'; Inputs=@{ WixToolRoot=' '; WixExtensionRoot=$scratch }; Expected=$pairError }
+            @{ Name='private tool, blank extensions'; Inputs=@{ WixToolRoot=$scratch; WixExtensionRoot="`t" }; Expected=$pairError }
+            @{ Name='both private'; Inputs=@{ WixToolRoot=(Join-Path $scratch 'tools'); WixExtensionRoot=(Join-Path $scratch 'extensions') }; Expected=$missingPolicy }
+            @{ Name='both omitted'; Inputs=@{}; Expected=$missingPolicy }
+            @{ Name='only blank tool'; Inputs=@{ WixToolRoot=' ' }; Expected=$missingPolicy }
+            @{ Name='only blank extensions'; Inputs=@{ WixExtensionRoot="`t" }; Expected=$missingPolicy }
+            @{ Name='both blank'; Inputs=@{ WixToolRoot=' '; WixExtensionRoot="`t" }; Expected=$missingPolicy }
+        )) {
+            $inputs = $case.Inputs
+            $observed = ''
+            try { & $probe @inputs | Out-Null } catch { $observed = $_.Exception.Message }
+            if ($observed -cne $case.Expected) { $case.Name + ' received "' + $observed + '"' }
+        })
+        Check ($failures.Count -eq 0) ('WIX_ROOT_PAIR_WHITESPACE: ' + ($failures -join ', '))
+    } finally {
+        try { [IO.File]::Delete($probe) }
+        catch { $cleanupProblems.Add("the installer probe could not be removed: $probe ($($_.Exception.Message))") }
+        try { [IO.Directory]::Delete($probeDirectory, $false) }
+        catch { $cleanupProblems.Add("the installer probe directory could not be removed: $probeDirectory ($($_.Exception.Message))") }
+    }
     # Run the installer's own selection statements before it opens the locked WiX tool.
     . (Join-Path $repo 'packaging\WixToolchainPolicy.ps1')
-    $installerText = [IO.File]::ReadAllText((Join-Path $repo 'installer\build-installer.ps1'))
+    $installerText = [IO.File]::ReadAllText($installerScript)
     $selection = [regex]::Match($installerText,
-        '(?ms)^if \(\(\$WixToolRoot\b.*?(?=^\$wixTool = Open-DesktopAICompanionLockedWixExecutable\b)')
+        '(?ms)^\$resolvedWixToolRoot = .*?(?=^\$wixTool = Open-DesktopAICompanionLockedWixExecutable\b)')
     if (-not $selection.Success) { throw 'Could not locate the installer WiX root-selection block.' }
     $resolveRoots = [scriptblock]::Create($selection.Value)
     $WixToolRoot = Join-Path $scratch 'private\..\tools'
@@ -49,17 +80,24 @@ try {
     try {
         $env:USERPROFILE = $null
         $env:DOTNET_CLI_HOME = $null
-        . $resolveRoots
+        try { . $resolveRoots } catch { $rootError = $_.Exception.Message }
+        Check ($null -eq $rootError -and
+            $resolvedWixToolRoot -ceq (Join-Path $scratch 'tools') -and
+            $resolvedWixExtensionRoot -ceq (Join-Path $scratch 'extensions')) "both explicit WiX roots resolve with an empty USERPROFILE. $rootError"
+
+        $env:USERPROFILE = Join-Path $scratch 'profile'
+        $env:DOTNET_CLI_HOME = Join-Path $scratch 'cli'
+        $WixToolRoot = ' '
+        $WixExtensionRoot = "`t"
+        $blankRootError = $null
+        try { . $resolveRoots } catch { $blankRootError = $_.Exception.Message }
+        Check ($null -eq $blankRootError -and $resolvedWixToolRoot -ceq (Join-Path $env:DOTNET_CLI_HOME '.dotnet\tools') -and
+            $resolvedWixExtensionRoot -ceq (Join-Path $env:USERPROFILE '.wix\extensions')) "WIX_BLANK_ROOT_DEFAULTS: both blank WiX roots resolve to their global defaults. $blankRootError"
     }
-    catch { $rootError = $_.Exception.Message }
     finally {
         $env:USERPROFILE = $savedProfile
         $env:DOTNET_CLI_HOME = $savedCliHome
     }
-    Check ($null -eq $rootError -and
-        $resolvedWixToolRoot -ceq (Join-Path $scratch 'tools') -and
-        $resolvedWixExtensionRoot -ceq (Join-Path $scratch 'extensions')) "both explicit WiX roots resolve with an empty USERPROFILE. $rootError"
-
     $ordinary = Join-Path $scratch 'not-created'
     Check ((Assert-ScopedShutdownPath -Path $ordinary -TrustedRoot $repo) -ceq $ordinary) 'ordinary output path is accepted'
     foreach ($protected in @('alias.key. ', '.env.hidden')) {
@@ -98,7 +136,6 @@ finally {
     # A target that is not exactly as this run made it (sentinel changed or gone, or anything beside it) is KEPT,
     # since what reached it is the evidence, and its path is said. Problems only throw when the checks themselves
     # passed, because then they are the only failure there is.
-    $cleanupProblems = New-Object System.Collections.Generic.List[string]
     # Remove only this retained fixture's link itself, never its target tree.
     try { if ([IO.Directory]::Exists($junction)) { [IO.Directory]::Delete($junction, $false) } }
     catch { $cleanupProblems.Add("the junction could not be removed: $junction ($($_.Exception.Message))") }
@@ -116,7 +153,7 @@ finally {
     }
     if ($cleanupProblems.Count -gt 0) {
         if ($bodyPassed) { throw ('Test-InstallerPathSafety.ps1: ' + ($cleanupProblems -join '; ')) }
-        foreach ($problem in $cleanupProblems) { Write-Warning ('Test-InstallerPathSafety.ps1: ' + $problem) }
+        foreach ($problem in $cleanupProblems) { Write-Warning ('Test-InstallerPathSafety.ps1: ' + $problem) -WarningAction Continue }
     }
 }
 $report = [ordered]@{ Result='PASS'; Checks=$checks; CompilerInvoked=$false; NativeBinaryLaunched=$false; OutsideTargetUnchanged=$true }

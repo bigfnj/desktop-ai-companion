@@ -47,6 +47,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($WixToolRoot) -ne [string]::IsNullOrWhiteSpace($WixExtensionRoot)) {
+    throw 'WixToolRoot and WixExtensionRoot must be supplied together, or not at all: a private bootstrap installs both.'
+}
 
 $installerRoot = $PSScriptRoot
 $repoRoot = Split-Path $installerRoot -Parent
@@ -236,9 +239,6 @@ if ($versionParts[0] -gt 255 -or $versionParts[1] -gt 255 -or $versionParts[2] -
 # parameters, because PowerShell variables are case-insensitive: a first draft wrote `$wixToolRoot =
 # <global>` under the parameter `$WixToolRoot` and thereby overwrote the caller's value with the global
 # root before reading it, so the private roots were printed and never used.
-if (($WixToolRoot -ne '') -ne ($WixExtensionRoot -ne '')) {
-    throw 'WixToolRoot and WixExtensionRoot must be supplied together, or not at all: a private bootstrap installs both.'
-}
 $resolvedWixToolRoot = if ([string]::IsNullOrWhiteSpace($WixToolRoot)) {
     Get-DesktopAICompanionDotnetGlobalToolRoot
 } else {
