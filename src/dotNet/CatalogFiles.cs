@@ -873,6 +873,8 @@ namespace DesktopAICompanion
             Action<SafeFileHandle> afterAdmission = null, bool computeDigest = true)
         {
             bytes = null;
+            Action<string> opening = OpenSeam;
+            if (opening != null) opening(path);
             SafeFileHandle handle;
             try
             {
@@ -914,6 +916,8 @@ namespace DesktopAICompanion
                 ulong length = ((ulong)information.FileSizeHigh << 32) | information.FileSizeLow;
                 if (maximumBytes >= 0 && length > (ulong)maximumBytes) return OversizedFile(maximumBytes);
                 if (afterAdmission != null) afterAdmission(handle);
+                Action<string> payload = PayloadReadSeam;
+                if (payload != null) payload(path);
                 using (var collected = maximumBytes >= 0 ? new MemoryStream() : null)
                 {
                     CatalogFileObservation seen = ReadHandle(handle, maximumBytes, collected, computeDigest);
@@ -922,6 +926,16 @@ namespace DesktopAICompanion
                 }
             }
         }
+
+        /// <summary>Self-test only: called with the path of each file <see cref="ObserveAt"/> goes on to read and hash, after
+        /// every check that refuses it unread, so a case can show a file was never read (N-catalog-oversized-standin-loop-01,
+        /// catfix-1207). Null in the product.</summary>
+        internal static Action<string> PayloadReadSeam;
+
+        /// <summary>Self-test only: called with the path of each file <see cref="ObserveAt"/> opens and each folder
+        /// <see cref="OpenFolder"/> opens, before the open, so a case can count the opens a check makes
+        /// (N-catalog-card-token-library-scan-01, catfix-1207 round 2). Null in the product.</summary>
+        internal static Action<string> OpenSeam;
 
         private static CatalogFileObservation OversizedFile(int maximumBytes)
         {
@@ -1139,6 +1153,8 @@ namespace DesktopAICompanion
         /// </summary>
         internal static CatalogFolderOpen OpenFolder(string libraryRoot, string id, CatalogFolderAccess access = CatalogFolderAccess.Hold)
         {
+            Action<string> opening = OpenSeam;
+            if (opening != null) opening(Path.Combine(libraryRoot ?? "", id ?? ""));
             SafeFileHandle root;
             string rootFinal;
             CatalogFolderOpen refused = OpenRoot(libraryRoot, id, out root, out rootFinal);
