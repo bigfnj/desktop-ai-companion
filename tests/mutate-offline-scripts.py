@@ -510,6 +510,18 @@ CASES += (
      rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(?-i:[A-Z][A-Z ]* )?(FAIL|EXC|SKIP):')",
      rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?([A-Z][A-Z ]* )?(FAIL|EXC|SKIP):')",
      os.path.join(TESTS, "Test-HostSelfTestAssertionFloors.ps1"), "pwsh", "HOST_FAILURE_DETAILS_VERDICTS_ONLY"),
+    # Round 3 (Codex G, sealed read of 703dd692): a prefix list naming only two suites drops the other five.
+    ("guards-1207: failure details know only two suite prefixes (desktop)",
+     os.path.join(TESTS, "Invoke-SelfTests.ps1"),
+     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(?-i:[A-Z][A-Z ]* )?(FAIL|EXC|SKIP):')",
+     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(?-i:(?:CACHE|IMPORT CLEANUP) )?(FAIL|EXC|SKIP):')",
+     os.path.join(TESTS, "Test-HostSelfTestAssertionFloors.ps1"), "desktop", "HOST_FAILURE_DETAILS_VERDICTS_ONLY"),
+    # Round 3 (Codex G, sealed read of 703dd692): a prefix list naming only two suites drops the other five.
+    ("guards-1207: failure details know only two suite prefixes (pwsh)",
+     os.path.join(TESTS, "Invoke-SelfTests.ps1"),
+     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(?-i:[A-Z][A-Z ]* )?(FAIL|EXC|SKIP):')",
+     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(?-i:(?:CACHE|IMPORT CLEANUP) )?(FAIL|EXC|SKIP):')",
+     os.path.join(TESTS, "Test-HostSelfTestAssertionFloors.ps1"), "pwsh", "HOST_FAILURE_DETAILS_VERDICTS_ONLY"),
 )
 
 

@@ -4672,7 +4672,7 @@ CASES = (
      "...republished before the summary request itself"),
 
     # F-A84: one row for this mutant on this route; it replaces "feature/remembrance-2: a transcription that throws leaves the flag set" (:4615), "feature/remembrance-2: a summary that fails leaves the flag set" (:4624) and "feature/remembrance-2: the last span ending leaves the flag set" (:4649) at 73c74dc2. Measured together in guards-codexf/runs/q at 2759d3f5 (9 failing labels).
-    # Run r failed four more "capture death in the module" checks that run q passed, so they depend on timing.
+    # Run r failed four more "capture death in the module" checks that run q passed, so they vary between runs.
     # They stay undeclared: grade() fails a declared label that does not fail, so declaring them would grade a
     # q-like run WRONG.
     ("feature/remembrance-2: the stop pipeline never clears the flag",
