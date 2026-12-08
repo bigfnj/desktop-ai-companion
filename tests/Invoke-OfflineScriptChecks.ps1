@@ -309,7 +309,7 @@ else {
 # fails on either half.
 if (-not $ParityOnly) {
 $powerShellChecks = @(
-    @{ Name = 'Test-AgentBrokerReleaseProvenanceRules.ps1'; Path = (Join-Path $PSScriptRoot 'Test-AgentBrokerReleaseProvenanceRules.ps1'); Args = @(); Summary = @('^PROVENANCE_RULES\b', '^PROVENANCE_RULES=55 checks passed; no SDK build; owned fixture removed$') },
+    @{ Name = 'Test-AgentBrokerReleaseProvenanceRules.ps1'; Path = (Join-Path $PSScriptRoot 'Test-AgentBrokerReleaseProvenanceRules.ps1'); Args = @(); Summary = @('^PROVENANCE_RULES\b', '^PROVENANCE_RULES=61 checks passed; no SDK build; owned fixture removed$') },
     @{ Name = 'Test-AgentBrokerReleaseTestRules.ps1'; Path = (Join-Path $PSScriptRoot 'Test-AgentBrokerReleaseTestRules.ps1'); Args = @(); Summary = @('^AgentBroker release test rules', '^AgentBroker release test rules: 3 passed\.$') },
     @{ Name = 'Test-AgentBrokerFixtureReadiness.ps1'; Path = (Join-Path $PSScriptRoot 'Test-AgentBrokerFixtureReadiness.ps1'); Args = @(); Summary = @('^(?:PASS|FAIL):\s+\S+\s+fixture readiness checks\b', '^PASS: 3 fixture readiness checks; owned children and fixture files cleaned\.$') },
     @{ Name = 'Test-ModulePublishCommit.ps1'; Path = (Join-Path $PSScriptRoot 'Test-ModulePublishCommit.ps1'); Args = @(); Summary = @('^SUMMARY:', '^SUMMARY: Test-ModulePublishCommit passed [1-9][0-9]* checks\.$') },

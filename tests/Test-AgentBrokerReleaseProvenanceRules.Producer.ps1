@@ -29,9 +29,18 @@ function Refuses([scriptblock]$Action, [string]$Expected) {
     try { $null = & $Action; return $false }
     catch { return $_.Exception.Message -ceq $Expected }
 }
-function Read-GitFixture([string[]]$Arguments) {
+function Read-GitFixture([string[]]$Arguments, [string]$PrivateRepository) {
     $info = [Diagnostics.ProcessStartInfo]::new('git')
     $info.WorkingDirectory = $repoRoot; $info.UseShellExecute = $false; $info.CreateNoWindow = $true
+    if ($PrivateRepository) {
+        $info.WorkingDirectory = $PrivateRepository
+        foreach ($key in @($info.Environment.Keys)) {
+            if ($key.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) { [void]$info.Environment.Remove($key) }
+        }
+        $info.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
+        $info.Environment['GIT_CONFIG_GLOBAL'] = Join-Path $PrivateRepository 'empty.gitconfig'
+        $info.Environment['GIT_CEILING_DIRECTORIES'] = [IO.Path]::GetDirectoryName($PrivateRepository)
+    }
     $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
     foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
     $process = [Diagnostics.Process]::Start($info)
@@ -40,7 +49,10 @@ function Read-GitFixture([string[]]$Arguments) {
         $memory = [IO.MemoryStream]::new()
         try {
             $process.StandardOutput.BaseStream.CopyTo($memory); $process.WaitForExit(); $null = $errorRead.Result
-            if ($process.ExitCode -ne 0) { throw 'PROVENANCE_RULES_BASELINE_GIT_READ' }
+            if ($process.ExitCode -ne 0) {
+                if ($PrivateRepository) { throw 'PROVENANCE_RULES_FIXTURE_GIT_FAILED' }
+                throw 'PROVENANCE_RULES_BASELINE_GIT_READ'
+            }
             return ,$memory.ToArray()
         } finally { $memory.Dispose() }
     } finally { $process.Dispose() }
@@ -183,7 +195,7 @@ try {
 }
 $owned = Join-Path $tempRoot ('provenance-api-rules-' + [Guid]::NewGuid().ToString('N'))
 $fixture = Join-Path $owned 'repo'
-$apiRoot = Join-Path $owned 'api'
+$apiRoot = Join-Path $owned 'packaging'
 $loaded = @{}
 try {
     [void][IO.Directory]::CreateDirectory($fixture)
@@ -208,7 +220,7 @@ try {
     Expand-OwnedZip (Read-GitFixture (@('archive', '--format=zip', $baseline, '--') + $selected)) $fixture
 
     $apiFiles = @('AgentBrokerReleaseProvenance.ps1', 'AgentBrokerReleaseOutput.ps1', 'AgentBrokerReleasePayloadMetadata.cs',
-        'New-ModulePublish.ps1', 'New-ModuleDistZip.ps1')
+        'New-ModulePublish.ps1', 'New-ModuleDistZip.ps1', 'ModulePublishContract.ps1')
     foreach ($leaf in $apiFiles) {
         $path = Join-Path $ApiDirectory $leaf
         $bytes = [IO.File]::ReadAllBytes($path)
@@ -357,6 +369,76 @@ try {
         Require ($restored.inventorySha256 -ceq $accepted.inventorySha256 -and
             (Get-ABPFileHash $authority.path) -ceq (Get-ABPHash $authorityBytes)) ('TOOL_AUTHORITY_' + $authority.label + '_RESTORED')
     }
+    # Run the publisher's real functions without its build, ZIP and Git publication steps.
+    # The test has already loaded the current provenance API against the pinned source fixture.
+    $tokens = $null; $errors = $null
+    $publisher = [Management.Automation.Language.Parser]::ParseInput($publishSource, [ref]$tokens, [ref]$errors)
+    $functions = foreach ($name in @('Assert-AgentBrokerPublishAuthority', 'Get-PublishModulePermissions')) {
+        $definitions = @($publisher.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name }, $true))
+        if ($definitions.Count -ne 1) { throw "PROVENANCE_RULES_PUBLISH_FUNCTION: $name" }
+        $definitions[0].Extent.Text
+    }
+    $caller = [IO.Directory]::CreateDirectory((Join-Path $owned 'caller')).FullName
+    [IO.File]::WriteAllText((Join-Path $caller 'AgentBrokerReleaseProvenance.ps1'), 'param($Mode) # Current fixture library already loaded.', $utf8)
+    $definitionsPath = Join-Path $caller 'publisher-functions.ps1'
+    [IO.File]::WriteAllText($definitionsPath, ($functions -join [Environment]::NewLine), $utf8)
+    . $definitionsPath
+    $permissionCall = @($publisher.EndBlock.Statements | Where-Object {
+        $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -ceq '$permissions'
+    })
+    if ($permissionCall.Count -ne 1) { throw 'PROVENANCE_RULES_PUBLISH_PERMISSIONS_ASSIGNMENT' }
+    $entryPath = Join-Path $apiRoot 'permission-call.ps1'
+    [IO.File]::WriteAllText($entryPath, ($permissionCall[0].Extent.Text + [Environment]::NewLine + '$permissions'), $utf8)
+    & {
+        $repoRoot = $owned
+        $outputDir = $payload
+        $AgentBrokerOutputReceipt = $receipt.OutputReceipt
+        $AgentBrokerOutputReceiptSha256 = $receipt.OutputReceiptSha256
+        $ExpectedAgentBrokerZipSha256 = $baselineZipSha
+        # Keep Git's repository, index, templates, hooks and configuration inside this fixture.
+        function Invoke-Git([string[]]$GitArgs, [string]$What) {
+            $bytes = Read-GitFixture $GitArgs $repoRoot
+            $utf8.GetString($bytes) -split '\r?\n' | Where-Object { $_ }
+        }
+        $null = Invoke-Git @('init', '-q', '--template=') 'initialize private Git fixture'
+        $top = Invoke-Git @('rev-parse', '--show-toplevel') 'confirm private Git fixture'
+        if ([IO.Path]::GetFullPath([string]$top) -ine $repoRoot) { throw 'PROVENANCE_RULES_FIXTURE_GIT_ROOT' }
+        $null = Invoke-Git @('add', '--', 'packaging') 'stage fixture scripts'
+        $null = Invoke-Git @('-c', 'user.name=bigfnj', '-c', 'user.email=bigfnj@users.noreply.github.com', 'commit', '-qm', 'Fixture scripts') 'commit fixture scripts'
+        $contractPath = Join-Path $apiRoot 'ModulePublishContract.ps1'
+        $original = [IO.File]::ReadAllBytes($contractPath)
+        $moduleId = 'agentbroker'
+        $moduleSource = [pscustomobject]@{ Name='ExampleModule.cs' }
+        $sourceText = 'Permissions = ModulePermissions.Pets,'
+        $enumSource = "enum ModulePermissions {`n    None = 0,`n    Pets = 1`n    }"
+        Require ((. $entryPath) -ceq 'Pets') 'HELPER_COMMITTED_PERMISSIONS'
+        try {
+            [IO.File]::AppendAllText($contractPath, "`n# Fixture-only comment.`n", $utf8)
+            Require (Refuses { Test-AgentBrokerReleaseOutput $AgentBrokerOutputReceipt $AgentBrokerOutputReceiptSha256 $payload } 'PROVENANCE_OUTPUT_AUTHORITY_CHANGED') 'HELPER_STALE_RECEIPT'
+            $updated = New-AgentBrokerReleaseOutputReceipt $manifest $sourceSha $parent
+            $AgentBrokerOutputReceipt = $updated.OutputReceipt
+            $AgentBrokerOutputReceiptSha256 = $updated.OutputReceiptSha256
+            $matching = Test-AgentBrokerReleaseOutput $AgentBrokerOutputReceipt $AgentBrokerOutputReceiptSha256 $payload
+            Require ($matching.modulePublishContractSha256 -ceq (Get-ABPFileHash $contractPath)) 'HELPER_DIRTY_RECEIPT_MATCHES'
+            Require (Refuses { . $entryPath } 'PROVENANCE_SOURCE_UNCOMMITTED') 'HELPER_UNCOMMITTED_SOURCE'
+        } finally { [IO.File]::WriteAllBytes($contractPath, $original) }
+    }
+    & {
+        # Probe both ends of the sharing interval under Windows. The write handle never writes data.
+        $probe = Join-Path $caller 'probe.ps1'
+        function Test-HelperWriteDenied {
+            try {
+                $writer = [IO.File]::Open($probe, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+                $writer.Dispose()
+                return $false
+            } catch [IO.IOException] { return ($_.Exception.GetBaseException().HResult -band 0xffff) -eq 32 }
+        }
+        $seen = @{ verify=$false; parse=$false }
+        function Assert-AgentBrokerPublishAuthority { $seen.verify = Test-HelperWriteDenied }
+        [IO.File]::WriteAllText($probe, 'function Get-ModuleSourcePermissionNames { $seen.parse = Test-HelperWriteDenied; "Pets" }', $utf8)
+        $name = Get-PublishModulePermissions 'agentbroker' $probe '' '' ''
+        Require ($name -ceq 'Pets' -and $seen.verify -and $seen.parse -and -not (Test-HelperWriteDenied)) 'HELPER_HELD_THROUGH_PARSE'
+    }
     foreach ($leaf in $apiFiles) {
         Require ((Get-ABPFileHash (Join-Path $ApiDirectory $leaf)) -ceq $loaded[$leaf]) ('ORIGINAL_UNCHANGED_' + $leaf)
     }
@@ -370,6 +452,9 @@ try {
         foreach ($entry in Get-ChildItem -LiteralPath $full -Recurse -Force) {
             if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'PROVENANCE_RULES_CLEANUP_REPARSE' }
         }
+        # Git can mark its private object files read-only on Windows.
+        . (Join-Path $PSScriptRoot 'OwnedTestTree.ps1')
+        Remove-OwnedTestTree (Join-Path $full '.git') $full
         [IO.Directory]::Delete($full, $true)
     }
     if ([IO.Directory]::Exists($full)) { throw 'PROVENANCE_RULES_FIXTURE_REMAINS' }

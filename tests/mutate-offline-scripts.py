@@ -91,6 +91,28 @@ CASES = tuple(
         "FRESHNESS_RULES_MODULE_ZIP_VERSION_REASSIGN:",
     ),
     (
+        "pack-1207: provenance stale permissions helper receipt",
+        os.path.join(REPO, "packaging", "AgentBrokerReleaseOutput.ps1"),
+        b" -and (Get-ABPFileHash (Join-Path $PSScriptRoot 'ModulePublishContract.ps1')) -ceq $record.modulePublishContractSha256",
+        b"",
+        os.path.join(TESTS, "Test-AgentBrokerReleaseProvenanceRules.Producer.ps1"), "pwsh",
+        "PROVENANCE_RULES_HELPER_STALE_RECEIPT",
+    ),
+    (
+        "pack-1207: provenance dirty permissions helper",
+        os.path.join(REPO, "packaging", "New-ModulePublish.ps1"),
+        b", 'packaging/ModulePublishContract.ps1')", b")",
+        os.path.join(TESTS, "Test-AgentBrokerReleaseProvenanceRules.Producer.ps1"), "pwsh",
+        "PROVENANCE_RULES_HELPER_UNCOMMITTED_SOURCE",
+    ),
+    (
+        "pack-1207: provenance helper write during parsing",
+        os.path.join(REPO, "packaging", "New-ModulePublish.ps1"),
+        b"[IO.FileAccess]::Read, [IO.FileShare]::Read)", b"[IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)",
+        os.path.join(TESTS, "Test-AgentBrokerReleaseProvenanceRules.Producer.ps1"), "pwsh",
+        "PROVENANCE_RULES_HELPER_HELD_THROUGH_PARSE",
+    ),
+    (
         "petload r2: accept any NOT RUN as a valid shard verdict",
         os.path.join(REPO, "tools", "agentbroker", "Invoke-MutationShards.ps1"),
         b"        elseif ($row.Groups['outcome'].Value -ceq 'NOT RUN' -and $id -cin $allowedWithheld) {\n            Assert-Fixed ($row.Groups['details'].Value.Contains('DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1')) 'withheld_reason_invalid'\n",
