@@ -481,7 +481,7 @@ namespace DesktopAICompanion
         {
             string value = AppSettingsDocument.NormalizeActivePetId(id);
             return Update(writes => writes.AddFields(nameof(AppSettingsDocument.ActivePetId)),
-                delegate { return !string.Equals(AppSettingsDocument.NormalizeActivePetId(_settings.ActivePetId), value, StringComparison.Ordinal); },
+                delegate { return !string.Equals(AppSettingsDocument.NormalizeActivePetId(_settings.ActivePetId), value, StringComparison.OrdinalIgnoreCase); },
                 delegate
                 {
                     _settings.ActivePetId = value;

@@ -215,7 +215,7 @@ namespace DesktopAICompanion.Plugins
                 ok &= RevocationOperationSurvivesReplay(sb);
                 ok &= PublicationKeepsWhatWasAccepted(sb);
                 ok &= RemovalMarkerWriteIsWhole(sb);
-                ok &= PlacementKeepsWhatItFinds(sb);
+                ok &= CheckPlacementDispatch(sb, scratch);
                 ok &= CredentialsFolderPresenceIsTold(sb);
                 ok &= RetryNoticeSaysWhatItSaw(sb);
                 ok &= WeeklyScanLeavesStagedOut(sb);
@@ -1186,12 +1186,6 @@ namespace DesktopAICompanion.Plugins
         }
 
         /// <summary>
-        /// A MinHostVersion refusal is keyed by the FOLDER name, as every other failure is (F343). The Modules
-        /// pane matches failures to the folders it enumerates, so a refusal filed under Info.Id vanished the
-        /// moment the two differed and the row fell back to "restart to activate". The folder is renamed away
-        /// from the module's declared id to make the two differ.
-        /// </summary>
-        /// <summary>
         /// ---- lane bl/d ---- N-audit-1106-257 (owner decision (b)): the test module twice, in "renamed-testmodule" and in
         /// "testmodule", both declaring "testmodule". The loader walks folders in order, so the renamed copy loads first,
         /// with a log line saying its folder is not named after its id, and the second is refused before Init, keyed by its
@@ -1415,6 +1409,12 @@ namespace DesktopAICompanion.Plugins
             return ok;
         }
 
+        /// <summary>
+        /// A MinHostVersion refusal is keyed by the FOLDER name, as every other failure is (F343). The Modules
+        /// pane matches failures to the folders it enumerates, so a refusal filed under Info.Id vanished the
+        /// moment the two differed and the row fell back to "restart to activate". The folder is renamed away
+        /// from the module's declared id to make the two differ.
+        /// </summary>
         private static bool RefusalKeyedByFolder(StringBuilder sb, string modulesRoot, string scratch)
         {
             string bundled = Path.Combine(modulesRoot, "testmodule");
@@ -2352,12 +2352,6 @@ namespace DesktopAICompanion.Plugins
         }
 
         /// <summary>
-        /// The pet-manager permission gate. A module that did not declare ModulePermissions.Companions must get a
-        /// service that refuses everything rather than an exception or a null, so a module written against a
-        /// permission it forgot to declare fails legibly instead of crashing. Asserted against the REAL
-        /// CompanionHost (with no StartUp, which is also the "host not running" degradation path), not a fake.
-        /// </summary>
-        /// <summary>
         /// A module folder that cannot run must be REPORTED, not silently skipped. Before this the Modules pane
         /// had no way to tell a broken module from one waiting on a restart, so it offered "installed — restart
         /// to activate" forever and Uninstall — which deletes the module's settings and keys — was the only exit.
@@ -2592,6 +2586,12 @@ namespace DesktopAICompanion.Plugins
             }
         }
 
+        /// <summary>
+        /// The pet-manager permission gate. A module that did not declare ModulePermissions.Companions must get a
+        /// service that refuses everything rather than an exception or a null, so a module written against a
+        /// permission it forgot to declare fails legibly instead of crashing. Asserted against the REAL
+        /// CompanionHost (with no StartUp, which is also the "host not running" degradation path), not a fake.
+        /// </summary>
         private static bool PetManagerPermissionGate(StringBuilder sb)
         {
             var host = new CompanionHost(null);
@@ -5292,6 +5292,67 @@ namespace DesktopAICompanion.Plugins
             return "EXC (placement round 5): " + ex.GetType().Name + ": " + ex.Message;
         }
 
+        // Both dispatches go through the same directory creation and placement fixture.
+        private static bool RunPlacementChecks(StringBuilder report, string root)
+        {
+            bool ok;
+            try
+            {
+                Directory.CreateDirectory(root);
+                ok = PlacementKeepsWhatItFinds(report, root);
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                report.AppendLine(PlacementException(ex));
+            }
+            ok &= CheckPrivateDenyDiagnostics(report);
+            return ok;
+        }
+
+        private static bool CheckPlacementDispatch(StringBuilder sb, string scratch)
+        {
+            int start = sb.Length;
+            bool ok = RunPlacementChecks(sb, Path.Combine(scratch, "placement"));
+            string[] Lines(string report) => report.Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries);
+            string[] normal = Lines(sb.ToString(start, sb.Length - start));
+
+            // A file occupies the directory the second placement asks to create. Keep its expected failure
+            // in a private report, so it cannot turn the normal run red or duplicate its diagnostic lines.
+            string occupied = Path.Combine(scratch, "occupied-placement-root");
+            File.WriteAllText(occupied, "occupied");
+            var blocked = new StringBuilder();
+            string originalError = null;
+            try { Directory.CreateDirectory(occupied); }
+            catch (IOException ex) { originalError = ex.GetType().Name + ": " + ex.Message; }
+            bool blockedOk = RunPlacementChecks(blocked, occupied);
+            string[] failed = Lines(blocked.ToString());
+            bool originalRetained = originalError != null &&
+                Array.IndexOf(failed, "EXC (placement round 5): " + originalError) >= 0;
+
+            // The diagnostic checks own their PASS or FAIL. This assertion owns dispatch and counts each label.
+            var wrongCounts = new List<string>();
+            foreach (string name in new[]
+            {
+                "callback and restore errors are retained", "callback and readback errors are retained",
+                "a successful callback restores and checks the bytes",
+                "a callback error retains its cause with equal readback bytes",
+                "a callback error retains its cause with changed readback bytes"
+            })
+            {
+                string label = "private-deny-diagnostic: " + name;
+                bool IsResult(string line) => line == "PASS: " + label || line == "FAIL: " + label;
+                int normalCount = Array.FindAll(normal, IsResult).Length;
+                int failedCount = Array.FindAll(failed, IsResult).Length;
+                if (normalCount != 1 || failedCount != 1) wrongCounts.Add(name + " " + normalCount + "/" + failedCount);
+            }
+            ok &= Check(sb, "placement-dispatch: healthy and failed placement setup each run the five private diagnostics once" +
+                " (setup returned " + blockedOk + ", original failure retained " + originalRetained +
+                ", incorrect normal/failed counts: " + string.Join(", ", wrongCounts) + ")",
+                !blockedOk && originalRetained && wrongCounts.Count == 0);
+            return ok;
+        }
+
         private static bool CheckPrivateDenyDiagnostics(StringBuilder sb)
         {
             bool ok = true;
@@ -5408,9 +5469,8 @@ namespace DesktopAICompanion.Plugins
         /// no placement record and with one, keeps every uninstall marked with the right reason. Both deny cases restore the
         /// scratch folder's DACL and compare it as DirectorySecurity reads it, masking only the auto-inherited control flag.
         /// </summary>
-        private static bool PlacementKeepsWhatItFinds(StringBuilder sb)
+        private static bool PlacementKeepsWhatItFinds(StringBuilder sb, string root)
         {
-            string root = SelfTestScratch.Create("module-placement-round5");
             bool ok = true;
             try
             {
@@ -5889,7 +5949,6 @@ namespace DesktopAICompanion.Plugins
                     }
                 }
                 ok &= Check(sb, "placement-unlisted-caller: one unavailable case still grades its exercised sibling", callerMatches);
-                ok &= CheckPrivateDenyDiagnostics(sb);
 
                 // Round 9 proof, the seam: GradeUnlisted fed, into a scratch report, one case whose deny reports "applied False"
                 // and the other in a wrong state (its DACL not read back), in both orders, and then with the other case right.

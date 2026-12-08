@@ -7838,11 +7838,6 @@ namespace DesktopAICompanion.AgentFlow
             return true;
         }
 
-        /// <summary>What the host would show for this pane: LoadPending with nothing pending.
-        ///
-        /// The assertions used to call pane.Load(), which the host never calls once a module
-        /// supplies LoadPending -- so they were proving things about a code path production does
-        /// not take. That reads like coverage and is worse than none.</summary>
         /// <summary>True when <paramref name="from"/> and <paramref name="to"/> both occur in
         /// <paramref name="js"/>, in that order, with no `return` between them -- nor a `continue` or a
         /// `break`, since the Codex reader walks every card in a loop (1.12.0), where either one abandons a card
@@ -7861,6 +7856,11 @@ namespace DesktopAICompanion.AgentFlow
             return true;
         }
 
+        /// <summary>What the host would show for this pane: LoadPending with nothing pending.
+        ///
+        /// The assertions used to call pane.Load(), which the host never calls once a module
+        /// supplies LoadPending -- so they were proving things about a code path production does
+        /// not take. That reads like coverage and is worse than none.</summary>
         private static IReadOnlyDictionary<string, string> Shown(OptionsPane pane)
         {
             return pane.LoadPending(new Dictionary<string, string>(StringComparer.Ordinal));

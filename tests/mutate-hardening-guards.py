@@ -9255,6 +9255,51 @@ CASES += (
      "Invoke-SelfTests.ps1 grades --fatal-exit-selftest using dp-fatal-exit-selftest.txt and a floor of 16"),
 )
 
+CASES += (
+    ("guards-1207: a second summary on a converter test member is detected",
+     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Shimeji", "EmitterSelfTest.cs"),
+     b"        /// <summary>The FrameKey of pose <paramref name=\"poseIndex\"/> in an action's first variant, or null.</summary>\n",
+     b"        /// <summary>The sheet FrameKey of the first pose of a NAMED variant of an action, so a test can name\n"
+     b"        /// which of a cascade's alternatives it expects rather than trusting the emitter's own pick.</summary>\n"
+     b"        /// <summary>The FrameKey of pose <paramref name=\"poseIndex\"/> in an action's first variant, or null.</summary>\n",
+     "lane w2-hostmods: no member of the module host carries two summary elements"),
+    ("guards-1207: the CI scope comment omits command aliases",
+     HARDENING,
+     b"# typed or multiple-assignment left sides, indirect .NET calls, command aliases, splats,\n",
+     b"# typed or multiple-assignment left sides, indirect .NET calls, splats,\n",
+     "guards-1207: CI policy-write scope names its eight existing limits"),
+    ("guards-1207: the CI scope comment omits paths supplied by pipeline input",
+     HARDENING,
+     b"# wildcard paths and arbitrary computed names. It also omits paths supplied by pipeline input.\n",
+     b"# wildcard paths and arbitrary computed names.\n",
+     "guards-1207: CI write scope names pipeline input with one direct write and zero pipeline writes"),
+    # Preserve the former classifier and its method boundary in a nested class.
+    ("guards-1207: balloon availability 06 hides the sound classifier in a nested class",
+     PROCESS_ICON_CS,
+     re.compile(rb"(?ms)^(?P<classifier>        private BalloonAvailability GetBalloonAvailability\(\)"
+                rb"(?P<eol>\r?\n)        \{.*?^        \})"),
+     rb"        private sealed class TrayDecoy\g<eol>        {\g<eol>"
+     rb"            private readonly NotifyIcon ni = null;\g<eol>\g<classifier>\g<eol>"
+     rb"        private void Unused() { }\g<eol>        }\g<eol>\g<eol>"
+     rb"        BalloonAvailability GetBalloonAvailability() => BalloonAvailability.Ready;",
+     "the production tray reports balloons ready only for a visible assigned icon whose shell presence is not false"),
+    ("guards-1207: balloon availability 08 rewires the mutable classifier in Display",
+     PROCESS_ICON_CS,
+     re.compile(rb"(?s)(        private )readonly (Func<BalloonAvailability> balloonAvailability;"
+                rb".*?\r?\n        public void Display\(\)\r?\n        \{)(\r?\n)"),
+     rb"\g<1>\g<2>\g<3>            balloonAvailability = () => BalloonAvailability.Ready;\g<3>",
+     "the production tray reports balloons ready only for a visible assigned icon whose shell presence is not false"),
+    ("guards-1207: clearing a startup notice marks the wrong setting", LOCALDATA_CS,
+     b'                Update(writes => writes.AddFields(nameof(AppSettingsDocument.StartupNoticeCauses)),\n',
+     b'                Update(writes => writes.AddFields(nameof(AppSettingsDocument.Volume)),\n',
+     "guards-1207: ClearStartupNotices marks the notice field it updates"),
+    ("guards-1207: delivering a startup notice marks the wrong setting", LOCALDATA_CS,
+     b'                return () => Update(writes => writes.AddFields(nameof(AppSettingsDocument.StartupNoticeCauses)),\n',
+     b'                return () => Update(writes => writes.AddFields(nameof(AppSettingsDocument.Volume)),\n',
+     "guards-1207: PrepareStartupNotice marks the notice field it updates"),
+)
+
+
 def repair_stranded_mutant():
     """Put back a mutant a hard-killed run left (N-bd-w6-tests-harness-1-01). Returns None to go on, or the exit code to
     stop with: 2 when the record cannot be acted on, or when the file it put back is one this process already imported,

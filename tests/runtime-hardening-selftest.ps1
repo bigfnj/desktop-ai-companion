@@ -2944,11 +2944,16 @@ $trayAvailabilityCode = [regex]::Replace($processIconSource, $trayNonCode, {
 $trayAvailabilityStops = @("`n        private ", "`n        internal ", "`n        public ")
 $trayAvailabilityCtor = Get-MethodBody $trayAvailabilityCode 'public ProcessIcon()' $trayAvailabilityStops
 $trayAvailability = Get-MethodBody $trayAvailabilityCode 'private BalloonAvailability GetBalloonAvailability()' $trayAvailabilityStops
-# Get-MethodBody selects the first signature. Refuse ambiguous declarations, including conditional alternatives.
-$trayMembersUnique = [regex]::Matches($trayAvailabilityCode, '\bpublic\s+ProcessIcon\s*\(\s*\)').Count -eq 1 -and
-    [regex]::Matches($trayAvailabilityCode, '\bprivate\s+BalloonAvailability\s+GetBalloonAvailability\s*\(\s*\)').Count -eq 1
+# Get-MethodBody selects the first signature. Count member declarations regardless of their modifiers,
+# and reject conditional branches that could select different code at compile time.
+$trayMembersUnique = [regex]::Matches($trayAvailabilityCode, '\bProcessIcon\s*\(\s*\)\s*(?:\{|:)').Count -eq 1 -and
+    [regex]::Matches($trayAvailabilityCode, '\bGetBalloonAvailability\s*\(\s*\)\s*(?:\{|=>)').Count -eq 1 -and
+    $trayAvailabilityCode -cnotmatch '(?m)^[^\S\r\n]*#[^\S\r\n]*(?:if|elif|else)\b'
+# The default constructor selects the classifier. Only it and the injected constructor assign the field.
 $trayUsesAvailability = $trayAvailabilityCtor -cmatch '\Apublic ProcessIcon\(\)\s*\{\s*ni = new NotifyIcon\(\);\s*balloonAvailability = GetBalloonAvailability;' -and
-    [regex]::Matches($trayAvailabilityCtor, '\bballoonAvailability\s*=').Count -eq 1
+    [regex]::Matches($trayAvailabilityCtor, '\bballoonAvailability\s*=(?!=)').Count -eq 1 -and
+    $trayAvailabilityCode -cmatch '\bprivate\s+readonly\s+Func\s*<\s*BalloonAvailability\s*>\s+balloonAvailability\s*;' -and
+    [regex]::Matches($trayAvailabilityCode, '\bballoonAvailability\s*=(?!=)').Count -eq 2
 $trayAvailabilityBody = '\Aprivate BalloonAvailability GetBalloonAvailability\(\)\s*\{\s*' +
     'if \(ni == null \|\| !ni\.Visible\) return BalloonAvailability\.Hidden;\s*' +
     'return ni\.Icon != null && TrayIconPresence\.TryIsPresent\(ni\) != false\s*' +
@@ -3960,7 +3965,7 @@ Assert-True ($ciReleaseTest.Count -eq 1 -and
 # Inspect direct destinations and the module runner's literal-bound variable. This source check
 # omits provider-qualified Environment:: paths, Rename/Copy/Move-Item destinations in Env:,
 # typed or multiple-assignment left sides, indirect .NET calls, command aliases, splats,
-# wildcard paths and arbitrary computed names.
+# wildcard paths and arbitrary computed names. It also omits paths supplied by pipeline input.
 $ciPolicyName = 'DESKTOP_AI_COMPANION_(?:DATA_ROOT|SELFTEST_NO_REAL_INPUT)'
 function Test-CiPolicyName($Expression, $NameBinding) {
     if ($Expression -is [Management.Automation.Language.StringConstantExpressionAst]) {
@@ -4061,6 +4066,34 @@ $ciExampleWrites = @(Get-CiPolicyWrites $ciExampleAst | ForEach-Object { $_.Exte
 $ciOtherBinding = [scriptblock]::Create('$noRealInputVariable = "OTHER"; [Environment]::SetEnvironmentVariable($noRealInputVariable, "1"); Set-Item "Env:$noRealInputVariable" "1"').Ast
 Assert-True (($ciExampleWrites -join ',') -ceq ($ciWriteExamples -join ',') -and @(Get-CiPolicyWrites $ciOtherBinding).Count -eq 0) (
     'The CI policy-write audit identifies direct assignments, environment setters and provider destinations')
+
+# Grade the scope that immediately precedes the analyzer's policy names, excluding examples and test strings.
+$ciScopeMatch = [regex]::Match($hardeningOwnSource,
+    '(?m)^# omits (?<limits>[^\r\n]*(?:\r?\n# [^\r\n]*)*)\r?\n(?=^\$ciPolicyName = )')
+$ciScopeText = $ciScopeMatch.Groups['limits'].Value -replace '\r?\n# ', ' '
+$ciNamedLimits = @(
+    'provider-qualified Environment:: paths', 'Rename/Copy/Move-Item destinations in Env:',
+    'typed or multiple-assignment left sides', 'indirect .NET calls', 'command aliases', 'splats',
+    'wildcard paths', 'arbitrary computed names'
+)
+$ciMissingLimits = @($ciNamedLimits | Where-Object { -not $ciScopeText.Contains($_) })
+Assert-True ($ciMissingLimits.Count -eq 0) 'guards-1207: CI policy-write scope names its eight existing limits'
+
+# Use the actual analyzer with a local fixture name. Both WhatIf commands are parsed only.
+$ciScopeCounts = @(& {
+    $ciPolicyName = 'GUARDS_SCOPE_FIXTURE_ONLY'
+    $direct = 'Clear-Item -WhatIf -LiteralPath Env:GUARDS_SCOPE_FIXTURE_ONLY'
+    $piped = '''Env:GUARDS_SCOPE_FIXTURE_ONLY'' | Clear-Item -WhatIf'
+    foreach ($example in $direct, $piped) {
+        $errors = $null
+        $syntax = [Management.Automation.Language.Parser]::ParseInput($example, [ref]$null, [ref]$errors)
+        $writes = @(Get-CiPolicyWrites $syntax)
+        if ($errors.Count -or ($writes.Count -eq 1 -and $writes[0].Extent.Text -cne $example)) { return -1 }
+        $writes.Count
+    }
+})
+Assert-True ($ciScopeText.Contains('It also omits paths supplied by pipeline input.') -and
+    ($ciScopeCounts -join ',') -ceq '1,0') 'guards-1207: CI write scope names pipeline input with one direct write and zero pipeline writes'
 
 # The template also writes computed names. Its setup loop takes names from one literal table;
 # its restore loop uses just the values saved by that setup. Audit that specific provenance.
@@ -10295,7 +10328,7 @@ foreach ($branch in $intentBranches) {
 }
 $intentTargets = @($intentBranches | ForEach-Object { $_.Groups[2].Value })
 # ActivePetId also ends the previous selection's notice episode. Match the scoped branch before counting its field.
-$intentActiveBranch = '(?m)^            bool activePetChanged = all \|\| !string\.Equals\(current\.ActivePetId, baseline\.ActivePetId, StringComparison\.Ordinal\);\s*' +
+$intentActiveBranch = '(?m)^            bool activePetChanged = all \|\| !string\.Equals\(current\.ActivePetId, baseline\.ActivePetId, StringComparison\.OrdinalIgnoreCase\);\s*' +
     'if \(activePetChanged \|\| Wrote\(nameof\(current\.ActivePetId\)\)\)\s*\{\s*' +
     'if \(activePetChanged \|\| !string\.Equals\(target\.ActivePetId, current\.ActivePetId, StringComparison\.OrdinalIgnoreCase\)\)\s*' +
     'target\.StartupNoticeCauses = null;\s*target\.ActivePetId = current\.ActivePetId;\s*\}'
@@ -10335,11 +10368,23 @@ foreach ($method in $intentMethods) {
 $intentActiveSetters = @($intentMethods | Where-Object { $_.Groups[1].Value -ceq 'SetActivePetId' })
 $intentActiveSetterBody = 'string value = AppSettingsDocument.NormalizeActivePetId(id); ' +
     'return Update(writes => writes.AddFields(nameof(AppSettingsDocument.ActivePetId)), ' +
-    'delegate { return !string.Equals(AppSettingsDocument.NormalizeActivePetId(_settings.ActivePetId), value, StringComparison.Ordinal); }, ' +
+    'delegate { return !string.Equals(AppSettingsDocument.NormalizeActivePetId(_settings.ActivePetId), value, StringComparison.OrdinalIgnoreCase); }, ' +
     'delegate { _settings.ActivePetId = value; _settings.StartupNoticeCauses = null; _startupNoticeGeneration++; });'
 if ($intentActiveSetters.Count -ne 1 -or
     ($intentActiveSetters[0].Groups[2].Value.Trim() -replace '\s+', ' ') -cne $intentActiveSetterBody) {
     $intentBadSetters += 'SetActivePetId'
+}
+# A notice update uses a three-way merge, but its write mark still removes the same field
+# from an overlapping batch after a successful write-through.
+foreach ($noticeMethod in @('internal void ClearStartupNotices()', 'internal Action PrepareStartupNotice(')) {
+    $body = Get-MethodBody $legacyCandidatesCode $noticeMethod $rtMethodEnd
+    $mark = [regex]::Matches($body, 'Update\(writes => writes\.AddFields\(nameof\(AppSettingsDocument\.(\w+)\)\),')
+    $written = @([regex]::Matches($body, '_settings\.(\w+)\s*(?:=(?!=)|\.(?:Add|Remove|RemoveAll|Clear)\()') |
+        ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    $methodName = [regex]::Match($noticeMethod, '(\w+)\(').Groups[1].Value
+    Assert-True ($mark.Count -eq 1 -and $mark[0].Groups[1].Value -ceq 'StartupNoticeCauses' -and
+        $written.Count -eq 1 -and $written[0] -ceq $mark[0].Groups[1].Value -and
+        $body -cmatch 'reapplyUnchanged: false\);') ("guards-1207: $methodName marks the notice field it updates")
 }
 $intentAssets = @($intentMethods | Where-Object { $_.Groups[1].Value -ceq 'TrySetPetAssets' })
 if ($intentAssets.Count -eq 1) {
@@ -10390,38 +10435,31 @@ Assert-True ($preferencesDispatch.Success -and $firstUi -ge $preferencesDispatch
     'the headless preferences selector exits before UI startup and the stock WPF suite grades the same checks')
 
 # ---- marathon-1201 lane w2-hostmods ----
-# ONE SUMMARY PER MEMBER in the module host's sources (N-audit-1201-F-C11). AdmittedIdOf carried AdmitForSelfTest's summary
-# as a first block above its own, so its documentation said it admits a module, and AdmitForSelfTest had none; the Modules
-# pane had the same shape (StageUpdateAsync's summary sat above RuntimeReplacedText's). A doc comment is a run of `///`
-# lines; one holding two <summary> elements documents its member twice, and the compiler keeps only one. Scoped to the
-# files that make up the module host, its update and removal machinery and the Modules pane: 23 more such blocks
-# elsewhere in the tree (2026-12-04) are not this lane's to rewrite. WITNESS first: each file was read and holds doc
-# comments, so a path that moved fails here rather than passing on nothing.
-$w2hmFiles = @('src\dotNet\Plugins\ModuleHost.cs', 'src\dotNet\Plugins\PendingModuleUpdates.cs', 'src\dotNet\Plugins\PendingModuleRemovals.cs',
-    'src\dotNet\Plugins\ModuleUpdateScan.cs', 'src\dotNet\Plugins\ModulePermissionConsent.cs', 'src\dotNet\Plugins\ModuleUpdateDirectories.cs',
-    'src\dotNet\Plugins\ModuleRemovalTarget.cs', 'src\Portable\Wpf\ModulesPaneControl.cs')
-$w2hmDouble = New-Object System.Collections.Generic.List[string]
-$w2hmBlocks = 0
-foreach ($w2hmFile in $w2hmFiles) {
-    $w2hmLines = @(Get-Content -LiteralPath (Join-Path $repoRoot $w2hmFile))
-    $w2hmStart = -1
-    $w2hmSummaries = 0
-    for ($w2hmAt = 0; $w2hmAt -le $w2hmLines.Count; $w2hmAt++) {
-        $w2hmLine = if ($w2hmAt -lt $w2hmLines.Count) { $w2hmLines[$w2hmAt] } else { '' }
-        if ($w2hmLine.TrimStart().StartsWith('///')) {
-            if ($w2hmStart -lt 0) { $w2hmStart = $w2hmAt; $w2hmSummaries = 0 }
-            $w2hmSummaries += ([regex]::Matches($w2hmLine, '<summary>')).Count
-        } elseif ($w2hmStart -ge 0) {
-            $w2hmBlocks++
-            if ($w2hmSummaries -gt 1) { $w2hmDouble.Add("${w2hmFile}:$($w2hmStart + 1)") }
-            $w2hmStart = -1
+# F-C11 and N-docs-double-summary-01. Include tracked sources and new, nonignored sources
+# in every project. Consecutive XML documentation lines belong to one block.
+# The capture unittest runner creates untracked stand-ins under tests/capture-checks-<guid>.
+$summaryFiles = @(Get-TrackedFiles -GitArguments '-c', 'core.quotepath=false', 'ls-files', '-co', '--exclude-standard', '--exclude=/tests/capture-checks-*/', '--', ':(icase)*.cs')
+$docRun = [regex]::new(
+    '(?m)^[^\S\r\n]*///(?!/)[^\r\n]*(?:\r?\n[^\S\r\n]*///(?!/)[^\r\n]*)*',
+    [Text.RegularExpressions.RegexOptions]::Compiled)
+$summaryTag = [regex]::new('<summary(?=[\s/>])', [Text.RegularExpressions.RegexOptions]::Compiled)
+$doubleSummaries = New-Object 'System.Collections.Generic.List[string]'
+$docBlockCount = 0
+foreach ($summaryFile in $summaryFiles) {
+    $docSource = [IO.File]::ReadAllText((Join-Path $repoRoot $summaryFile))
+    foreach ($docBlock in $docRun.Matches($docSource)) {
+        $docBlockCount++
+        if ($summaryTag.Matches($docBlock.Value).Count -gt 1) {
+            $docLine = 1 + [regex]::Matches($docSource.Substring(0, $docBlock.Index), '\n').Count
+            $doubleSummaries.Add("$($summaryFile):$docLine")
         }
     }
 }
-Assert-True ($w2hmBlocks -gt 100) "lane w2-hostmods: WITNESS the module host's sources were read and hold doc comments ($w2hmBlocks blocks in $($w2hmFiles.Count) files)"
-Assert-True ($w2hmDouble.Count -eq 0) (
-    'lane w2-hostmods: no member of the module host carries two summary elements (N-audit-1201-F-C11)' +
-    $(if ($w2hmDouble.Count -gt 0) { ' -- ' + ($w2hmDouble -join ', ') } else { '' }))
+Assert-True ($docBlockCount -gt 100 -and $summaryFiles.Count -gt 100) (
+    "lane w2-hostmods: WITNESS the C# sources were read and hold doc comments ($docBlockCount blocks in $($summaryFiles.Count) files)")
+Assert-True ($doubleSummaries.Count -eq 0) (
+    'lane w2-hostmods: no member of the module host carries two summary elements (N-audit-1201-F-C11). The same rule covers every C# source (N-docs-double-summary-01)' +
+    $(if ($doubleSummaries.Count -gt 0) { ' -- ' + ($doubleSummaries -join ', ') } else { '' }))
 
 # ---- marathon-1201 lane w2-hostmods, round 2 (the Codex review of 71ecc188) ----
 # The behaviour of each fix is --module-host-selftest's and --wpf-options-selftest's; the pane runs there over fakes and Main

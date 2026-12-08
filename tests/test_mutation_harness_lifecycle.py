@@ -32,7 +32,7 @@ import time
 import types
 import unittest
 import uuid
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import mutation_caseplan
 import mutation_journal
@@ -453,6 +453,26 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.harness = load("mutate-selftest-guards")
+
+    def test_directory_change_reader_closes_handles_when_initial_notification_fails(self):
+        harness = self.harness
+        directory, event = 101, 102
+        kernel = Mock()
+        kernel.CreateFileW.return_value = directory
+        kernel.CreateEventW.return_value = event
+        kernel.ReadDirectoryChangesW.return_value = False
+        native = Mock()
+        native.c_void_p.return_value.value = -1
+        native.create_string_buffer.side_effect = bytearray
+        native.get_last_error.return_value = 5
+        with patch.object(harness, "_kernel32", return_value=(native, None, kernel, types.SimpleNamespace)):
+            with self.assertRaises(OSError) as failure:
+                harness._DirectoryChanges("synthetic reader", False)
+
+        self.assertEqual((failure.exception.errno, failure.exception.strerror), (5, "ReadDirectoryChangesW refused"))
+        kernel.ReadDirectoryChangesW.assert_called_once()
+        kernel.CancelIoEx.assert_not_called()
+        self.assertCountEqual([args.args[0] for args in kernel.CloseHandle.call_args_list], [directory, event])
 
     def test_documents_watch_reports_hide_the_watched_path(self):
         harness = self.harness

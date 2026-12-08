@@ -415,7 +415,7 @@ try {
             foreach ($logPath in @($log, "$log.err")) {
                 if (-not (Test-Path -LiteralPath $logPath)) { continue }
                 $lines = @(Get-Content -LiteralPath $logPath)
-                $bad = @($lines | Select-String -Pattern "(FAIL|EXC|SKIP):" -SimpleMatch:$false)
+                $bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(FAIL|EXC|SKIP):')
                 if ($bad.Count -gt 0) {
                     Write-Host ("        ---- {0} failing line(s) ----" -f $bad.Count)
                     foreach ($line in ($bad | Select-Object -First 25)) {

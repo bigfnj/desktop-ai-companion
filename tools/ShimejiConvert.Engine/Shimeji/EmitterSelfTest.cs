@@ -2218,14 +2218,6 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         }
 
         /// <summary>
-        /// N-bd-codex-converter-1-01. The product path: 256 frames that fill a 16x16 grid at the 4096 px sheet cap,
-        /// plus an image-less pose, convert on the builder's own sheet and its reserved tile (the emitter used to
-        /// append a row to that sheet, 4352 rows, and refuse the skin). The fallback, for a caller's sheet that has no
-        /// reserved tile: the tile is appended on a copy (WITNESS), and each refusal an append can reach fires with
-        /// its own message: the tile count is the FullSheet check before this, the height and the post-encode XML
-        /// budget are here.
-        /// </summary>
-        /// <summary>
         /// N-audit-1106-399: the residue names the ceiling frames the cell height cut off. Stand is 8 rows (the cell);
         /// the Ceiling walk's /hang.png is 20 rows gripped at row 2, so 18 hang from the cell top and 10 are cut, and
         /// GrabCeiling's /grip.png (8 rows gripped at 1) fits and must not be named. The same skin with an image-less
@@ -2273,6 +2265,14 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                     + (copiedNote ?? "no note"));
         }
 
+        /// <summary>
+        /// N-bd-codex-converter-1-01. The product path: 256 frames that fill a 16x16 grid at the 4096 px sheet cap,
+        /// plus an image-less pose, convert on the builder's own sheet and its reserved tile (the emitter used to
+        /// append a row to that sheet, 4352 rows, and refuse the skin). The fallback, for a caller's sheet that has no
+        /// reserved tile: the tile is appended on a copy (WITNESS), and each refusal an append can reach fires with
+        /// its own message: the tile count is the FullSheet check before this, the height and the post-encode XML
+        /// budget are here.
+        /// </summary>
         private static void CheckImageLessReservation(List<string> failures, ShimejiConfig hiddenConfig)
         {
             const string capRefusal = "An image-less pose needs one blank sprite tile, but the sheet is already at the host's size or tile limit.";
@@ -2854,8 +2854,6 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             return null;
         }
 
-        /// <summary>The sheet FrameKey of the first pose of a NAMED variant of an action, so a test can name
-        /// which of a cascade's alternatives it expects rather than trusting the emitter's own pick.</summary>
         /// <summary>The FrameKey of pose <paramref name="poseIndex"/> in an action's first variant, or null.</summary>
         private static string FrameKeyOfPose(ShimejiConfig config, string actionName, int poseIndex)
         {
@@ -2866,6 +2864,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             return null;
         }
 
+        /// <summary>The sheet FrameKey of the first pose of a NAMED variant of an action, so a test can name
+        /// which of a cascade's alternatives it expects rather than trusting the emitter's own pick.</summary>
         private static string PoseKeyOfVariant(ShimejiConfig config, string actionName, int variantIndex)
         {
             foreach (ShimejiAction a in config.Actions)

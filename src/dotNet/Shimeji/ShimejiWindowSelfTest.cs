@@ -828,8 +828,6 @@ namespace DesktopAICompanion.Shimeji
             }
         }
 
-        /// <summary>The parity map's frames carry each image's anchor and size; a pose that disagrees with its frame is
-        /// refused before anything is traced (CONTRACT section 9), and one that agrees applies.</summary>
         /// <summary>
         /// The trace while an image-less pose hides a companion (CONTRACT section 3): poseAnchor null, origin the bounds
         /// Mascot.getBounds gives, the window's last ones, which stay put while the hidden companion moves. The trace once
@@ -1007,6 +1005,8 @@ namespace DesktopAICompanion.Shimeji
                 "parity settings: a toggle the scenario does not state reads its header default, and a stated one wins");
         }
 
+        /// <summary>The parity map's frames carry each image's anchor and size; a pose that disagrees with its frame is
+        /// refused before anything is traced (CONTRACT section 9), and one that agrees applies.</summary>
         private static void CheckParityGeometry(Action<bool, string> check)
         {
             // A complete map/3 (every emitted pose mapped, no Sound), so each geometry refusal below is its own, never the

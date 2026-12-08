@@ -3570,18 +3570,6 @@ namespace DesktopAICompanion
                 try { if (File.Exists(leftover)) File.Delete(leftover); } catch (Exception) { }
         }
 
-        /// <summary>
-        /// The default companion runs its own file, not a copy of it saved in settings.json (lane
-        /// feature/stale-pet-xml, N-stale-pet-xml-01). The owner's pink_sheep ran its 1.0.0 definition for three weeks
-        /// after the companion file was fixed, because a launch read only the copy. Each outcome of Resolve but a
-        /// throwing reader's catch runs here on fakes, then the two cases the lane exists for go through the REAL
-        /// library (CompanionCatalog.TryReadPetXml under this run's isolated data root) and the REAL settings store,
-        /// written and reopened, so the marker's plumbing through Merge and Clone is asserted where it lives.
-        /// The launch's write goes through ActiveCompanionSource.Commit here as it does in the app, so the fix round's
-        /// guards (the review of 73e8cc3) are held as behaviour: a copy replaced on its header name is in its side file
-        /// before anything is saved, nothing is saved when the side file cannot be written, a side file holding other
-        /// text is never overwritten, and the launch line and the persist-failure warning say only what is true.
-        /// </summary>
         /// <summary>A loaded module whose metadata getter throws, as a third-party getter can after admission (F-A38).</summary>
         private sealed class ThrowingInfoModule : DesktopAICompanion.Modules.IModule
         {
@@ -3686,6 +3674,18 @@ namespace DesktopAICompanion
                 "resolve,acquire,probe,report", "Information", "Only 2 instances are allowed.");
         }
 
+        /// <summary>
+        /// The default companion runs its own file, not a copy of it saved in settings.json (lane
+        /// feature/stale-pet-xml, N-stale-pet-xml-01). The owner's pink_sheep ran its 1.0.0 definition for three weeks
+        /// after the companion file was fixed, because a launch read only the copy. Each outcome of Resolve but a
+        /// throwing reader's catch runs here on fakes, then the two cases the lane exists for go through the REAL
+        /// library (CompanionCatalog.TryReadPetXml under this run's isolated data root) and the REAL settings store,
+        /// written and reopened, so the marker's plumbing through Merge and Clone is asserted where it lives.
+        /// The launch's write goes through ActiveCompanionSource.Commit here as it does in the app, so the fix round's
+        /// guards (the review of 73e8cc3) are held as behaviour: a copy replaced on its header name is in its side file
+        /// before anything is saved, nothing is saved when the side file cannot be written, a side file holding other
+        /// text is never overwritten, and the launch line and the persist-failure warning say only what is true.
+        /// </summary>
         private static void CheckActiveCompanionSource(Action<string, bool> check, StringBuilder sb)
         {
             Func<string, string, string, string> pet = (petname, title, body) =>

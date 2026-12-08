@@ -1518,7 +1518,7 @@ namespace DesktopAICompanion
                     : MergeKeyedList(current.EggArrivalOff, baseline.EggArrivalOff, target.EggArrivalOff,
                         id => id.ToUpperInvariant(), (x, y) => true, id => id,
                         writes?.KeysFor(nameof(current.EggArrivalOff)));
-            bool activePetChanged = all || !string.Equals(current.ActivePetId, baseline.ActivePetId, StringComparison.Ordinal);
+            bool activePetChanged = all || !string.Equals(current.ActivePetId, baseline.ActivePetId, StringComparison.OrdinalIgnoreCase);
             if (activePetChanged || Wrote(nameof(current.ActivePetId)))
             {
                 if (activePetChanged || !string.Equals(target.ActivePetId, current.ActivePetId, StringComparison.OrdinalIgnoreCase))

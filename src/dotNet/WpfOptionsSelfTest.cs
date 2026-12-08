@@ -1877,13 +1877,6 @@ namespace DesktopAICompanion
         }
 
         /// <summary>
-        /// The Modules pane's Update all (feature/modules-update-all), pressed for real on panes built over a
-        /// scratch install: module folders under a throwaway root, live infos the test picks, a catalog handed
-        /// in through ShowCatalog (the on-open fetch's own door), downloads served from memory, and every
-        /// question answered and recorded. Nothing reaches the network, the install, the real staging folder
-        /// or the real marker. Each case is a fresh pane, so a mutation of one guard fails only its own check.
-        /// </summary>
-        /// <summary>
         /// The Modules pane's Install and Reinstall buttons, pressed against ModulesPaneProbe's fakes (N-audit-1106-031).
         /// Until InstallModuleAsync took the download, the staging root and both markers through the pane's seams, only an
         /// order regex in tests/runtime-hardening-selftest.ps1 covered this flow, and no button was ever pressed. Install:
@@ -2294,6 +2287,13 @@ namespace DesktopAICompanion
             return ok;
         }
 
+        /// <summary>
+        /// The Modules pane's Update all (feature/modules-update-all), pressed for real on panes built over a
+        /// scratch install: module folders under a throwaway root, live infos the test picks, a catalog handed
+        /// in through ShowCatalog (the on-open fetch's own door), downloads served from memory, and every
+        /// question answered and recorded. Nothing reaches the network, the install, the real staging folder
+        /// or the real marker. Each case is a fresh pane, so a mutation of one guard fails only its own check.
+        /// </summary>
         private static bool ModulesPaneUpdateAll(StringBuilder sb)
         {
             bool ok = true;

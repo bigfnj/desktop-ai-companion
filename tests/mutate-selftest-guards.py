@@ -18806,8 +18806,8 @@ CASES = (
     # Follow-ups of lanes followups and the Codex reviews. Names carry the "followups2:" prefix so `--only=followups2:` runs
     # the lane. Every mutant keeps the build green under warnings-as-errors.
 
-    # N-codex-review-01: the removal marker is probed with File.Exists again before it is opened, so a marker this account
-    # cannot probe (a deny ACL on its folder, made and lifted by the check) reads as "nothing pending" and Unmark is quiet.
+    # The fixture puts a directory at the removal marker name. File.Exists reports false for it,
+    # bypassing the locked reader's retries and suppressing Unmark's warning that the uninstall may still run.
     ("followups2: host: the removal marker is probed with File.Exists again",
      PENDING_REMOVALS,
      b"            try { lines = File.ReadAllLines(markerPath); }\n",
@@ -41647,6 +41647,44 @@ CASES += (
      "reconcile-next2: O1 a marker beside a folder at the record name is listed beside that folder, not beside a record"),
 )
 
+CASES += (
+    ("guards-1207: placement setup can skip the private deny diagnostics",
+     MODULE_HOST_SELFTEST,
+     b"                ok = PlacementKeepsWhatItFinds(report, root);\n"
+     b"            }\n"
+     b"            catch (Exception ex)\n"
+     b"            {\n"
+     b"                ok = false;\n"
+     b"                report.AppendLine(PlacementException(ex));\n"
+     b"            }\n"
+     b"            ok &= CheckPrivateDenyDiagnostics(report);",
+     b"                ok = PlacementKeepsWhatItFinds(report, root);\n"
+     b"                ok &= CheckPrivateDenyDiagnostics(report);\n"
+     b"            }\n"
+     b"            catch (Exception ex)\n"
+     b"            {\n"
+     b"                ok = false;\n"
+     b"                report.AppendLine(PlacementException(ex));\n"
+     b"            }",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "placement-dispatch: healthy and failed placement setup each run the five private diagnostics once"),
+    ("guards-1207: the directory-change reader leaves its handles open after the first request fails",
+     os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
+     b"            self.close()\n            raise\n",
+     b"            raise\n",
+     None, None, MUTATION_UNITTESTS, None, "test_directory_change_reader_closes_handles_when_initial_notification_fails"),
+    ("guards-1207: a case-only pet selection resets delivered notices",
+     os.path.join(REPO, "src", "Portable", "LocalData.cs"),
+     b'AppSettingsDocument.NormalizeActivePetId(_settings.ActivePetId), value, StringComparison.OrdinalIgnoreCase); },',
+     b'AppSettingsDocument.NormalizeActivePetId(_settings.ActivePetId), value, StringComparison.Ordinal); },',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "Same-pet startup notice episode: Reselecting the same pet with different casing repeated its delivered notice."),
+    ("guards-1207: a case-only settings save resets delivered notices",
+     os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs"),
+     b'bool activePetChanged = all || !string.Equals(current.ActivePetId, baseline.ActivePetId, StringComparison.OrdinalIgnoreCase);',
+     b'bool activePetChanged = all || !string.Equals(current.ActivePetId, baseline.ActivePetId, StringComparison.Ordinal);',
+     CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "Same-pet startup notice episode: Saving a case-only ID edit repeated the same pet's delivered notice."),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this
@@ -41851,11 +41889,17 @@ class _DirectoryChanges(object):
                                          _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OVERLAPPED, None)
         if not self.handle or self.handle == self.ctypes.c_void_p(-1).value:
             raise OSError(self.ctypes.get_last_error(), "the folder could not be opened for change notification")
-        self.event = self.k.CreateEventW(None, True, False, None)
-        self.buffer = self.ctypes.create_string_buffer(65536)
+        self.event = None
         self.pending = False
         self.overlapped = None
-        self._arm()
+        try:
+            self.event = self.k.CreateEventW(None, True, False, None)
+            self.buffer = self.ctypes.create_string_buffer(65536)
+            self._arm()
+        except BaseException:
+            # DocumentsWatch can only close readers whose constructor returned.
+            self.close()
+            raise
 
     def _arm(self):
         self.k.ResetEvent(self.event)
@@ -41901,7 +41945,8 @@ class _DirectoryChanges(object):
             self.k.GetOverlappedResult(self.handle, self.ctypes.byref(self.overlapped), self.ctypes.byref(got), True)
             self.pending = False
         self.k.CloseHandle(self.handle)
-        self.k.CloseHandle(self.event)
+        if self.event:
+            self.k.CloseHandle(self.event)
 
 
 class DocumentsWatch(object):

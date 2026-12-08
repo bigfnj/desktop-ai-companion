@@ -2375,7 +2375,6 @@ namespace DesktopAICompanion.FortunesModule
             return PackWrite.Leave;
         }
 
-        /// <summary>Write a new pack file, failing (never overwriting) when one is already at the name.</summary>
         /// <summary>--module-selftest: a fault the write meets once its staging file exists (a full disk, say), or null.</summary>
         internal static Func<string, Exception> PublishFaultForSelfTest;
 
@@ -2398,6 +2397,7 @@ namespace DesktopAICompanion.FortunesModule
             return shown;
         }
 
+        /// <summary>Write a new pack file, failing (never overwriting) when one is already at the name.</summary>
         internal static async Task WriteNewPackAsync(string path, byte[] bytes, System.Threading.CancellationToken token)
         {
             // STAGED, then published by a move that never replaces (Codex ff5c1ae9, point 6): the final name is never opened

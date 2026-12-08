@@ -112,6 +112,26 @@ namespace DesktopAICompanion
             deliver();
         }
 
+        private static void CheckCaseOnlyPetStartupNotices()
+        {
+            string path = Path.Combine(_testRoot, "settings-case-only-pet-notices.json");
+            AppSettingsStore OpenStore() => new AppSettingsStore(path, Array.Empty<string>());
+            var settings = new LocalData(OpenStore());
+            AssertTrue(settings.SetActivePetId("alpha"), "Could not select the initial pet.");
+            string cause = new string('a', 64);
+            DeliverStartupNotice(settings, "alpha", cause);
+            AssertTrue(settings.SetActivePetId("ALPHA"), "Could not reselect the same pet with different casing.");
+            AssertTrue(new LocalData(OpenStore()).PrepareStartupNotice("alpha", cause) == null,
+                "Reselecting the same pet with different casing repeated its delivered notice.");
+
+            var store = OpenStore();
+            var document = store.Load();
+            document.ActivePetId = string.Equals(document.ActivePetId, "alpha", StringComparison.Ordinal) ? "ALPHA" : "alpha";
+            AssertTrue(store.Save(document), "Could not save the case-only settings edit.");
+            AssertTrue(new LocalData(OpenStore()).PrepareStartupNotice("alpha", cause) == null,
+                "Saving a case-only ID edit repeated the same pet's delivered notice.");
+        }
+
         private static void TestSamePetStartupNotices()
         {
             string path = Path.Combine(_testRoot, "settings-same-pet-notices.json");
@@ -131,6 +151,7 @@ namespace DesktopAICompanion
                 durable.StartupNoticeCauses?.SequenceEqual(new[] { cause }) == true &&
                 reopened.PrepareStartupNotice("alpha", cause) == null,
                 "Explicitly reselecting the persisted pet must preserve its delivered cause.");
+            CheckCaseOnlyPetStartupNotices();
         }
 
         private static void TestStalePetStartupNotices()

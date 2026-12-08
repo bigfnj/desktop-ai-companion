@@ -1714,15 +1714,15 @@ namespace DesktopAICompanion.AiBrainModule
         internal const string NoConsentForEndpoint =
             "Turn on “Allow cloud data sharing” in the AI brain card before using an AI endpoint on another computer.";
 
+        /// <summary>Diagnostics: the handle the host gave back for the Ask hotkey, null while none is registered.</summary>
+        internal IDisposable HotkeyForDiagnostics { get { return _hotkey; } }
+
         /// <summary>
         /// The Ask hotkey's status row (N-audit-1106-013, owner decision A): whether the handle the host gave back registered,
         /// from IHotkeyRegistration (host 1.13.0), and the host's reason when it did not. No handle: the module registers the
         /// hotkey only while the AI brain is on and its configuration is usable. A handle without the interface is a host
         /// older than it, which MinHostVersion excludes outside a test double. Pure.
         /// </summary>
-        /// <summary>Diagnostics: the handle the host gave back for the Ask hotkey, null while none is registered.</summary>
-        internal IDisposable HotkeyForDiagnostics { get { return _hotkey; } }
-
         internal static string HotkeyStatusLine(string combo, IDisposable handle)
         {
             if (handle == null) return "Not registered: the hotkey is registered while the AI brain is on.";

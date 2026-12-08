@@ -475,6 +475,20 @@ CASES += tuple(
 )
 
 
+CASES += (
+    ("guards-1207: failure details include quoted diagnostic labels (desktop)",
+     os.path.join(TESTS, "Invoke-SelfTests.ps1"),
+     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(FAIL|EXC|SKIP):')",
+     b'$bad = @($lines | Select-String -Pattern "(FAIL|EXC|SKIP):" -SimpleMatch:$false)',
+     os.path.join(TESTS, "Test-HostSelfTestAssertionFloors.ps1"), "desktop", "HOST_FAILURE_DETAILS_VERDICTS_ONLY"),
+    ("guards-1207: failure details include quoted diagnostic labels (pwsh)",
+     os.path.join(TESTS, "Invoke-SelfTests.ps1"),
+     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(FAIL|EXC|SKIP):')",
+     b'$bad = @($lines | Select-String -Pattern "(FAIL|EXC|SKIP):" -SimpleMatch:$false)',
+     os.path.join(TESTS, "Test-HostSelfTestAssertionFloors.ps1"), "pwsh", "HOST_FAILURE_DETAILS_VERDICTS_ONLY"),
+)
+
+
 def windows_powershell_env():
     """Windows PowerShell's own module path for a 5.1 child (N-fortunes-01; tests/mutate-hardening-guards.py says why)."""
     env = dict(os.environ)

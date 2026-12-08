@@ -4205,8 +4205,6 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             }
         }
 
-        /// <summary>A tick member's cell is its largest image at the source's own size up to the host's TICK cap (768, past
-        /// the classic 256), graded by the host validator as a tick companion; one pixel past the cap is refused by name.</summary>
         /// <summary>N-audit-1106-152: the compositor's second read of a sprite is held to the size the first read measured.
         /// A 5 x 5 bitmap where 4 x 4 was measured went into its 4 x 4 cell through raw Marshal.Copy, past the cell (the
         /// sheet here is 8 x 8, so even the unguarded copy stays inside its buffer); it is refused by name instead. WITNESS: the measured size copies, pixel for pixel.</summary>
@@ -4233,6 +4231,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             }
         }
 
+        /// <summary>A tick member's cell is its largest image at the source's own size up to the host's TICK cap (768, past
+        /// the classic 256), graded by the host validator as a tick companion; one pixel past the cap is refused by name.</summary>
         private static void TickCellCap()
         {
             using (var wide = new Fixture())
