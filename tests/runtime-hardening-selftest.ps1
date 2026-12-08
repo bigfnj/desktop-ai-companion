@@ -4952,7 +4952,7 @@ Assert-True ($mainUsesDecision -and $lookupAt -ge 0 -and $leaseAt -gt $lookupAt 
 
 # N-startup-fatal-slot-order-01: Main hands the slot opening the replacement's one-shot wait, the opening runs it after the
 # root lookup and before it asks for a slot, and the wait's line is logged once the log has started. --module-host-selftest
-# proves the order on real slots ("slot-order:"); this pins that Main passes the shipped wait rather than none.
+# observes one schedule of it on real slots ("slot-order:"); this pins that Main passes the shipped wait rather than none.
 $slotWaitAt = $slotDecision.IndexOf('waitForReplaced();')
 Assert-True ($mainBodyCore -cmatch 'Action waitForReplaced = \(\) => WaitForReplacedProcess\(replacedWait\.Add\);\s*IDisposable instanceLease = OpenStartupSlot\([^;]*?, waitForReplaced\);' -and
     $mainBodyCore -cmatch 'DiagnosticLog\.Start\(InstanceSlotOf\(instanceLease\)\);\s*foreach \(string line in replacedWait\)\s*DiagnosticLog\.Write\(LogCategory\.App, "info", null, line\);' -and

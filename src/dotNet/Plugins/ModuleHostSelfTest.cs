@@ -6342,9 +6342,17 @@ namespace DesktopAICompanion.Plugins
         /// <summary>
         /// N-startup-fatal-slot-order-01: a fatal exit starts its replacement while it still holds its own startup slot, and the
         /// fatal thread cannot release that lease, so a replacement that claimed its slot first took slot 2 beside a dying slot 1,
-        /// or was refused beside a second instance. A launch now waits for the process it replaces before it claims a slot. Driven
-        /// on real slots under a private root, through the slot opening Main uses: a stand-in predecessor process whose slot 1 a
-        /// helper thread holds until just before that process exits, as a process's own slot is released when it ends.
+        /// or was refused beside a second instance. Main now hands the slot opening the replacement's bounded wait, which runs
+        /// before the claim. Driven on real slots under a private root, through the slot opening Main uses. The stand-in
+        /// predecessor is a cmd.exe blocked on its redirected input; a helper thread takes slot 1 for it, holds it about 400 ms,
+        /// releases it, and only then closes that input so the stand-in exits.
+        /// What the two trials observe, and no more: a launch that does not wait, claiming once the helper holds slot 1, took
+        /// slot 2; a launch whose wait reported the stand-in's exit and took slot 1. Slot 1 is freed by the helper's release just
+        /// before the stand-in exits, not by the exit, and the wait is bounded (ten seconds in the app), so neither trial shows
+        /// that an exit frees a slot, nor that a slow or unverifiable predecessor cannot still hold slot 1 when the wait returns.
+        /// Scheduling caveat: a no-wait claim that starts more than about 400 ms late finds slot 1 free and fails the WITNESS, and
+        /// a reversed order (claim, then wait) that happened to claim between the helper's release and the stand-in's exit would
+        /// also find slot 1 free. This is an integration observation of one schedule, not a deterministic proof of the order.
         /// </summary>
         private static bool ReplacementClaimsSlotAfterPredecessor(StringBuilder sb)
         {
@@ -6357,9 +6365,9 @@ namespace DesktopAICompanion.Plugins
                 string witnessLine, waitLine;
                 int witnessSlot = ClaimBesidePredecessor(root, false, out witnessLine);
                 int slot = ClaimBesidePredecessor(root, true, out waitLine);
-                ok &= Check(sb, "slot-order: WITNESS a launch that claims its slot while the process it replaces holds slot 1 takes slot 2 (slot " +
+                ok &= Check(sb, "slot-order: WITNESS a launch that does not wait, claiming once a helper holds the stand-in's slot 1, takes slot 2 (slot " +
                     witnessSlot + "; " + witnessLine + ")", witnessSlot == 2);
-                ok &= Check(sb, "slot-order: a replacement claims its startup slot only after the process it replaces has exited (N-startup-fatal-slot-order-01; slot " +
+                ok &= Check(sb, "slot-order: a replacement whose wait reported its stand-in predecessor's exit and took slot 1 (N-startup-fatal-slot-order-01; slot " +
                     slot + "; " + waitLine + ")",
                     slot == 1 && waitLine.StartsWith("restart: the replaced process ", StringComparison.Ordinal) && waitLine.Contains(" exited after "));
             }

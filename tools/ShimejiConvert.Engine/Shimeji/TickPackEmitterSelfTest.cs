@@ -3160,7 +3160,10 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         /// N-tick-decode-budget-boundary-01: the tick decode budget admits a frame whose pixels exactly equal what is left.
         /// 96 distinct 512 x 512 frames are 25,165,824 pixels, the host's whole paged budget, so the 96th meets a remaining
         /// budget of exactly its own 262,144 pixels. They lay out as a page of 64 cells (8 by 8) and one of 32 (4 by 8) with
-        /// no empty cell, so the pages are inside the budget as well and the member converts.
+        /// no empty cell, so the pages are inside the budget as well and the member converts. Converting is not enough: a
+        /// converter that admitted the 96th frame and then dropped it (its pose showing another frame, the page keeping an empty
+        /// cell) would convert too. So the output is read back: 96 poses show 96 distinct frames, and the 96th pose's cell, on
+        /// the page the output declares for it, holds edge95.png's own colour (TICK_DECODE_BOUNDARY_OUTPUT).
         /// </summary>
         private static void DecodeBoundary()
         {
@@ -3185,6 +3188,43 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 Require(outcome == "accepted",
                     "TICK_DECODE_BOUNDARY: 96 frames of 512 x 512 exactly filling the host's paged budget were not all admitted (" + decoded
                     + " decodes; " + outcome + ")");
+                // N-tick-decode-budget-boundary-01, the cold read's residual: the 96th frame must be IN the output, not only
+                // admitted. The pages in the output's order (the image's own grid, then its <pages>) number the tiles the poses
+                // name, as the paged-member case reads them.
+                XDocument document = XDocument.Load(fixture.XmlPath);
+                XElement image = document.Root.Element(Ns + "image");
+                var sheets = new List<Tuple<int, int, string>> { Tuple.Create((int)image.Element(Ns + "tilesx"),
+                    (int)image.Element(Ns + "tilesy"), image.Element(Ns + "png").Value) };
+                XElement pagesElement = image.Element(Ns + "pages");
+                if (pagesElement != null)
+                    foreach (XElement page in pagesElement.Elements(Ns + "page"))
+                        sheets.Add(Tuple.Create((int)page.Element(Ns + "tilesx"), (int)page.Element(Ns + "tilesy"), page.Element(Ns + "png").Value));
+                int[] frames = document.Descendants(Ns + "pose").Select(p => (int)p.Attribute("frame")).ToArray();
+                int tile = frames.Length == 96 ? frames[95] : -1;
+                string shown = "no cell";
+                foreach (var sheet in sheets)
+                {
+                    int cells = sheet.Item1 * sheet.Item2;
+                    if (tile >= 0 && tile < cells)
+                    {
+                        using (var bytes = new MemoryStream(Convert.FromBase64String(sheet.Item3)))
+                        using (var page = new Bitmap(bytes))
+                        {
+                            int w = page.Width / sheet.Item1, h = page.Height / sheet.Item2;
+                            int left = tile % sheet.Item1 * w, top = tile / sheet.Item1 * h;
+                            Color first = page.GetPixel(left, top), last = page.GetPixel(left + w - 1, top + h - 1);
+                            shown = "a " + w + "x" + h + " cell of " + first.A + "," + first.R + "," + first.G + "," + first.B
+                                + (first.ToArgb() == last.ToArgb() ? "" : " to " + last.A + "," + last.R + "," + last.G + "," + last.B);
+                        }
+                        break;
+                    }
+                    tile -= cells;
+                }
+                int distinct = frames.Distinct().Count();
+                Require(frames.Length == 96 && distinct == 96 && shown == "a 512x512 cell of 255,95,160,90",
+                    "TICK_DECODE_BOUNDARY_OUTPUT: the 96th frame, admitted at exactly the remaining paged budget, is not in the converted output ("
+                    + frames.Length + " poses showing " + distinct + " distinct frames; the 96th pose's frame " + (frames.Length == 96 ? frames[95] : -1)
+                    + " shows " + shown + ", not edge95.png's 512x512 cell of 255,95,160,90)");
             }
         }
 

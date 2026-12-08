@@ -41674,7 +41674,8 @@ CASES += (
      b'            waitForReplaced();\n            IDisposable lease = acquireSlot(root);\n',
      b'            IDisposable lease = acquireSlot(root);\n            waitForReplaced();\n',
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     "slot-order: a replacement claims its startup slot only after the process it replaces has exited"),
+     # Re-anchored by followup-1208 (DECISIONS 682 (3)(d)): the label now claims only what the fixture observes.
+     "slot-order: a replacement whose wait reported its stand-in predecessor's exit and took slot 1"),
     # N-petload-localxml-notice-01: the text and the record are separate checks, so each mutant fails only its own.
     ("hostlife-1207: N-petload-localxml-notice-01: a localxml= file that cannot run is announced as the selected pet",
      HOSTLIFE_STARTUP,
@@ -41751,6 +41752,63 @@ CASES += (
      b'bool activePetChanged = all || !string.Equals(current.ActivePetId, baseline.ActivePetId, StringComparison.OrdinalIgnoreCase);',
      b'bool activePetChanged = all || !string.Equals(current.ActivePetId, baseline.ActivePetId, StringComparison.Ordinal);',
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "Same-pet startup notice episode: Saving a case-only ID edit repeated the same pet's delivered notice."),
+)
+
+# ---- marathon-1201 lane followup-1208 (2026-12-08) ---- One contiguous block; run with --only="followup-1208: ". The
+# follow-up round DECISIONS 682 (3) ordered from Codex E's cold read of decode-1207 and hostlife-1207.
+FOLLOWUP_1208_APP_LIFETIME = os.path.join(REPO, "src", "dotNet", "AppLifetime.cs")
+CASES += (
+    # N-tick-decode-budget-boundary-01 residual: the frame admitted at exactly the remaining budget is decoded and then dropped,
+    # its pose shown by the frame before it. The member still converts (95 frames, pages 64 + 32 cells, the last one empty, at
+    # exactly the paged budget), so TICK_DECODE_BOUNDARY passes and only the output read-back fails.
+    ("followup-1208: N-tick-decode-budget-boundary-01 the frame that exactly fills the budget is admitted and then dropped from the output",
+     DECODE_1207_TICK,
+     b"                    index = _frames.Count;\n                    _frames.Add(new Frame {",
+     b"                    if (_framePixels + (long)bitmap.Width * bitmap.Height == DesktopAICompanion.CompanionXmlValidator.MaximumPagedPixels)"
+     b" { index = _frames.Count - 1; return; }\n"
+     b"                    index = _frames.Count;\n                    _frames.Add(new Frame {",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "tick-emitter/decode-boundary",
+     "TICK_DECODE_BOUNDARY_OUTPUT: the 96th frame, admitted at exactly the remaining paged budget, is not in the converted output"),
+    # N-hostrt-b-guard-followups-01 F11(c): a session end that never closes Settings. The old fixture counted its own cleanup's
+    # close and passed this; the close is now counted before cleanup. A documented four-label owner: the two C24 cases
+    # measure the same close (Settings, About) for one source each, before their own fallback close.
+    ("followup-1208: N-hostrt-b-guard-followups-01 F11(c) a session end leaves Settings open for the fixture's cleanup to close",
+     os.path.join(REPO, "src", "dotNet", "ProcessIcon.cs"),
+     b"            try { Wpf.OptionsShell.CloseOpenWindow(); }\n            finally { try { Application.Exit(); } catch { } }\n",
+     b"            try { }\n            finally { try { Application.Exit(); } catch { } }\n",
+     HOST_CSPROJ, HOST_DLL, "--startup-exit-selftest", "dp-startup-exit-selftest.txt",
+     ("F11c watcher first: Settings closed exactly once by the session end, counted before the fixture's cleanup",
+      "F11c SystemEvents first: Settings closed exactly once by the session end, counted before the fixture's cleanup",
+      "C24 tray session end closes Settings before exit",
+      "C24 SystemEvents closes About on its UI thread before exit")),
+    # F11(c), watcher first: AppLifetime no longer stops at its closed window, so SystemEvents delivers a second session end.
+    ("followup-1208: N-hostrt-b-guard-followups-01 F11(c) SystemEvents delivers again after the watcher's exit closed AppLifetime",
+     FOLLOWUP_1208_APP_LIFETIME,
+     b"                if (!IsHandleCreated) return;\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--startup-exit-selftest", "dp-startup-exit-selftest.txt",
+     "F11c watcher first: the watcher delivered once and SystemEvents' later delivery was suppressed (AppLifetime's window was gone)"),
+    # F11(c), SystemEvents first: a SessionEnding raised on AppLifetime's own thread is dropped; the watcher then delivers first.
+    ("followup-1208: N-hostrt-b-guard-followups-01 F11(c) a SystemEvents session end raised on the UI thread is dropped",
+     FOLLOWUP_1208_APP_LIFETIME,
+     b"                else sessionEnd();\n",
+     b"                else { }\n",
+     HOST_CSPROJ, HOST_DLL, "--startup-exit-selftest", "dp-startup-exit-selftest.txt",
+     "F11c SystemEvents first: SystemEvents delivered first and exactly once"),
+    # F11(c), the run labels: a session end that never ends the main loop. Each loop runs to its guard timer instead. A
+    # documented six-label owner: watcher first, AppLifetime's window stays up, so SystemEvents delivers too (the suppression
+    # label); both C24 cases and F11d end on their guard timers the same way.
+    ("followup-1208: N-hostrt-b-guard-followups-01 F11(c) a session end that never ends the main loop",
+     os.path.join(REPO, "src", "dotNet", "ProcessIcon.cs"),
+     b"            finally { try { Application.Exit(); } catch { } }\n",
+     b"            finally { }\n",
+     HOST_CSPROJ, HOST_DLL, "--startup-exit-selftest", "dp-startup-exit-selftest.txt",
+     ("F11c watcher first: both sources driven under the main loop, no exception escaped, the loop returned without its guard timer firing",
+      "F11c SystemEvents first: both sources driven under the main loop, no exception escaped, the loop returned without its guard timer firing",
+      "F11c watcher first: the watcher delivered once and SystemEvents' later delivery was suppressed (AppLifetime's window was gone)",
+      "C24 tray session end closes Settings before exit",
+      "C24 SystemEvents closes About on its UI thread before exit",
+      "F11d an exit still posted after construction is delivered by the main loop")),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
