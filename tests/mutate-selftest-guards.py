@@ -42214,6 +42214,15 @@ CASES += (
      b"            return !string.Equals(suffix, PriorSuffix, StringComparison.OrdinalIgnoreCase) &&\n"
      b"                ModuleUpdateDirectories.IsValidName(owner) && owner.Length <= MaximumUpdateFolderLength &&",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_PRIOR_SWEEP"),
+    ("mlong-1208 R3: the wrong-owner publication fixture supplies the target's own attempt",
+     MODULE_HOST_SELFTEST,
+     b"            string target = new string('x', 214) + \"a\", other = new string('x', 214) + \"b\";\n"
+     b"            string home = Path.Combine(root, caseName), stage = Path.Combine(home, \"stage\"), marker = Path.Combine(home, \"updates\");\n"
+     b"            string leaf = SyntheticCompactAttempt(other), attempt = Path.Combine(stage, leaf);",
+     b"            string target = new string('x', 214) + \"a\";\n"
+     b"            string home = Path.Combine(root, caseName), stage = Path.Combine(home, \"stage\"), marker = Path.Combine(home, \"updates\");\n"
+     b"            string leaf = SyntheticCompactAttempt(target), attempt = Path.Combine(stage, leaf);",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_WRONG_OWNER_PUBLICATION"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
