@@ -495,11 +495,11 @@ public sealed partial class BrokerStore : IDisposable
     // COMPLETED admission, answered under one store lock, so the completion state, the sender and the text are decided
     // together. Null, with nothing changed, when no record holds the ID or its publication is incomplete, including a record
     // reopened from disk as incomplete: that record stays private until the generation-aware Accept promotes it. Otherwise the
-    // store's idempotent answer: the receipt for the identical message from that broker (an expired pending record is marked
-    // Expired, as Accept always does), or its refusal (sender_mismatch, message_id_collision, unpaired_peer after a revoke).
+    // store's idempotent answer: the receipt for the identical message from that broker at its current deadline state,
+    // or its refusal (sender_mismatch, message_id_collision, unpaired_peer after a revoke).
     // R5 (Codex D's review of R4, HIGH): the ID is looked up ONCE, with the caller's text, and that captured record and its text
     // comparison go to AnswerStored, which never looks the ID up again and never admits. A second lookup could miss a compacted
-    // record whose retention ended between the two reads (PruneTombstones reads the clock each time) and fall through to fresh
+    // record whose retention ended between the two reads and fall through to fresh
     // admission. So this call never admits a new record and never promotes an incomplete one (STORE_COMPLETED_ANSWER_ONE_LOOKUP,
     // STORE_COMPLETED_ANSWER_NEVER_ADMITS).
     public MessageReceipt? AcceptIfCompleted(BrokerMessage message, Guid authenticatedBroker, SenderPrincipal principal)
@@ -508,10 +508,11 @@ public sealed partial class BrokerStore : IDisposable
         {
             EnsureOpen();
             if (message is null) return null;
-            var existing = Stored(message.Id, message.Text, out bool sameText);
+            var now = Now;
+            var existing = Stored(message.Id, message.Text, out bool sameText, now);
             if (existing is not { IncompletePublication: false }) return null;
             CheckSubmission(message, authenticatedBroker, principal);
-            return AnswerStored(existing, sameText, message, principal);
+            return AnswerStored(existing, sameText, message, principal, now);
         }
     }
 
@@ -539,14 +540,14 @@ public sealed partial class BrokerStore : IDisposable
     // acknowledged original is a tombstone: its text is compared by SHA-256, and a match returns the original receipt carrying
     // the caller's (identical) text, so a peer's receipt check still passes. It returns a receipt or refuses; it never looks the
     // ID up again and never reaches fresh admission (R5).
-    private MessageReceipt AnswerStored(MessageReceipt existing, bool sameText, BrokerMessage message, SenderPrincipal principal)
+    private MessageReceipt AnswerStored(MessageReceipt existing, bool sameText, BrokerMessage message, SenderPrincipal principal, DateTimeOffset now)
     {
         if (!sameText || existing.Message != message ||
             principal == SenderPrincipal.PairedMailboxOnly && (!existing.InPrivateMailbox || existing.IncompletePublication))
             Fail("message_id_collision");
-        if (IsPending(existing.Status) && existing.Message.ExpiresAt <= Now)
+        var expired = ApplyDeadline(existing, now);
+        if (expired != existing)
         {
-            var expired = existing with { Status = MessageStatus.Expired, UpdatedAt = Now, Reason = "expired" };
             Commit(state with { Messages = state.Messages.Select(r => r == existing ? expired : r).ToList() });
             return expired;
         }
@@ -569,9 +570,10 @@ public sealed partial class BrokerStore : IDisposable
             if (requiredAuthorization is not null && !(peerAuthorizations.TryGetValue(requiredAuthorization.BrokerId, out var generation) &&
                 generation == requiredAuthorization.Stamp)) Fail(PeerAuthorizationChanged);
             CheckSubmission(message, authenticatedBroker, principal);
-            // One lookup, with the caller's text; a stored record is answered from it alone (AnswerStored).
+            // Send and AcceptReply rebuild a retry from the full record still in the snapshot.
+            // Answer that record even when a retention sweep has not yet removed it.
             var existing = Stored(message.Id, message.Text, out bool sameText);
-            if (existing is not null) return AnswerStored(existing, sameText, message, principal);
+            if (existing is not null) return AnswerStored(existing, sameText, message, principal, Now);
             // A delayed terminal notice can outlive its source. Keep its UUID reserved until that notice's ordinary
             // retention ends, without extending source retention or changing the legacy notice ID. Stable source retries
             // above still return their original receipt. New messages should always choose a fresh UUID.
@@ -1249,12 +1251,19 @@ public sealed partial class BrokerStore : IDisposable
     }
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     private void SignalChange() => Interlocked.Exchange(ref changeSignal, NewSignal()).TrySetResult();
-    private List<MessageReceipt> Expire(List<MessageReceipt> messages) => messages
-        .Where(r => r.Message.ExpiresAt > Now - RecordGrace)
-        .Select(r => IsPending(r.Status) && r.Message.ExpiresAt <= Now
-            ? r with { Status = MessageStatus.Expired, Reason = "expired", UpdatedAt = Now }
-            : r.Status == MessageStatus.Submitted && r.Message.ExpiresAt <= Now
-                ? r with { Status = MessageStatus.Uncertain, Reason = "receipt_unconfirmed", UpdatedAt = Now } : r).ToList();
+    private List<MessageReceipt> Expire(List<MessageReceipt> messages)
+    {
+        var now = Now;
+        return messages.Where(r => WithinRetention(r, now)).Select(r => ApplyDeadline(r, now)).ToList();
+    }
+
+    private static bool WithinRetention(MessageReceipt receipt, DateTimeOffset now) => receipt.Message.ExpiresAt > now - RecordGrace;
+
+    private static MessageReceipt ApplyDeadline(MessageReceipt r, DateTimeOffset now) =>
+        IsPending(r.Status) && r.Message.ExpiresAt <= now
+            ? r with { Status = MessageStatus.Expired, Reason = "expired", UpdatedAt = now }
+            : r.Status == MessageStatus.Submitted && r.Message.ExpiresAt <= now
+                ? r with { Status = MessageStatus.Uncertain, Reason = "receipt_unconfirmed", UpdatedAt = now } : r;
     private static bool IsPending(MessageStatus status) => status is MessageStatus.Accepted or MessageStatus.Held;
     private static bool IsOutstanding(MessageStatus status) => IsPending(status) || status is MessageStatus.Submitting or MessageStatus.Submitted or MessageStatus.Uncertain;
     private void ValidateMessage(BrokerMessage m, bool fromPeer)
@@ -1833,11 +1842,17 @@ public sealed partial class BrokerStore : IDisposable
     // The stored record for an ID as a receipt: the full record, or a tombstone. A tombstone is rendered with
     // candidateText when that text hashes to its SHA-256, so a retry carrying the original text recovers the original
     // receipt exactly, and with an empty Text otherwise. sameText says whether candidateText is the stored text.
-    private MessageReceipt? Stored(Guid messageId, string? candidateText, out bool sameText)
+    // A completed-only query supplies its decision time so full records and tombstones have the same retention cutoff.
+    // Ignoring an unretained record here leaves a lookup of an unknown or incomplete ID free of snapshot writes.
+    private MessageReceipt? Stored(Guid messageId, string? candidateText, out bool sameText, DateTimeOffset? retainedAt = null)
     {
         var full = state.Messages.Find(receipt => receipt.Message.Id == messageId);
-        if (full is not null) { sameText = full.Message.Text == candidateText; return full; }
-        PruneTombstones();
+        if (full is not null)
+        {
+            sameText = full.Message.Text == candidateText;
+            return retainedAt is { } at && !WithinRetention(full, at) ? null : full;
+        }
+        PruneTombstones(retainedAt);
         if (!tombstones.TryGetValue(messageId, out var tombstone)) { sameText = false; return null; }
         sameText = candidateText is not null && HashText(candidateText) == tombstone.TextSha256;
         return Render(tombstone, sameText ? candidateText! : "");
@@ -1893,9 +1908,9 @@ public sealed partial class BrokerStore : IDisposable
 
     // Retention ends RecordGrace after expiry, exactly when a full record's does (Expire). Pruning is memory only, so a
     // read never rewrites the journal; the dead lines leave at the next compaction.
-    private void PruneTombstones()
+    private void PruneTombstones(DateTimeOffset? at = null)
     {
-        var retainedAfter = Now - RecordGrace;
+        var retainedAfter = (at ?? Now) - RecordGrace;
         while (tombstoneExpiry.TryPeek(out var id, out var expires) && expires <= retainedAfter)
         {
             tombstoneExpiry.Dequeue();

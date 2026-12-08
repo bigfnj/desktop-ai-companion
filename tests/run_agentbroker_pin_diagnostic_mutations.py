@@ -920,8 +920,8 @@ WITNESSES = (
     ),), failure_check="the tombstone cap counts tombstones and full messages together and refuses a send instead of dropping a tombstone"),
     # A shorter grace, not none: with none, the EXISTING late-reply check fails too (its parent is a tombstone now).
     Witness("broker-e-grace-shortened", "store", "worker", ("--tombstone-case", "grace"), "TombstoneChecks.cs", ((
-        "        var retainedAfter = Now - RecordGrace;",
-        "        var retainedAfter = Now - TimeSpan.FromHours(12);",
+        "        var retainedAfter = (at ?? Now) - RecordGrace;",
+        "        var retainedAfter = (at ?? Now) - TimeSpan.FromHours(12);",
     ),),
         failure_check="a tombstone stays until one day after its message expires: the receipt and retry de-duplication still answer",
         failure_check_provenance="source_review"),
