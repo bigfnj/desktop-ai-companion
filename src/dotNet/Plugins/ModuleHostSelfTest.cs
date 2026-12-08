@@ -7235,6 +7235,7 @@ namespace DesktopAICompanion.Plugins
                 RequireAliasResult(PendingModuleUpdates.IsAttemptFor(owner.ToUpperInvariant(), leaf), "case-variant owner refused");
                 RequireAliasResult(!PendingModuleUpdates.IsAttemptFor(other, leaf), "different owner accepted");
             });
+            Run("UPDATE_ALIAS_WRONG_OWNER_PUBLICATION", () => LongAliasWrongOwnerPublication(scratch, root));
             Run("UPDATE_ALIAS_DISTINCT_ATTEMPTS", () =>
             {
                 string alias = "distinct-attempt-" + new string('q', 198);
@@ -7254,10 +7255,11 @@ namespace DesktopAICompanion.Plugins
                     ReadOr(Path.Combine(second, "payload")) == "second" && HasOnlyAlias(marker, alias), "publication affected the later attempt");
             });
             Run("UPDATE_ALIAS_246_UNINSTALL", () => LongAliasUninstall(root, dll));
-            Run("UPDATE_ALIAS_PRIOR_SWEEP", () => LongAliasSweep(root, new string('p', 246), true));
-            Run("UPDATE_ALIAS_UNRELATED_PRIOR", () => LongAliasSweep(root, new string('n', 244), false));
+            Run("UPDATE_ALIAS_PRIOR_SWEEP", () => LongAliasSweep(scratch, root, new string('p', 246), true));
+            Run("UPDATE_ALIAS_UNRELATED_PRIOR", () => LongAliasSweep(scratch, root, new string('n', 244), false));
             Run("UPDATE_ALIAS_PREPARE_LIMIT", () => LongAliasLimit(root, false));
             Run("UPDATE_ALIAS_PUBLISH_LIMIT", () => LongAliasLimit(root, true));
+            Run("UPDATE_ALIAS_PUBLISH_BEFORE_REMOVAL_LEASE", () => LongAliasLimitBeforeRemovalLease(scratch, root));
             return ok;
         }
 
@@ -7373,18 +7375,68 @@ namespace DesktopAICompanion.Plugins
             RequireAliasResult(removed.Count == 0 && failures.Count == 0, "second start repeated the uninstall");
         }
 
-        private static void LongAliasSweep(string root, string owner, bool shouldRemove)
+        // Compare every proposed path with the scratch passed to LongFolderUpdates before opening any of them.
+        // Keep the ordinary, previously absent case directory in place until its trial finishes.
+        private static void CreateAliasFixtureHome(ModuleUpdateDirectories directories, string scratch, string root,
+            string home, string caseName, params (string Proposed, string Relative)[] paths)
         {
-            string home = Path.Combine(root, shouldRemove ? "sweep" : "keep");
-            string modules = Directory.CreateDirectory(Path.Combine(home, "m")).FullName;
-            string stage = Path.Combine(home, "s");
-            // An empty, private directory in both cases. Only the owner's length decides whether .prior belongs to the updater.
-            string prior = Directory.CreateDirectory(Path.Combine(stage, owner + ".prior")).FullName;
-            Directory.SetLastWriteTimeUtc(prior, DateTime.UtcNow - PendingModuleUpdates.AbandonedStagingAge - TimeSpan.FromMinutes(5));
-            PendingModuleUpdates.ProcessPending(modules, stage, Path.Combine(home, "q"), null);
-            RequireAliasResult(Directory.Exists(prior) == !shouldRemove, shouldRemove ? "eligible .prior survived" : "unrelated .prior disappeared");
-            if (!shouldRemove)
-                RequireAliasResult(!PendingModuleUpdates.IsSelectedSetAside(owner, ".prior"), "the naming rule selected .prior for a legacy owner");
+            string expectedRoot = Path.Combine(scratch, "ml"), expectedHome = Path.Combine(expectedRoot, caseName);
+            RequireAliasResult(SamePath(root, expectedRoot) && SamePath(home, expectedHome) &&
+                Array.TrueForAll(paths, p => SamePath(p.Proposed, Path.Combine(expectedHome, p.Relative))),
+                caseName + ": proposed paths do not match this run's private scratch");
+            RequireAliasResult(directories.HoldRoot(root) && !directories.Present(home), caseName + ": fixture root is not fresh");
+            Directory.CreateDirectory(home);
+            RequireAliasResult(directories.Present(home) && directories.HoldRoot(home) && Directory.GetFileSystemEntries(home).Length == 0,
+                caseName + ": could not hold the empty private fixture root");
+        }
+
+        private static void LongAliasWrongOwnerPublication(string scratch, string root)
+        {
+            const string caseName = "wrong-owner-publication", queued = "another-update\r\n";
+            string target = new string('x', 214) + "a", other = new string('x', 214) + "b";
+            string home = Path.Combine(root, caseName), stage = Path.Combine(home, "stage"), marker = Path.Combine(home, "updates");
+            string leaf = SyntheticCompactAttempt(other), attempt = Path.Combine(stage, leaf);
+            using (var directories = new ModuleUpdateDirectories())
+            {
+                CreateAliasFixtureHome(directories, scratch, root, home, caseName, (stage, "stage"), (marker, "updates"),
+                    (attempt, Path.Combine("stage", leaf)));
+                Directory.CreateDirectory(stage);
+                RequireAliasResult(directories.Present(stage) && directories.HoldRoot(stage), "could not hold the private staging folder");
+                File.WriteAllText(marker, queued);
+                // The stage stays empty. The call receives a leaf spelling only; neither owner has a payload to publish.
+                bool Untouched() => Directory.GetFileSystemEntries(stage).Length == 0 && BytesAre(marker, queued) &&
+                    !File.Exists(marker + ".lock") && Directory.GetFileSystemEntries(home).Length == 2;
+                RequireAliasResult(Untouched(), "wrong-owner fixture setup differs");
+                string message = null;
+                try { PendingModuleUpdates.PublishStaged(target, attempt, stage, marker, null); }
+                catch (InvalidDataException ex) { message = ex.Message; }
+                RequireAliasResult(message == "The downloaded copy is not one this attempt staged.", message ?? "no ownership refusal");
+                RequireAliasResult(Untouched(), "wrong-owner refusal changed staging or the update marker, or took its lease");
+            }
+        }
+
+        private static void LongAliasSweep(string scratch, string root, string owner, bool shouldRemove)
+        {
+            string caseName = shouldRemove ? "sweep" : "keep";
+            string home = Path.Combine(root, caseName), modules = Path.Combine(home, "m");
+            string stage = Path.Combine(home, "s"), marker = Path.Combine(home, "q");
+            RequireAliasResult(ModuleUpdateDirectories.IsValidName(owner), "invalid private sweep owner");
+            string prior = Path.Combine(stage, owner + ".prior");
+            using (var directories = new ModuleUpdateDirectories())
+            {
+                CreateAliasFixtureHome(directories, scratch, root, home, caseName, (modules, "m"), (stage, "s"), (marker, "q"),
+                    (prior, Path.Combine("s", owner + ".prior")));
+                Directory.CreateDirectory(modules);
+                Directory.CreateDirectory(stage);
+                RequireAliasResult(directories.HoldRoot(modules) && directories.HoldRoot(stage), "could not hold the private sweep roots");
+                // An empty, private directory in both cases. Only the owner's length decides whether .prior belongs to the updater.
+                Directory.CreateDirectory(prior);
+                Directory.SetLastWriteTimeUtc(prior, DateTime.UtcNow - PendingModuleUpdates.AbandonedStagingAge - TimeSpan.FromMinutes(5));
+                PendingModuleUpdates.ProcessPending(modules, stage, marker, null);
+                RequireAliasResult(Directory.Exists(prior) == !shouldRemove, shouldRemove ? "eligible .prior survived" : "unrelated .prior disappeared");
+                if (!shouldRemove)
+                    RequireAliasResult(!PendingModuleUpdates.IsSelectedSetAside(owner, ".prior"), "the naming rule selected .prior for a legacy owner");
+            }
         }
 
         private static void LongAliasLimit(string root, bool publish)
@@ -7405,11 +7457,49 @@ namespace DesktopAICompanion.Plugins
                         PendingModuleUpdates.PrepareAttemptDirectory(alias, stage);
                 }
                 catch (InvalidDataException ex) { message = ex.Message; }
-                string expected = $"This folder name is too long for an update ({length} characters, limit 246). " +
-                    "Close the app, shorten the folder name, and start it again.";
-                RequireAliasResult(message == expected && ReadOr(marker) == "another-module\r\n" &&
+                RequireAliasResult(message == ExpectedAliasLimitMessage(length) && ReadOr(marker) == "another-module\r\n" &&
                     Directory.GetFileSystemEntries(stage).Length == 1 && ReadOr(previous) == "already here",
                     $"length {length}: " + (message ?? "no refusal"));
+            }
+        }
+
+        private static string ExpectedAliasLimitMessage(int length) =>
+            $"This folder name is too long for an update ({length} characters, limit 246). " +
+            "Close the app, shorten the folder name, and start it again.";
+
+        private static void LongAliasLimitBeforeRemovalLease(string scratch, string root)
+        {
+            foreach (int length in new[] { 247, 248 })
+            {
+                string alias = new string('g', length);
+                string caseName = "before-removal-lease-" + length;
+                string home = Path.Combine(root, caseName), stage = Path.Combine(home, "stage");
+                string updates = Path.Combine(home, "updates"), removals = Path.Combine(home, "removals");
+                string leaf = SyntheticCompactAttempt(alias), attempt = Path.Combine(stage, leaf);
+                string sentinel = Path.Combine(stage, "keep");
+                using (var directories = new ModuleUpdateDirectories())
+                {
+                    CreateAliasFixtureHome(directories, scratch, root, home, caseName, (stage, "stage"), (updates, "updates"),
+                        (removals, "removals"), (attempt, Path.Combine("stage", leaf)), (sentinel, Path.Combine("stage", "keep")));
+                    Directory.CreateDirectory(stage);
+                    RequireAliasResult(directories.Present(stage) && directories.HoldRoot(stage), "could not hold the private staging folder");
+                    const string updateLine = "another-update\r\n", removalLine = "another-removal\r\n", payload = "already staged";
+                    File.WriteAllText(updates, updateLine);
+                    File.WriteAllText(removals, removalLine);
+                    File.WriteAllText(sentinel, payload);
+                    bool LocksAbsent() => !Array.Exists(Directory.GetFileSystemEntries(home), path =>
+                        SamePath(path, updates + ".lock") || SamePath(path, removals + ".lock"));
+                    RequireAliasResult(LocksAbsent(), $"length {length}: a marker lease file already exists");
+
+                    string message = null;
+                    try { PendingModuleUpdates.PublishStaged(alias, attempt, null, stage, updates, removals, null); }
+                    catch (InvalidDataException ex) { message = ex.Message; }
+                    RequireAliasResult(message == ExpectedAliasLimitMessage(length), $"length {length}: " + (message ?? "no refusal"));
+                    RequireAliasResult(LocksAbsent(), $"length {length}: refusal created a marker lease file");
+                    RequireAliasResult(BytesAre(updates, updateLine) && BytesAre(removals, removalLine) && BytesAre(sentinel, payload) &&
+                        Directory.GetFileSystemEntries(stage).Length == 1 && Directory.GetFileSystemEntries(home).Length == 3,
+                        $"length {length}: refusal changed the queued markers or staging contents");
+                }
             }
         }
 

@@ -997,10 +997,10 @@ CASES = (
      b"",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
-     # Marathon-1201 lane w2-hostmods round 7 measured the first four. With no sweep, the previous copy beside an installed module stays (SweepStrands'
-     # .replaced branch; the check came with c9e609c2), the marked folder past the age limit stays once its marker reads
-     # (d171bc4c), and an attempt folder a dead process left stays (SweepStrands' .attempt branch; added by this lane at
-     # f1985e24). The long-folder fixture also expects the old .prior entry to disappear.
+     # Round 7 measured the first four. The swept directories include a previous installed copy (c9e609c2),
+     # an aged stage with a readable marker (d171bc4c), and an abandoned attempt (f1985e24).
+     # The cc2c33ea witness covers a genuinely missing marker. The long-folder case covers an aged .prior.
+     # The mlong o1r run measured all six failures together.
      ("unmarked staging folder older than the age limit is swept",
       "update: a previous copy left beside an installed module is removed on the next launch",
       "update: WITNESS the same stale folder is swept once the marker is readable",
@@ -42164,8 +42164,8 @@ CASES += (
     # Both sides inspect a fresh empty directory. Only the private synthetic input changes; the production decision is intact.
     ("mlong-1208: the unrelated set-aside control receives an eligible private folder instead",
      MODULE_HOST_SELFTEST,
-     b'            Run("UPDATE_ALIAS_UNRELATED_PRIOR", () => LongAliasSweep(root, new string(\'n\', 244), false));\n',
-     b'            Run("UPDATE_ALIAS_UNRELATED_PRIOR", () => LongAliasSweep(root, new string(\'n\', 245), false));\n',
+     b'            Run("UPDATE_ALIAS_UNRELATED_PRIOR", () => LongAliasSweep(scratch, root, new string(\'n\', 244), false));\n',
+     b'            Run("UPDATE_ALIAS_UNRELATED_PRIOR", () => LongAliasSweep(scratch, root, new string(\'n\', 245), false));\n',
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_UNRELATED_PRIOR"),
     # SweepStrands calls from PendingModuleUpdates.cs keep their exact forward-selection test, including on this owner.
     ("mlong-1208: the direct set-aside predicate accepts the inert unrelated suffix",
@@ -42193,6 +42193,27 @@ CASES += (
      b"            RequireUpdateFolder(folder);\n            string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stagingRoot));\n",
      b"            ModuleUpdateDirectories.RequireName(folder);\n            string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stagingRoot));\n",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_PUBLISH_LIMIT"),
+    ("mlong-1208 R2: oversize publication waits for the removal lease before refusing the folder",
+     os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleUpdates.cs"),
+     b"            RequireUpdateFolder(folder);\n"
+     b"            PendingModuleRemovals.PublishUnlessRemovedSince(folder, reviewedRemoval, removalMarkerPath, beforeReRead,\n"
+     b"                delegate { PublishStaged(folder, attempt, stagingRoot, markerPath, beforeReRead); });",
+     b"            PendingModuleRemovals.PublishUnlessRemovedSince(folder, reviewedRemoval, removalMarkerPath, beforeReRead,\n"
+     b"                delegate { RequireUpdateFolder(folder); PublishStaged(folder, attempt, stagingRoot, markerPath, beforeReRead); });",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_PUBLISH_BEFORE_REMOVAL_LEASE"),
+    ("mlong-1208 R2: the ownership predicate refuses valid compact attempts",
+     PENDING_UPDATES,
+     b"            return attemptLeaf.Length == nonceStart + AttemptNonceLength + AttemptSuffix.Length &&",
+     b'            return separator == "." && attemptLeaf.Length == nonceStart + AttemptNonceLength + AttemptSuffix.Length &&',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("UPDATE_ALIAS_215_LIFECYCLE", "UPDATE_ALIAS_246_LIFECYCLE", "UPDATE_ALIAS_245_PUBLICATION",
+      "UPDATE_ALIAS_COMPACT_OWNER", "UPDATE_ALIAS_DISTINCT_ATTEMPTS")),
+    ("mlong-1208 R2: the set-aside predicate refuses the selected prior suffix",
+     PENDING_UPDATES,
+     b"            return ModuleUpdateDirectories.IsValidName(owner) && owner.Length <= MaximumUpdateFolderLength &&",
+     b"            return !string.Equals(suffix, PriorSuffix, StringComparison.OrdinalIgnoreCase) &&\n"
+     b"                ModuleUpdateDirectories.IsValidName(owner) && owner.Length <= MaximumUpdateFolderLength &&",
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_PRIOR_SWEEP"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
