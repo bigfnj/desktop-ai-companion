@@ -46,6 +46,58 @@ namespace DesktopAICompanion
         // Initializes the ordinary roster fields without starting the tray, modules, or a timer.
         private StartUp() { }
 
+        /// <summary>The real PersistMix on a host with nothing on screen, as closing its last pet leaves it, for the
+        /// unreadable-settings case of --preferences-selection-selftest (N-settings-unreadable-refusal-01).</summary>
+        internal static void PersistEmptyMixForSelfTest()
+        {
+            new StartUp().PersistMix();
+        }
+
+        // The same bare host, bound to a headless tray icon: ProcessIcon(availability, send) creates no NotifyIcon, so
+        // SetIcon and EnsureDefaultIcon return before any icon work and nothing reaches the notification area.
+        private StartUp(ProcessIcon headlessIcon, bool bareForSelfTest)
+        {
+            if (!bareForSelfTest) throw new ArgumentException("Only a self-test builds a bare host.", nameof(bareForSelfTest));
+            pi = headlessIcon;
+        }
+
+        /// <summary>
+        /// The real LoadNewXMLFromString on a bare host with a headless tray icon and nothing on screen, for the
+        /// unreadable-settings case of --preferences-selection-selftest (N-settings-unreadable-refusal-01, codexg's
+        /// round-4 delta review). Its write is expected to be refused, which takes the rollback before any pet is closed
+        /// or the spawn timer started. Says what it returned and what the rollback left: the timer as it was, the host's
+        /// own companion untouched, and the staged set's active binding released.
+        /// </summary>
+        internal static string StageRefusedPetForSelfTest(string strXml)
+        {
+            int balloons = 0;
+            using (var icon = new ProcessIcon(() => ProcessIcon.BalloonAvailability.Hidden, (title, text, click) => { balloons++; return false; }))
+            {
+                var host = new StartUp(icon, bareForSelfTest: true);
+                try
+                {
+                    bool timerEnabled = host.timer1.Enabled;
+                    object timerTag = host.timer1.Tag;
+                    int timerInterval = host.timer1.Interval;
+                    bool loaded = host.LoadNewXMLFromString(strXml, false);
+                    bool timerAsBefore = host.timer1.Enabled == timerEnabled && ReferenceEquals(host.timer1.Tag, timerTag) &&
+                        host.timer1.Interval == timerInterval;
+                    bool hostUntouched = host.xml == null && host.animations == null && host.iSheeps == 0;
+                    return "returned " + loaded + "; timer as before " + timerAsBefore + "; host companion untouched " + hostUntouched +
+                        "; active binding released " + (Animations.Xml == null) + "; balloons " + balloons;
+                }
+                finally
+                {
+                    // The bare host's own timer, and anything an unexpected success left it holding (codexh's round-5 read):
+                    // a regression that started the timer or kept the staged pair cannot outlive the fixture.
+                    host.timer1.Stop();
+                    host.timer1.Dispose();
+                    if (host.animations != null) { host.animations.Dispose(); host.animations = null; }
+                    if (host.xml != null) { host.xml.Dispose(); host.xml = null; }
+                }
+            }
+        }
+
         internal static bool RunPetRosterSelfTest()
         {
             var output = new StringBuilder();

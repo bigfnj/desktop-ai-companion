@@ -494,10 +494,26 @@ namespace DesktopAICompanion.Wpf
             MarkAsVersionHint(label);
         }
 
+        internal const string ApplyFailedText = "These settings could not be saved.";
+
+        /// <summary>
+        /// The dialog text for an Apply that answered false. It names the unreadable settings file when this Apply's own
+        /// write to the host settings was refused for that (N-settings-unreadable-refusal-01). A module pane's Apply writes
+        /// no host settings, so its attempt count does not move and its text stays generic rather than borrowing an older
+        /// refusal.
+        /// </summary>
+        internal static string ApplyFailureText(DesktopAICompanion.LocalData data, int attemptsBefore)
+        {
+            if (data == null || data.SaveAttempts == attemptsBefore) return ApplyFailedText;
+            return data.DescribeSaveFailure(ApplyFailedText);
+        }
+
         private void ApplyCurrent()
         {
             if (_current == null || !_current.HasApply) return;
             bool ok;
+            DesktopAICompanion.LocalData data = Program.MyData;
+            int attemptsBefore = data != null ? data.SaveAttempts : 0;
             try { ok = _current.Apply(); }
             catch (Exception ex)
             {
@@ -505,7 +521,7 @@ namespace DesktopAICompanion.Wpf
                 return;
             }
             if (!ok)
-                MessageBox.Show(this, "These settings could not be saved.", "Settings", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(this, ApplyFailureText(data, attemptsBefore), "Settings", MessageBoxButton.OK, MessageBoxImage.Warning);
             else
             {
                 SetDirty(false);   // saved: nothing left to apply, grey Apply out again

@@ -2045,22 +2045,24 @@ foreach ($selector in $hostSelectors | Sort-Object) {
     Assert-True ($registeredSelectors.ContainsKey($selector)) "Invoke-SelfTests.ps1 registers host selector $selector"
 }
 # The preferences guard below already proves its narrow mode and its stock WPF suite call the same checks.
-# For the other two nested checks, look for a verdict-accumulating call inside the registered parent's Run method.
+# For the other two nested checks, look for a verdict-accumulating call inside the method that holds the registered
+# parent's cases. The WPF suite's Run claims the startup redirect and runs its cases in RunCases (setref-1207 R7);
+# the assertion after this loop proves Run reaches RunCases only through that guard.
 $nestedCheckCalls = @{
-    '--companion-result-dialog-selftest' = @('src/dotNet/WpfOptionsSelfTest.cs', 'ResultDialogHasSettingsOwner')
-    '--module-host-selftest=classic-input' = @('src/dotNet/Plugins/ModuleHostSelfTest.cs', 'CheckClassicInput')
+    '--companion-result-dialog-selftest' = @('src/dotNet/WpfOptionsSelfTest.cs', 'ResultDialogHasSettingsOwner', 'private static bool RunCases(StringBuilder sb, string startupRunKey)')
+    '--module-host-selftest=classic-input' = @('src/dotNet/Plugins/ModuleHostSelfTest.cs', 'CheckClassicInput', 'public static bool Run()')
 }
 foreach ($selector in $nestedHostSelectors.Keys) {
     $parentSelector = $nestedHostSelectors[$selector]
     $owned = $registeredSelectors.ContainsKey($parentSelector)
     if ($nestedCheckCalls.ContainsKey($selector)) {
-        $file, $method = $nestedCheckCalls[$selector]
+        $file, $method, $casesMethod = $nestedCheckCalls[$selector]
         $parentCode = $selectorTokens.Replace([IO.File]::ReadAllText((Join-Path $repoRoot $file)), ' ')
-        $parentBody = Get-MethodBody $parentCode 'public static bool Run()'
+        $parentBody = Get-MethodBody $parentCode $casesMethod
         $calls = [regex]::Matches($parentBody, '(?m)^[ \t]*ok\s*&=\s*' + $method + '\(sb\);')
         $owned = $owned -and $calls.Count -eq 1
         if ($owned) {
-            # Run's try block is one level inside the method. An extra conditional block is not its normal route.
+            # The cases' try block is one level inside the method. An extra conditional block is not its normal route.
             $beforeCall = $parentBody.Substring(0, $calls[0].Index)
             $depth = [regex]::Matches($beforeCall, '\{').Count - [regex]::Matches($beforeCall, '\}').Count
             $owned = $depth -eq 2 -and $beforeCall -cmatch '(?:;|\btry\s*\{)\s*$'
@@ -2068,6 +2070,12 @@ foreach ($selector in $nestedHostSelectors.Keys) {
     }
     Assert-True ($owned) "$selector is covered by registered parent $parentSelector"
 }
+# setref-1207 R7: the stock WPF Run reaches RunCases only through the startup guard and reports that verdict.
+$wpfRunCode = $selectorTokens.Replace([IO.File]::ReadAllText((Join-Path $repoRoot 'src/dotNet/WpfOptionsSelfTest.cs')), ' ')
+$wpfRunBody = Get-MethodBody $wpfRunCode 'public static bool Run()'
+Assert-True ($wpfRunBody -cmatch ('bool\s+ok\s*=\s*RunWithStartupRedirect\(sb,\s*StartupGuardLabel,\s*startupRunKey\s*=>\s*' +
+    'RunCases\(sb,\s*startupRunKey\)\);\s*return\s+WriteOptionsResult\(sb,\s*ok\);')) (
+    'the stock WPF suite runs its cases through the startup guard and reports their verdict')
 
 # Check the actual table used by Get-HostSelfTestFloorFailure, independently of selector occurrences elsewhere.
 $floorFunction = $runnerSyntax.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
@@ -3633,6 +3641,92 @@ Assert-True (
     $buildCardBody -cnotmatch 'max companions reached\?' -and
     $buildCardBody -cnotmatch '"Couldn''t apply that companion\."'
 ) 'the Use and Add buttons show the controller''s reason on failure, not a guess'
+# N-settings-unreadable-refusal-01 (lane setref-1207): a failed Use names an unreadable settings.json. The Use button counts
+# the settings writes BEFORE UsePet and passes its failure line through WithSaveRefusal, whose text
+# --preferences-selection-selftest grades on a real refused write; this grades that the button is wired to it. ORDER is
+# asserted: the count, then UsePet, then the line, so a count taken after the Use (which never sees a refusal) fails here.
+$useCountAt = $buildCardBody.IndexOf('int attemptsBefore = data != null ? data.SaveAttempts : 0;')
+$useCallAt = $buildCardBody.IndexOf('OpResult r = _pets.UsePet(addId);')
+$useLineAt = $buildCardBody.IndexOf('WithSaveRefusal("Couldn''t apply that companion: " + PaneText.Short(r.Message), data, attemptsBefore)')
+Assert-True ($useCountAt -ge 0 -and $useCallAt -gt $useCountAt -and $useLineAt -gt $useCallAt) (
+    'the Use button names an unreadable settings file: it counts the writes before UsePet and its failure line goes through WithSaveRefusal')
+# The same wiring for the two callers whose surface is a MessageBox: the settings window's Apply (ApplyFailureText) and a pet
+# dropped on a companion (DroppedPetRejectedText). Their text is graded by --preferences-selection-selftest; the order of
+# count, call and dialog is asserted here, each from its own comment-stripped method slice.
+$applyCurrentBody = Get-MethodBody $optionsWindowCodeHost 'private void ApplyCurrent()' @("`n        private ", "`n        internal ", "`n        public ", "`n    }")
+$applyCountAt = $applyCurrentBody.IndexOf('int attemptsBefore = data != null ? data.SaveAttempts : 0;')
+$applyCallAt = $applyCurrentBody.IndexOf('try { ok = _current.Apply(); }')
+$applyLineAt = $applyCurrentBody.IndexOf('MessageBox.Show(this, ApplyFailureText(data, attemptsBefore),')
+Assert-True ($applyCountAt -ge 0 -and $applyCallAt -gt $applyCountAt -and $applyLineAt -gt $applyCallAt) (
+    'the settings window''s Apply names an unreadable settings file: it counts the writes before Apply and its dialog text comes from ApplyFailureText')
+$dropBody = Get-MethodBody (Remove-LineComments $formPetSource) 'private void Form2_DragDrop(object sender, DragEventArgs e)' @("`n        private ", "`n        internal ", "`n        public ")
+$dropCountAt = $dropBody.IndexOf('int attemptsBefore = data != null ? data.SaveAttempts : 0;')
+# The negated call, its arguments left to stale-pet-xml's origin assertion: the dialog is the refusal's branch, and an
+# inverted condition (dialog on success, silence on refusal) must fail here (codexg's round-3 delta review).
+$dropCallAt = $dropBody.IndexOf('if (!Program.Mainthread.LoadNewXMLFromString(candidate,')
+$dropLineAt = $dropBody.IndexOf('DroppedPetRejectedText(data, attemptsBefore),')
+Assert-True ($dropCountAt -ge 0 -and $dropCallAt -gt $dropCountAt -and $dropLineAt -gt $dropCallAt) (
+    'a dropped pet whose save is refused names an unreadable settings file: the drop counts the writes before LoadNewXMLFromString and its dialog text comes from DroppedPetRejectedText')
+# The pane's sound link and size slider save through StartUp (SavePetSound, SavePetSize), which needs a running host, so
+# --preferences-selection-selftest drives both controls with those two set to the store call StartUp makes. This grades what
+# that case substitutes: each default goes to Program.Mainthread, each StartUp setter's only return is the store's own
+# result, and in each control the count comes before the setter, which comes before UnconfirmedSetting.
+$startUpMethodEnd = @("`n        private ", "`n        internal ", "`n        public ")
+$petSoundSetter = Get-MethodBody $startUpCodeHost 'public bool SetPetSound(string id, bool enabled)' $startUpMethodEnd
+$petSizeSetter = Get-MethodBody $startUpCodeHost 'public bool SetPetScalePercent(string id, int percent)' $startUpMethodEnd
+$soundCountAt = $soundClick.IndexOf('_attemptsBefore = SaveAttemptsNow();')
+$soundSetAt = $soundClick.IndexOf('saved = SavePetSound(addId, wanted);')
+$soundLineAt = $soundClick.IndexOf('UnconfirmedSetting("the sound setting", displayName, observed)')
+$sizeCountAt = $sizeRowBody.IndexOf('_attemptsBefore = SaveAttemptsNow();')
+$sizeSetAt = $sizeRowBody.IndexOf('saved = SavePetSize(addId, pendingPercent);')
+$sizeLineAt = $sizeRowBody.IndexOf('_status.Text = UnconfirmedSetting("the size", displayName, observed);')
+Assert-True (
+    $companionsPaneCodeHost -cmatch 'SavePetSize \{ get; set; \} =\s*\(id, percent\) => Program\.Mainthread != null && Program\.Mainthread\.SetPetScalePercent\(id, percent\);' -and
+    $companionsPaneCodeHost -cmatch 'SavePetSound \{ get; set; \} =\s*\(id, enabled\) => Program\.Mainthread != null && Program\.Mainthread\.SetPetSound\(id, enabled\);' -and
+    ([regex]::Matches($petSoundSetter, '\breturn\b')).Count -eq 1 -and
+    $petSoundSetter -cmatch 'return Program\.MyData != null && Program\.MyData\.SetPetSoundEnabled\(id, enabled\);' -and
+    ([regex]::Matches($petSizeSetter, '\breturn\b')).Count -eq 1 -and
+    $petSizeSetter -cmatch 'bool changed = Program\.MyData\.SetPetScalePercent\(id \?\? "", percent\);' -and
+    $petSizeSetter -cmatch 'return changed;' -and
+    ([regex]::Matches($petSizeSetter, '\bchanged\b')).Count -eq 2 -and
+    $soundCountAt -ge 0 -and $soundSetAt -gt $soundCountAt -and $soundLineAt -gt $soundSetAt -and
+    $sizeCountAt -ge 0 -and $sizeSetAt -gt $sizeCountAt -and $sizeLineAt -gt $sizeSetAt
+) 'the sound link and size slider name an unreadable settings file: StartUp returns the store''s own result, and each control counts the writes before its setter and reports through UnconfirmedSetting'
+# The debug-window routes (the lead's round-3 ruling: the Shift-start debug window is on screen). The tray's two routes are
+# driven by --preferences-selection-selftest through their real SavePetSpeech; the three host routes run only in a live
+# host, so the self-test drives their StartUp helper after the same write and these grade that each caller counts this
+# thread's writes before its write and logs through that helper. ORDER is asserted, from comment-stripped slices.
+$r3Stops = @("`n        private ", "`n        internal ", "`n        public ")
+$r3Tray = Remove-LineComments $contextMenuSource
+$r3TraySave = Get-MethodBody $r3Tray 'private static string SavePetSpeech(Func<LocalData, bool> save)' $r3Stops
+$r3TrayCount = $r3TraySave.IndexOf('int attemptsBefore = data != null ? data.SaveAttempts : 0;')
+# Each call is anchored on its name, and the mix and staged calls on their negation too, here and below: the calls'
+# arguments and the tray's result belong to older assertions (w2-hostrt-a, stale-pet-xml) whose rows mutate them, and
+# a full-line anchor here would fail first on those mutants. The "if (!" stays, so an inverted condition fails here.
+$r3TrayCall = $r3TraySave.IndexOf('save(data)')
+$r3TrayText = $r3TraySave.IndexOf('failure = data != null ? data.DescribeSaveFailureSince(failure, attemptsBefore) : failure;')
+$r3TrayLog = $r3TraySave.IndexOf('StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.error, failure);')
+Assert-True ($r3TrayCount -ge 0 -and $r3TrayCall -gt $r3TrayCount -and $r3TrayText -gt $r3TrayCall -and $r3TrayLog -gt $r3TrayText) (
+    'the tray speech save names an unreadable settings file: it counts the writes before the save and logs its line through DescribeSaveFailureSince')
+$r3Mix = Get-MethodBody $startUpCodeHost 'private void PersistMix()' $r3Stops
+$r3MixCount = $r3Mix.IndexOf('int attemptsBefore = Program.MyData.SaveAttempts;')
+$r3MixCall = $r3Mix.IndexOf('if (!Program.MyData.PersistObservedPetMix(')
+$r3MixLog = $r3Mix.IndexOf('AddDebugInfo(DEBUG_TYPE.error, MixSaveFailureText(Program.MyData, attemptsBefore));')
+Assert-True ($r3MixCount -ge 0 -and $r3MixCall -gt $r3MixCount -and $r3MixLog -gt $r3MixCall) (
+    'the on-screen mix save names an unreadable settings file: PersistMix counts the writes before its save and logs MixSaveFailureText')
+$r3Load = Get-MethodBody $startUpCodeHost 'internal static void LoadActivePet(' $r3Stops
+$r3LoadCount = $r3Load.IndexOf('int commitAttemptsBefore = Program.MyData != null ? Program.MyData.SaveAttempts : 0;')
+$r3LoadCall = $r3Load.IndexOf('persisted = ActiveCompanionSource.Commit(')
+$r3LoadLog = $r3Load.IndexOf('if (!persisted) AddDebugInfo(DEBUG_TYPE.warning, Program.MyData.DescribeSaveFailureSince(persistWarning, commitAttemptsBefore));')
+Assert-True ($r3LoadCount -ge 0 -and $r3LoadCall -gt $r3LoadCount -and $r3LoadLog -gt $r3LoadCall) (
+    'the startup pet commit names an unreadable settings file: LoadActivePet counts the writes before Commit and logs its warning through DescribeSaveFailureSince')
+$r3Stage = Get-MethodBody $startUpCodeHost 'public bool LoadNewXMLFromString(' $r3Stops
+$r3StageCount = $r3Stage.IndexOf('int stagedAttemptsBefore = Program.MyData.SaveAttempts;')
+$r3StageCall = $r3Stage.IndexOf('if (!Program.MyData.TrySetPetAssets(strXml,')
+$r3StageThrow = $r3Stage.IndexOf('throw new IOException(StagedPetSaveFailureText(Program.MyData, stagedAttemptsBefore));')
+$r3StageLog = $r3Stage.IndexOf('AddDebugInfo(DEBUG_TYPE.error, "Could not activate the staged pet: " + ex.Message);')
+Assert-True ($r3StageCount -ge 0 -and $r3StageCall -gt $r3StageCount -and $r3StageThrow -gt $r3StageCall -and $r3StageLog -gt $r3StageThrow) (
+    'the staged-pet write names an unreadable settings file: it counts the writes before TrySetPetAssets and its refusal carries StagedPetSaveFailureText to the debug line')
 
 # UninstallPet is contained by the one library rule (RA-315): the last inline copy of the containment F337
 # folded into CompanionProvenance.SafeLibraryDirectory kept accepting what the install and download paths
@@ -10329,10 +10423,10 @@ Assert-True ($rtSurface -cmatch 'if \(covers\(window\)\) return true;\s*\}\s*if 
 $rtActions = Get-MethodBody $modalSource 'private static List<PaneAction> BuildPreferencesActions()' $rtMethodEnd
 $rtBuiltIn = Get-MethodBody $rtActions 'useBuiltIn.InvokeAsync = delegate' @('PaneAction reset =')
 Assert-True ($rtBuiltIn -cmatch 'bool saved = data\.SetNotificationSoundPath\(""\);' -and
-    $rtBuiltIn -cmatch 'if \(!saved \|\| !string\.IsNullOrEmpty\(data\.GetNotificationSoundPath\(\)\)\)\s*return System\.Threading\.Tasks\.Task\.FromResult\(\s*"[^"]*couldn''t be saved;[^"]*"\);') (
+    $rtBuiltIn -cmatch 'if \(!saved \|\| !string\.IsNullOrEmpty\(data\.GetNotificationSoundPath\(\)\)\)\s*return System\.Threading\.Tasks\.Task\.FromResult\(\s*(?:data\.DescribeSaveFailure\(\s*)?"[^"]*couldn''t be saved;[^"]*"\)') (
     'w2-hostrt-a: the built-in sound action reports a refused save even if its readback is already empty')
 $rtSoundChoice = Get-MethodBody $modalSource 'internal static string ApplyNotificationSoundChoice(' $rtMethodEnd
-Assert-True ($rtSoundChoice -cmatch 'bool persisted = data\.SetNotificationSoundPath\(path\);\s*string saved = data\.GetNotificationSoundPath\(\);\s*if \(!persisted \|\| !string\.Equals\(saved, \(path \?\? ""\)\.Trim\(\), StringComparison\.OrdinalIgnoreCase\)\)\s*return "[^"]*couldn''t be saved\.";' ) (
+Assert-True ($rtSoundChoice -cmatch 'bool persisted = data\.SetNotificationSoundPath\(path\);\s*string saved = data\.GetNotificationSoundPath\(\);\s*if \(!persisted \|\| !string\.Equals\(saved, \(path \?\? ""\)\.Trim\(\), StringComparison\.OrdinalIgnoreCase\)\)\s*return (?:data\.DescribeSaveFailure\()?"[^"]*couldn''t be saved\."\)?;' ) (
     'w2-hostrt-a: the notification sound choice reports a refused save even when its normalized path matches')
 Assert-True ($companionsPaneCodeHost -cmatch 'SavePetSound \{ get; set; \} =\s*\(id, enabled\) => Program\.Mainthread != null && Program\.Mainthread\.SetPetSound\(id, enabled\);' -and
     $soundClick -cmatch 'saved = SavePetSound\(addId, wanted\);' -and
@@ -10463,7 +10557,7 @@ Assert-True ($intentChecked -ge 37 -and $intentChecked -eq [regex]::Matches($leg
 ) ('w2-hostrt-a: settings setters mark the fields their apply writes. Mismatches: ' + ($intentBadSetters -join ', '))
 
 $intentUpdate = [regex]::Match($legacyCandidatesCode, '(?ms)^        private bool Update\([^\r\n]*\)\r?\n        \{.*?^        \}').Value
-Assert-True ($intentUpdate -cmatch 'if \(_store\.Save\(_batchBefore, mergeWrites\)\)\s*\{\s*_batchWrites\.Except\(writes\);\s*return true;\s*\}\s*_settings = liveBefore;\s*_batchBefore = pointBefore;\s*return false;'
+Assert-True ($intentUpdate -cmatch 'if \(SaveToStore\(_batchBefore, mergeWrites\)\)\s*\{\s*_batchWrites\.Except\(writes\);\s*return true;\s*\}\s*_settings = liveBefore;\s*_batchBefore = pointBefore;\s*return false;'
 ) 'w2-hostrt-a: a successful write-through retires its matching batch field intent and a refusal preserves it'
 Assert-True ($persistMixBody -cmatch 'if \(!Program\.MyData\.PersistObservedPetMix\(OnScreenMix\(\)\)\)\s*AddDebugInfo' -and
     $persistMixBody -cnotmatch '\bSetPetMix\('
@@ -10472,11 +10566,11 @@ Assert-True ($persistMixBody -cmatch 'if \(!Program\.MyData\.PersistObservedPetM
 $traySpeechStops = @(([char]10 + '        private '), ([char]10 + '        internal '), ([char]10 + '        public '))
 $traySpeechCode = Remove-LineComments $contextMenuSource
 $traySpeechMenu = Get-MethodBody $traySpeechCode 'private static ToolStripMenuItem BuildSpeechSourceMenu(' $traySpeechStops
-$traySpeechSave = Get-MethodBody $traySpeechCode 'private static void SavePetSpeech(Func<LocalData, bool> save)' $traySpeechStops
-$traySpeechReset = Get-MethodBody $traySpeechCode 'private static void ResetAllPetSpeech()' $traySpeechStops
+$traySpeechSave = Get-MethodBody $traySpeechCode 'private static string SavePetSpeech(Func<LocalData, bool> save)' $traySpeechStops
+$traySpeechReset = Get-MethodBody $traySpeechCode 'private static string ResetAllPetSpeech()' $traySpeechStops
 Assert-True ($traySpeechMenu -cmatch 'child\.Click \+= delegate \{ SavePetSpeech\(data => data\.SetTriggerSpeechModule\(key, chosen\)\); \};'
 ) 'w2-hostrt-a: the tray speech choice passes the setter result to its status handler'
-Assert-True ($traySpeechSave -cmatch 'if \(data != null && save\(data\)\) return;\s*\}\s*catch \(Exception ex\) \{ failure \+= " " \+ ex\.Message; \}\s*StartUp\.AddDebugInfo\(StartUp\.DEBUG_TYPE\.error, failure\);' -and
+Assert-True ($traySpeechSave -cmatch 'if \(data != null && save\(data\)\) return null;\s*\}\s*catch \(Exception ex\) \{ failure \+= " " \+ ex\.Message; \}\s*failure = [^;\r\n]+;\s*StartUp\.AddDebugInfo\(StartUp\.DEBUG_TYPE\.error, failure\);' -and
     $traySpeechSave -cnotmatch 'MessageBox|ShowBalloon|ShowDialog'
 ) 'w2-hostrt-a: a refused tray speech save reports the existing diagnostic'
 Assert-True ($traySpeechReset -cmatch 'SavePetSpeech\(data =>\s*\{\s*using \(LocalData\.Batch batch = data\.BeginBatch\(reapplyUnchanged: true\)\)\s*\{\s*foreach \(string key in data\.TriggerSpeechPetIds\(\)\)\s*if \(!data\.SetTriggerSpeechModule\(key, ""\)\) return false;\s*return data\.SetTriggerSpeechModule\("", ""\) && batch\.Commit\(\);'
@@ -10496,7 +10590,7 @@ $preferencesDispatch = [regex]::Match($preferencesProgram,
 $firstUi = $preferencesProgram.IndexOf('Application.SetHighDpiMode(')
 $fullOptionsTest = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\WpfOptionsSelfTest.cs') -Raw)
 Assert-True ($preferencesDispatch.Success -and $firstUi -ge $preferencesDispatch.Index + $preferencesDispatch.Length -and
-    $fullOptionsTest -cmatch '(?m)^\s*ok\s*&=\s*PreferencesSelectionChecks\(sb\);') (
+    $fullOptionsTest -cmatch '(?m)^\s*ok\s*&=\s*PreferencesSelectionChecks\(sb,\s*startupRunKey\);') (
     'the headless preferences selector exits before UI startup and the stock WPF suite grades the same checks')
 
 # ---- marathon-1201 lane w2-hostmods ----

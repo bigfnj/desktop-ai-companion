@@ -38140,7 +38140,10 @@ CASES += (
      b'            if (data != null && !data.SetActivePetId(petId))\n                return OpResult.Fail("Could not save the active companion choice.");\n',
      b'            if (data != null) data.SetActivePetId(petId);\n',
      HOST_CSPROJ, HOST_DLL, '--wpf-options-selftest', 'dp-wpf-options-selftest.txt',
-     "options-ui active choice: a refused active-id save stops activation and a refused rollback is reported"),
+     # Declared by setref-1207 R3 (cold review codexg, integration audit): measured COLLATERAL on ecf115c9 with exactly
+     # the labels after the first, which are this branch's newer cases reaching the same mutant (run r6d).
+     ("options-ui active choice: a refused active-id save stops activation and a refused rollback is reported",
+      "unreadable refusal: Use names the unreadable settings file")),
     ("w2-hostrt-a: C27 a visible bubble stays up during stand-down",
      os.path.join(REPO, "src", "dotNet", "FormSpeech.cs"),
      b'            if (suppressed && visible) dismiss();\n',
@@ -40813,17 +40816,34 @@ CASES += (
      b'&& s != shownDevice && nameToGuid.TryGetValue(s, out devGuid)',
      b'&& nameToGuid.TryGetValue(s, out devGuid)',
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     "C21 unrelated Apply preserves the audio device"),
+     # Declared by setref-1207 R3 (cold review codexg, integration audit): measured COLLATERAL on ecf115c9 with exactly
+     # the labels after the first, which are this branch's newer cases reaching the same mutant (run r6a).
+     ("C21 unrelated Apply preserves the audio device",
+      "absent choice: the default device chosen over an absent saved audio device is saved",
+      "absent choice: with no devices enumerated, the system default is offered beside an absent saved device and saves an empty id")),
     ("w2-hostrt-b: missing module is omitted from the dropdown", PREFERENCES_SHELL,
      b'                labels.Add(missing);\n',
      b'',
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     "V04 missing module is a selectable option even on a display-name collision"),
+     # Declared by setref-1207 R3 (cold review codexg, integration audit): WRONG on ecf115c9 (run r6b) because the V04
+     # setup threw on the unlisted label; with that throw limited to the map registrations, these are this branch's
+     # newer wording cases reaching the same mutant (run r7b).
+     # setref-1207 R5: the four loaded-module identity cases now require the shown entry among the field's options.
+     ("V04 missing module is a selectable option even on a display-name collision",
+      "trigger speech: a saved module that is installed but has no responder is shown as installed and keeps its ID",
+      "trigger speech: a saved module that is not loaded is shown as not loaded and keeps its ID",
+      "loaded module identity: a loaded module without a responder stays installed in the tray and Preferences when an unrelated module's Info getter throws",
+      "loaded module identity: a loaded module without a responder whose live Info id changed stays installed in the tray and Preferences",
+      "loaded module identity: a loaded module without a responder whose own Info getter throws is named by its admitted id in the tray and Preferences",
+      "loaded module identity: a loaded module without a responder and with no Info is named by its admitted id in the tray and Preferences")),
     ("w2-hostrt-b: missing module displays the default label", PREFERENCES_SHELL,
      b'd["triggerSpeech"] = shownModule = speechModuleToLabel.TryGetValue(savedModule ?? "", out savedLabel)',
-     b'd["triggerSpeech"] = shownModule = speechModuleToLabel.TryGetValue(savedModule ?? "", out savedLabel) && !string.Equals(savedLabel, savedModule + " (not installed)", StringComparison.Ordinal)',
+     b'd["triggerSpeech"] = shownModule = speechModuleToLabel.TryGetValue(savedModule ?? "", out savedLabel) && !string.Equals(savedLabel, savedModule + " (not loaded)", StringComparison.Ordinal)',
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     "V04 Load selects the missing module and explicit Default clears its ID"),
+     # Two owners: the not-loaded case (setpane F11(b), worded "not loaded" by setref-1207) also reads Load's selection of
+     # a saved module that is not loaded, so the mutant's default fails it too.
+     ("V04 Load selects the missing module and explicit Default clears its ID",
+      "trigger speech: a saved module that is not loaded is shown as not loaded and keeps its ID")),
     ("w2-hostrt-b: successful Apply keeps the prior audio comparison point", PREFERENCES_SHELL,
      b'                        shownDevice = nextDevice;\n',
      b'',
@@ -41491,31 +41511,47 @@ CASES += (
      b"UnconfirmedSetting(label, displayName, stored ? \"on\" : \"off\")",
      b"\"Couldn't save \" + label + \" for \" + displayName + \"; it is unchanged.\"",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "pane settings: egg arrival reports the current switch after a refused save"),
+     # Declared by setref-1207 R3 (cold review codexg, integration audit): measured COLLATERAL on ecf115c9 with exactly
+     # the labels after the first, which are this branch's newer cases reaching the same mutant (run r6e).
+     ("pane settings: egg arrival reports the current switch after a refused save",
+      "unreadable refusal: the Companions pane's Arrive as an egg names the unreadable settings file")),
     ("pane-fu: the type switch status claims nothing changed",
      W2_CATALOG_PANE,
      b"UnconfirmedSetting(r.Label, displayName, Program.MyData == null ? null : (stored ? \"on\" : \"off\"))",
      b"\"Couldn't save \" + r.Label + \" for \" + displayName + \"; it is unchanged.\"",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "pane settings: a type switch reports its current value or a failed save"),
+     # Declared by setref-1207 R3 (cold review codexg, integration audit): measured COLLATERAL on ecf115c9 with exactly
+     # the labels after the first, which are this branch's newer cases reaching the same mutant (run r6e).
+     ("pane settings: a type switch reports its current value or a failed save",
+      "unreadable refusal: a Companions pane switch names the unreadable settings file",
+      "stale refusal: a card setter that made no store write does not show an earlier refusal")),
     ("pane-fu: the sound setting status claims nothing changed",
      W2_CATALOG_PANE,
      b"UnconfirmedSetting(\"the sound setting\", displayName, observed)",
      b"\"Couldn't save the sound setting for \" + displayName + \"; it is unchanged.\"",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "pane settings: sound reports its current value or a failed save"),
+     # Declared by setref-1207 R3 (cold review codexg, integration audit): measured COLLATERAL on ecf115c9 with exactly
+     # the labels after the first, which are this branch's newer cases reaching the same mutant (run r6e).
+     ("pane settings: sound reports its current value or a failed save",
+      "unreadable refusal: a companion's sound link names the unreadable settings file")),
     ("pane-fu: the size status claims nothing changed",
      W2_CATALOG_PANE,
      b"UnconfirmedSetting(\"the size\", displayName, observed)",
      b"\"Couldn't save the size for \" + displayName + \"; it is unchanged.\"",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "pane settings: size reports the newer effective percent or a failed save"),
+     # Declared by setref-1207 R3 (cold review codexg, integration audit): measured COLLATERAL on ecf115c9 with exactly
+     # the labels after the first, which are this branch's newer cases reaching the same mutant (run r6e).
+     ("pane settings: size reports the newer effective percent or a failed save",
+      "unreadable refusal: a companion's size slider names the unreadable settings file")),
     ("pane-fu: the screen status claims nothing changed",
      W2_CATALOG_PANE,
      b"UnconfirmedSetting(\"the screen\", displayName, observed)",
      b"\"Couldn't save the screen for \" + displayName + \"; it is unchanged.\"",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "pane settings: screen reports the effective choice or a failed save"),
+     # Declared by setref-1207 R3 (cold review codexg, integration audit): measured COLLATERAL on ecf115c9 with exactly
+     # the labels after the first, which are this branch's newer cases reaching the same mutant (run r6e).
+     ("pane settings: screen reports the effective choice or a failed save",
+      "unreadable refusal: a companion's screen choice names the unreadable settings file")),
     ("pane-fu: r3 safe identity comparison also refuses the matching control",
      COMPANION_HOST,
      b"                        if (!string.Equals(classifiedIdentity, current.Identity, StringComparison.Ordinal))",
@@ -41533,7 +41569,10 @@ CASES += (
      b'                            ? "Nothing was removed: " + refusal + "."',
      b'                            ? "Nothing was removed: the companion changed."',
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "catalog uninstall (pane): an unreadable sibling record explains the refusal before and after confirmation"),
+     # Declared by setref-1207 R3 (cold review codexg, integration audit): measured COLLATERAL on ecf115c9 with exactly
+     # the labels after the first, which are this branch's newer cases reaching the same mutant (run r6c).
+     ("catalog uninstall (pane): an unreadable sibling record explains the refusal before and after confirmation",
+      "catalog uninstall (pane): a sibling folder that cannot be held is refused naming the selected companion and the sibling")),
 )
 
 # DELTA-REVIEW F1/F5 (marathon-1201 pane-followups-review-claude): fail-open counterparts, run by a Claude agent.
@@ -41880,13 +41919,18 @@ CASES += (
      b"BuildDeviceOptions(deviceList, null, out deviceNames, out nameToGuid, out guidToName);",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
      "absent choice: the default device chosen over an absent saved audio device is saved"),
-    ("setpane-1207: an installed module without a responder is called not installed again", PREFERENCES_SHELL,
+    ("setpane-1207: a loaded module without a responder loses its loaded check and reads not loaded", PREFERENCES_SHELL,
      b"                string missing = loadedName != null\n"
      b"                    ? loadedName + TriggerSpeechSilentSuffix\n"
-     b"                    : savedModule + \" (not installed)\";\n",
-     b"                string missing = savedModule + \" (not installed)\";\n",
+     b"                    : savedModule + \" (not loaded)\";\n",
+     b"                string missing = savedModule + \" (not loaded)\";\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     "trigger speech: a saved module that is installed but has no responder is shown as installed and keeps its ID"),
+     # setref-1207 R4 and R5: the four loaded-module identity cases read this field through the same check.
+     ("trigger speech: a saved module that is installed but has no responder is shown as installed and keeps its ID",
+      "loaded module identity: a loaded module without a responder stays installed in the tray and Preferences when an unrelated module's Info getter throws",
+      "loaded module identity: a loaded module without a responder whose live Info id changed stays installed in the tray and Preferences",
+      "loaded module identity: a loaded module without a responder whose own Info getter throws is named by its admitted id in the tray and Preferences",
+      "loaded module identity: a loaded module without a responder and with no Info is named by its admitted id in the tray and Preferences")),
     # N-pane-uninstall-sibling-refusal-context-01: each refusal site of the sibling ownership check gives its bare reason
     # again; each must fail only its own pane check. N-pane-uninstall-missing-card-refresh-01: the early return without the
     # refresh comes back, and the stale card stays.
@@ -42889,6 +42933,366 @@ CASES += (
      b"            return stop;\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: D11 a main restored during its absent callback keeps the replacement and its pending uninstall row"),
+)
+
+# ---- lane setref-1207 (marathon-1201) ---- One contiguous block; run with --only="setref-1207: ". Graded through
+# --preferences-selection-selftest (Program.cs dispatches it to WpfOptionsSelfTest.RunPreferencesSelection, which builds
+# no window). N-settings-unreadable-refusal-01: the first row drops the file's name from the store's refusal, the
+# channel every caller shows, and must fail exactly the twelve caller cases; each row after it puts one caller back on
+# its bare text and must fail only that caller's cases (the egg, switch, sound link, size and screen controls share
+# UnconfirmedSetting, so that row owns five labels; the Use and its refused restore share WithSaveRefusal, two). The
+# freshness row drops UnconfirmedSetting's SaveAttempts compare and must fail only the stale-refusal case.
+# N-tray-trigger-speech-installed-01: the wording revert fails only the installed case.
+# Loaded-only scope by lead decision (row 685): a saved module that is not
+# loaded reads "not loaded" in both copies, and one row per copy puts back "not installed" and fails only that copy's
+# absent-id case.
+SETREF_1207_STORE = os.path.join(REPO, "src", "Portable", "AppSettingsStore.cs")
+SETREF_1207_WINDOW = os.path.join(REPO, "src", "Portable", "Wpf", "OptionsWindow.cs")
+SETREF_1207_PANE = os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs")
+SETREF_1207_FORM = os.path.join(REPO, "src", "dotNet", "FormCompanion.cs")
+SETREF_1207_TRAY = os.path.join(REPO, "src", "dotNet", "ContextMenus.cs")
+SETREF_1207_UNREADABLE = (
+    "unreadable refusal: Preferences Apply names the unreadable settings file",
+    "unreadable refusal: Use the built-in sound names the unreadable settings file",
+    "unreadable refusal: a chosen notification sound names the unreadable settings file",
+    "unreadable refusal: Reset to default settings names the unreadable settings file",
+    "unreadable refusal: the Companions pane's Arrive as an egg names the unreadable settings file",
+    "unreadable refusal: a Companions pane switch names the unreadable settings file",
+    "unreadable refusal: Use names the unreadable settings file",
+    "unreadable refusal: a Use whose restore is refused names the unreadable settings file",
+    "unreadable refusal: a dropped pet whose save is refused names the unreadable settings file",
+    "unreadable refusal: a companion's sound link names the unreadable settings file",
+    "unreadable refusal: a companion's size slider names the unreadable settings file",
+    "unreadable refusal: a companion's screen choice names the unreadable settings file",
+    "unreadable refusal: a tray speech choice names the unreadable settings file",
+    "unreadable refusal: the tray's Reset all companions names the unreadable settings file",
+    "unreadable refusal: the on-screen mix save names the unreadable settings file",
+    "unreadable refusal: the startup pet commit names the unreadable settings file",
+    "unreadable refusal: the staged-pet write names the unreadable settings file",
+)
+# Round 4: the loaded-module identity cases, which read a loaded module through the running host's admissions.
+SETREF_1207_IDENTITY = (
+    "loaded module identity: a loaded module without a responder stays installed in the tray and Preferences when an unrelated module's Info getter throws",
+    "loaded module identity: a loaded module without a responder whose live Info id changed stays installed in the tray and Preferences",
+    # Round 5: the module's own metadata, which names it by its admitted id.
+    "loaded module identity: a loaded module without a responder whose own Info getter throws is named by its admitted id in the tray and Preferences",
+    "loaded module identity: a loaded module without a responder and with no Info is named by its admitted id in the tray and Preferences",
+)
+SETREF_1207_RESPONDER = "loaded module identity: a speech responder after a module whose Info getter throws keeps its own name"
+# Round 6: each identity case's own startup redirect, read through the pane's Load (throwing-neighbour, changed-id,
+# own-Info-throws, no-Info).
+SETREF_1207_ISOLATION = tuple(
+    "startup isolation: the %s identity case shows Run at startup from its own seeded scratch key" % name
+    for name in ("throwing-neighbour", "changed-id", "own-Info-throws", "no-Info"))
+CASES += (
+    ("setref-1207: N-settings-unreadable-refusal-01 the store's refusal drops the unreadable file's name",
+     SETREF_1207_STORE,
+     b'            return "The settings file could not be read, so this change was not written to it: " + path +\n',
+     b'            return "The settings file could not be read, so this change was not written to it: " +\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE),
+    ("setref-1207: N-settings-unreadable-refusal-01 the settings window's Apply says only that nothing was saved",
+     SETREF_1207_WINDOW,
+     b"            return data.DescribeSaveFailure(ApplyFailedText);\n",
+     b"            return ApplyFailedText;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[0]),
+    ("setref-1207: N-settings-unreadable-refusal-01 Use the built-in sound says only that it could not be saved",
+     PREFERENCES_SHELL,
+     b"                    return System.Threading.Tasks.Task.FromResult(data.DescribeSaveFailure(\n",
+     b"                    return System.Threading.Tasks.Task.FromResult((\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[1]),
+    ("setref-1207: N-settings-unreadable-refusal-01 a chosen notification sound says only that it could not be saved",
+     PREFERENCES_SHELL,
+     b"StringComparison.OrdinalIgnoreCase))\n                return data.DescribeSaveFailure(",
+     b"StringComparison.OrdinalIgnoreCase))\n                return (",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[2]),
+    ("setref-1207: N-settings-unreadable-refusal-01 Reset says only that the settings could not be saved",
+     PREFERENCES_SHELL,
+     b'return data.DescribeSaveFailure("Reset failed: the settings could not be saved, so nothing was changed.");',
+     b'return "Reset failed: the settings could not be saved, so nothing was changed.";',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[3]),
+    ("setref-1207: N-settings-unreadable-refusal-01 the Companions pane's card controls say only that they could not confirm",
+     SETREF_1207_PANE,
+     b"            return data != null && data.SaveAttempts != _attemptsBefore ? data.DescribeSaveFailure(text) : text;\n",
+     b"            return text;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[4:6] + SETREF_1207_UNREADABLE[9:12]),
+    ("setref-1207: N-settings-unreadable-refusal-01 a card control borrows an earlier refusal for a setter that wrote nothing",
+     SETREF_1207_PANE,
+     b"            return data != null && data.SaveAttempts != _attemptsBefore ? data.DescribeSaveFailure(text) : text;\n",
+     b"            return data != null ? data.DescribeSaveFailure(text) : text;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "stale refusal: a card setter that made no store write does not show an earlier refusal"),
+    ("setref-1207: N-settings-unreadable-refusal-01 a failed Use says only the controller's reason",
+     SETREF_1207_PANE,
+     b"            return data != null && data.SaveAttempts != attemptsBefore ? data.DescribeSaveFailure(text) : text;\n",
+     b"            return text;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[6:8]),
+    ("setref-1207: N-settings-unreadable-refusal-01 a dropped pet whose save is refused is only rejected",
+     SETREF_1207_FORM,
+     b"                ? data.DescribeSaveFailure(DroppedPetRejected)\n",
+     b"                ? DroppedPetRejected\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[8]),
+    ("setref-1207: N-tray-trigger-speech-installed-01 the tray calls an installed module without a responder not loaded again",
+     SETREF_1207_TRAY,
+     b"                if (loadedName != null)\n"
+     b"                    parent.DropDownItems[0].Text = loadedName + DesktopAICompanion.Wpf.OptionsShell.TriggerSpeechSilentSuffix;\n",
+     # The test stays, emptied, so loadedName is still read and the mutant builds under warnings-as-errors.
+     b"                if (loadedName != null) { }\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     ("tray speech: a saved module that is installed but has no responder is labelled installed and keeps its ID",) +
+     SETREF_1207_IDENTITY),
+    ("setref-1207: N-tray-trigger-speech-installed-01 the tray calls a module that is not loaded not installed again",
+     SETREF_1207_TRAY,
+     b' not loaded",\n',
+     b' not installed",\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "tray speech: a saved module that is not loaded is labelled not loaded and keeps its ID"),
+    ("setref-1207: N-tray-trigger-speech-installed-01 the pane calls a module that is not loaded not installed again",
+     PREFERENCES_SHELL,
+     b'                    : savedModule + " (not loaded)";\n',
+     b'                    : savedModule + " (not installed)";\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "trigger speech: a saved module that is not loaded is shown as not loaded and keeps its ID"),
+    # ---- round 3 (cold review codexg) ----
+    # Finding 5: a text naming settings.json.bak, a path that merely starts with the primary's, fails every positive case.
+    ("setref-1207: N-settings-unreadable-refusal-01 the store's refusal names settings.json.bak instead",
+     SETREF_1207_STORE,
+     b'            return "The settings file could not be read, so this change was not written to it: " + path +\n',
+     b'            return "The settings file could not be read, so this change was not written to it: " + path + ".bak" +\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE),
+    # Finding 5: the shared formatter, and each debug-window route's own line, back on bare text.
+    ("setref-1207: N-settings-unreadable-refusal-01 the shared failure formatter drops the refusal",
+     os.path.join(REPO, "src", "Portable", "LocalData.cs"),
+     b"            return SaveAttempts != attemptsBefore ? DescribeSaveFailure(message) : message;\n",
+     b"            return message;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[12:17]),
+    ("setref-1207: N-settings-unreadable-refusal-01 the tray speech save logs its bare line",
+     SETREF_1207_TRAY,
+     b"            failure = data != null ? data.DescribeSaveFailureSince(failure, attemptsBefore) : failure;\n",
+     b"            failure = data != null ? failure : failure;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[12:14]),
+    ("setref-1207: N-settings-unreadable-refusal-01 the mix save's line is bare",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b"            return data != null ? data.DescribeSaveFailureSince(MixSaveFailure, attemptsBefore) : MixSaveFailure;\n",
+     b"            return MixSaveFailure;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[14]),
+    ("setref-1207: N-settings-unreadable-refusal-01 the staged-pet write's line is bare",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b"            return data != null ? data.DescribeSaveFailureSince(StagedPetSaveFailure, attemptsBefore) : StagedPetSaveFailure;\n",
+     b"            return StagedPetSaveFailure;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[16]),
+    # Finding 6: the count and the refusal shared by every thread again, so a worker's refusal reaches the window's Apply.
+    ("setref-1207: N-settings-unreadable-refusal-01 the write count and refusal are process-shared again",
+     os.path.join(REPO, "src", "Portable", "LocalData.cs"),
+     b"        [ThreadStatic] private static int t_saveAttempts;\n        [ThreadStatic] private static string t_lastSaveRefusal;\n",
+     b"        private static int t_saveAttempts;\n        private static string t_lastSaveRefusal;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "refusal attribution: a background worker's refused write does not attach to the settings window's Apply"),
+    # Finding 1: only the loaded-silent wording constant changes; both surfaces' loaded cases must fail.
+    ("setref-1207: N-tray-trigger-speech-installed-01 the loaded-silent wording says not installed",
+     PREFERENCES_SHELL,
+     b'        internal const string TriggerSpeechSilentSuffix = " (installed, does not answer a right-click)";\n',
+     b'        internal const string TriggerSpeechSilentSuffix = " (not installed)";\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     ("tray speech: a saved module that is installed but has no responder is labelled installed and keeps its ID",
+      "trigger speech: a saved module that is installed but has no responder is shown as installed and keeps its ID") +
+     SETREF_1207_IDENTITY),
+    # Finding 2: the inserted system default is gone, so an empty enumeration offers only the absent saved device.
+    ("setref-1207: N-settings-absent-choice-default-01 no system default is offered when none is enumerated",
+     PREFERENCES_SHELL,
+     b"                listed.Insert(0, new KeyValuePair<string, string>(Guid.Empty.ToString(), SystemDefaultDeviceLabel));\n",
+     b"                listed.TrimExcess();\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "absent choice: with no devices enumerated, the system default is offered beside an absent saved device and saves an empty id"),
+    # Finding 3: the held folder's own reason replaced by another text; the held-folder leg must fail in its timings.
+    ("setref-1207: N-pane-uninstall-sibling-refusal-context-01 a held sibling folder reports a different reason",
+     W2_CATALOG_INSTALL,
+     b"refusal = SiblingCheckRefusal(id, other, held.Reason);",
+     b'refusal = SiblingCheckRefusal(id, other, "a different reason");',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): a sibling folder that cannot be held is refused naming the selected companion and the sibling"),
+    # ---- round 4 (codexg's round-3 delta review) ----
+    # 266: the system default kept in both maps but missing from the visible list; only a test that takes the offered
+    # entry from the list fails, since a posted literal still maps.
+    ("setref-1207: R4 the system default is mapped but missing from the visible list",
+     PREFERENCES_SHELL,
+     b"                listed.Insert(0, new KeyValuePair<string, string>(Guid.Empty.ToString(), SystemDefaultDeviceLabel));\n",
+     b"                { nameToGuid[SystemDefaultDeviceLabel] = Guid.Empty.ToString(); guidToName[Guid.Empty.ToString()] = SystemDefaultDeviceLabel; }\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "absent choice: with no devices enumerated, the system default is offered beside an absent saved device and saves an empty id"),
+    # 398: the lookup reads each admitted module's Info on its way to the id match, so an unrelated throwing getter
+    # aborts it.
+    ("setref-1207: R4 the loaded-module lookup reads every admitted module's Info first",
+     PREFERENCES_SHELL,
+     b"                if (admitted == null || !string.Equals(admitted.Id, moduleId, StringComparison.OrdinalIgnoreCase)) continue;\n",
+     b"                if (admitted == null || admitted.Module.Info == null || !string.Equals(admitted.Id, moduleId, StringComparison.OrdinalIgnoreCase)) continue;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     # R5: the saved module's own throwing or missing Info meets the same filter, and so do the responder names.
+     (SETREF_1207_IDENTITY[0], SETREF_1207_IDENTITY[2], SETREF_1207_IDENTITY[3], SETREF_1207_RESPONDER)),
+    # 398: the admitted module is matched again on its live Info.Id, so a module whose live id changed reads not loaded.
+    ("setref-1207: R4 the loaded-module lookup requires the live Info id",
+     PREFERENCES_SHELL,
+     b"                    name = info != null ? info.Name : null;\n",
+     b"                    if (info == null || !string.Equals(info.Id, admitted.Id, StringComparison.OrdinalIgnoreCase)) return null;\n"
+     b"                    name = info.Name;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     # R5: a module with no Info fails the same live-id requirement.
+     (SETREF_1207_IDENTITY[1], SETREF_1207_IDENTITY[3])),
+    # 267: each real caller's line suppressed only when the settings file refused the write; the formatter is untouched,
+    # so only a test that captures what the caller delivered fails.
+    ("setref-1207: R4 the mix save logs nothing on a refused write",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b"                    AddDebugInfo(DEBUG_TYPE.error, MixSaveFailureText(Program.MyData, attemptsBefore));\n",
+     b"                    { if (Program.MyData.LastSaveRefusal == null) AddDebugInfo(DEBUG_TYPE.error, MixSaveFailureText(Program.MyData, attemptsBefore)); }\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[14]),
+    ("setref-1207: R4 the startup pet commit logs nothing on a refused write",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b"                if (!persisted) AddDebugInfo(DEBUG_TYPE.warning, Program.MyData.DescribeSaveFailureSince(persistWarning, commitAttemptsBefore));\n",
+     b"                if (!persisted && Program.MyData.LastSaveRefusal == null) AddDebugInfo(DEBUG_TYPE.warning, Program.MyData.DescribeSaveFailureSince(persistWarning, commitAttemptsBefore));\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[15]),
+    # ---- round 5 (codexg's round-4 delta review) ----
+    # 267: the staged-pet catch's line suppressed only when the settings file refused the write; its text, the helper and
+    # the source order stay, so only the real LoadNewXMLFromString run fails.
+    ("setref-1207: R5 the staged-pet catch logs nothing on a refused write",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b'                AddDebugInfo(DEBUG_TYPE.error, "Could not activate the staged pet: " + ex.Message);\n',
+     b'                if (Program.MyData.LastSaveRefusal == null) AddDebugInfo(DEBUG_TYPE.error, "Could not activate the staged pet: " + ex.Message);\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[16]),
+    # 398: the diagnostic module switches read each admitted module's Info again, so a throwing getter (a neighbour's or
+    # the module's own) stops Preferences building.
+    ("setref-1207: R5 the diagnostic module switches read each module's Info",
+     PREFERENCES_SHELL,
+     b'                string id = (admission.Id ?? "").Trim();\n',
+     b'                if (admission.Module != null) GC.KeepAlive(admission.Module.Info);\n'
+     b'                string id = (admission.Id ?? "").Trim();\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     # Round 7, measured by exact name (r12n1, COLLATERAL with these two extra): the pane's throw also leaves those two
+     # cases' Run at startup unread, because the isolation check reads it through the pane's Load as round 6 specified.
+     (SETREF_1207_IDENTITY[0], SETREF_1207_IDENTITY[2], SETREF_1207_ISOLATION[0], SETREF_1207_ISOLATION[2])),
+    # 398: the switches keyed by the live Info id again, falling back to the admitted id only when that throws, so only a
+    # changed live id is caught.
+    ("setref-1207: R5 the diagnostic module switches take the live Info id",
+     PREFERENCES_SHELL,
+     b'                string id = (admission.Id ?? "").Trim();\n',
+     b'                string id;\n'
+     b'                try { id = (admission.Module.Info.Id ?? "").Trim(); }\n'
+     b'                catch (Exception) { id = (admission.Id ?? "").Trim(); }\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_IDENTITY[1]),
+    # 398: responder names read every admitted module's Info under one catch again, so one throw drops every later name.
+    ("setref-1207: R5 responder names read every module's Info under one catch",
+     PREFERENCES_SHELL,
+     b"                string name = AdmittedModuleName(moduleId, admitted);\n",
+     b"                string name;\n"
+     b"                try\n"
+     b"                {\n"
+     b"                    foreach (DesktopAICompanion.Plugins.ModuleAdmission every in admitted)\n"
+     b"                        if (every != null && every.Module != null) GC.KeepAlive(every.Module.Info);\n"
+     b"                    name = AdmittedModuleName(moduleId, admitted);\n"
+     b"                }\n"
+     b"                catch (Exception) { name = null; }\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_RESPONDER),
+    # 398: a matched module with no usable name gives no name, instead of its admitted id.
+    ("setref-1207: R5 a matched module without a name is not named by its admitted id",
+     PREFERENCES_SHELL,
+     b"                return string.IsNullOrWhiteSpace(name) ? admitted.Id : name;\n",
+     b"                return name;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     (SETREF_1207_IDENTITY[2], SETREF_1207_IDENTITY[3])),
+    # ---- round 6: startup registration isolation (codexh's round-5 read), rewritten in round 7 ----
+    # Round 7 (codexh's round-6 read): the run and each identity case now go through one guard, RunWithStartupRedirect,
+    # which claims a fresh branded parent, sets the redirect, reads it back and runs anything only when the readback is
+    # exactly the claimed key. R6 (a)'s line is gone: the case's own redirect is set by that shared guard, so dropping it
+    # alone is no longer a one-line fault. Its successor keeps what (a) proved, that the isolation check reads the case's
+    # own key and not the run-wide one, by seeding the run-wide key (a parent this run claimed) instead. No mutant below
+    # can reach the real Run key: every redirect one leaves in place names a branded key this run claimed or never created.
+    ("setref-1207: R6 the identity case seeds the run-wide key, not the key its own redirect names",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b"                using (var run = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ownRunKey))\n",
+     b"                using (var run = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(expectedRunKey))\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     SETREF_1207_ISOLATION),
+    ("setref-1207: R6 the run-wide startup redirect is never set",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b'                    if (!omitStartupSetForSelfTest) Environment.SetEnvironmentVariable(StartupTestKeyVariable, claimed + @"\\SelfTest\\Run");\n',
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "startup registration guard: Windows startup registration is redirected to this run's own scratch key before any case runs"),
+    # ---- round 7: the guard's own controls (codexh's round-6 read) ----
+    # Each control runs the guard in a private report against the self-test's own branded keys (a fresh parent it found
+    # absent, or an inherited redirect naming a branded key that is never created) and deletes what it made.
+    ("setref-1207: R7 the run guard accepts any scratch-shaped redirect",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b'                        StartupRedirectIsExactly(now, claimed + @"\\SelfTest\\Run")))\n',
+     b"                        IsScratchStartupKey(now)))\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "startup guard control: an inherited scratch redirect that is not the claimed key runs no case and is put back"),
+    ("setref-1207: R7 the identity case accepts any scratch-shaped run-wide redirect",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b"            if (!StartupRedirectIsExactly(runWideStartupKey, expectedRunKey))\n",
+     b"            if (!IsScratchStartupKey(runWideStartupKey))\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "startup guard control: an identity case under a redirect that is not this run's key does not run"),
+    ("setref-1207: R7 the run guard sets and reads back before its protected scope",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b"            try\n"
+     b"            {\n"
+     b"                claimed = ClaimStartupParent(sb);\n"
+     b"                if (claimed != null)\n"
+     b"                {\n"
+     b'                    sb.AppendLine("NOTE: startup registration scratch parent HKCU\\\\" + claimed);\n'
+     b'                    if (!omitStartupSetForSelfTest) Environment.SetEnvironmentVariable(StartupTestKeyVariable, claimed + @"\\SelfTest\\Run");\n'
+     b'                    StartupFault("readback");\n'
+     b"                    now = Environment.GetEnvironmentVariable(StartupTestKeyVariable);\n"
+     b"                }\n",
+     b"            {\n"
+     b"                claimed = ClaimStartupParent(sb);\n"
+     b"                if (claimed != null)\n"
+     b"                {\n"
+     b'                    sb.AppendLine("NOTE: startup registration scratch parent HKCU\\\\" + claimed);\n'
+     b'                    if (!omitStartupSetForSelfTest) Environment.SetEnvironmentVariable(StartupTestKeyVariable, claimed + @"\\SelfTest\\Run");\n'
+     b'                    StartupFault("readback");\n'
+     b"                    now = Environment.GetEnvironmentVariable(StartupTestKeyVariable);\n"
+     b"                }\n"
+     b"            }\n"
+     b"            try\n"
+     b"            {\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "startup guard control: a fault after the redirect is set puts the previous redirect back and deletes the claimed parent"),
+    ("setref-1207: R7 a failing restore skips the deletion",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b"                    Environment.SetEnvironmentVariable(StartupTestKeyVariable, previous);\n"
+     b"                }\n"
+     b'                catch (Exception ex) { ok = Check(sb, StartupRestoreLabel + " (" + ex.GetType().Name + ": " + ex.Message + ")", false); }\n'
+     b"                if (!ReleaseStartupParent(sb, claimed)) ok = false;\n",
+     b"                    Environment.SetEnvironmentVariable(StartupTestKeyVariable, previous);\n"
+     b"                    if (!ReleaseStartupParent(sb, claimed)) ok = false;\n"
+     b"                }\n"
+     b'                catch (Exception ex) { ok = Check(sb, StartupRestoreLabel + " (" + ex.GetType().Name + ": " + ex.Message + ")", false); }\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "startup guard control: a failing restore still deletes the claimed parent and fails the run"),
+    ("setref-1207: R7 the claim takes a branded parent that already existed",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b"            if (disposition != RegCreatedNewKey)\n",
+     b"            if (disposition == 0)\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "startup guard control: a branded parent that already exists is left intact and runs no case"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

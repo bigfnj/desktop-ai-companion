@@ -617,6 +617,19 @@ namespace DesktopAICompanion
             foreach (ToolStripItem prior in stale) DisposeItemTree(prior);
         }
 
+        /// <summary>The tray's speech source submenu for --preferences-selection-selftest, with the loaded modules given rather
+        /// than read from the running host (N-tray-trigger-speech-installed-01).</summary>
+        internal static ToolStripMenuItem BuildSpeechSourceMenuForSelfTest(
+            string title,
+            string routingKey,
+            System.Collections.Generic.List<string> labels,
+            System.Collections.Generic.Dictionary<string, string> labelToModule,
+            System.Collections.Generic.Dictionary<string, string> moduleToLabel,
+            Func<IEnumerable<KeyValuePair<string, string>>> loadedModules)
+        {
+            return BuildSpeechSourceMenu(title, routingKey, labels, labelToModule, moduleToLabel, loadedModules);
+        }
+
         /// <summary>One pet's source list, ticked on the effective choice. Clicking writes it live -- the
         /// arbitration reads the preference at fire time, so there is nothing to invalidate.</summary>
         private static ToolStripMenuItem BuildSpeechSourceMenu(
@@ -624,7 +637,8 @@ namespace DesktopAICompanion
             string routingKey,
             System.Collections.Generic.List<string> labels,
             System.Collections.Generic.Dictionary<string, string> labelToModule,
-            System.Collections.Generic.Dictionary<string, string> moduleToLabel)
+            System.Collections.Generic.Dictionary<string, string> moduleToLabel,
+            Func<IEnumerable<KeyValuePair<string, string>>> loadedModules = null)
         {
             var parent = new ToolStripMenuItem { Text = title };
             string current = "";
@@ -649,15 +663,22 @@ namespace DesktopAICompanion
             // A source the user chose and then uninstalled leaves that pet permanently silent, because an
             // explicit choice is a restriction rather than a preference. Say so instead of showing the default
             // as ticked, which would claim behaviour the runtime does not have.
+            // A saved module that is loaded but registered no responder is installed, and is labelled as the Preferences
+            // pane labels it (N-tray-trigger-speech-installed-01); a module that is not loaded is "not loaded". Loaded-only by
+            // lead decision (row 685): a module on disk that awaits a restart or recorded a load failure is not told apart
+            // from an absent id, so all three read "not loaded", which is true of each, and none is called absent.
             if (current.Length > 0 && !moduleToLabel.ContainsKey(current))
             {
+                string loadedName = DesktopAICompanion.Wpf.OptionsShell.LoadedModuleName(current, loadedModules);
                 parent.DropDownItems.Insert(0, new ToolStripSeparator());
                 parent.DropDownItems.Insert(0, new ToolStripMenuItem
                 {
-                    Text = current + " — not installed",
+                    Text = current + " — not loaded",
                     Enabled = false,
                     Checked = true,
                 });
+                if (loadedName != null)
+                    parent.DropDownItems[0].Text = loadedName + DesktopAICompanion.Wpf.OptionsShell.TriggerSpeechSilentSuffix;
             }
 
             if (parent.DropDownItems.Count == 0)
@@ -666,22 +687,39 @@ namespace DesktopAICompanion
             return parent;
         }
 
-        private static void SavePetSpeech(Func<LocalData, bool> save)
+        // Returns the line it logged (which the Shift-start debug window shows), or null when the save succeeded. When the
+        // save met an unreadable settings file the line names it (N-settings-unreadable-refusal-01).
+        private static string SavePetSpeech(Func<LocalData, bool> save)
         {
             string failure = "Could not save the tray speech settings.";
+            LocalData data = Program.MyData;
+            int attemptsBefore = data != null ? data.SaveAttempts : 0;
             try
             {
-                LocalData data = Program.MyData;
-                if (data != null && save(data)) return;
+                if (data != null && save(data)) return null;
             }
             catch (Exception ex) { failure += " " + ex.Message; }
+            failure = data != null ? data.DescribeSaveFailureSince(failure, attemptsBefore) : failure;
             StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.error, failure);
+            return failure;
+        }
+
+        /// <summary>A tray speech choice's save, as its menu item makes it, for the self-tests: the line logged, or null.</summary>
+        internal static string SavePetSpeechForSelfTest(Func<LocalData, bool> save)
+        {
+            return SavePetSpeech(save);
+        }
+
+        /// <summary>The tray's "Reset all companions to the default", for the self-tests: the line logged, or null.</summary>
+        internal static string ResetAllPetSpeechForSelfTest()
+        {
+            return ResetAllPetSpeech();
         }
 
         /// <summary>Clear the stored per-pet speech choices and the all-pets choice in one save.</summary>
-        private static void ResetAllPetSpeech()
+        private static string ResetAllPetSpeech()
         {
-            SavePetSpeech(data =>
+            return SavePetSpeech(data =>
             {
                 using (LocalData.Batch batch = data.BeginBatch(reapplyUnchanged: true))
                 {

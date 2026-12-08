@@ -21,6 +21,14 @@ namespace DesktopAICompanion
         public static bool Run()
         {
             var sb = new StringBuilder();
+            // Before any case: Windows startup registration goes to a key this run claimed, or nothing runs (setref-1207
+            // rounds 6 and 7; a Preferences Apply posting runAtStartup writes the Run key the redirect names).
+            bool ok = RunWithStartupRedirect(sb, StartupGuardLabel, startupRunKey => RunCases(sb, startupRunKey));
+            return WriteOptionsResult(sb, ok);
+        }
+
+        private static bool RunCases(StringBuilder sb, string startupRunKey)
+        {
             bool ok = true;
             try
             {
@@ -1781,7 +1789,7 @@ namespace DesktopAICompanion
                 // ---- burndown/options-ui-1 ----
                 ok &= ApplyRebasesTheBaseline(sb);
                 ok &= PreferencesKeepsAnOffGridVolume(sb);
-                ok &= PreferencesSelectionChecks(sb);
+                ok &= PreferencesSelectionChecks(sb, startupRunKey);
                 ok &= UsePetRequiresADurableChoice(sb);
                 // ---- burndown/w7-options-ui-1 ----
                 ok &= ModulesReinstallAsksTheLoader(sb);
@@ -1813,8 +1821,7 @@ namespace DesktopAICompanion
                 ok &= ModulesPaneInstallRedrawGuarded(sb);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
-
-            return WriteOptionsResult(sb, ok);
+            return ok;
         }
 
         private static bool WriteOptionsResult(StringBuilder sb, bool ok)

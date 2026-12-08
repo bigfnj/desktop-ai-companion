@@ -216,14 +216,13 @@ namespace DesktopAICompanion.Wpf
         private static IEnumerable<KeyValuePair<string, string>> DiagnosticModuleFieldIds()
         {
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            IReadOnlyList<DesktopAICompanion.Modules.IModule> loaded = null;
-            try { loaded = Program.Mainthread != null ? Program.Mainthread.LoadedModules : null; }
-            catch (Exception) { loaded = null; }
-            if (loaded == null) yield break;
-            foreach (var m in loaded)
+            foreach (DesktopAICompanion.Plugins.ModuleAdmission admission in AdmissionsSnapshot())
             {
-                if (m == null || m.Info == null) continue;
-                string id = (m.Info.Id ?? "").Trim();
+                if (admission == null) continue;
+                // The id the loader admitted the module as, never its live Info (codexg's round-4 delta review): no
+                // module's getter is read, so one that throws cannot stop Preferences building or loading, and a
+                // module that changes its live id keeps the switch its log lines are filed under.
+                string id = (admission.Id ?? "").Trim();
                 if (id.Length == 0 || !seen.Add(id)) continue;
                 yield return new KeyValuePair<string, string>(ModuleFieldPrefix + id, id);
             }
@@ -313,7 +312,7 @@ namespace DesktopAICompanion.Wpf
         /// <summary>
         /// The muted-module list to persist: what this page shows, PLUS whatever it cannot show.
         ///
-        /// <see cref="DiagnosticModuleFieldIds"/> walks LoadedModules, so a module that is installed
+        /// <see cref="DiagnosticModuleFieldIds"/> walks the admitted modules, so a module that is installed
         /// but whose Init threw contributes no field at all. Rebuilding the whole string from the
         /// fields alone therefore DROPPED that module's mute, silently, on any Apply the user pressed
         /// for an unrelated reason -- and once the module was repaired its log lines came back on with
@@ -830,6 +829,9 @@ namespace DesktopAICompanion.Wpf
         /// <summary>The label of a saved output device that is not among the devices listed now.</summary>
         internal const string AbsentDeviceLabel = "Saved output device (not available now)";
 
+        /// <summary>The picker's system-default entry when the enumeration lists none.</summary>
+        internal const string SystemDefaultDeviceLabel = "System default";
+
         /// <summary>
         /// The "Sound output device" options: each listed device under a unique display name mapped to its GUID, in the
         /// order listed (the first is the default device), and, when <paramref name="savedGuid"/> is a specific device
@@ -842,7 +844,13 @@ namespace DesktopAICompanion.Wpf
             names = new List<string>();
             nameToGuid = new Dictionary<string, string>(StringComparer.Ordinal);
             guidToName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (KeyValuePair<string, string> kv in devices)
+            // The system default (Guid.Empty, stored as "") is always a choice. The enumeration can return no default
+            // entry, or none at all (AudioOutput.EnumerateDevices), and an absent saved device would then be the only
+            // option, with no way back to the default (N-settings-absent-choice-default-01, review finding 2).
+            var listed = new List<KeyValuePair<string, string>>(devices);
+            if (!listed.Any(kv => Guid.TryParse(kv.Key, out Guid listedGuid) && listedGuid == Guid.Empty))
+                listed.Insert(0, new KeyValuePair<string, string>(Guid.Empty.ToString(), SystemDefaultDeviceLabel));
+            foreach (KeyValuePair<string, string> kv in listed)
             {
                 string baseName = string.IsNullOrEmpty(kv.Value) ? kv.Key : kv.Value;
                 string display = baseName;
@@ -870,9 +878,11 @@ namespace DesktopAICompanion.Wpf
         /// name never invalidates a saved setting. Always includes <see cref="TriggerSpeechDefaultLabel"/>
         /// first, mapping to "". A saved id with no responder keeps its own selectable label: the module's name and
         /// <see cref="TriggerSpeechSilentSuffix"/> when that module is loaded (installed, but it registered no responder),
-        /// else the id and " (not installed)" (F11(b) of N-hostrt-b-guard-followups-01: an installed module with no
-        /// responder was called not installed). <paramref name="loadedModules"/> is the loaded modules' id and display
-        /// name; null reads the running host's, which a self-test without one sees as none.
+        /// else the id and " (not loaded)" (F11(b) of N-hostrt-b-guard-followups-01: an installed module with no
+        /// responder was called not installed). Loaded-only by lead decision (row 685): a module on disk that awaits a
+        /// restart or recorded a load failure is not told apart from an absent id, so all three are labelled "not loaded",
+        /// which is true of each, and none is called absent. <paramref name="loadedModules"/> is the loaded modules' id
+        /// and display name; null reads the running host's, which a self-test without one sees as none.
         /// </summary>
         internal static void BuildTriggerSpeechOptions(
             out List<string> labels,
@@ -892,7 +902,7 @@ namespace DesktopAICompanion.Wpf
                 string loadedName = LoadedModuleName(savedModule, loadedModules);
                 string missing = loadedName != null
                     ? loadedName + TriggerSpeechSilentSuffix
-                    : savedModule + " (not installed)";
+                    : savedModule + " (not loaded)";
                 labels.Add(missing);
                 labelToModule.Add(missing, savedModule);
                 moduleToLabel.Add(savedModule, missing);
@@ -918,12 +928,12 @@ namespace DesktopAICompanion.Wpf
 
         /// <summary>The display name of the loaded module <paramref name="moduleId"/> (its id when it has no name), or null
         /// when no loaded module has that id. <paramref name="loadedModules"/> null reads the running host's modules.</summary>
-        private static string LoadedModuleName(string moduleId, Func<IEnumerable<KeyValuePair<string, string>>> loadedModules)
+        internal static string LoadedModuleName(string moduleId, Func<IEnumerable<KeyValuePair<string, string>>> loadedModules)
         {
             try
             {
-                IEnumerable<KeyValuePair<string, string>> loaded = loadedModules != null ? loadedModules() : LoadedModuleNames();
-                foreach (KeyValuePair<string, string> pair in loaded ?? Enumerable.Empty<KeyValuePair<string, string>>())
+                if (loadedModules == null) return AdmittedModuleName(moduleId, HostAdmissions());
+                foreach (KeyValuePair<string, string> pair in loadedModules() ?? Enumerable.Empty<KeyValuePair<string, string>>())
                     if (string.Equals(pair.Key, moduleId, StringComparison.OrdinalIgnoreCase))
                         return string.IsNullOrWhiteSpace(pair.Value) ? pair.Key : pair.Value;
             }
@@ -931,37 +941,75 @@ namespace DesktopAICompanion.Wpf
             return null;
         }
 
-        private static IEnumerable<KeyValuePair<string, string>> LoadedModuleNames()
+        /// <summary>
+        /// The running host's lookup (N-tray-trigger-speech-installed-01, codexg's round-3 delta review): the module the
+        /// loader ADMITTED as <paramref name="moduleId"/> (ModuleAdmission.Id, never a live Info.Id, which a module can
+        /// change after admission), named by that one module's Info.Name, or by its admitted id when that getter throws or
+        /// gives no name. No other module's Info is read, so an unrelated module whose getter throws cannot make a loaded
+        /// module read "not loaded" in the tray and Preferences, as reading every module's Info first did.
+        /// </summary>
+        internal static string AdmittedModuleName(string moduleId, IEnumerable<DesktopAICompanion.Plugins.ModuleAdmission> admissions)
         {
-            var names = new List<KeyValuePair<string, string>>();
-            if (Program.Mainthread == null) return names;
-            foreach (DesktopAICompanion.Modules.IModule m in Program.Mainthread.LoadedModules)
-                if (m != null && m.Info != null && !string.IsNullOrEmpty(m.Info.Id))
-                    names.Add(new KeyValuePair<string, string>(m.Info.Id, m.Info.Name));
-            return names;
+            if (string.IsNullOrEmpty(moduleId) || admissions == null) return null;
+            foreach (DesktopAICompanion.Plugins.ModuleAdmission admitted in admissions)
+            {
+                if (admitted == null || !string.Equals(admitted.Id, moduleId, StringComparison.OrdinalIgnoreCase)) continue;
+                string name = null;
+                try
+                {
+                    DesktopAICompanion.Modules.ModuleInfo info = admitted.Module != null ? admitted.Module.Info : null;
+                    name = info != null ? info.Name : null;
+                }
+                catch { /* this module's own getter: its admitted id still names it */ }
+                return string.IsNullOrWhiteSpace(name) ? admitted.Id : name;
+            }
+            return null;
+        }
+
+        /// <summary>The admissions a self-test stands in for the running host's; null reads the host's.</summary>
+        internal static Func<IEnumerable<DesktopAICompanion.Plugins.ModuleAdmission>> AdmissionsForSelfTest;
+
+        private static IEnumerable<DesktopAICompanion.Plugins.ModuleAdmission> HostAdmissions()
+        {
+            Func<IEnumerable<DesktopAICompanion.Plugins.ModuleAdmission>> standIn = AdmissionsForSelfTest;
+            if (standIn != null) return standIn();
+            return Program.Mainthread != null ? Program.Mainthread.AdmittedModules
+                : Enumerable.Empty<DesktopAICompanion.Plugins.ModuleAdmission>();
         }
 
         private static IEnumerable<KeyValuePair<string, string>> TriggerSpeechResponders()
         {
             DesktopAICompanion.Plugins.CompanionHost host = Program.Mainthread != null ? Program.Mainthread.Host : null;
-            if (host == null) yield break;
+            if (host == null) return Enumerable.Empty<KeyValuePair<string, string>>();
+            return ResponderNames(host.PokeResponderModuleIds, AdmissionsSnapshot());
+        }
 
-            // Module id -> display name, for the modules currently loaded.
-            var displayNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            try
-            {
-                foreach (DesktopAICompanion.Modules.IModule m in Program.Mainthread.LoadedModules)
-                    if (m != null && m.Info != null && !string.IsNullOrEmpty(m.Info.Id))
-                        displayNames[m.Info.Id] = string.IsNullOrWhiteSpace(m.Info.Name) ? m.Info.Id : m.Info.Name;
-            }
-            catch { }
-
-            foreach (string moduleId in host.PokeResponderModuleIds)
+        /// <summary>
+        /// Each speech responder's module id and display name: the name of the module admitted under that id, else the id
+        /// (codexg's round-4 delta review). Named one responder at a time through <see cref="AdmittedModuleName"/>, which
+        /// reads only that module's Info and catches its own getter, so a module whose getter throws costs only its own
+        /// name. Reading every module's Info first under one catch dropped the names of every responder after it.
+        /// </summary>
+        internal static List<KeyValuePair<string, string>> ResponderNames(IEnumerable<string> responderIds,
+            IEnumerable<DesktopAICompanion.Plugins.ModuleAdmission> admissions)
+        {
+            List<DesktopAICompanion.Plugins.ModuleAdmission> admitted =
+                (admissions ?? Enumerable.Empty<DesktopAICompanion.Plugins.ModuleAdmission>()).ToList();
+            var named = new List<KeyValuePair<string, string>>();
+            foreach (string moduleId in responderIds ?? Enumerable.Empty<string>())
             {
                 if (string.IsNullOrEmpty(moduleId)) continue;
-                string name;
-                yield return new KeyValuePair<string, string>(moduleId, displayNames.TryGetValue(moduleId, out name) ? name : moduleId);
+                string name = AdmittedModuleName(moduleId, admitted);
+                named.Add(new KeyValuePair<string, string>(moduleId, name ?? moduleId));
             }
+            return named;
+        }
+
+        /// <summary>The running host's admissions, or the self-test's stand-in, as a list; empty when they cannot be read.</summary>
+        private static List<DesktopAICompanion.Plugins.ModuleAdmission> AdmissionsSnapshot()
+        {
+            try { return (HostAdmissions() ?? Enumerable.Empty<DesktopAICompanion.Plugins.ModuleAdmission>()).ToList(); }
+            catch (Exception) { return new List<DesktopAICompanion.Plugins.ModuleAdmission>(); }
         }
 
         /// <summary>The Preferences pane's action buttons: choosing / clearing the notification sound, the
@@ -1002,8 +1050,8 @@ namespace DesktopAICompanion.Wpf
                 bool saved = data.SetNotificationSoundPath("");
                 useBuiltIn.ReloadPaneAfter = !wasBuiltIn;
                 if (!saved || !string.IsNullOrEmpty(data.GetNotificationSoundPath()))
-                    return System.Threading.Tasks.Task.FromResult(
-                        "✗ that couldn't be saved; the notification sound is unchanged.");
+                    return System.Threading.Tasks.Task.FromResult(data.DescribeSaveFailure(
+                        "✗ that couldn't be saved; the notification sound is unchanged."));
                 return System.Threading.Tasks.Task.FromResult(wasBuiltIn
                     ? "Using the built-in sound." : "✓ back to the built-in sound.");
             };
@@ -1235,9 +1283,13 @@ namespace DesktopAICompanion.Wpf
             // showing the requested path even though the durable write was refused.
             string saved = data.GetNotificationSoundPath();
             if (!persisted || !string.Equals(saved, (path ?? "").Trim(), StringComparison.OrdinalIgnoreCase))
-                return "✗ that path couldn't be saved.";
+                return data.DescribeSaveFailure("✗ that path couldn't be saved.");
             return "✓ notification sound set: " + DescribeNotificationSound(saved);
         }
+
+        /// <summary>The Reset action's body without its confirmation dialog, for --preferences-selection-selftest, which
+        /// drives it only once a probe save has been refused (N-settings-unreadable-refusal-01).</summary>
+        internal static string ResetToDefaultSettingsForSelfTest() { return ResetToDefaultSettings(); }
 
         /// <summary>Restore the preferences shown on this page to their defaults. Scoped on purpose: the
         /// pet payload (loaded pet XML/images), per-pet sizes/mutes, and the AI Brain module's own settings
@@ -1311,7 +1363,7 @@ namespace DesktopAICompanion.Wpf
                     ready &= data.SetRandomDrop(def.RandomDropEnabled ?? false, def.RandomDropMinutes ?? 15, def.RandomDropJitterMinutes ?? 3);
 
                     if (!ready || !batch.Commit())
-                        return "Reset failed: the settings could not be saved, so nothing was changed.";
+                        return data.DescribeSaveFailure("Reset failed: the settings could not be saved, so nothing was changed.");
                 }
 
                 // RE-APPLIED, exactly as Save does it and for the same reason. Writing the five settings

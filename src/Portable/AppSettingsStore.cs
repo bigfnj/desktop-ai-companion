@@ -1109,6 +1109,26 @@ namespace DesktopAICompanion
         /// </summary>
         public string LastRecoveryNotice { get; private set; }
         public bool IsReadOnlyFallback { get { return _writesBlockedByLoadFailure; } }
+        /// <summary>
+        /// Why the last <see cref="Save(AppSettingsDocument)"/> refused, naming the file, when it refused because settings.json
+        /// is there but cannot be read (N-settings-unreadable-refusal-01); null after any other outcome. Until this existed the
+        /// refusal was a bare false, so every caller said "could not be saved" or nothing, and none said which file to look at.
+        /// LocalData carries it up to the callers (<see cref="LocalData.LastSaveRefusal"/>). Per thread: the save that set it
+        /// ran on the reading thread, so a background writer's refusal is never read as another operation's.
+        /// </summary>
+        public string LastSaveRefusal { get { return t_lastSaveRefusal; } private set { t_lastSaveRefusal = value; } }
+
+        [ThreadStatic] private static string t_lastSaveRefusal;
+
+        /// <summary>The words <see cref="LastSaveRefusal"/> holds for an unreadable settings file at <paramref name="path"/>.
+        /// A claim about the settings file only (another store, such as the Run-at-startup value, may have been written), and
+        /// a restart only tries to keep a copy (PreserveCorruptPrimary is best-effort).</summary>
+        internal static string UnreadableSaveRefusal(string path)
+        {
+            return "The settings file could not be read, so this change was not written to it: " + path +
+                ". Correct or remove that file, or restart DesktopAICompanion: a restart tries to keep a copy of that file, then" +
+                " recovers from the backup copy, or else from an earlier version's settings or the defaults.";
+        }
 
         public AppSettingsStore(string filePath, IEnumerable<string> legacyFiles)
             : this(
@@ -1185,6 +1205,7 @@ namespace DesktopAICompanion
             if (settings == null) return false;
             lock (ProcessLock)
             {
+                LastSaveRefusal = null;
                 if (_writesBlockedByLoadFailure) return false;
                 try
                 {
@@ -1327,7 +1348,9 @@ namespace DesktopAICompanion
             // A file that could not be opened cannot be merged with, and writing this caller's document whole over it
             // would drop every field another instance saved (F-A32). The save fails and says so.
             if (result == ReadResult.Inaccessible) return false;
-            // Replacing malformed settings would rotate them over the last good backup. Load owns recovery.
+            // Replacing malformed settings would rotate them over the last good backup. Load owns recovery. The refusal names
+            // the file, so the caller can say which one to look at (N-settings-unreadable-refusal-01).
+            if (result == ReadResult.Unreadable) LastSaveRefusal = UnreadableSaveRefusal(_filePath);
             if (result == ReadResult.Unreadable) return false;
 
             settings.Normalize();

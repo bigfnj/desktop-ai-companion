@@ -19,7 +19,8 @@ namespace DesktopAICompanion
             using (var stream = File.OpenRead(typeof(WpfOptionsSelfTest).Assembly.Location))
             using (var sha = System.Security.Cryptography.SHA256.Create())
                 report.AppendLine("PREFERENCES_ASSEMBLY_SHA256=" + BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", ""));
-            bool ok = PreferencesSelectionChecks(report);
+            // No case runs unless Windows startup registration is redirected to a key this run claimed.
+            bool ok = RunWithStartupRedirect(report, StartupGuardLabel, startupRunKey => PreferencesSelectionChecks(report, startupRunKey));
             report.AppendLine(ok ? "RESULT=PASS" : "RESULT=FAIL");
             Console.Out.Write(report.ToString());
             try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "dp-preferences-selection.txt"), report.ToString()); }
@@ -28,12 +29,235 @@ namespace DesktopAICompanion
             return ok;
         }
 
+        internal const string StartupGuardLabel =
+            "startup registration guard: Windows startup registration is redirected to this run's own scratch key before any case runs";
+        private const string StartupTestKeyVariable = "DESKTOP_AI_COMPANION_STARTUP_TEST_KEY";
+        // The self-test's own branded parent, one per run or case (a GUID follows), as RuntimeHardeningSelfTest names its own.
+        private const string SelfTestRegistryParentPrefix = @"Software\DesktopAICompanion-SelfTest-";
+
+        // Seams for the guard's own controls (setref-1207 round 7); only StartupGuardControls sets them, and puts them back.
+        [ThreadStatic] private static string startupParentForSelfTest;   // the parent name the next claim tries
+        [ThreadStatic] private static string startupFaultForSelfTest;    // a guard step that throws: "readback" or "restore"
+        [ThreadStatic] private static bool omitStartupSetForSelfTest;    // the guard skips its own assignment
+
+        private static void StartupFault(string step)
+        {
+            if (startupFaultForSelfTest == step) throw new InvalidOperationException("injected " + step + " fault (startup guard control)");
+        }
+
+        /// <summary>
+        /// The startup guard (setref-1207 rounds 6 and 7). A Preferences Apply that posts runAtStartup calls
+        /// StartupRegistration.Set, which writes the user's real HKCU Run key unless DESKTOP_AI_COMPANION_STARTUP_TEST_KEY
+        /// redirects it, and one fixture's all-fields Apply rewrote the real entry. This claims a fresh branded parent (one
+        /// this call created, never one that was there), points the variable at a key under it, reads it back, and runs the
+        /// cases only if the readback is exactly that key: an inherited redirect, however scratch-shaped, runs nothing.
+        /// Everything after the previous value is captured is inside the protected scope. The restore and the deletion each
+        /// have their own guard, so a failing restore still deletes, and either failure is a check failure.
+        /// </summary>
+        private static bool RunWithStartupRedirect(StringBuilder sb, string guardLabel, Func<string, bool> cases)
+        {
+            string previous = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
+            string claimed = null, now = null;
+            bool ok = false;
+            try
+            {
+                claimed = ClaimStartupParent(sb);
+                if (claimed != null)
+                {
+                    sb.AppendLine("NOTE: startup registration scratch parent HKCU\\" + claimed);
+                    if (!omitStartupSetForSelfTest) Environment.SetEnvironmentVariable(StartupTestKeyVariable, claimed + @"\SelfTest\Run");
+                    StartupFault("readback");
+                    now = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
+                }
+                if (claimed != null && Check(sb, guardLabel + " ('" + (now ?? "(unset)") + "')",
+                        StartupRedirectIsExactly(now, claimed + @"\SelfTest\Run")))
+                    ok = cases(claimed + @"\SelfTest\Run");
+            }
+            catch (Exception ex) { ok = Check(sb, guardLabel + " (threw " + ex.GetType().Name + ": " + ex.Message + ")", false); }
+            finally
+            {
+                try
+                {
+                    StartupFault("restore");
+                    Environment.SetEnvironmentVariable(StartupTestKeyVariable, previous);
+                }
+                catch (Exception ex) { ok = Check(sb, StartupRestoreLabel + " (" + ex.GetType().Name + ": " + ex.Message + ")", false); }
+                if (!ReleaseStartupParent(sb, claimed)) ok = false;
+            }
+            return ok;
+        }
+
+        internal const string StartupRestoreLabel = "startup registration guard cleanup: the previous redirect is put back";
+        internal const string StartupClaimLabel = "startup registration guard claim: the scratch parent is a fresh branded key this run created";
+        internal const string StartupReleaseLabel = "startup registration guard cleanup: the claimed scratch parent is deleted";
+
+        // The readback is exactly the key this run claimed, compared ordinally, and that key is not the real Run key.
+        private static bool StartupRedirectIsExactly(string readback, string expected)
+        {
+            return !string.IsNullOrWhiteSpace(expected) && string.Equals(readback, expected, StringComparison.Ordinal) &&
+                IsScratchStartupKey(readback);
+        }
+
+        [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern int RegCreateKeyEx(Microsoft.Win32.SafeHandles.SafeRegistryHandle hKey, string subKey, int reserved,
+            string keyClass, int options, int samDesired, IntPtr securityAttributes, out IntPtr result, out int disposition);
+        [System.Runtime.InteropServices.DllImport("advapi32.dll")]
+        private static extern int RegCloseKey(IntPtr hKey);
+        private const int RegCreatedNewKey = 1, KeyWrite = 0x20006;
+
+        /// <summary>Claims a branded parent (the self-test's prefix and a 32-digit GUID, nothing else) in one step: the
+        /// key is created and Windows says whether this call created it. A key that was already there is left intact and
+        /// nothing is returned, so no case runs and nothing is deleted.</summary>
+        private static string ClaimStartupParent(StringBuilder sb)
+        {
+            string parent = startupParentForSelfTest ?? SelfTestRegistryParentPrefix + Guid.NewGuid().ToString("N");
+            if (!IsSelfTestParentName(parent))
+            {
+                Check(sb, StartupClaimLabel + " (refused '" + parent + "', which is not the self-test's branded name)", false);
+                return null;
+            }
+            IntPtr key;
+            int disposition;
+            int status = RegCreateKeyEx(Microsoft.Win32.Registry.CurrentUser.Handle, parent, 0, null, 0, KeyWrite, IntPtr.Zero,
+                out key, out disposition);
+            if (status != 0)
+            {
+                Check(sb, StartupClaimLabel + " (HKCU\\" + parent + " could not be created, error " + status + ")", false);
+                return null;
+            }
+            RegCloseKey(key);
+            if (disposition != RegCreatedNewKey)
+            {
+                Check(sb, StartupClaimLabel + " (HKCU\\" + parent + " already existed and is left intact)", false);
+                return null;
+            }
+            return parent;
+        }
+
+        // Non-empty and not the real Run key's path, compared trimmed and case-insensitively.
+        private static bool IsScratchStartupKey(string redirect)
+        {
+            if (string.IsNullOrWhiteSpace(redirect)) return false;
+            return !string.Equals(redirect.Trim().Trim('\\'), @"Software\Microsoft\Windows\CurrentVersion\Run",
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsSelfTestParentName(string parent)
+        {
+            string suffix = parent != null && parent.StartsWith(SelfTestRegistryParentPrefix, StringComparison.Ordinal)
+                ? parent.Substring(SelfTestRegistryParentPrefix.Length) : "";
+            return suffix.Length == 32 && suffix.All(Uri.IsHexDigit);
+        }
+
+        /// <summary>Deletes a parent ClaimStartupParent created (null: nothing was claimed, so nothing is deleted) and
+        /// says if any of it is left, as a check failure.</summary>
+        private static bool ReleaseStartupParent(StringBuilder sb, string claimed)
+        {
+            if (claimed == null) return true;
+            try
+            {
+                Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(claimed, false);
+                using (var left = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(claimed, false))
+                    return left == null || Check(sb, StartupReleaseLabel + " (HKCU\\" + claimed + " was left behind)", false);
+            }
+            catch (Exception ex)
+            {
+                return Check(sb, StartupReleaseLabel + " (HKCU\\" + claimed + ": " + ex.GetType().Name + ": " + ex.Message + ")", false);
+            }
+        }
+
+        internal const string StartupInheritedControlLabel =
+            "startup guard control: an inherited scratch redirect that is not the claimed key runs no case and is put back";
+        internal const string StartupReadbackFaultControlLabel =
+            "startup guard control: a fault after the redirect is set puts the previous redirect back and deletes the claimed parent";
+        internal const string StartupRestoreFaultControlLabel =
+            "startup guard control: a failing restore still deletes the claimed parent and fails the run";
+        internal const string StartupOwnershipControlLabel =
+            "startup guard control: a branded parent that already exists is left intact and runs no case";
+        internal const string StartupCaseExactControlLabel =
+            "startup guard control: an identity case under a redirect that is not this run's key does not run";
+
+        /// <summary>
+        /// Controls for the startup guard itself (setref-1207 round 7, codexh's round-6 read), each in a private report. Every
+        /// key involved is the self-test's own: a branded parent with a fresh GUID that each control finds absent first,
+        /// and an inherited redirect naming a branded key that is never created. Never the real Run key.
+        /// </summary>
+        private static bool StartupGuardControls(StringBuilder sb, string runKey)
+        {
+            string never = SelfTestRegistryParentPrefix + Guid.NewGuid().ToString("N") + @"\SelfTest\Run";
+            bool ok = StartupGuardControl(sb, StartupInheritedControlLabel, runKey, inherited: never, omitSet: true);
+            ok &= StartupGuardControl(sb, StartupReadbackFaultControlLabel, runKey, fault: "readback");
+            ok &= StartupGuardControl(sb, StartupRestoreFaultControlLabel, runKey, fault: "restore");
+            ok &= StartupGuardControl(sb, StartupOwnershipControlLabel, runKey, preExisting: true);
+            // The case-level check: an identity case handed a key that is not the run-wide redirect refuses before it seeds.
+            var inner = new StringBuilder();
+            bool ran = LoadedModuleIdentityCase(inner, IdentityKind.ChangedId, never);
+            string after = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
+            ok &= Check(sb, StartupCaseExactControlLabel + " (returned " + ran + ", redirect after '" + after + "')",
+                !ran && inner.ToString().Contains("(not run: the run-wide startup redirect is not this run's key)") &&
+                !inner.ToString().Contains("PASS: ") && after == runKey);
+            return ok;
+        }
+
+        private static bool StartupGuardControl(StringBuilder sb, string label, string runKey, string inherited = null,
+            bool omitSet = false, string fault = null, bool preExisting = false)
+        {
+            string parent = SelfTestRegistryParentPrefix + Guid.NewGuid().ToString("N");
+            var inner = new StringBuilder();
+            bool result = false, entered = false;
+            string threw = null, after = null;
+            using (var existing = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false))
+                if (existing != null) return Check(sb, label + " (not run: its fresh parent HKCU\\" + parent + " already exists)", false);
+            try
+            {
+                if (preExisting)
+                    using (var made = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(parent + @"\SelfTest\Run"))
+                        made.SetValue("sentinel", "kept");
+                if (inherited != null) Environment.SetEnvironmentVariable(StartupTestKeyVariable, inherited);
+                startupParentForSelfTest = parent;
+                omitStartupSetForSelfTest = omitSet;
+                startupFaultForSelfTest = fault;
+                result = RunWithStartupRedirect(inner, "startup guard control run", key => { entered = true; return true; });
+            }
+            catch (Exception ex) { threw = ex.GetType().Name + ": " + ex.Message; }
+            finally
+            {
+                startupParentForSelfTest = null;
+                omitStartupSetForSelfTest = false;
+                startupFaultForSelfTest = null;
+                after = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
+                Environment.SetEnvironmentVariable(StartupTestKeyVariable, runKey);
+            }
+            bool parentLeft;
+            string sentinel = null;
+            using (var left = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) parentLeft = left != null;
+            using (var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent + @"\SelfTest\Run", false))
+                if (run != null) sentinel = run.GetValue("sentinel") as string;
+            // The parent was absent when this control began, so whatever is there now this control or its guard made.
+            bool cleaned = true;
+            try
+            {
+                Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);
+                using (var gone = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) cleaned = gone == null;
+            }
+            catch (Exception) { cleaned = false; }
+            string text = inner.ToString();
+            bool expected = !result && threw == null;
+            if (inherited != null) expected &= !entered && after == inherited && !parentLeft && text.Contains("FAIL: startup guard control run ('");
+            else if (fault == "readback") expected &= !entered && after == runKey && !parentLeft && text.Contains("injected readback fault");
+            else if (fault == "restore") expected &= entered && after == parent + @"\SelfTest\Run" && !parentLeft && text.Contains(StartupRestoreLabel);
+            else if (preExisting) expected &= !entered && after == runKey && sentinel == "kept" && text.Contains("already existed and is left intact");
+            return Check(sb, label + " (result " + result + ", entered " + entered + ", threw " + (threw ?? "nothing") + ", redirect after '" +
+                after + "', parent left " + parentLeft + ", sentinel '" + (sentinel ?? "(none)") + "', control cleanup " + cleaned + ")",
+                expected && cleaned);
+        }
+
         // Exercise the schema's Load/Save without a window or hardware. Post the three enum
         // values just as Apply does, but leave the unrelated Windows startup registration out.
-        private static bool PreferencesSelectionChecks(StringBuilder sb)
+        private static bool PreferencesSelectionChecks(StringBuilder sb, string startupRunKey)
         {
             const string speaker = "defaultSpeakingCompanion", module = "triggerSpeech", device = "audioDevice";
-            const string missingModule = "absent-module", missingLabel = missingModule + " (not installed)";
+            const string missingModule = "absent-module";
             const string audioId = "21111111-1111-1111-1111-111111111111";
             const string missingAudio = "31111111-1111-1111-1111-111111111111";
             const string newerAudio = "41111111-1111-1111-1111-111111111111";
@@ -45,6 +269,21 @@ namespace DesktopAICompanion
             bool ok = true;
             try
             {
+                // V04 grades a display-name collision, not the wording, so the colliding name is whatever label the builder
+                // gives a saved module that is not loaded; the wording is graded by TriggerSpeechWithoutResponderCase. A
+                // missing map registration is named here rather than thrown out of the fixture; whether the label is
+                // listed is V04's own check below.
+                List<string> missingLabels;
+                Dictionary<string, string> missingLabelToModule, missingModuleToLabel;
+                Wpf.OptionsShell.BuildTriggerSpeechOptions(out missingLabels, out missingLabelToModule, out missingModuleToLabel,
+                    missingModule, () => new List<KeyValuePair<string, string>>(), () => new List<KeyValuePair<string, string>>());
+                string missingLabel;
+                if (!missingModuleToLabel.TryGetValue(missingModule, out missingLabel))
+                    throw new InvalidOperationException("V04 fixture: BuildTriggerSpeechOptions registered no moduleToLabel entry for the saved module '" +
+                        missingModule + "'");
+                if (!missingLabelToModule.ContainsKey(missingLabel))
+                    throw new InvalidOperationException("V04 fixture: BuildTriggerSpeechOptions registered no labelToModule entry for the label '" +
+                        missingLabel + "' of the saved module '" + missingModule + "'");
                 Directory.CreateDirectory(scratch);
                 AppPaths.LibraryOverrideForSelfTest = scratch;
                 LocalData data = Program.MyData = ReadDisk();
@@ -142,10 +381,418 @@ namespace DesktopAICompanion
             // Its own stores, after the shared fixture, so a throw above cannot skip it and it cannot skip a check above.
             bool speakerCase = AbsentChoiceDefaultCase(sb, speakerField: true);
             bool deviceCase = AbsentChoiceDefaultCase(sb, speakerField: false);
+            bool noDeviceCase = AbsentChoiceDefaultCase(sb, speakerField: false, noEnumeratedDevices: true);
             bool silentModule = TriggerSpeechWithoutResponderCase(sb);
             bool copyLeg = CorruptPrimaryLeg(sb, copyFails: true);
             bool deleteLeg = CorruptPrimaryLeg(sb, copyFails: false);
-            return ok && speakerCase && deviceCase && silentModule && copyLeg && deleteLeg;
+            bool unreadable = UnreadableRefusalCases(sb);
+            bool traySpeech = TraySpeechInstalledCase(sb);
+            bool throwingNeighbour = LoadedModuleIdentityCase(sb, IdentityKind.ThrowingNeighbour, startupRunKey);
+            bool changedId = LoadedModuleIdentityCase(sb, IdentityKind.ChangedId, startupRunKey);
+            bool ownInfoThrows = LoadedModuleIdentityCase(sb, IdentityKind.OwnInfoThrows, startupRunKey);
+            bool ownInfoMissing = LoadedModuleIdentityCase(sb, IdentityKind.OwnInfoMissing, startupRunKey);
+            bool responderNames = ResponderNamesCase(sb);
+            bool startupGuard = StartupGuardControls(sb, startupRunKey);
+            return ok && speakerCase && deviceCase && noDeviceCase && silentModule && copyLeg && deleteLeg && unreadable && traySpeech &&
+                throwingNeighbour && changedId && ownInfoThrows && ownInfoMissing && responderNames && startupGuard;
+        }
+
+        internal const string UnreadableApplyLabel = "unreadable refusal: Preferences Apply names the unreadable settings file";
+        internal const string UnreadableBuiltInSoundLabel = "unreadable refusal: Use the built-in sound names the unreadable settings file";
+        internal const string UnreadableSoundChoiceLabel = "unreadable refusal: a chosen notification sound names the unreadable settings file";
+        internal const string UnreadableResetLabel = "unreadable refusal: Reset to default settings names the unreadable settings file";
+        internal const string UnreadableEggLabel = "unreadable refusal: the Companions pane's Arrive as an egg names the unreadable settings file";
+        internal const string UnreadableSwitchLabel = "unreadable refusal: a Companions pane switch names the unreadable settings file";
+        internal const string UnreadableUseLabel = "unreadable refusal: Use names the unreadable settings file";
+        internal const string UnreadableUseRestoreLabel = "unreadable refusal: a Use whose restore is refused names the unreadable settings file";
+        internal const string UnreadableDropLabel = "unreadable refusal: a dropped pet whose save is refused names the unreadable settings file";
+        internal const string UnreadableSoundLinkLabel = "unreadable refusal: a companion's sound link names the unreadable settings file";
+        internal const string UnreadableSizeLabel = "unreadable refusal: a companion's size slider names the unreadable settings file";
+        internal const string UnreadableScreenLabel = "unreadable refusal: a companion's screen choice names the unreadable settings file";
+        internal const string StaleRefusalLabel = "stale refusal: a card setter that made no store write does not show an earlier refusal";
+        internal const string UnreadableTraySpeechLabel = "unreadable refusal: a tray speech choice names the unreadable settings file";
+        internal const string UnreadableTrayResetLabel = "unreadable refusal: the tray's Reset all companions names the unreadable settings file";
+        internal const string UnreadableMixLabel = "unreadable refusal: the on-screen mix save names the unreadable settings file";
+        internal const string UnreadableStartupCommitLabel = "unreadable refusal: the startup pet commit names the unreadable settings file";
+        internal const string UnreadableStagedPetLabel = "unreadable refusal: the staged-pet write names the unreadable settings file";
+        internal const string WorkerRefusalLabel =
+            "refusal attribution: a background worker's refused write does not attach to the settings window's Apply";
+
+        /// <summary>
+        /// N-settings-unreadable-refusal-01. While settings.json is unreadable every save is refused, and the callers said a
+        /// generic "could not be saved" or nothing. One case per user-visible caller, each on its own private store whose
+        /// settings.json is made unreadable after the load: each drives the caller as the user would reach it and asserts the
+        /// text it shows starts with that caller's own words and names the file. Three callers compose their text in a
+        /// helper because the shown surface is a MessageBox or needs a running host: the window's Apply
+        /// (OptionsWindow.ApplyFailureText), the pane's Use (CompanionsPaneControl.WithSaveRefusal) and a dropped pet
+        /// (FormCompanion.DroppedPetRejectedText); their cases drive the real write and then that helper. The pane's sound
+        /// link and size slider save through Program.Mainthread (StartUp.SetPetSound and SetPetScalePercent), which needs a
+        /// running host, so their cases drive the real control with SavePetSound and SavePetSize set to the store call
+        /// those two make. A last case grades the freshness compare: a card setter that returns false without a write does
+        /// not show the refusal an earlier save met.
+        /// </summary>
+        private static bool UnreadableRefusalCases(StringBuilder sb)
+        {
+            var noPairs = new List<KeyValuePair<string, string>>();
+            OptionsPane Prefs() { return Wpf.OptionsShell.BuildPreferencesPane(new KeyValuePair<string, string>[0], () => noPairs, null,
+                () => new List<CompanionCountEntry>(), () => noPairs); }
+            bool ok = true;
+            ok &= UnreadableCase(sb, UnreadableApplyLabel, Wpf.OptionsWindow.ApplyFailedText, (data, scratch) =>
+            {
+                var pane = Prefs();
+                pane.Load();
+                int before = data.SaveAttempts;
+                bool saved = pane.Save(new Dictionary<string, string> { { "speech", data.GetSpeechEnabled() ? "false" : "true" } });
+                // A module pane's Apply writes no host settings: the attempt count does not move and the text stays generic.
+                string modulePane = Wpf.OptionsWindow.ApplyFailureText(data, data.SaveAttempts);
+                if (saved) return "the Apply saved";
+                if (modulePane != Wpf.OptionsWindow.ApplyFailedText) return "a module pane's text was '" + modulePane + "'";
+                return Wpf.OptionsWindow.ApplyFailureText(data, before);
+            });
+            ok &= UnreadableCase(sb, UnreadableBuiltInSoundLabel, "✗ that couldn't be saved; the notification sound is unchanged.",
+                (data, scratch) => Prefs().Actions.Single(a => a.Label == "Use the built-in sound").InvokeAsync().Result);
+            ok &= UnreadableCase(sb, UnreadableSoundChoiceLabel, "✗ that path couldn't be saved.", (data, scratch) =>
+            {
+                string wav = Path.Combine(scratch, "chime.wav");
+                File.WriteAllBytes(wav, AudioOutputSelfTest.PcmWav(AudioOutputSelfTest.Tone(44100, 2, 4410), 44100, 2));
+                return Wpf.OptionsShell.ApplyNotificationSoundChoice(wav);
+            });
+            ok &= UnreadableCase(sb, UnreadableResetLabel, "Reset failed: the settings could not be saved, so nothing was changed.",
+                (data, scratch) =>
+                {
+                    // Reset writes the Run key once its commit succeeds. A probe proves the store refuses first, so this
+                    // case can never reach the registry, whatever a mutant does to the refusal.
+                    if (data.SetVolume(data.GetVolume() > 0.5f ? 0.25 : 0.75) || data.LastSaveRefusal == null)
+                        return "the probe save was not refused for an unreadable file, so Reset was not run";
+                    return Wpf.OptionsShell.ResetToDefaultSettingsForSelfTest();
+                });
+            ok &= UnreadableCase(sb, UnreadableEggLabel,
+                "Couldn't confirm the requested change to Arrive as an egg for Fixture egg. The current value is on.", (data, scratch) =>
+                {
+                    var pane = new Wpf.CompanionsPaneControl(() => new System.Windows.Forms.Screen[0]);
+                    var box = (System.Windows.Controls.CheckBox)pane.BuildEggArrivalRow("fixture-egg", "Fixture egg", true);
+                    if (box.IsChecked != true) return "the egg box did not start on";
+                    box.IsChecked = false;
+                    return pane.StatusTextForSelfTest;
+                });
+            ok &= UnreadableCase(sb, UnreadableSwitchLabel,
+                "Couldn't confirm the requested change to Breeding for Fixture tick. The current value is on.", (data, scratch) =>
+                {
+                    var pane = new Wpf.CompanionsPaneControl(() => new System.Windows.Forms.Screen[0]);
+                    var rows = new List<Shimeji.TickSettingRow> {
+                        new Shimeji.TickSettingRow { Key = Shimeji.TickTypeSwitches.Breeding, Label = "Breeding", DefaultOn = true } };
+                    var panel = (System.Windows.Controls.Panel)pane.BuildTickSwitchRows("fixture-tick", "Fixture tick", rows);
+                    var box = (System.Windows.Controls.CheckBox)panel.Children[0];
+                    if (box.IsChecked != true) return "the switch did not start on";
+                    box.IsChecked = false;
+                    return pane.StatusTextForSelfTest;
+                });
+            foreach (bool restore in new[] { false, true })
+            {
+                ok &= UnreadableCase(sb, restore ? UnreadableUseRestoreLabel : UnreadableUseLabel,
+                    restore ? "Couldn't apply that companion: Couldn't apply the companion or restore the previous active companion choice."
+                            : "Couldn't apply that companion: Could not save the active companion choice.", (data, scratch) =>
+                    {
+                        const string picked = "fixture-picked";
+                        string path = Path.Combine(scratch, "settings.json");
+                        string folder = Path.Combine(scratch, picked);
+                        Directory.CreateDirectory(folder);
+                        File.WriteAllText(Path.Combine(folder, "animations.xml"), "<animations><header><name>Fixture</name></header></animations>");
+                        byte[] damaged = File.ReadAllBytes(path);
+                        var runtime = new RecordingUsePetRuntime();
+                        if (restore)
+                        {
+                            // The choice is saved first; the file turns unreadable while the runtime refuses, so the restore
+                            // is what is refused.
+                            File.WriteAllBytes(path, UnreadableGood ?? new byte[0]);
+                            runtime.BeforeRefusal = () => File.WriteAllBytes(path, damaged);
+                        }
+                        // As the pane's Use button does it: count the writes, Use, then compose its status line.
+                        int before = data.SaveAttempts;
+                        Options.OpResult used = new Options.CompanionsController(runtime).UsePet(picked);
+                        if (used.Ok) return "the Use succeeded";
+                        return Wpf.CompanionsPaneControl.WithSaveRefusal(
+                            "Couldn't apply that companion: " + Wpf.PaneText.Short(used.Message), data, before);
+                    });
+            }
+            ok &= UnreadableCase(sb, UnreadableDropLabel, FormCompanion.DroppedPetRejected, (data, scratch) =>
+            {
+                // A drop reaches the store through LoadNewXMLFromString's TrySetPetAssets, which needs a running host;
+                // the same write is made here, then the drop's dialog text is composed as Form2_DragDrop composes it.
+                int before = data.SaveAttempts;
+                if (data.TrySetPetAssets("<animations/>", "", "", "")) return "the staged pet was saved";
+                string text = FormCompanion.DroppedPetRejectedText(data, before);
+                // A drop refused before any save (an XML the host rejects) keeps the plain text.
+                string early = FormCompanion.DroppedPetRejectedText(data, data.SaveAttempts);
+                return early == FormCompanion.DroppedPetRejected ? text : "a drop refused before saving showed '" + early + "'";
+            });
+            ok &= UnreadableCase(sb, UnreadableSoundLinkLabel,
+                "Couldn't confirm the requested change to the sound setting for Fixture sound. The current value is on.", (data, scratch) =>
+                {
+                    var pane = new Wpf.CompanionsPaneControl(() => new System.Windows.Forms.Screen[0]);
+                    // StartUp.SetPetSound's own body: the store's per-pet sound setter.
+                    pane.SavePetSound = (id, enabled) => Program.MyData != null && Program.MyData.SetPetSoundEnabled(id, enabled);
+                    var line = (System.Windows.Controls.TextBlock)pane.BuildStatsLineForSelfTest("fixture-sound", "Fixture sound", 2);
+                    var link = line.Inlines.OfType<System.Windows.Documents.Hyperlink>().SingleOrDefault();
+                    if (link == null) return "the stats line had no sound link";
+                    link.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Documents.Hyperlink.ClickEvent));
+                    return pane.StatusTextForSelfTest;
+                });
+            ok &= UnreadableCase(sb, UnreadableSizeLabel,
+                "Couldn't confirm the requested change to the size for Fixture size. The current value is 100%.", (data, scratch) =>
+                {
+                    var pane = new Wpf.CompanionsPaneControl(() => new System.Windows.Forms.Screen[0]);
+                    // StartUp.SetPetScalePercent's store call; its registry step only drops a staged copy.
+                    pane.SavePetSize = (id, percent) => Program.MyData.SetPetScalePercent(id ?? "", percent);
+                    var row = (System.Windows.Controls.Panel)pane.BuildSizeRowForSelfTest("fixture-size", "Fixture size");
+                    var slider = row.Children.OfType<System.Windows.Controls.Slider>().Single();
+                    if ((int)slider.Value != 100) return "the slider did not start at 100%";
+                    slider.Value = 200; // a keyboard or track-click change: no drag, so it persists at once
+                    return pane.StatusTextForSelfTest;
+                });
+            ok &= UnreadableCase(sb, UnreadableScreenLabel,
+                "Couldn't confirm the requested change to the screen for Fixture screen. The current value is Any screen.", (data, scratch) =>
+                {
+                    System.Windows.Forms.Screen main = System.Windows.Forms.Screen.PrimaryScreen;
+                    var pane = new Wpf.CompanionsPaneControl(() => new[] { main, main });
+                    var row = (System.Windows.Controls.Panel)pane.BuildMonitorRowForSelfTest("fixture-screen", "Fixture screen");
+                    if (row == null) return "the screen row was not built for two screens";
+                    var box = row.Children.OfType<System.Windows.Controls.ComboBox>().Single();
+                    if (box.SelectedIndex != 0) return "the screen choice did not start on Any screen";
+                    box.SelectedIndex = 1;
+                    return pane.StatusTextForSelfTest;
+                });
+            ok &= UnreadableCase(sb, StaleRefusalLabel,
+                "Couldn't confirm the requested change to Fixture switch for Fixture stale. The current value is on.", (data, scratch) =>
+                {
+                    if (data.SetVolume(data.GetVolume() > 0.5f ? 0.25 : 0.75) || data.LastSaveRefusal == null)
+                        return "the earlier save was not refused for an unreadable file";
+                    var pane = new Wpf.CompanionsPaneControl(() => new System.Windows.Forms.Screen[0]);
+                    // A control character makes the key unacceptable, so SetCompanionSwitch returns false before any write.
+                    var rows = new List<Shimeji.TickSettingRow> {
+                        new Shimeji.TickSettingRow { Key = "fixture" + (char)1, Label = "Fixture switch", DefaultOn = true } };
+                    var panel = (System.Windows.Controls.Panel)pane.BuildTickSwitchRows("fixture-stale", "Fixture stale", rows);
+                    var box = (System.Windows.Controls.CheckBox)panel.Children[0];
+                    if (box.IsChecked != true) return "the switch did not start on";
+                    int before = data.SaveAttempts;
+                    box.IsChecked = false;
+                    if (data.SaveAttempts != before) return "the switch's setter asked the store for a write";
+                    return pane.StatusTextForSelfTest;
+                }, named: false);
+            // The debug-window routes (the lead's ruling: the Shift-start debug window is on screen). The two tray routes run
+            // their real code through ForSelfTest wrappers that return the line logged. The mix save, the startup commit and
+            // the staged-pet write run their real StartUp caller, and the line read is the one AddDebugInfo recorded (its
+            // self-test sink), so a caller that stops delivering it fails (codexg's round-3 and round-4 delta reviews). The
+            // staged pet's caller runs on a bare host whose tray icon is headless, so it reaches its write with nothing shown.
+            ok &= UnreadableCase(sb, UnreadableTraySpeechLabel, "Could not save the tray speech settings.", (data, scratch) =>
+                // As the tray's source item saves it (ContextMenus.BuildSpeechSourceMenu: child.Click).
+                ContextMenus.SavePetSpeechForSelfTest(d => d.SetTriggerSpeechModule("", "fixture-module")) ?? "(the save succeeded)");
+            ok &= UnreadableCase(sb, UnreadableTrayResetLabel, "Could not save the tray speech settings.", (data, scratch) =>
+                ContextMenus.ResetAllPetSpeechForSelfTest() ?? "(the reset succeeded)");
+            ok &= UnreadableCase(sb, UnreadableMixLabel, StartUp.MixSaveFailure, (data, scratch) =>
+                // PersistMix itself, on a host with nothing on screen; the stored mix (seeded while the file read) differs,
+                // so it asks for a write and meets the damaged file.
+                RecordedLine(StartUp.DEBUG_TYPE.error, StartUp.MixSaveFailure, StartUp.PersistEmptyMixForSelfTest),
+                seed: data => data.PersistObservedPetMix(
+                    new List<CompanionCountEntry> { new CompanionCountEntry { Id = "fixture-mix", Count = 2 } }));
+            ok &= UnreadableCase(sb, UnreadableStartupCommitLabel, "The active pet could not be persisted; ", (data, scratch) =>
+            {
+                // LoadActivePet itself, as a launch runs it: the built-in companion stages from its companion file, and the
+                // commit of its copy meets the damaged file. Its notices and the active animation binding are put back.
+                string previousOverride = Program.InitialXmlOverride, previousOverridePath = Program.InitialXmlOverridePath;
+                Xml previousActive = Animations.Xml;
+                try
+                {
+                    Program.InitialXmlOverride = "";
+                    Program.InitialXmlOverridePath = "";
+                    return RecordedLine(StartUp.DEBUG_TYPE.warning, "The active pet could not be persisted; ", () =>
+                    {
+                        Xml xml;
+                        Animations animations;
+                        bool custom;
+                        StartUp.LoadActivePet((message, submitted) => { }, out xml, out animations, out custom);
+                        using (xml)
+                        using (animations) { }
+                    });
+                }
+                finally
+                {
+                    Program.InitialXmlOverride = previousOverride;
+                    Program.InitialXmlOverridePath = previousOverridePath;
+                    typeof(Animations).GetProperty(nameof(Animations.Xml)).SetValue(null, previousActive);
+                }
+            });
+            ok &= UnreadableCase(sb, UnreadableStagedPetLabel, "Could not activate the staged pet: " + StartUp.StagedPetSaveFailure,
+                (data, scratch) =>
+                {
+                    // LoadNewXMLFromString itself: the built-in companion's own XML stages, its write meets the damaged
+                    // file, and its catch logs the refusal and rolls back. The active animation binding is put back.
+                    Xml previousActive = Animations.Xml;
+                    try
+                    {
+                        int before = data.SaveAttempts;
+                        string state = null;
+                        string line = RecordedLine(StartUp.DEBUG_TYPE.error, "Could not activate the staged pet: ",
+                            () => state = StartUp.StageRefusedPetForSelfTest(Properties.Resources.animations));
+                        const string rolledBack = "returned False; timer as before True; host companion untouched True; " +
+                            "active binding released True; balloons 0";
+                        if (state != rolledBack) return "the staged load: " + state;
+                        if (data.SaveAttempts == before || string.IsNullOrEmpty(data.LastSaveRefusal))
+                            return "the staged pet's write was not refused (" + (data.SaveAttempts - before) + " write(s))";
+                        string exact = "Could not activate the staged pet: " + StartUp.StagedPetSaveFailureText(data, before);
+                        return line == exact ? line : "recorded '" + line + "', expected '" + exact + "'";
+                    }
+                    finally
+                    {
+                        typeof(Animations).GetProperty(nameof(Animations.Xml)).SetValue(null, previousActive);
+                    }
+                });
+            // Review finding 6: the settings window's Apply on a pane that fails without a host write, while a worker (the
+            // catalog check's SetPetUpdateResult) makes a refused write between the window's count and its read.
+            ok &= UnreadableCase(sb, WorkerRefusalLabel, Wpf.OptionsWindow.ApplyFailedText, (data, scratch) =>
+            {
+                int before = data.SaveAttempts;
+                bool workerSaved = true;
+                string workerRefusal = null;
+                var worker = new System.Threading.Thread(() =>
+                {
+                    workerSaved = data.SetPetUpdateResult(DateTimeOffset.UtcNow);
+                    workerRefusal = data.LastSaveRefusal;
+                });
+                worker.Start();
+                worker.Join();
+                if (workerSaved || string.IsNullOrEmpty(workerRefusal)) return "the worker's write was not refused for an unreadable file";
+                return Wpf.OptionsWindow.ApplyFailureText(data, before);
+            }, named: false);
+            return ok;
+        }
+
+        // The line of this type, starting with prefix, that StartUp.AddDebugInfo recorded on this thread while drive ran
+        // (through its self-test sink: what the log and the debug window were given), or what it recorded instead.
+        private static string RecordedLine(StartUp.DEBUG_TYPE type, string prefix, Action drive)
+        {
+            var lines = new List<KeyValuePair<StartUp.DEBUG_TYPE, string>>();
+            Action<StartUp.DEBUG_TYPE, string> previous = StartUp.DebugLineSinkForSelfTest;
+            StartUp.DebugLineSinkForSelfTest = (t, text) => lines.Add(new KeyValuePair<StartUp.DEBUG_TYPE, string>(t, text ?? ""));
+            try { drive(); }
+            finally { StartUp.DebugLineSinkForSelfTest = previous; }
+            foreach (KeyValuePair<StartUp.DEBUG_TYPE, string> line in lines)
+                if (line.Key == type && line.Value.StartsWith(prefix, StringComparison.Ordinal)) return line.Value;
+            return "(no such line recorded; recorded: " + string.Join(" | ", lines.Select(l => l.Key + ": " + l.Value)) + ")";
+        }
+
+        // The readable settings bytes UnreadableCase saw before it damaged the file, for a case that restores them.
+        [ThreadStatic] private static byte[] UnreadableGood;
+
+        // named: the shown text starts with generic and names the file. Not named: it is exactly generic, with no file name.
+        // seed: a write made while the file still reads, before it is damaged (a stored value the route must differ from).
+        private static bool UnreadableCase(StringBuilder sb, string label, string generic, Func<LocalData, string, string> drive,
+            bool named = true, Func<LocalData, bool> seed = null)
+        {
+            var scratch = Path.Combine(Path.GetTempPath(), "dp-pref-unread-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Combine(scratch, "settings.json");
+            LocalData previous = Program.MyData;
+            string library = AppPaths.LibraryOverrideForSelfTest;
+            byte[] damaged = new UTF8Encoding(false).GetBytes("{ \"schemaVersion\": 2, \"volume\": ");
+            bool ok;
+            try
+            {
+                Directory.CreateDirectory(scratch);
+                AppPaths.LibraryOverrideForSelfTest = scratch;
+                LocalData data = Program.MyData = new LocalData(new AppSettingsStore(path, new string[0]));
+                if (seed != null && !seed(data)) throw new IOException("Could not seed " + label + ".");
+                UnreadableGood = File.ReadAllBytes(path);
+                File.WriteAllBytes(path, damaged);
+                string shown = drive(data, scratch) ?? "(null)";
+                string full = Path.GetFullPath(path);
+                bool stillUnreadable = File.ReadAllBytes(path).AsSpan().SequenceEqual(damaged);
+                // The full path as a whole token: after ": " and before ". ". A text naming settings.json.bak, or any path
+                // that merely starts with the primary's, does not pass (review finding 5).
+                bool text = named
+                    ? shown.StartsWith(generic, StringComparison.Ordinal) && shown.Contains(": " + full + ". ", StringComparison.Ordinal)
+                    : shown == generic && !shown.Contains("settings.json", StringComparison.OrdinalIgnoreCase);
+                ok = Check(sb, label + " (shown '" + shown + "'; file still unreadable " + stillUnreadable + ")", text && stillUnreadable);
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXC: " + label + ": " + ex.GetType().Name + ": " + ex.Message);
+                ok = false;
+            }
+            finally
+            {
+                UnreadableGood = null;
+                Program.MyData = previous;
+                AppPaths.LibraryOverrideForSelfTest = library;
+                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
+                catch (IOException ex) { sb.AppendLine("EXC: " + label + " cleanup: " + ex.Message); ok = false; }
+                catch (UnauthorizedAccessException ex) { sb.AppendLine("EXC: " + label + " cleanup: " + ex.Message); ok = false; }
+            }
+            return ok;
+        }
+
+        internal const string TraySilentModuleLabel =
+            "tray speech: a saved module that is installed but has no responder is labelled installed and keeps its ID";
+        internal const string TrayAbsentModuleLabel =
+            "tray speech: a saved module that is not loaded is labelled not loaded and keeps its ID";
+
+        /// <summary>
+        /// N-tray-trigger-speech-installed-01. The tray's Pet Speech submenu labelled a saved module with no responder "not
+        /// installed" whatever the reason, so a loaded module that registers no responder read as not installed. Built as
+        /// the tray builds it (BuildTriggerSpeechOptions without a saved module, then BuildSpeechSourceMenu for the
+        /// all-companions entry), on a private store: a loaded module without a responder, then one that is not loaded.
+        /// Each reads the first item's label and the stored ID after the build.
+        /// </summary>
+        private static bool TraySpeechInstalledCase(StringBuilder sb)
+        {
+            const string silentId = "silent-module", silentName = "Silent Module", absentId = "gone-module";
+            var scratch = Path.Combine(Path.GetTempPath(), "dp-tray-silent-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Combine(scratch, "settings.json");
+            LocalData previous = Program.MyData;
+            LocalData ReadDisk() { return new LocalData(new AppSettingsStore(path, new string[0])); }
+            bool ok = true;
+            try
+            {
+                Directory.CreateDirectory(scratch);
+                LocalData data = Program.MyData = ReadDisk();
+                var responders = new List<KeyValuePair<string, string>> {
+                    new KeyValuePair<string, string>("speaking-module", "Speaking Module") };
+                var loaded = new List<KeyValuePair<string, string>> {
+                    new KeyValuePair<string, string>("speaking-module", "Speaking Module"),
+                    new KeyValuePair<string, string>(silentId, silentName) };
+                List<string> labels;
+                Dictionary<string, string> labelToModule, moduleToLabel;
+                Wpf.OptionsShell.BuildTriggerSpeechOptions(out labels, out labelToModule, out moduleToLabel, null, () => responders, () => loaded);
+                foreach (bool installed in new[] { true, false })
+                {
+                    string id = installed ? silentId : absentId;
+                    if (!data.SetTriggerSpeechModule("", id)) throw new IOException("Could not seed the saved module.");
+                    System.Windows.Forms.ToolStripMenuItem menu =
+                        ContextMenus.BuildSpeechSourceMenuForSelfTest("All companions", "", labels, labelToModule, moduleToLabel, () => loaded);
+                    var first = menu.DropDownItems.Count > 0 ? menu.DropDownItems[0] as System.Windows.Forms.ToolStripMenuItem : null;
+                    string shown = first != null ? first.Text ?? "" : "(none)";
+                    bool marked = first != null && first.Checked && !first.Enabled;
+                    ContextMenus.DisposeItemTree(menu);
+                    string kept = ReadDisk().GetTriggerSpeechModule("");
+                    bool worded = installed
+                        ? shown == "Silent Module (installed, does not answer a right-click)"
+                        : shown.StartsWith(absentId + " ", StringComparison.Ordinal) && shown.EndsWith(" not loaded", StringComparison.Ordinal);
+                    ok &= Check(sb, (installed ? TraySilentModuleLabel : TrayAbsentModuleLabel) + " (shown '" + shown + "', kept '" + kept + "')",
+                        worded && marked && kept == id);
+                }
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXC: tray speech without a responder: " + ex.GetType().Name + ": " + ex.Message);
+                ok = false;
+            }
+            finally
+            {
+                Program.MyData = previous;
+                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
+                catch (IOException ex) { sb.AppendLine("EXC: tray speech cleanup: " + ex.Message); ok = false; }
+                catch (UnauthorizedAccessException ex) { sb.AppendLine("EXC: tray speech cleanup: " + ex.Message); ok = false; }
+            }
+            return ok;
         }
 
         internal const string CorruptCopyFailsLabel =
@@ -262,7 +909,7 @@ namespace DesktopAICompanion
         internal const string SilentModuleLabel =
             "trigger speech: a saved module that is installed but has no responder is shown as installed and keeps its ID";
         internal const string AbsentModuleLabel =
-            "trigger speech: a saved module that is not installed is shown as not installed and keeps its ID";
+            "trigger speech: a saved module that is not loaded is shown as not loaded and keeps its ID";
 
         /// <summary>
         /// F11(b) of N-hostrt-b-guard-followups-01. A saved trigger module with no registered responder was always shown as
@@ -295,7 +942,8 @@ namespace DesktopAICompanion
                 foreach (bool installed in new[] { true, false })
                 {
                     string id = installed ? silentId : absentId;
-                    string expected = installed ? silentName + Wpf.OptionsShell.TriggerSpeechSilentSuffix : absentId + " (not installed)";
+                    // Written here, not taken from OptionsShell.TriggerSpeechSilentSuffix, so a change to that wording fails.
+                    string expected = installed ? "Silent Module (installed, does not answer a right-click)" : absentId + " (not loaded)";
                     if (!data.SetTriggerSpeechModule("", id)) throw new IOException("Could not seed the saved module.");
                     string shown = pane.Load()[module];
                     bool listed = pane.Schema.Single(f => f.Id == module).Options.Contains(shown);
@@ -321,10 +969,208 @@ namespace DesktopAICompanion
             return ok;
         }
 
+        internal const string AdmittedThrowingNeighbourLabel =
+            "loaded module identity: a loaded module without a responder stays installed in the tray and Preferences when an unrelated module's Info getter throws";
+        internal const string AdmittedChangedIdLabel =
+            "loaded module identity: a loaded module without a responder whose live Info id changed stays installed in the tray and Preferences";
+        internal const string AdmittedOwnInfoThrowsLabel =
+            "loaded module identity: a loaded module without a responder whose own Info getter throws is named by its admitted id in the tray and Preferences";
+        internal const string AdmittedOwnInfoMissingLabel =
+            "loaded module identity: a loaded module without a responder and with no Info is named by its admitted id in the tray and Preferences";
+        internal const string ResponderNamesLabel =
+            "loaded module identity: a speech responder after a module whose Info getter throws keeps its own name";
+
+        private enum IdentityKind { ThrowingNeighbour, ChangedId, OwnInfoThrows, OwnInfoMissing }
+
+        /// <summary>
+        /// codexg's round-4 delta review: the speech responders' display names were read from every module's live Info under
+        /// one catch, so a module whose getter throws dropped the names of every responder after it. Named through the real
+        /// OptionsShell.ResponderNames with a hostile admission list: the throwing module's responder falls back to its
+        /// admitted id, and the responder after it keeps its name.
+        /// </summary>
+        private static bool ResponderNamesCase(StringBuilder sb)
+        {
+            try
+            {
+                var admissions = new List<Plugins.ModuleAdmission> {
+                    new Plugins.ModuleAdmission { Module = new ThrowingInfoFixtureModule(), Id = "first-module" },
+                    new Plugins.ModuleAdmission { Module = new FixedInfoFixtureModule("second-module", "Second Module"), Id = "second-module" } };
+                string shown;
+                try
+                {
+                    List<KeyValuePair<string, string>> named =
+                        Wpf.OptionsShell.ResponderNames(new[] { "first-module", "second-module" }, admissions);
+                    shown = string.Join(", ", named.Select(p => p.Key + "=" + p.Value));
+                }
+                // The naming's own throw is this case's failure: no responder could be named.
+                catch (Exception ex) { shown = "threw " + ex.GetType().Name + ": " + ex.Message; }
+                return Check(sb, ResponderNamesLabel + " (" + shown + ")",
+                    shown == "first-module=first-module, second-module=Second Module");
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXC: " + ResponderNamesLabel + ": " + ex.GetType().Name + ": " + ex.Message);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// N-tray-trigger-speech-installed-01, codexg's round-3 delta review. The tray and Preferences decide "loaded" through
+        /// the running host's modules. That lookup read every module's live Info first, inside one catch, so an unrelated
+        /// module whose getter throws made a loaded module read "not loaded", and so did a module whose live Info.Id is no
+        /// longer the id it was admitted with. Both surfaces here go through the real lookup (no loaded-module seam), with
+        /// the host's admissions stood in: the saved module is admitted, registers no responder, and must read as installed
+        /// in the Preferences field and the tray's first item, its saved id kept. Round 4 (codexg's round-4 delta review):
+        /// the same list also reaches the pane's diagnostic module switches, built and loaded as Preferences builds them,
+        /// which must be keyed by the admitted ids; the shown entry must be one of the field's options, and an Apply of
+        /// everything Load showed must leave the saved module alone. The module's own Info throwing, or missing, names it
+        /// by its admitted id.
+        /// </summary>
+        private static bool LoadedModuleIdentityCase(StringBuilder sb, IdentityKind kind, string expectedRunKey)
+        {
+            const string module = "triggerSpeech", silentId = "silent-module";
+            bool named = kind == IdentityKind.ThrowingNeighbour || kind == IdentityKind.ChangedId;
+            // Written here, not taken from OptionsShell.TriggerSpeechSilentSuffix.
+            string expected = (named ? "Silent Module" : silentId) + " (installed, does not answer a right-click)";
+            string label = kind == IdentityKind.ThrowingNeighbour ? AdmittedThrowingNeighbourLabel
+                : kind == IdentityKind.ChangedId ? AdmittedChangedIdLabel
+                : kind == IdentityKind.OwnInfoThrows ? AdmittedOwnInfoThrowsLabel : AdmittedOwnInfoMissingLabel;
+            // The diagnostic switches' field ids, written here: one per admitted id, in admission order.
+            string expectedSwitches = kind == IdentityKind.ThrowingNeighbour
+                ? "diagMod_unrelated-module, diagMod_silent-module" : "diagMod_silent-module";
+            var scratch = Path.Combine(Path.GetTempPath(), "dp-pref-admitted-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Combine(scratch, "settings.json");
+            LocalData previous = Program.MyData;
+            string library = AppPaths.LibraryOverrideForSelfTest;
+            Func<IEnumerable<Plugins.ModuleAdmission>> previousAdmissions = Wpf.OptionsShell.AdmissionsForSelfTest;
+            // Its own startup registration key, apart from the run-wide one (setref-1207 rounds 6 and 7): the all-fields
+            // Apply below posts runAtStartup, and StartupRegistration writes whichever key the redirect names.
+            string caseName = kind == IdentityKind.ThrowingNeighbour ? "throwing-neighbour" : kind == IdentityKind.ChangedId ? "changed-id"
+                : kind == IdentityKind.OwnInfoThrows ? "own-Info-throws" : "no-Info";
+            string isolationLabel = "startup isolation: the " + caseName + " identity case shows Run at startup from its own seeded scratch key";
+            string caseGuardLabel = "startup isolation guard: the " + caseName + " identity case's own claimed scratch key is in effect before it seeds";
+            // Only under exactly this run's redirect: then even a case that lost its own would not reach the real key, and an
+            // inherited redirect, however scratch-shaped, runs nothing.
+            string runWideStartupKey = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
+            if (!StartupRedirectIsExactly(runWideStartupKey, expectedRunKey))
+                return Check(sb, label + " (not run: the run-wide startup redirect is not this run's key)", false);
+            LocalData ReadDisk() { return new LocalData(new AppSettingsStore(path, new string[0])); }
+            bool ok;
+            try
+            {
+                Directory.CreateDirectory(scratch);
+                AppPaths.LibraryOverrideForSelfTest = scratch;
+                LocalData data = Program.MyData = ReadDisk();
+                if (!data.SetTriggerSpeechModule("", silentId)) throw new IOException("Could not seed the saved module.");
+                // The case's own key is claimed, redirected to and checked by the same guard as the run's; the body runs only
+                // when that key is in effect, and the guard puts the run-wide key back and deletes only what it claimed.
+                ok = RunWithStartupRedirect(sb, caseGuardLabel, ownRunKey => {
+                // Seeded enabled under the current name, pointing at another copy, so a ticked box shows the read went to
+                // this case's key: the run-wide key is empty.
+                using (var run = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ownRunKey))
+                    run.SetValue(StartupRegistration.ValueName, @"""C:\fixture\other-copy\DesktopAICompanion.exe""");
+                var admissions = new List<Plugins.ModuleAdmission>();
+                // Admitted before the saved module, so a lookup that reads each module's Info on its way meets it first.
+                if (kind == IdentityKind.ThrowingNeighbour)
+                    admissions.Add(new Plugins.ModuleAdmission { Module = new ThrowingInfoFixtureModule(), Id = "unrelated-module" });
+                IModule saved = kind == IdentityKind.OwnInfoThrows ? new ThrowingInfoFixtureModule()
+                    : kind == IdentityKind.OwnInfoMissing ? (IModule)new NoInfoFixtureModule()
+                    : new FixedInfoFixtureModule(kind == IdentityKind.ChangedId ? "renamed-module" : silentId, "Silent Module");
+                admissions.Add(new Plugins.ModuleAdmission { Module = saved, Id = silentId });
+                Wpf.OptionsShell.AdmissionsForSelfTest = () => admissions;
+                var responders = new List<KeyValuePair<string, string>> {
+                    new KeyValuePair<string, string>("speaking-module", "Speaking Module") };
+                // Each surface's own throw is this case's failure (Preferences or the tray menu could not be built), recorded
+                // as such, so the other surface is still read.
+                string paneShown = "(not built)", trayShown = "(not built)", switches = "", paneThrew = null, trayThrew = null;
+                string startupShown = "(not read)";
+                bool listed = false, switchesLoaded = false, applied = false;
+                try
+                {
+                    // Built as Preferences builds it: its diagnostic module switches read the same stood-in admissions.
+                    var pane = Wpf.OptionsShell.BuildPreferencesPane(new KeyValuePair<string, string>[0], () => responders, null,
+                        () => new List<CompanionCountEntry>());
+                    IReadOnlyDictionary<string, string> shownValues = pane.Load();
+                    paneShown = shownValues[module];
+                    string startupValue;
+                    startupShown = shownValues.TryGetValue("runAtStartup", out startupValue) ? startupValue : "(absent)";
+                    listed = pane.Schema.Single(f => f.Id == module).Options.Contains(paneShown);
+                    switches = string.Join(", ", pane.Schema.Where(f => f.Id.StartsWith("diagMod_", StringComparison.Ordinal))
+                        .Select(f => f.Id));
+                    switchesLoaded = pane.Schema.Where(f => f.Id.StartsWith("diagMod_", StringComparison.Ordinal))
+                        .All(f => shownValues.ContainsKey(f.Id));
+                    // Apply posts every field as Load showed it.
+                    applied = pane.Save(shownValues);
+                }
+                catch (Exception ex) { paneThrew = ex.GetType().Name + ": " + ex.Message; }
+                try
+                {
+                    List<string> labels;
+                    Dictionary<string, string> labelToModule, moduleToLabel;
+                    Wpf.OptionsShell.BuildTriggerSpeechOptions(out labels, out labelToModule, out moduleToLabel, null, () => responders);
+                    System.Windows.Forms.ToolStripMenuItem menu =
+                        ContextMenus.BuildSpeechSourceMenuForSelfTest("All companions", "", labels, labelToModule, moduleToLabel, null);
+                    var first = menu.DropDownItems.Count > 0 ? menu.DropDownItems[0] as System.Windows.Forms.ToolStripMenuItem : null;
+                    trayShown = first != null ? first.Text ?? "" : "(none)";
+                    ContextMenus.DisposeItemTree(menu);
+                }
+                catch (Exception ex) { trayThrew = ex.GetType().Name + ": " + ex.Message; }
+                string kept = ReadDisk().GetTriggerSpeechModule("");
+                bool caseOk = Check(sb, label + " (Preferences '" + paneShown + "' listed " + listed + ", tray '" + trayShown +
+                    "', diagnostic switches [" + switches + "] loaded " + switchesLoaded + ", Apply " + applied + ", kept '" + kept + "'" +
+                    (paneThrew != null ? "; Preferences threw " + paneThrew : "") + (trayThrew != null ? "; the tray threw " + trayThrew : "") + ")",
+                    paneThrew == null && trayThrew == null && paneShown == expected && listed && trayShown == expected &&
+                    switches == expectedSwitches && switchesLoaded && applied && kept == silentId);
+                // Whether Apply rewrites the seeded value is not asserted: N-settings-run-at-startup-redirect-01 changes that.
+                caseOk &= Check(sb, isolationLabel + " (Run at startup shown '" + startupShown + "')", startupShown == "true");
+                return caseOk;
+                });
+            }
+            catch (Exception ex) { ok = Check(sb, label + " (threw " + ex.GetType().Name + ": " + ex.Message + ")", false); }
+            finally
+            {
+                // Each restore on its own, so one failing cannot skip another; the startup redirect is the guard's.
+                Wpf.OptionsShell.AdmissionsForSelfTest = previousAdmissions;
+                Program.MyData = previous;
+                AppPaths.LibraryOverrideForSelfTest = library;
+            }
+            try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
+            catch (Exception ex) { ok = Check(sb, label + " (cleanup: " + ex.GetType().Name + ": " + ex.Message + ")", false); }
+            return ok;
+        }
+
+        /// <summary>An admitted module whose Info getter throws, as a third-party getter can after admission.</summary>
+        private sealed class ThrowingInfoFixtureModule : IModule
+        {
+            public ModuleInfo Info { get { throw new InvalidOperationException("metadata getter fails (loaded-module identity fixture)"); } }
+            public void Init(IHost host) { }
+            public void Shutdown() { }
+        }
+
+        /// <summary>An admitted module whose Info is null.</summary>
+        private sealed class NoInfoFixtureModule : IModule
+        {
+            public ModuleInfo Info { get { return null; } }
+            public void Init(IHost host) { }
+            public void Shutdown() { }
+        }
+
+        /// <summary>An admitted module answering a fixed live Info, whose id need not be the one it was admitted with.</summary>
+        private sealed class FixedInfoFixtureModule : IModule
+        {
+            private readonly ModuleInfo _info;
+            public FixedInfoFixtureModule(string liveId, string name) { _info = new ModuleInfo { Id = liveId, Name = name, Version = "1.0.0" }; }
+            public ModuleInfo Info { get { return _info; } }
+            public void Init(IHost host) { }
+            public void Shutdown() { }
+        }
+
         internal const string AbsentSpeakerDefaultLabel =
             "absent choice: First companion on screen chosen over an absent saved speaker is saved";
         internal const string AbsentDeviceDefaultLabel =
             "absent choice: the default device chosen over an absent saved audio device is saved";
+        internal const string AbsentDeviceNoEnumerationLabel =
+            "absent choice: with no devices enumerated, the system default is offered beside an absent saved device and saves an empty id";
 
         /// <summary>
         /// N-settings-absent-choice-default-01. A saved speaker whose pet is not on screen, or a saved output device that
@@ -336,14 +1182,17 @@ namespace DesktopAICompanion
         /// value (the pet or device may return), and that choosing the default then stores "" (and, for the device, that
         /// the runtime is told "").
         /// </summary>
-        private static bool AbsentChoiceDefaultCase(StringBuilder sb, bool speakerField)
+        // noEnumeratedDevices (review finding 2): the device enumeration returned nothing, so the system default is not
+        // among the listed devices; Preferences must still offer it beside the absent saved device, and choosing it saves "".
+        private static bool AbsentChoiceDefaultCase(StringBuilder sb, bool speakerField, bool noEnumeratedDevices = false)
         {
             const string absentSpeaker = "absent-speaker";
             const string absentAudio = "51111111-1111-1111-1111-111111111111";
             string field = speakerField ? "defaultSpeakingCompanion" : "audioDevice";
             string fallback = speakerField ? Wpf.OptionsShell.SpeakerDefaultLabel : "System default";
             string absentValue = speakerField ? absentSpeaker : absentAudio;
-            string label = speakerField ? AbsentSpeakerDefaultLabel : AbsentDeviceDefaultLabel;
+            string label = speakerField ? AbsentSpeakerDefaultLabel
+                : noEnumeratedDevices ? AbsentDeviceNoEnumerationLabel : AbsentDeviceDefaultLabel;
             var scratch = Path.Combine(Path.GetTempPath(), "dp-pref-absent-" + Guid.NewGuid().ToString("N"));
             var path = Path.Combine(scratch, "settings.json");
             LocalData previous = Program.MyData;
@@ -358,23 +1207,29 @@ namespace DesktopAICompanion
                 LocalData data = Program.MyData = ReadDisk();
                 if (!(speakerField ? data.SetDefaultSpeakingPet(absentSpeaker) : data.SetAudioDeviceId(absentAudio)))
                     throw new IOException("Could not seed the absent choice.");
-                var devices = new[] { new KeyValuePair<string, string>(Guid.Empty.ToString(), "System default"),
-                    new KeyValuePair<string, string>("21111111-1111-1111-1111-111111111111", "Fixture output") };
+                var devices = noEnumeratedDevices ? new KeyValuePair<string, string>[0]
+                    : new[] { new KeyValuePair<string, string>(Guid.Empty.ToString(), "System default"),
+                        new KeyValuePair<string, string>("21111111-1111-1111-1111-111111111111", "Fixture output") };
                 var audioChanges = new List<string>();
                 var pane = Wpf.OptionsShell.BuildPreferencesPane(devices, () => new List<KeyValuePair<string, string>>(),
                     audioChanges.Add,
                     () => new List<CompanionCountEntry> { new CompanionCountEntry { Id = "fixture-speaker", Count = 1 } });
                 string shown = pane.Load()[field];
-                bool listed = pane.Schema.Single(f => f.Id == field).Options.Contains(shown);
+                string[] options = pane.Schema.Single(f => f.Id == field).Options;
+                bool listed = options.Contains(shown);
+                // The default the user can pick: the visible entry itself, taken from the field's options and posted as
+                // chosen there, not a label posted blind (codexg's round-3 delta review: a default kept in the map but
+                // missing from the list passed).
+                string offered = options.FirstOrDefault(o => o == fallback);
                 // Apply posts every field; this one left as Load showed it.
                 bool untouched = pane.Save(new Dictionary<string, string> { { field, shown } });
                 string kept = Stored(ReadDisk());
-                bool chosen = pane.Save(new Dictionary<string, string> { { field, fallback } });
+                bool chosen = offered != null && pane.Save(new Dictionary<string, string> { { field, offered } });
                 string stored = Stored(ReadDisk());
                 bool told = speakerField || (audioChanges.Count == 1 && audioChanges[0] == "");
-                ok = Check(sb, label + " (shown '" + shown + "', kept '" + kept + "', stored '" + stored + "', runtime told " +
-                    audioChanges.Count + " time(s): '" + string.Join("', '", audioChanges) + "')",
-                    shown != fallback && listed && untouched && kept == absentValue && chosen && stored == "" && told);
+                ok = Check(sb, label + " (shown '" + shown + "', default offered '" + (offered ?? "(none)") + "', kept '" + kept +
+                    "', stored '" + stored + "', runtime told " + audioChanges.Count + " time(s): '" + string.Join("', '", audioChanges) + "')",
+                    shown != fallback && listed && offered != null && untouched && kept == absentValue && chosen && stored == "" && told);
             }
             catch (Exception ex)
             {

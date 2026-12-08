@@ -24,6 +24,50 @@ namespace DesktopAICompanion
         /// (AppSettingsStore.LastRecoveryNotice); null on an ordinary load.</summary>
         public string SettingsRecoveryNotice { get; private set; }
 
+        /// <summary>
+        /// Why this instance's last durable write refused, naming the file, when settings.json could not be read
+        /// (AppSettingsStore.LastSaveRefusal, N-settings-unreadable-refusal-01); null after a write that succeeded or refused
+        /// for another reason. Set under the same lock as the write, so a caller that reads it right after a setter answered
+        /// false on its own thread reads that setter's reason. Each user-visible caller shows it through
+        /// <see cref="DescribeSaveFailure"/>.
+        /// </summary>
+        public string LastSaveRefusal { get { return t_lastSaveRefusal; } }
+
+        /// <summary>How many durable writes have been asked of the store on this thread. A caller that cannot tell whether
+        /// a false came from this store (the settings window's Apply, which also applies module panes) compares it before
+        /// and after.</summary>
+        public int SaveAttempts { get { return t_saveAttempts; } }
+
+        // Per thread, not per process (N-settings-unreadable-refusal-01, review finding 6): an operation runs on one thread,
+        // so the count it compares and the refusal it then reads are its own writes'. A background writer, such as the
+        // catalog check's SetPetUpdateResult, moves only its own thread's.
+        [ThreadStatic] private static int t_saveAttempts;
+        [ThreadStatic] private static string t_lastSaveRefusal;
+
+        /// <summary><paramref name="message"/>, followed by <see cref="LastSaveRefusal"/> when there is one.</summary>
+        public string DescribeSaveFailure(string message)
+        {
+            string refusal = LastSaveRefusal;
+            return string.IsNullOrEmpty(refusal) ? message : message + " " + refusal;
+        }
+
+        /// <summary><paramref name="message"/>, followed by the refusal only when this thread asked the store for a write
+        /// since <paramref name="attemptsBefore"/>: the shared formatter for a failure line, so an older refusal is never
+        /// borrowed.</summary>
+        public string DescribeSaveFailureSince(string message, int attemptsBefore)
+        {
+            return SaveAttempts != attemptsBefore ? DescribeSaveFailure(message) : message;
+        }
+
+        // Every durable write goes through here, so LastSaveRefusal always describes this thread's latest one.
+        private bool SaveToStore(AppSettingsDocument settings, SettingsWriteIntent writes)
+        {
+            t_saveAttempts++;
+            bool saved = _store.Save(settings, writes);
+            t_lastSaveRefusal = saved ? null : _store.LastSaveRefusal;
+            return saved;
+        }
+
         public LocalData()
             : this(new AppSettingsStore(AppPaths.SettingsFile, BuildLegacyCandidates()))
         {
@@ -984,7 +1028,7 @@ namespace DesktopAICompanion
                 var writes = new SettingsWriteIntent();
                 writes.AddFields(nameof(AppSettingsDocument.Xml), nameof(AppSettingsDocument.Images),
                     nameof(AppSettingsDocument.Icon), nameof(AppSettingsDocument.XmlSource));
-                if (_store.Save(_settings, writes)) return true;
+                if (SaveToStore(_settings, writes)) return true;
                 _settings = before;
                 return false;
             }
@@ -1117,7 +1161,7 @@ namespace DesktopAICompanion
                 _batchDirty = false;
                 _batchAbandoned = false;
                 if (!dirty) return !abandoned;
-                if (commit && !abandoned && _store.Save(_settings, writes)) return true;
+                if (commit && !abandoned && SaveToStore(_settings, writes)) return true;
                 _settings = before;
                 return false;
             }
@@ -1168,7 +1212,7 @@ namespace DesktopAICompanion
                     _settings = _batchBefore;
                     try { if (changed()) apply(); _settings.Normalize(); }
                     finally { _batchBefore = _settings; _settings = live; }
-                    if (_store.Save(_batchBefore, mergeWrites))
+                    if (SaveToStore(_batchBefore, mergeWrites))
                     {
                         _batchWrites.Except(writes);
                         return true;
@@ -1180,7 +1224,7 @@ namespace DesktopAICompanion
                 AppSettingsDocument before = CloneSettings(_settings);
                 if (different) apply();
                 _settings.Normalize();
-                if (_store.Save(_settings, mergeWrites)) return true;
+                if (SaveToStore(_settings, mergeWrites)) return true;
                 _settings = before;
                 return false;
             }

@@ -3033,6 +3033,21 @@ namespace DesktopAICompanion
                 : DragDropEffects.None;
         }
 
+        internal const string DroppedPetRejected = "The dropped pet was rejected. The current pet is unchanged.";
+
+        /// <summary>
+        /// The dialog text for a drop that LoadNewXMLFromString refused. When the refusal was its save of the staged pet
+        /// (TrySetPetAssets) because settings.json could not be read, the text names that file
+        /// (N-settings-unreadable-refusal-01) instead of leaving "rejected" to read as a fault in the dropped file. A drop
+        /// refused before any save keeps the plain text: an older refusal is never borrowed.
+        /// </summary>
+        internal static string DroppedPetRejectedText(LocalData data, int attemptsBefore)
+        {
+            return data != null && data.SaveAttempts != attemptsBefore
+                ? data.DescribeSaveFailure(DroppedPetRejected)
+                : DroppedPetRejected;
+        }
+
             /// <summary>
             /// Pet allows dropping other files. If a XML file was dropped, this one will be loaded.
             /// </summary>
@@ -3050,9 +3065,11 @@ namespace DesktopAICompanion
 
                 // fromPack false: a drop is the user's own XML, which no companion file replaces at a later launch
                 // (ActiveCompanionSource) though the default's id stays the same, unless it is byte for byte that file.
+                LocalData data = Program.MyData;
+                int attemptsBefore = data != null ? data.SaveAttempts : 0;
                 if (!Program.Mainthread.LoadNewXMLFromString(candidate, false))
                     MessageBox.Show(
-                        "The dropped pet was rejected. The current pet is unchanged.",
+                        DroppedPetRejectedText(data, attemptsBefore),
                         "Invalid pet",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Warning);

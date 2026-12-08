@@ -566,8 +566,11 @@ namespace DesktopAICompanion.Wpf
                 var use = new Button { Content = "Use", Width = 48, Margin = new Thickness(0, 0, 5, 0) };
                 use.Click += delegate
                 {
+                    LocalData data = Program.MyData;
+                    int attemptsBefore = data != null ? data.SaveAttempts : 0;
                     OpResult r = _pets.UsePet(addId);
-                    _status.Text = r.Ok ? (row.DisplayName + " is now your companion.") : ("Couldn't apply that companion: " + PaneText.Short(r.Message));
+                    _status.Text = r.Ok ? (row.DisplayName + " is now your companion.")
+                        : WithSaveRefusal("Couldn't apply that companion: " + PaneText.Short(r.Message), data, attemptsBefore);
                     Reload();
                 };
                 btns.Children.Add(use);
@@ -663,6 +666,7 @@ namespace DesktopAICompanion.Wpf
             {
                 if (syncing) return;
                 bool wanted = box.IsChecked == true;
+                _attemptsBefore = SaveAttemptsNow();
                 bool saved = false;
                 try { saved = Program.MyData.SetArriveAsEgg(addId, wanted); } catch { }
                 bool stored = Program.MyData.GetArriveAsEgg(addId);
@@ -710,6 +714,7 @@ namespace DesktopAICompanion.Wpf
                 {
                     if (syncing) return;
                     bool wanted = box.IsChecked == true;
+                    _attemptsBefore = SaveAttemptsNow();
                     bool saved = false;
                     try { saved = Program.MyData != null && Program.MyData.SetCompanionSwitch(addId, r.Key, wanted); } catch { }
                     bool stored = Shimeji.TickTypeSwitches.IsOn(Shimeji.LocalDataSwitchStore.Instance, addId, r);
@@ -807,6 +812,7 @@ namespace DesktopAICompanion.Wpf
                 soundLink.Click += delegate
                 {
                     bool wanted = !enabled;
+                    _attemptsBefore = SaveAttemptsNow();
                     bool saved = false;
                     bool stored = enabled;
                     string observed = null;
@@ -841,10 +847,58 @@ namespace DesktopAICompanion.Wpf
             return line;
         }
 
-        private static string UnconfirmedSetting(string setting, string displayName, string current)
+        // The settings' save count when the card control now running began, taken just before its setter (egg, switch,
+        // sound, size, screen), so UnconfirmedSetting can tell a refusal that setter met from an older one.
+        private int _attemptsBefore;
+
+        private static int SaveAttemptsNow()
         {
-            if (current == null) return "Couldn't save " + setting + " for " + displayName + ".";
-            return "Couldn't confirm the requested change to " + setting + " for " + displayName + ". The current value is " + current + ".";
+            LocalData data = Program.MyData;
+            return data != null ? data.SaveAttempts : 0;
+        }
+
+        // Each card control calls this right after its setter, on the same thread. When that setter asked the store for a
+        // write and settings.json could not be read, the refusal names the file (N-settings-unreadable-refusal-01). A
+        // setter that returned false without a write leaves the count where it was, so an older refusal is never borrowed.
+        private string UnconfirmedSetting(string setting, string displayName, string current)
+        {
+            string text = current == null
+                ? "Couldn't save " + setting + " for " + displayName + "."
+                : "Couldn't confirm the requested change to " + setting + " for " + displayName + ". The current value is " + current + ".";
+            LocalData data = Program.MyData;
+            return data != null && data.SaveAttempts != _attemptsBefore ? data.DescribeSaveFailure(text) : text;
+        }
+
+        /// <summary>
+        /// A failed Use's status line, <paramref name="text"/>, with the settings' refusal after it when settings.json could
+        /// not be read (N-settings-unreadable-refusal-01). After the shortened message, not inside it, so the 200-character
+        /// cut cannot take the file's name. Only a Use that asked the store for a write since
+        /// <paramref name="attemptsBefore"/> can carry one: an older refusal is never borrowed.
+        /// </summary>
+        internal static string WithSaveRefusal(string text, LocalData data, int attemptsBefore)
+        {
+            return data != null && data.SaveAttempts != attemptsBefore ? data.DescribeSaveFailure(text) : text;
+        }
+
+        /// <summary>The pane's status line, for the self-tests that drive a card control without a window.</summary>
+        internal string StatusTextForSelfTest { get { return _status.Text; } }
+
+        /// <summary>The card's stats line for a companion with <paramref name="sounds"/> sounds, for the self-tests.</summary>
+        internal FrameworkElement BuildStatsLineForSelfTest(string addId, string displayName, int sounds)
+        {
+            return BuildStatsLine(addId, displayName, new CompanionStats { Animations = 1, Sounds = sounds });
+        }
+
+        /// <summary>The card's size row, for the self-tests.</summary>
+        internal FrameworkElement BuildSizeRowForSelfTest(string addId, string displayName)
+        {
+            return BuildSizeRow(addId, displayName);
+        }
+
+        /// <summary>The card's screen row, for the self-tests; null with fewer than two screens.</summary>
+        internal FrameworkElement BuildMonitorRowForSelfTest(string addId, string displayName)
+        {
+            return BuildMonitorRow(addId, displayName);
         }
 
         private static string SavedWithoutReadback(string setting, string displayName)
@@ -904,6 +958,7 @@ namespace DesktopAICompanion.Wpf
             bool reverting = false;
             Action persistPending = delegate
             {
+                _attemptsBefore = SaveAttemptsNow();
                 bool saved = false;
                 int storedPercent = startPercent;
                 string observed = null;
@@ -1024,6 +1079,7 @@ namespace DesktopAICompanion.Wpf
                 int choice = box.SelectedIndex - 1;             // -1 == Any
                 // The setter confirms persistence even when reapplying the value shown here. The
                 // read-back also accounts for a choice normalized against the current display list.
+                _attemptsBefore = SaveAttemptsNow();
                 bool saved = false;
                 int storedChoice = pinned;
                 string observed = null;

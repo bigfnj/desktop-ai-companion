@@ -516,12 +516,14 @@ namespace DesktopAICompanion
             // own sentence, which says what the next launch will really run.
             bool persisted = false;
             string keptAt = null;
+            // The commit's warning names an unreadable settings file when its save met one (N-settings-unreadable-refusal-01).
+            int commitAttemptsBefore = Program.MyData != null ? Program.MyData.SaveAttempts : 0;
             if (!fellBackToBuiltIn && persistCandidate)
             {
                 string persistWarning;
                 persisted = ActiveCompanionSource.Commit(choice, activeId, Program.MyData.SetXml, AppPaths.DataRoot,
                                                          out keptAt, out persistWarning);
-                if (!persisted) AddDebugInfo(DEBUG_TYPE.warning, persistWarning);
+                if (!persisted) AddDebugInfo(DEBUG_TYPE.warning, Program.MyData.DescribeSaveFailureSince(persistWarning, commitAttemptsBefore));
             }
             AddDebugInfo(DEBUG_TYPE.info, fellBackToBuiltIn
                 ? "[companions] the default companion runs as the built-in " + CompanionCatalog.BuiltInPetId +
@@ -2106,10 +2108,29 @@ namespace DesktopAICompanion
             if (disposed || shuttingDown) return;
             try
             {
+                int attemptsBefore = Program.MyData.SaveAttempts;
                 if (!Program.MyData.PersistObservedPetMix(OnScreenMix()))
-                    AddDebugInfo(DEBUG_TYPE.error, "Could not save the on-screen companion mix for the next launch.");
+                    AddDebugInfo(DEBUG_TYPE.error, MixSaveFailureText(Program.MyData, attemptsBefore));
             }
             catch (Exception ex) { AddDebugInfo(DEBUG_TYPE.error, "Could not save the on-screen companion mix: " + ex.Message); }
+        }
+
+        internal const string MixSaveFailure = "Could not save the on-screen companion mix for the next launch.";
+
+        /// <summary>PersistMix's debug-window line for a refused save, naming an unreadable settings file when this thread's
+        /// write since <paramref name="attemptsBefore"/> met one (N-settings-unreadable-refusal-01).</summary>
+        internal static string MixSaveFailureText(LocalData data, int attemptsBefore)
+        {
+            return data != null ? data.DescribeSaveFailureSince(MixSaveFailure, attemptsBefore) : MixSaveFailure;
+        }
+
+        internal const string StagedPetSaveFailure = "The staged pet could not be saved atomically.";
+
+        /// <summary>The staged-pet write's refusal, which the debug window shows after "Could not activate the staged pet: ",
+        /// naming an unreadable settings file when the write met one (N-settings-unreadable-refusal-01).</summary>
+        internal static string StagedPetSaveFailureText(LocalData data, int attemptsBefore)
+        {
+            return data != null ? data.DescribeSaveFailureSince(StagedPetSaveFailure, attemptsBefore) : StagedPetSaveFailure;
         }
 
         /// <summary>
@@ -2415,8 +2436,9 @@ namespace DesktopAICompanion
                 string newSource = fromPack
                     ? ActiveCompanionSource.PackMarker(strXml)
                     : ActiveCompanionSource.CustomMarker(strXml);
+                int stagedAttemptsBefore = Program.MyData.SaveAttempts;
                 if (!Program.MyData.TrySetPetAssets(strXml, "", "", newSource))
-                    throw new IOException("The staged pet could not be saved atomically.");
+                    throw new IOException(StagedPetSaveFailureText(Program.MyData, stagedAttemptsBefore));
                 persisted = true;
                 activeSlotIsCustom = !fromPack;
 
@@ -2541,8 +2563,15 @@ namespace DesktopAICompanion
             // was discarded on an ordinary run and a fault that needed explaining left no trace at all. The
             // window is the live view; the log is the record. Nothing may return between here and the write.
             DiagnosticLog.Write(DiagnosticLog.Infer(text), type.ToString(), null, text);
+            Action<DEBUG_TYPE, string> sink = DebugLineSinkForSelfTest;
+            if (sink != null) sink(type, text);
             ShowInDebugWindow(type, text);
         }
+
+        /// <summary>A self-test's view of the lines this thread hands the log and the debug window, taken where every
+        /// caller's line passes (N-settings-unreadable-refusal-01, codexg's round-3 delta review: what a real caller
+        /// delivered, not a text the test rebuilt). Null outside a self-test.</summary>
+        [ThreadStatic] internal static Action<DEBUG_TYPE, string> DebugLineSinkForSelfTest;
 
         private static void ShowInDebugWindow(DEBUG_TYPE type, string text)
         {
