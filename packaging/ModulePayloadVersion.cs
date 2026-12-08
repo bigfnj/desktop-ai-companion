@@ -108,10 +108,10 @@ static class ModuleVersion
         if (properties.Length != 1) throw new InvalidDataException("Expected one Info property.");
         var getter = properties[0].GetAccessors().Getter;
         var il = Instructions(pe, metadata, getter);
-        var versions = new HashSet<string>(StringComparer.Ordinal);
+        var versions = new List<string>();
         if (il.Count == 3 && il[0].Op == OpCodes.Ldarg_0 && il[1].Op == OpCodes.Ldfld && il[2].Op == OpCodes.Ret)
         {
-            // Only a read-only auto-property has the simple constructor-only write contract.
+            // The backing field must retain the object assigned by each recognized constructor.
             var fieldHandle = MetadataTokens.EntityHandle(il[1].Operand);
             if (fieldHandle.Kind != HandleKind.FieldDefinition) throw new InvalidDataException("Unsupported Info field.");
             var backing = metadata.GetFieldDefinition((FieldDefinitionHandle)fieldHandle);
@@ -135,8 +135,30 @@ static class ModuleVersion
             if (il.Count == 0 || il[^1].Op != OpCodes.Ret) throw new InvalidDataException("Unsupported Info getter.");
             versions.Add(InitializerVersion(metadata, il, il.Count - 1, field: false));
         }
-        if (versions.Count != 1) throw new InvalidDataException("Expected one unambiguous literal Info.Version.");
-        return versions.Single();
+        if (versions.Distinct(StringComparer.Ordinal).Count() != 1)
+            throw new InvalidDataException("Expected one unambiguous literal Info.Version.");
+
+        // Each recognized initializer above contains exactly one Version setter. Any additional
+        // setter in this DLL, including a helper's or one on an unrelated ModuleInfo, is unsupported.
+        if (CountVersionWrites(pe, metadata) != versions.Count)
+            throw new InvalidDataException("ModuleInfo.Version is written outside the recognized Info initializer.");
+        return versions[0];
+    }
+
+    private static int CountVersionWrites(PEReader pe, MetadataReader metadata)
+    {
+        int writes = 0;
+        foreach (var method in metadata.MethodDefinitions)
+        {
+            if (metadata.GetMethodDefinition(method).RelativeVirtualAddress == 0) continue;
+            foreach (var instruction in Instructions(pe, metadata, method))
+            {
+                if ((instruction.Op == OpCodes.Call || instruction.Op == OpCodes.Callvirt) &&
+                    InfoMethod(metadata, instruction.Operand) == "set_Version")
+                    writes++;
+            }
+        }
+        return writes;
     }
 
     // Walk back from the value returned or stored. Each initializer assignment duplicates that

@@ -1311,7 +1311,7 @@ finally {
     if ([IO.Directory]::Exists($script:rvFakeRoot)) { [IO.Directory]::Delete($script:rvFakeRoot, $true) }
 }
 
-function Test-ModuleReaderManagedFailure([string]$Directory, [string]$ReaderPath, $Sample, [string]$ExpectedVersion, $Unsupported) {
+function Test-ModuleReaderManagedFailure([string]$Directory, [string]$ReaderPath, $Sample, [string]$ExpectedVersion, $Unsupported, [object[]]$VersionFixtures) {
     # Malformed input goes ONLY to this host. Even a reader with its production catch removed is
     # invoked as a managed method inside an independent catch, never as the process entry point.
     $hostSource = @'
@@ -1503,9 +1503,10 @@ sealed class BrokenWriter : StringWriter
             if ($read.Exit -ne 0 -or $read.Data.Stderr -cne '') { throw 'Guarded per-item batch failed' }
             $read.Data.Stdout -split '\r?\n' | Where-Object { $_ }
         }
-        $facts = Read-ModulePayloadVersions @($Sample, $bad, $Unsupported, $after)
+        $batch = @($Sample, $bad, $Unsupported) + $VersionFixtures + @($after)
+        $facts = Read-ModulePayloadVersions $batch
         $results.Facts = $facts
-        $dispatch.Calls -eq 1 -and $facts.Count -eq 4 -and $facts[$Sample.Id].Version -ceq $ExpectedVersion -and
+        $dispatch.Calls -eq 1 -and $facts.Count -eq $batch.Count -and $facts[$Sample.Id].Version -ceq $ExpectedVersion -and
             $null -eq $facts[$bad.Id].Version -and $facts[$bad.Id].Error -ceq 'Unrecognized module version metadata (FormatException).' -and
             $null -eq $facts[$Unsupported.Id].Version -and $facts[$Unsupported.Id].Error -ceq 'Unrecognized module version metadata (InvalidDataException).' -and
             $facts[$after.Id].Version -ceq $ExpectedVersion -and $null -eq $facts[$after.Id].Error
@@ -1571,14 +1572,31 @@ namespace DesktopAICompanion.Modules {
     $csproj = Join-Path $module 'sample.csproj'
     $reference = '<ItemGroup><ProjectReference Include="../abi/DesktopAICompanion.Contracts.csproj" /></ItemGroup>'
     [IO.File]::WriteAllText((Join-Path $cached 'cached.csproj'), ($project -f $reference))
-    $alsoBuildCached = '<ItemGroup><ProjectReference Include="../cached/cached.csproj" ReferenceOutputAssembly="false" /></ItemGroup>'
-    [IO.File]::WriteAllText($csproj, ($project -f ($reference + $alsoBuildCached)))
-    [IO.File]::WriteAllText((Join-Path $module 'Sample.cs'), @'
+    $sampleSource = @'
 using DesktopAICompanion.Modules;
-public sealed class Sample : IModule {
+public sealed partial class Sample : IModule {
     public ModuleInfo Info { get; } = new ModuleInfo { Version = "1.1.9", MinHostVersion = "1.2.0" };
 }
-'@)
+'@
+    [IO.File]::WriteAllText((Join-Path $module 'Sample.cs'), $sampleSource)
+    $fixtureMembers = [ordered]@{
+        multictor = 'partial class Sample { public Sample() { } public Sample(int value) { } }'
+        constructor = 'partial class Sample { public Sample() { Info.Version = "2.0.0"; } }'
+        method = 'partial class Sample { public void Initialize() { Info.Version = "2.0.0"; } }'
+        helper = @'
+partial class Sample { public void Initialize() { Other.Change(this); } }
+static class Other { public static void Change(Sample module) { module.Info.Version = "2.0.0"; } }
+'@
+        unrelated = 'partial class Sample { public ModuleInfo CreateOther() { return new ModuleInfo { Version = "2.0.0" }; } }'
+    }
+    $buildReferences = '<ProjectReference Include="../cached/cached.csproj" ReferenceOutputAssembly="false" />'
+    foreach ($id in $fixtureMembers.Keys) {
+        $fixture = [IO.Directory]::CreateDirectory((Join-Path $contractRoot $id)).FullName
+        [IO.File]::WriteAllText((Join-Path $fixture "$id.csproj"), ($project -f $reference))
+        [IO.File]::WriteAllText((Join-Path $fixture 'Sample.cs'), ($sampleSource + [Environment]::NewLine + $fixtureMembers[$id]))
+        $buildReferences += '<ProjectReference Include="../{0}/{0}.csproj" ReferenceOutputAssembly="false" />' -f $id
+    }
+    [IO.File]::WriteAllText($csproj, ($project -f ($reference + '<ItemGroup>' + $buildReferences + '</ItemGroup>')))
     [IO.File]::WriteAllText((Join-Path $cached 'Cached.cs'), @'
 using DesktopAICompanion.Modules;
 public sealed class Cached : IModule {
@@ -1598,11 +1616,43 @@ public sealed class Cached : IModule {
     $cachedZip = New-SyntheticZip @{ 'cached.dll' = $cachedDll }
     $sampleInput = Get-ModuleZipVersionInput 'sample' $sampleZip
     $unsupportedInput = Get-ModuleZipVersionInput 'cached' $cachedZip
-    $facts = Test-ModuleReaderManagedFailure (Join-Path $contractRoot 'reader-boundary') (Join-Path $RepoRoot 'packaging/ModulePayloadVersion.cs') $sampleInput '1.1.9' $unsupportedInput
+    $versionFixtures = @(foreach ($id in $fixtureMembers.Keys) {
+        $entries = @{}
+        $entries["$id.dll"] = [IO.File]::ReadAllBytes((Join-Path $contractRoot "$id/bin/Release/net10.0/$id.dll"))
+        Get-ModuleZipVersionInput $id (New-SyntheticZip $entries)
+    })
+    $readerBoundary = Join-Path $contractRoot 'reader-boundary'
+    $builtReader = Join-Path $readerBoundary 'Reader/bin/Release/net10.0/Reader.dll'
+    if ([IO.File]::Exists($builtReader)) { throw 'FRESHNESS_RULES_MODULE_READER_BUILD: expected a fresh reader build directory.' }
+    $beforeBuild = [DateTime]::UtcNow
+    $facts = Test-ModuleReaderManagedFailure $readerBoundary (Join-Path $RepoRoot 'packaging/ModulePayloadVersion.cs') $sampleInput '1.1.9' $unsupportedInput $versionFixtures
+    $readerStamp = [IO.File]::GetLastWriteTimeUtc($builtReader)
+    if ($readerStamp -lt $beforeBuild) { throw 'FRESHNESS_RULES_MODULE_READER_BUILD: reader DLL predates its build.' }
+    $readerEvidence = 'ticks={0} sha256={1}' -f $readerStamp.Ticks, (Get-Sha256Hex ([IO.File]::ReadAllBytes($builtReader)))
+    Write-Host ('WITNESS MODULE_ZIP_VERSION_REASSIGN Reader.dll ' + $readerEvidence)
     $fact = $facts['sample']
     $zipHealthy = { $fact.Version -ceq '1.1.9' -and -not (Get-ModuleZipVersionProblem 'sample' $fact '1.1.9' '1.1.9' '1.1.9') }
     $zipStale = { (Get-ModuleZipVersionProblem 'sample' $fact '1.2.0' '1.2.0' '1.2.0') -clike "modules-dist/sample.zip DLL declares '1.1.9'*" }
     Invoke-Case 'MODULE_ZIP_VERSION_AGREES' 'the source, both indexes and the actual setter literal agree' $zipHealthy
+    Invoke-Case 'MODULE_ZIP_VERSION_MULTIPLE_CONSTRUCTORS' 'matching initializer writes in both constructors certify the literal' {
+        $multi = $facts['multictor']
+        $multi.Version -ceq '1.1.9' -and $null -eq $multi.Error -and
+            -not (Get-ModuleZipVersionProblem 'multictor' $multi '1.1.9' '1.1.9' '1.1.9')
+    }
+    Invoke-Case 'MODULE_ZIP_VERSION_REASSIGN' 'a later setter rejects its ZIP' {
+        $wrong = @(foreach ($id in @('constructor', 'method', 'helper', 'unrelated')) {
+            $changed = $facts[$id]
+            $errorText = 'Unrecognized module version metadata (InvalidDataException).'
+            if ($null -ne $changed.Version -or $changed.Error -cne $errorText -or
+                (Get-ModuleZipVersionProblem $id $changed '1.1.9' '1.1.9' '1.1.9') -cne "modules-dist/$id.zip could not be checked: $errorText") {
+                "$id=$($changed.Version)"
+            }
+        })
+        if ($wrong.Count) {
+            throw ($readerEvidence + ' ' + ($wrong -join ', '))
+        }
+        $true
+    }
     Invoke-Case 'MODULE_ZIP_VERSION_STALE' 'the zip is named when its DLL is older than all three declarations, even when its minimum host version matches them' $zipStale
     Invoke-Case 'MODULE_ZIP_UNSUPPORTED_GETTER' 'a temporary ModuleInfo does not certify the different value returned by the getter' {
         $null -eq $facts['cached'].Version -and (Get-ModuleZipVersionProblem 'cached' $facts['cached'] '1.2.0' '1.2.0' '1.2.0') -clike 'modules-dist/cached.zip could not be checked:*'

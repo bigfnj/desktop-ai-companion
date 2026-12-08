@@ -117,14 +117,13 @@ function Assert-AgentBrokerPublishAuthority([string]$ZipToVerify = '') {
     $identityPaths = & {
         param($Receipt, $ReceiptHash, $Directory, $ZipPath, $ZipHash, $Library)
         . $Library -Mode Library
-        # ReleaseOutput also checks operational newModulePublishSha256 / newModuleDistZipSha256.
         $output = Test-AgentBrokerReleaseOutput $Receipt $ReceiptHash $Directory
         if ($ZipPath) { Assert-AgentBrokerReleaseZip $ZipPath $output $ZipHash }
         $identityManifest = Join-Path (Get-ABPOutputRoot) ($output.sourceContentSha256 + '.json')
         $identity = Read-AgentBrokerReleaseManifest $identityManifest $output.sourceContentSha256 $output.parentCommit ''
         @($identity.identity.sources | ForEach-Object { [string]$_.path })
     } $AgentBrokerOutputReceipt $AgentBrokerOutputReceiptSha256 $outputDir $ZipToVerify $ExpectedAgentBrokerZipSha256 (Join-Path $PSScriptRoot 'AgentBrokerReleaseProvenance.ps1')
-    $guardPaths = @($identityPaths) + @('packaging/New-ModulePublish.ps1', 'packaging/New-ModuleDistZip.ps1')
+    $guardPaths = @($identityPaths) + @('packaging/New-ModulePublish.ps1', 'packaging/New-ModuleDistZip.ps1', 'packaging/ModulePublishContract.ps1')
     $literalPaths = @($guardPaths | ForEach-Object { ':(literal)' + $_ })
     $dirty = @(Invoke-Git (@('-C', $repoRoot, 'status', '--porcelain', '--untracked-files=all', '--ignored=matching', '--') + $literalPaths) 'git status provenance source')
     if ($dirty.Count -ne 0) { throw 'PROVENANCE_SOURCE_UNCOMMITTED' }
@@ -148,9 +147,23 @@ $versionMatch = [regex]::Match($sourceText, '(?m)^\s*Version\s*=\s*"([^"]+)"')
 if (-not $versionMatch.Success) { throw "Could not read ModuleInfo.Version from $($moduleSource.Name)." }
 $version = $versionMatch.Groups[1].Value
 
-. (Join-Path $PSScriptRoot 'ModulePublishContract.ps1')
+function Get-PublishModulePermissions([string]$Id, [string]$ContractPath, [string]$SourceText, [string]$SourceName, [string]$EnumSource) {
+    $held = $null
+    try {
+        if ($Id -ceq 'agentbroker') {
+            # On Windows the held read permits the verifier and PowerShell to read this same file,
+            # and prevents replacement or writing until its permission parser has returned.
+            $held = [IO.File]::Open($ContractPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+            Assert-AgentBrokerPublishAuthority
+        }
+        . $ContractPath
+        Get-ModuleSourcePermissionNames $SourceText $SourceName $EnumSource
+    } finally {
+        if ($null -ne $held) { $held.Dispose() }
+    }
+}
 $enumSource = Get-Content -LiteralPath (Join-Path $repoRoot 'src\DesktopAICompanion.Contracts\PluginApi.cs') -Raw
-$permissions = @(Get-ModuleSourcePermissionNames $sourceText $moduleSource.Name $enumSource) -join ', '
+$permissions = @(Get-PublishModulePermissions $moduleId (Join-Path $PSScriptRoot 'ModulePublishContract.ps1') $sourceText $moduleSource.Name $enumSource) -join ', '
 $codeOnly = ($sourceText -split "`n" | ForEach-Object { $_ -replace '//.*$', '' }) -join "`n"
 
 # The host floor, which nothing read before. A module that needs a newer host than the user has is

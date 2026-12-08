@@ -3,8 +3,8 @@ using AgentBroker.Core;
 // Lane attach-pairing R5 (Codex D's cold review of R4, HIGH): BrokerStore.AcceptIfCompleted answers a peer's forward from the
 // record its ONE lookup found, and never admits. A stepping clock moves the store's Now 2 s forward right after the call's first
 // clock read, across a compacted record's retention boundary, so a second lookup in the same call would miss the record and
-// admit the forward fresh. Each label names the rule a hygiene recipe (attachment-r5-store-*) breaks. Stores of their own under
-// root.
+// admit the forward fresh. Separate stores exercise a submitted record's deadline and retention without the first read
+// aging the other store. Each label names the rule a hygiene recipe breaks. All stores are private to this run.
 internal static class CompletedAnswerChecks
 {
     public static int Run(string root)
@@ -80,6 +80,76 @@ internal static class CompletedAnswerChecks
             Check(never,
                 "STORE_COMPLETED_ANSWER_NEVER_ADMITS: with no record under the ID, or only an incomplete one, a completed-only answer is null and changes nothing: no record is created and an incomplete publication is not promoted");
         }
+
+        using var duplicateFirst = new BrokerStore(Path.Combine(root, "completed-duplicate-first"), clock: clock);
+        using var receiptFirst = new BrokerStore(Path.Combine(root, "completed-receipt-first"), clock: clock);
+        using var localRetry = new BrokerStore(Path.Combine(root, "completed-local-retry"), clock: clock);
+        var remote = new SessionAddress(Guid.NewGuid(), "synthetic-remote", Guid.NewGuid());
+        BrokerMessage Submitted(BrokerStore store, bool local, string readerId = "synthetic-reader")
+        {
+            var reader = Session(store, readerId);
+            store.Register(reader);
+            SessionAddress sender;
+            if (local)
+            {
+                var author = Session(store, "synthetic-author");
+                store.Register(author);
+                sender = author.Address;
+            }
+            else
+            {
+                store.AuthorizePeer(new(remote.BrokerId, "Synthetic peer", "https://192.0.2.10/", new string('c', 64), clock.GetUtcNow()));
+                sender = remote;
+            }
+            var start = clock.GetUtcNow();
+            var message = new BrokerMessage(Guid.NewGuid(), Guid.NewGuid(), null, sender, reader.Address, "Synthetic submission.", start, start.AddMinutes(1));
+            store.Accept(message, sender.BrokerId, local ? SenderPrincipal.SameWindowsUser : SenderPrincipal.PairedBroker);
+            if (store.BeginDelivery() is not { } claim || claim.Message != message ||
+                store.CompleteDelivery(claim, MessageStatus.Submitted, "synthetic_submission").Status != MessageStatus.Submitted)
+                throw new InvalidOperationException("Synthetic completed-answer fixture did not reach Submitted.");
+            return message;
+        }
+        var duplicate = Submitted(duplicateFirst, local: false);
+        var unrelated = Submitted(duplicateFirst, local: false, readerId: "synthetic-unrelated");
+        var observed = Submitted(receiptFirst, local: false);
+        var ownRetry = Submitted(localRetry, local: true);
+        clock.Advance(TimeSpan.FromMinutes(1));
+
+        MessageReceipt? Duplicate() => duplicateFirst.AcceptIfCompleted(duplicate, remote.BrokerId, SenderPrincipal.PairedBroker);
+        bool Unconfirmed(MessageReceipt? receipt, BrokerMessage original) =>
+            receipt is { Status: MessageStatus.Uncertain, Reason: "receipt_unconfirmed", Attempts: 1 } && receipt.Message == original;
+        // Each query goes first at the same instant in its own store; a receipt read cannot age the duplicate's input.
+        var firstDuplicate = Duplicate();
+        var firstReceipt = receiptFirst.PeerReceiptWithText(observed.Id, remote.BrokerId);
+        var firstLocal = localRetry.Accept(ownRetry, localRetry.BrokerId, SenderPrincipal.SameWindowsUser);
+        bool coherent = Unconfirmed(firstDuplicate, duplicate) && Unconfirmed(firstReceipt, observed) && Unconfirmed(firstLocal, ownRetry) &&
+            duplicateFirst.FindReceiptWithText(duplicate.Id) == firstDuplicate && localRetry.FindReceiptWithText(ownRetry.Id) == firstLocal;
+        if (!coherent)
+            Console.WriteLine($"OBSERVED: duplicate={firstDuplicate?.Status}/{firstDuplicate?.Reason} receipt={firstReceipt?.Status}/{firstReceipt?.Reason} local={firstLocal.Status}/{firstLocal.Reason}");
+        Check(coherent, "STORE_DUPLICATE_SUBMITTED_DEADLINE: the first duplicate, first peer receipt read and first local retry return Uncertain/receipt_unconfirmed at the deadline");
+
+        var untouched = duplicateFirst.ChangeSignal();
+        var absentForward = duplicate with { Id = Guid.NewGuid() };
+        var miss = duplicateFirst.AcceptIfCompleted(absentForward, remote.BrokerId, SenderPrincipal.PairedBroker);
+        Check(miss is null && !untouched.IsCompleted && duplicateFirst.FindReceiptWithText(absentForward.Id) is null &&
+            duplicateFirst.FindReceiptWithText(unrelated.Id) is { Status: MessageStatus.Submitted, Reason: "synthetic_submission" },
+            "STORE_DUPLICATE_UNKNOWN_ISOLATED: looking up an unknown ID neither commits nor changes an unrelated past-deadline record");
+
+        clock.Advance(TimeSpan.FromDays(1) - TimeSpan.FromTicks(1));
+        bool retained = Unconfirmed(Duplicate(), duplicate) && Unconfirmed(receiptFirst.PeerReceiptWithText(observed.Id, remote.BrokerId), observed);
+        clock.Advance(TimeSpan.FromTicks(1));
+        Check(retained && Duplicate() is null && receiptFirst.PeerReceiptWithText(observed.Id, remote.BrokerId) is null,
+            "STORE_DUPLICATE_RETENTION: a full duplicate and a public receipt remain visible one tick before retention ends and both disappear at the cutoff");
+        // Send reconstructs its original envelope from this unswept full record before re-entering admission.
+        MessageReceipt? unswept = null;
+        try
+        {
+            unswept = localRetry.Send(ownRetry.Sender, ownRetry.Recipient, ownRetry.Id, ownRetry.Text, ownRetry.ConversationId, 1,
+                localRetry.BrokerId, SenderPrincipal.SameWindowsUser);
+        }
+        catch (BrokerException error) { Console.WriteLine("OBSERVED: local Send retry at retention returned " + error.Code); }
+        Check(unswept == firstLocal,
+            "STORE_LOCAL_RETRY_UNSWEPT: Send returns the same full local receipt until the store sweeps it");
         return passed;
     }
 

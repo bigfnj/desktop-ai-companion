@@ -1070,13 +1070,29 @@ ATTACHMENT_WITNESSES = (
     # and admits the forward fresh. The second routes the null answer for an absent or incomplete record into Accept (a fresh
     # admission, or the promotion of the incomplete record).
     Witness("attachment-r5-store-second-lookup", STORE_SOURCE_R3, "core", ATTACHMENT_GROUP,
-            (("            return AnswerStored(existing, sameText, message, principal);\n",
+            (("            return AnswerStored(existing, sameText, message, principal, now);\n",
               "            return Accept(message, authenticatedBroker, principal);\n", 1),),
             "STORE_COMPLETED_ANSWER_ONE_LOOKUP: a completed-only answer looks the message ID up once, so a compacted record whose retention ends during the call is answered as found (message_id_collision), and nothing is admitted under the ID"),
     Witness("attachment-r5-store-null-admits", STORE_SOURCE_R3, "core", ATTACHMENT_GROUP,
             (("            if (existing is not { IncompletePublication: false }) return null;",
               "            if (existing is not { IncompletePublication: false }) return Accept(message, authenticatedBroker, principal);", 1),),
             "STORE_COMPLETED_ANSWER_NEVER_ADMITS: with no record under the ID, or only an incomplete one, a completed-only answer is null and changes nothing: no record is created and an incomplete publication is not promoted"),
+    Witness("pack-1207: duplicate deadline omitted", STORE_SOURCE_R3, "core", ATTACHMENT_GROUP,
+            (("var expired = ApplyDeadline(existing, now);",
+              "var expired = existing.Status == MessageStatus.Submitted ? existing : ApplyDeadline(existing, now);", 1),),
+            "STORE_DUPLICATE_SUBMITTED_DEADLINE: the first duplicate, first peer receipt read and first local retry return Uncertain/receipt_unconfirmed at the deadline"),
+    Witness("pack-1207: unknown duplicate expires other records", STORE_SOURCE_R3, "core", ATTACHMENT_GROUP,
+            (("            if (existing is not { IncompletePublication: false }) return null;",
+              "            if (existing is null) ExpireReceipts();\n            if (existing is not { IncompletePublication: false }) return null;", 1),),
+            "STORE_DUPLICATE_UNKNOWN_ISOLATED: looking up an unknown ID neither commits nor changes an unrelated past-deadline record"),
+    Witness("pack-1207: full duplicate outlives retention", STORE_SOURCE_R3, "core", ATTACHMENT_GROUP,
+            (("return retainedAt is { } at && !WithinRetention(full, at) ? null : full;",
+              "return full;", 1),),
+            "STORE_DUPLICATE_RETENTION: a full duplicate and a public receipt remain visible one tick before retention ends and both disappear at the cutoff"),
+    Witness("pack-1207: local retry forgets unswept receipt", STORE_SOURCE_R3, "core", ATTACHMENT_GROUP,
+            (("var existing = Stored(message.Id, message.Text, out bool sameText);",
+              "var existing = Stored(message.Id, message.Text, out bool sameText, Now);", 1),),
+            "STORE_LOCAL_RETRY_UNSWEPT: Send returns the same full local receipt until the store sweeps it"),
     # Finding 8: the gate's unpaired half (reached through the BeforeAttachmentGate seam) and the view's off half.
     Witness("attachment-gate-unpaired", ATTACHMENT_FED, "network", ATTACHMENT_GROUP,
             ((GATE_LINE, "        if (attachments is not { Enabled: true })\n", 1),),
@@ -2027,8 +2043,8 @@ WITNESSES = (
               "status is not (MessageStatus.Accepted or MessageStatus.Submitting or MessageStatus.Submitted or MessageStatus.Held);", 1),),
             "RECEIPT_WAIT_HELD_AT_ONCE: a Held receipt is an answer and ends the wait at once"),
     Witness("hygiene-submitted-never-ages", STORE, "worker", ("--receipt-wait-only",),
-            ((": r.Status == MessageStatus.Submitted && r.Message.ExpiresAt <= Now",
-              ": r.Status == MessageStatus.Submitted && r.Message.ExpiresAt <= Now.AddYears(-1000)", 1),),
+            ((": r.Status == MessageStatus.Submitted && r.Message.ExpiresAt <= now",
+              ": r.Status == MessageStatus.Submitted && r.Message.ExpiresAt <= now.AddYears(-1000)", 1),),
             "RECEIPT_WAIT_SUBMITTED_AGES_UNCERTAIN: a Submitted message's deadline ends the wait with Uncertain, receipt_unconfirmed"),
 ) + (
     Witness("timing-observation-disabled", TIMINGS, "core", ("--commit-timing-only",),
@@ -2364,7 +2380,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 128, ("worker", ("--waiti
                    # (ATTACHMENT_REPAIRED_BEFORE_ADMISSION, ATTACHMENT_RECERTIFIED_BEFORE_ADMISSION, ATTACHMENT_UNPAIRED_AT_GATE_REFUSED,
                    # ATTACHMENT_PAIRING_RACE_KEEPS_ADMITTED).
                    # R5 (Codex D's cold review of R4): Core 67 (STORE_COMPLETED_ANSWER_ONE_LOOKUP, STORE_COMPLETED_ANSWER_NEVER_ADMITS).
-                   ("core", ("--attachments-only",)): 67, ("worker", ("--attachments-only",)): 90,
+                   ("core", ("--attachments-only",)): 71, ("worker", ("--attachments-only",)): 90,
                    # R3 (Codex D): Network 90 (ATTACHMENT_REPAIRED_AFTER_AUTHENTICATION_REFUSED, ATTACHMENT_REPAIRED_DURING_UPLOAD_REFUSED,
                    # ATTACHMENT_REFRESH_KEEPS_PAIRING, ATTACHMENT_SERVE_START_RECHECKED, ATTACHMENT_INCOMPLETE_PUBLICATION_RECHECKED).
                    # R4 (Codex D's cold review of R3): Network 94 (ATTACHMENT_INCOMPLETE_KEPT_PRIVATE_AT_BOUND,
@@ -4119,7 +4135,7 @@ class Runner:
 
     def run(self, label: str, argv: list[str], timeout: int) -> dict:
         self.serial += 1
-        prefix = f"{self.serial:03d}-{label}"
+        prefix = f"{self.serial:03d}-{label.replace(':', '-')}"
         out = self.evidence / (prefix + ".stdout.txt")
         err = self.evidence / (prefix + ".stderr.txt")
         env = dict(os.environ, DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT="1", DOTNET_CLI_TELEMETRY_OPTOUT="1")

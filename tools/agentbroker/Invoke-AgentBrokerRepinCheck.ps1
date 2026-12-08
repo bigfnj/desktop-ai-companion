@@ -1,4 +1,5 @@
 #requires -Version 7
+
 <#
 .SYNOPSIS
     The scheduled re-pin check's steps, runnable here: fetch the newest vendor builds, check them offline, and draft
@@ -15,7 +16,10 @@
     branch, agentbroker-repin/<build>), creates that branch from the current commit with the entry merged into
     tools/AgentBroker.Pins/agentbroker-pins.json, pushes it and opens a DRAFT pull request. -DryRun prints the plan and
     changes nothing. The workflow can close older marked bot drafts of the same product that are absent from this
-    run's eligible builds. It preserves unmarked and reopened drafts and resumes an interrupted close on retry.
+    run's eligible builds. It preserves unmarked drafts and resumes an interrupted close on retry.
+    Reopening a marked draft at or after the bot's first supersession comment on that draft for the same
+    product protects it from cleanup. Closing and reopening to trigger a build follows the same rule.
+    A reopen before that comment leaves the draft eligible for cleanup.
 
     The Codex desktop app is a Microsoft Store package that this check cannot fetch; it stays a manual re-pin with
     Test-AgentBrokerRepin.ps1 against the installed package.
