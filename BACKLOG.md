@@ -219,10 +219,22 @@ merges were followed by the Available-card changes 4e81ed86 and a26a5cc0. Studio
 and dfad8a53. The release plan pairs host 1.16.1 with the separate Studio 1.6.5 catalog update, retaining Studio's
 minimum host 1.10.0 and the existing AgentBroker package (DECISIONS 606, 642, 652, 654).
 
-FILL-AFTER-RELEASE (Studio publish and catalog SHAs, V SHA, push date and local time).
-FILL-AFTER-RELEASE (confirmed tag and target, release run ID, publication date and local time).
-FILL-AFTER-RELEASE (notes application and live Studio catalog verification date, post-tag SHA and push date,
-CI run IDs and outcomes, raw-byte check result and observation date and local time).
+Studio 1.6.5 was published at 3648c724 and catalogued at e3731698. The host version step V, 126afe26, was pushed to
+master as a fast-forward at 2:40 pm on 2026-12-07. Its push build 47936638118 and changed-path-map-problems run
+47936638064 passed, and so did the CI MSI leg read from that build. The leak soak dispatched on V, run 47936675026,
+passed at 3:33 pm (DECISIONS 656, 660, 666, 669).
+
+The lightweight tag v1.16.1 at V was pushed at 3:48 pm. Release run 47947791906 succeeded and published v1.16.1 by
+4:33 pm. Its run check (RUNCHECK OK) and the published assets (ASSETS OK) both passed; v1.14.0's release was pruned
+and its tag kept (DECISIONS 670, 676).
+
+The release notes were applied at 4:36 pm and read back equal to the approved text (9,465 characters). The live
+catalog on master then served Studio 1.6.5, byte-identical to V's catalog.json. The post-tag commit 15d71982 (the
+catalog's app version and the template default, both 1.16.1) was pushed at 4:39 pm. Its build 47955686298 and its
+changed-path-map-problems run 47955686315 both passed by 5:26 pm. At about 4:43 pm the raw petstudio.zip, catalog.json
+and modules.json on master equalled the committed blobs, and the module set matched the approved identity (DECISIONS
+676, 677, 681). The WPF RevealsPath symlink case ran junction-only on the lead's box, and CI cannot show whether its
+runner ran the symlink leg (DECISIONS 669, N-ci-wpf-inline-degraded-01).
 
 ### Found after the Phase F audit: merges, reviews, releases and mutation runs
 
