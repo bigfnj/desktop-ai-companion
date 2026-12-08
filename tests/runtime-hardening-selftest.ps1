@@ -2045,22 +2045,24 @@ foreach ($selector in $hostSelectors | Sort-Object) {
     Assert-True ($registeredSelectors.ContainsKey($selector)) "Invoke-SelfTests.ps1 registers host selector $selector"
 }
 # The preferences guard below already proves its narrow mode and its stock WPF suite call the same checks.
-# For the other two nested checks, look for a verdict-accumulating call inside the registered parent's Run method.
+# For the other two nested checks, look for a verdict-accumulating call inside the method that holds the registered
+# parent's cases. The WPF suite's Run claims the startup redirect and runs its cases in RunCases (setref-1207 R7);
+# the assertion after this loop proves Run reaches RunCases only through that guard.
 $nestedCheckCalls = @{
-    '--companion-result-dialog-selftest' = @('src/dotNet/WpfOptionsSelfTest.cs', 'ResultDialogHasSettingsOwner')
-    '--module-host-selftest=classic-input' = @('src/dotNet/Plugins/ModuleHostSelfTest.cs', 'CheckClassicInput')
+    '--companion-result-dialog-selftest' = @('src/dotNet/WpfOptionsSelfTest.cs', 'ResultDialogHasSettingsOwner', 'private static bool RunCases(StringBuilder sb, string startupRunKey)')
+    '--module-host-selftest=classic-input' = @('src/dotNet/Plugins/ModuleHostSelfTest.cs', 'CheckClassicInput', 'public static bool Run()')
 }
 foreach ($selector in $nestedHostSelectors.Keys) {
     $parentSelector = $nestedHostSelectors[$selector]
     $owned = $registeredSelectors.ContainsKey($parentSelector)
     if ($nestedCheckCalls.ContainsKey($selector)) {
-        $file, $method = $nestedCheckCalls[$selector]
+        $file, $method, $casesMethod = $nestedCheckCalls[$selector]
         $parentCode = $selectorTokens.Replace([IO.File]::ReadAllText((Join-Path $repoRoot $file)), ' ')
-        $parentBody = Get-MethodBody $parentCode 'public static bool Run()'
+        $parentBody = Get-MethodBody $parentCode $casesMethod
         $calls = [regex]::Matches($parentBody, '(?m)^[ \t]*ok\s*&=\s*' + $method + '\(sb\);')
         $owned = $owned -and $calls.Count -eq 1
         if ($owned) {
-            # Run's try block is one level inside the method. An extra conditional block is not its normal route.
+            # The cases' try block is one level inside the method. An extra conditional block is not its normal route.
             $beforeCall = $parentBody.Substring(0, $calls[0].Index)
             $depth = [regex]::Matches($beforeCall, '\{').Count - [regex]::Matches($beforeCall, '\}').Count
             $owned = $depth -eq 2 -and $beforeCall -cmatch '(?:;|\btry\s*\{)\s*$'
@@ -2068,6 +2070,12 @@ foreach ($selector in $nestedHostSelectors.Keys) {
     }
     Assert-True ($owned) "$selector is covered by registered parent $parentSelector"
 }
+# setref-1207 R7: the stock WPF Run reaches RunCases only through the startup guard and reports that verdict.
+$wpfRunCode = $selectorTokens.Replace([IO.File]::ReadAllText((Join-Path $repoRoot 'src/dotNet/WpfOptionsSelfTest.cs')), ' ')
+$wpfRunBody = Get-MethodBody $wpfRunCode 'public static bool Run()'
+Assert-True ($wpfRunBody -cmatch ('bool\s+ok\s*=\s*RunWithStartupRedirect\(sb,\s*StartupGuardLabel,\s*startupRunKey\s*=>\s*' +
+    'RunCases\(sb,\s*startupRunKey\)\);\s*return\s+WriteOptionsResult\(sb,\s*ok\);')) (
+    'the stock WPF suite runs its cases through the startup guard and reports their verdict')
 
 # Check the actual table used by Get-HostSelfTestFloorFailure, independently of selector occurrences elsewhere.
 $floorFunction = $runnerSyntax.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
@@ -10489,7 +10497,7 @@ $preferencesDispatch = [regex]::Match($preferencesProgram,
 $firstUi = $preferencesProgram.IndexOf('Application.SetHighDpiMode(')
 $fullOptionsTest = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\WpfOptionsSelfTest.cs') -Raw)
 Assert-True ($preferencesDispatch.Success -and $firstUi -ge $preferencesDispatch.Index + $preferencesDispatch.Length -and
-    $fullOptionsTest -cmatch '(?m)^\s*ok\s*&=\s*PreferencesSelectionChecks\(sb\);') (
+    $fullOptionsTest -cmatch '(?m)^\s*ok\s*&=\s*PreferencesSelectionChecks\(sb,\s*startupRunKey\);') (
     'the headless preferences selector exits before UI startup and the stock WPF suite grades the same checks')
 
 # ---- marathon-1201 lane w2-hostmods ----

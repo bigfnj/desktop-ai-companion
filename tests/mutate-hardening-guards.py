@@ -8811,8 +8811,8 @@ CASES = (
      "the headless preferences selector exits before UI startup and the stock WPF suite grades the same checks"),
     ("w2-hostrt-b: preferences stock suite ignores the selection fixture verdict",
      os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.cs"),
-     b'ok &= PreferencesSelectionChecks(sb);',
-     b'PreferencesSelectionChecks(sb);',
+     b'ok &= PreferencesSelectionChecks(sb, startupRunKey);',
+     b'PreferencesSelectionChecks(sb, startupRunKey);',
      "the headless preferences selector exits before UI startup and the stock WPF suite grades the same checks"),
     ("w2-hostrt-b C33: the Answer tray item bypasses the bounded question",
      os.path.join(REPO, "src", "dotNet", "ContextMenus.cs"),
@@ -9338,6 +9338,11 @@ CASES += (
      b"if (!Program.MyData.TrySetPetAssets(strXml, \"\", \"\", newSource))",
      b"if (Program.MyData.TrySetPetAssets(strXml, \"\", \"\", newSource))",
      "the staged-pet write names an unreadable settings file"),
+    ("setref-1207: R7 gate: the stock WPF Run never reaches RunCases",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.cs"),
+     b"bool ok = RunWithStartupRedirect(sb, StartupGuardLabel, startupRunKey => RunCases(sb, startupRunKey));",
+     b"bool ok = RunWithStartupRedirect(sb, StartupGuardLabel, startupRunKey => true);",
+     "the stock WPF suite runs its cases through the startup guard and reports their verdict"),
 )
 
 def repair_stranded_mutant():
