@@ -44,6 +44,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             if (string.IsNullOrEmpty(spritesDir)) throw new ArgumentNullException("spritesDir");
             return delegate(string image, long maximumPixels)
             {
+                System.Threading.Interlocked.Increment(ref LoaderEntries);
                 // The name comes from the manifest's filePattern, so it is held to the sprites folder as the
                 // basePath is held to the bundle (BundleConverter.TryResolveSpritesDir): Path.Combine alone let a
                 // pattern such as "../../x/%04d.webp" or "C:/x/%d.png" open any file the user can read.
@@ -115,6 +116,10 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         internal static int DwebpLaunches;
         internal static int PamPayloads;
         internal static int WicDecodes;
+        // N-converter-duplicate-action-early-01: calls into a directory loader (ForDirectoryWithin, which ForDirectory
+        // wraps), counted before the name is resolved or any file is touched, so a refusal that comes before loading shows
+        // none at all, a header read included.
+        internal static int LoaderEntries;
 
         /// <summary>As <see cref="Decode(string)"/>, refusing (<see cref="SpritePixelBudgetException"/>) an image whose
         /// declared size needs more than <paramref name="maximumPixels"/> BEFORE it is decoded: a WebP by its container

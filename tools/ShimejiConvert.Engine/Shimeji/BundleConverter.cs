@@ -52,6 +52,11 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             try { config = BundleParser.Parse(bundleDir, out info); }
             catch (Exception ex) { error = "bundle parse failed: " + ex.Message; return null; }
 
+            // Two animation keys of one name are refused once parsing ends, before any sprite is loaded or composited, with
+            // the emitter's own wording (N-converter-duplicate-action-early-01).
+            error = PetEmitter.DuplicateActionNameError(config);
+            if (error != null) return null;
+
             string name = !string.IsNullOrWhiteSpace(skinName) ? skinName.Trim()
                 : (!string.IsNullOrWhiteSpace(info.Name) ? info.Name.Trim() : "Shimeji");
 

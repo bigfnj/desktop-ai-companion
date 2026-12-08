@@ -458,8 +458,10 @@ namespace DesktopAICompanion.Shimeji
             if (n > Repeats) return null;
             _counts[key] = ++n;
             if (n <= Repeats) return message;
-            if (n == Repeats + 1) return message + " (repeated; this " + _what + " of this type is not logged again)";
-            return null;
+            // n is Repeats + 1 here and nowhere past it: the guard above leaves n at most Repeats, so the increment gives at
+            // most Repeats + 1 and cannot overflow, and the line before returns for every lower value, a count the test seam
+            // set below zero included (N-tick-refusal-throttle-dead-tail-01). This is the one line that stops the repeats.
+            return message + " (repeated; this " + _what + " of this type is not logged again)";
         }
 
         /// <summary>The key <see cref="Next"/> counts a fault under, for the test seams below.</summary>

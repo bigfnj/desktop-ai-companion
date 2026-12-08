@@ -319,14 +319,32 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
         /// </summary>
         public static ConversionResult ConvertSkin(string confDir, string imgDir, string skinName, out string error, bool alpha = true)
         {
+            return ConvertSkin(confDir, imgDir, skinName, out error, alpha, SpriteSheetBuilder.MaximumDecodedFramePixels);
+        }
+
+        /// <summary>As the public overload, with the combined decoded sprite budget the compositor self-test lowers to see
+        /// the sprite that crosses it refused before it is decoded (N-converter-classic-predecode-budget-01), as
+        /// BundleConverter.ConvertBundle's internal overload does for a bundle.</summary>
+        internal static ConversionResult ConvertSkin(string confDir, string imgDir, string skinName, out string error, bool alpha,
+            long maximumDecodedFramePixels)
+        {
             error = null;
             bool bundled = string.IsNullOrEmpty(confDir);
             ShimejiConfig config;
             try { config = bundled ? ShimejiParser.ParseBundledConf() : ShimejiParser.ParseConfDirectory(confDir); }
             catch (Exception ex) { error = "parse failed: " + ex.Message; return null; }
 
+            // Every top-level action name is known once parsing ends, so two actions of one name are refused here, before any
+            // sprite is loaded or composited and before a sounded skin's baker probes for ffmpeg; the emitter keeps its own
+            // refusal for a caller that hands it a config directly (N-converter-duplicate-action-early-01).
+            error = PetEmitter.DuplicateActionNameError(config);
+            if (error != null) return null;
+
+            // The compositor's loader is told what the combined budget has left, so a PNG whose header already needs more is
+            // refused before it is decoded, as the bundle route's is (N-converter-classic-predecode-budget-01).
             SpriteSheet sheet;
-            if (!SpriteSheetBuilder.Build(PetEmitter.PosesToComposite(config), SpriteSheetBuilder.FileLoader(imgDir), alpha, out sheet, out error))
+            if (!SpriteSheetBuilder.Build(PetEmitter.PosesToComposite(config), SpriteSheetBuilder.FileLoaderWithin(imgDir), alpha,
+                    maximumDecodedFramePixels, out sheet, out error))
                 return null;
 
             // Capture each sounded action's clip as embedded MP3 (best-effort; classic skins only -- a bundle

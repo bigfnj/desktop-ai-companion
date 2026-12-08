@@ -146,7 +146,23 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
 
         internal static Func<string, Bitmap> FileLoader(string imgDir, long maximumPixels)
         {
-            return delegate(string image)
+            Func<string, long, Bitmap> load = FileLoaderWithin(imgDir, maximumPixels);
+            return image => load(image, long.MaxValue);
+        }
+
+        /// <summary>As <see cref="FileLoader(string)"/>, for the compositor: told the pixels the combined budget has LEFT
+        /// (<see cref="Build(IList{ShimejiPose}, Func{string, long, Bitmap}, bool, long, out SpriteSheet, out string)"/>), it
+        /// refuses a sprite whose PNG header already needs more with <see cref="SpritePixelBudgetException"/> before decoding
+        /// it, as the bundle route's <see cref="WebPLoader.ForDirectoryWithin"/> does (N-converter-classic-predecode-budget-01).
+        /// ShimejiEngine.ConvertSkin hands this one to Build; the emitter's icon read keeps the plain loader.</summary>
+        internal static Func<string, long, Bitmap> FileLoaderWithin(string imgDir)
+        {
+            return FileLoaderWithin(imgDir, DesktopAICompanion.CompanionXmlValidator.MaximumImagePixels);
+        }
+
+        internal static Func<string, long, Bitmap> FileLoaderWithin(string imgDir, long maximumPixels)
+        {
+            return delegate(string image, long remaining)
             {
                 string name = (image ?? "").TrimStart('/', '\\');
                 // N-audit-1106-161: the name comes from the skin's actions.xml, and a plain join followed it
@@ -160,26 +176,63 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 if (!path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Sprite '" + image + "' resolves outside the skin's img folder, so it is not read");
                 if (!File.Exists(path)) throw new FileNotFoundException("Sprite not found: " + path);
+                SourceSpriteReadForSelfTest?.Invoke("open", image);
                 // GDI+ rejects valid long Windows filenames. Let FileStream open the validated path.
                 using (var input = File.OpenRead(path))
-                    return ReadSourceSprite(input, maximumPixels);
+                    return ReadSourceSprite(input, maximumPixels, image, remaining);
             };
         }
 
+        /// <summary>Self-test seam, null in the product (N-converter-classic-predecode-budget-01): told each step of a source
+        /// sprite read through <see cref="FileLoaderWithin(string, long)"/> or the plain loader built on it, in order, with the
+        /// image name as the pose spells it: "open" when the file is opened, "header" once its first 24 bytes were read, and
+        /// "decode" just before the decoder is handed the stream. A sprite refused by its header has an open and a header and
+        /// no decode. Build adds "built" (image null) as it returns a sheet, so the reads before it are the compositor's.</summary>
+        internal static Action<string, string> SourceSpriteReadForSelfTest;
+
         internal static Bitmap ReadSourceSprite(Stream input, long maximumPixels)
+        {
+            return ReadSourceSprite(input, maximumPixels, null, long.MaxValue);
+        }
+
+        /// <param name="sprite">The image name the refusal names, as the pose spells it.</param>
+        /// <param name="remaining">What the compositor's combined budget has left: a sprite that needs more is refused with
+        /// <see cref="SpritePixelBudgetException"/>, by its PNG header before it is decoded, or for another format by the
+        /// decoder's dimensions before its pixels are copied. long.MaxValue for a read that has no combined budget.</param>
+        internal static Bitmap ReadSourceSprite(Stream input, long maximumPixels, string sprite, long remaining)
         {
             var header = new byte[24];
             int length = input.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
             input.Position = 0;
+            SourceSpriteReadForSelfTest?.Invoke("header", sprite);
             if (length == header.Length)
                 CheckPngSourceSize(header, maximumPixels);
+            if (length == header.Length)
+                CheckPngRemaining(header, sprite, remaining);
 
             // For other supported image formats, read the decoder's dimensions before forcing a pixel copy.
+            SourceSpriteReadForSelfTest?.Invoke("decode", sprite);
             using (Image source = Image.FromStream(input, useEmbeddedColorManagement: false, validateImageData: false))
             {
                 CheckSpritePixels(source.Width, source.Height, maximumPixels);
+                CheckRemaining(sprite, source.Width, source.Height, remaining);
                 return new Bitmap(source);
             }
+        }
+
+        private static void CheckPngRemaining(byte[] header, string sprite, long remaining)
+        {
+            int width, height;
+            if (DesktopAICompanion.CompanionXmlValidator.TryReadPngDimensions(header, out width, out height))
+                CheckRemaining(sprite, width, height, remaining);
+        }
+
+        /// <summary>The combined budget's pre-decode check (N-converter-classic-predecode-budget-01): a sprite that needs no
+        /// more than what is left is admitted, so a set of sprites exactly filling the budget converts.</summary>
+        private static void CheckRemaining(string sprite, int width, int height, long remaining)
+        {
+            long pixels = (long)width * height;
+            if (pixels > remaining) throw new SpritePixelBudgetException(sprite, pixels, remaining);
         }
 
         internal static void CheckPngSourceSize(byte[] header, long maximumPixels)
@@ -515,6 +568,9 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                         if (blankTiles > 0) built.FrameIndexByKey[SpriteSheet.ImageLessFrameKey] = n;
                         built.ProjectedXmlBytes = projected;
                         sheet = built;
+                        // The compositor's reads end here: a self-test tells them from a caller's later reads (the
+                        // emitter's icon) by this mark, whichever loader the caller handed Build.
+                        SourceSpriteReadForSelfTest?.Invoke("built", null);
                         return true;
                     }
                     if (scaledCellW <= MinCell || scaledCellH <= MinCell)

@@ -2035,6 +2035,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             sb.AppendLine(tickDetail);
             sb.AppendLine("emitter self-test: classic checks executed");
             sb.AppendLine("emitter self-test: synthetic skin -> valid, reachable, round-tripping pet");
+            sb.AppendLine("  classic duration fallback XML sha256: " + _durationXmlHashes);
             if (failures.Count == 0)
             {
                 sb.AppendLine("  classic PASS: accepted; magic names emitted; residue captured drop + degrade; direction suffixes stripped safely");
@@ -2085,9 +2086,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             if (!reports("Velocity='0,0'", "Velocity='0,0,2'", "malformed Velocity")
                 || !reports("Velocity='0,0'", "Velocity='0,'", "malformed Velocity"))
                 failures.Add("classic source: malformed Velocity was accepted without its coordinate note");
-            if (!reports("Duration='2'", "Duration='many'", "unreadable Duration")
-                || !reports("Duration='2'", "Duration='${hold}'", "Duration. The converted pose holds for 8 ticks."))
-                failures.Add("classic source: unreadable Duration was accepted without its fallback note");
+            CheckDurationFallbackNotes(failures);
             if (!reports("Image='/s.png'", "Image='/s.png' ImageRight='/right.png'", "ImageRight artwork is omitted"))
                 failures.Add("classic source: ImageRight was dropped without naming the mirrored artwork");
 
@@ -2104,6 +2103,78 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
                 failures.Add("classic source: combined ImageAnchor extents were not refused before compositing");
 
             CheckClassicAnchorRange(failures);
+        }
+
+        /// <summary>The SHA-256 of each Duration fallback fixture's emitted XML, printed with the classic suite's verdict
+        /// and inside its note failure, so a wording-only mutant's XML can be compared with the clean build's.</summary>
+        private static string _durationXmlHashes = "not computed";
+
+        // N-converter-duration-note-playback-01. Each Duration fallback note says what the parser ASSUMED (8 ticks for a
+        // scripted Duration, 1 for an unreadable one), never what playback does, and is asserted whole for a real input of
+        // its own branch: the hub Stand here is one resting frame, which the emitter times by SingleFrameRestTiming (2000 ms
+        // at both endpoints for the hub) whatever Duration the parser took, so "the converted pose holds for 8 ticks" was
+        // false for exactly this input. The endpoint intervals are read from the emitted XML and have their own label: a
+        // change to a note's wording leaves them, and the XML (its SHA-256 is printed), as they were.
+        private static void CheckDurationFallbackNotes(List<string> failures)
+        {
+            var cases = new[]
+            {
+                new { Input = "Duration='many'", Note = "An unreadable Duration was assumed to be 1 tick." },
+                new { Input = "Duration='${hold}'", Note = "A script sets Duration. The converter cannot run scripts, so it assumed a Duration of 8 ticks." },
+            };
+            var noteProblems = new List<string>();
+            var intervalProblems = new List<string>();
+            var hashes = new List<string>();
+            foreach (var c in cases)
+            {
+                SpriteSheet fixtureSheet;
+                ConversionResult result = EmitClassicFixture(ClassicStand.Replace("Duration='2'", c.Input), null, true, out fixtureSheet);
+                if (!result.Accepted || string.IsNullOrEmpty(result.EmittedXml))
+                {
+                    noteProblems.Add(c.Input + " was not accepted: " + result.Error);
+                    continue;
+                }
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                    hashes.Add(c.Input + "=" + BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(result.EmittedXml))).Replace("-", ""));
+                List<string> durationNotes = result.Residue.MemberNotes.FindAll(n => n.IndexOf("Duration", StringComparison.Ordinal) >= 0);
+                if (durationNotes.Count != 1 || durationNotes[0] != c.Note)
+                    noteProblems.Add(c.Input + " noted [" + string.Join(" | ", durationNotes) + "]");
+                string start, end;
+                HubEndpointIntervals(result.EmittedXml, "Stand", out start, out end);
+                if (start != "2000" || end != "2000")
+                    intervalProblems.Add(c.Input + " start " + (start ?? "(none)") + ", end " + (end ?? "(none)"));
+            }
+            _durationXmlHashes = string.Join(", ", hashes);
+            if (noteProblems.Count > 0)
+                failures.Add("classic source: unreadable Duration was accepted without its fallback note ("
+                    + string.Join("; ", noteProblems) + "; emitted XML sha256 " + _durationXmlHashes + ")");
+            if (intervalProblems.Count > 0)
+                failures.Add("classic source: DURATION_HUB_INTERVALS: the one-frame hub Stand did not rest 2000 ms at both emitted endpoints ("
+                    + string.Join("; ", intervalProblems) + ")");
+        }
+
+        /// <summary>The start and end interval of the animation named <paramref name="name"/>, as the emitted XML text
+        /// spells them (null when absent).</summary>
+        private static void HubEndpointIntervals(string xml, string name, out string start, out string end)
+        {
+            start = end = null;
+            System.Xml.Linq.XDocument doc = System.Xml.Linq.XDocument.Parse(xml);
+            foreach (System.Xml.Linq.XElement animation in doc.Descendants())
+            {
+                if (animation.Name.LocalName != "animation") continue;
+                System.Xml.Linq.XElement nameElement = animation.Elements().FirstOrDefault(e => e.Name.LocalName == "name");
+                if (nameElement == null || nameElement.Value != name) continue;
+                start = ChildInterval(animation, "start");
+                end = ChildInterval(animation, "end");
+                return;
+            }
+        }
+
+        private static string ChildInterval(System.Xml.Linq.XElement animation, string which)
+        {
+            System.Xml.Linq.XElement moving = animation.Elements().FirstOrDefault(e => e.Name.LocalName == which);
+            System.Xml.Linq.XElement interval = moving == null ? null : moving.Elements().FirstOrDefault(e => e.Name.LocalName == "interval");
+            return interval == null ? null : interval.Value;
         }
 
         // N-studio-anchor-range-01. An anchor in int range but far outside its frame (the cold review's 1000000000,8)
