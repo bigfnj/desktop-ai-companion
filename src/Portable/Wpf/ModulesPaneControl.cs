@@ -1634,14 +1634,12 @@ namespace DesktopAICompanion.Wpf
                                 if (stagedHere == null) return;   // the pane went away during the download
                                 // CHECKED AGAIN AFTER THE DOWNLOAD (round 3, the review's fifth point): the run took only modules
                                 // with no uninstall waiting, so it reviewed none, and its publication refuses over any uninstall
-                                // confirmed since, in another copy of the app too, rather than cancelling it.
-                                string partial = Publish(folder, stagedHere, null);
+                                // confirmed since, in another copy of the app too, rather than cancelling it. Reviewing none, it
+                                // never gets Publish's partial result (N-modules-updateall-partial-dead-01): with no reviewed
+                                // revision any uninstall line refuses the publication above, before the only place that builds
+                                // UninstallStillWaitsException, so the "is staged, but" branch here could not be reached.
+                                Publish(folder, stagedHere, null);
                                 stagedHere = null;   // published: the next launch owns it now
-                                if (partial != null)
-                                {
-                                    lines[toFetch[n]] = "✗ " + module.Name + " v" + module.Version + " is staged, but " + partial;
-                                    continue;
-                                }
                                 staged.Add(folder);
                                 lines[toFetch[n]] = "✓ " + module.Name + " v" + module.Version + " is ready to apply.";
                             }

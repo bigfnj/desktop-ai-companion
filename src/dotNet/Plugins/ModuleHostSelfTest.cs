@@ -225,6 +225,10 @@ namespace DesktopAICompanion.Plugins
                 ok &= LongStagingPathsOpen(sb, scratch);
                 ok &= LongRemovalPathsOpen(sb, scratch);
                 ok &= ShortFolderSpellings(sb);
+                // ---- marathon-1201 lane modfix-1207 ----
+                ok &= ConsentPromisesNoUpdate(sb);
+                ok &= UpdateFailureNamesTheUpdate(sb);
+                ok &= EmptyStageIsTold(sb);
             }
             catch (Exception ex) { ok = false; sb.AppendLine("EXC: " + ex.GetType().Name + ": " + ex.Message); }
             finally
@@ -6604,6 +6608,158 @@ namespace DesktopAICompanion.Plugins
             });
             ok &= Check(sb, "longpath-removal: the uninstall removes a module under a modules folder itself past 260 characters (" + deepRemoval +
                 (deepReported.Count != 0 ? "; " + string.Join(" / ", deepReported) : "") + ")", deepRemoval == "true");
+            return ok;
+        }
+
+        // ==== marathon-1201 lane modfix-1207 (N-modules-* entries filed by audit-1207) ====
+
+        /// <summary>
+        /// N-modules-consent-update-assurance-01: both consent questions ended the sentence about names this app cannot name
+        /// with "updating the app names it" (or "them"), though the builders know only a count, and the catalog can name a flag
+        /// before any released host defines it. One and two unknown names, in the update and the reinstall question (the four
+        /// combinations): the count and the "cannot say what" warning stay, and no sentence promises what updating does.
+        /// </summary>
+        private static bool ConsentPromisesNoUpdate(StringBuilder sb)
+        {
+            bool ok = true;
+            Func<string, bool> promises = text =>
+                text.IndexOf("updating the app", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("update the app", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.Contains(" names it") || text.Contains(" names them");
+            string update1 = ModulePermissionConsent.PromptText("X", "2", ModulePermissions.None, 1);
+            string update2 = ModulePermissionConsent.PromptText("X", "2", ModulePermissions.None, 2);
+            string reinstall1 = ModulePermissionConsent.ReinstallPromptText("X", "2", ModulePermissions.None, 1);
+            string reinstall2 = ModulePermissionConsent.ReinstallPromptText("X", "2", ModulePermissions.None, 2);
+            ok &= Check(sb, "modfix-consent: the update question counts the names it cannot name, says it cannot tell what they allow, and promises nothing about updating the app (one and two names; promises " +
+                promises(update1) + "," + promises(update2) + ")",
+                update1.Contains("    1 permission this version of the app cannot name") &&
+                update1.Contains("This version of the app cannot say what the one it cannot name allows") &&
+                update2.Contains("    2 permissions this version of the app cannot name") &&
+                update2.Contains("This version of the app cannot say what the ones it cannot name allow") &&
+                !promises(update1) && !promises(update2) &&
+                update1.EndsWith("Update anyway?", StringComparison.Ordinal) && update2.EndsWith("Update anyway?", StringComparison.Ordinal));
+            ok &= Check(sb, "modfix-consent: the reinstall question counts the names it cannot name, says it cannot tell what they allow, and promises nothing about updating the app (one and two names; promises " +
+                promises(reinstall1) + "," + promises(reinstall2) + ")",
+                reinstall1.Contains("    1 permission this version of the app cannot name") &&
+                reinstall1.Contains("This version of the app cannot say what the one it cannot name allows") &&
+                reinstall2.Contains("    2 permissions this version of the app cannot name") &&
+                reinstall2.Contains("This version of the app cannot say what the ones it cannot name allow") &&
+                !promises(reinstall1) && !promises(reinstall2) &&
+                reinstall1.EndsWith("Reinstall?", StringComparison.Ordinal) && reinstall2.EndsWith("Reinstall?", StringComparison.Ordinal));
+            return ok;
+        }
+
+        /// <summary>
+        /// N-modules-update-failure-uninstall-wording-01: a swap failing with a Windows error other than 2, 3, 5, 32 or 33 was
+        /// told on the update's row in the removal formatter's words, "Windows could not verify or finish the uninstall". The
+        /// consumer's "swap-in" fault seam throws Win32Exception(21) (ERROR_NOT_READY) and, on a second module, 53 (a network
+        /// path): each row notice names the update and its error and never "uninstall". CONTROL: the removal formatter, the
+        /// words a failed uninstall's row gets, still names the uninstall for the same 21.
+        /// </summary>
+        private static bool UpdateFailureNamesTheUpdate(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("modfix-swapword");
+            bool ok = true;
+            try
+            {
+                string modulesRoot = Path.Combine(root, "modules"), stagingRoot = Path.Combine(root, "staging");
+                var notices = new List<string>();
+                foreach (int code in new[] { 21, 53 })
+                {
+                    string id = "native" + code;
+                    string marker = Path.Combine(root, "marker" + code + ".txt");
+                    string install = StageSwapFixture(modulesRoot, stagingRoot, marker, id);
+                    var reports = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    int thrown = 0;
+                    PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, null, (folder, text) => reports[folder] = text,
+                        delegate (string at)
+                        {
+                            if (at != "swap-in") return null;
+                            thrown++;
+                            return new System.ComponentModel.Win32Exception(code);
+                        });
+                    string message;
+                    reports.TryGetValue(id, out message);
+                    bool good = thrown == 1 && reports.Count == 1 && message != null &&
+                        message.StartsWith("The update staged for " + id + " could not be applied at this start: ", StringComparison.Ordinal) &&
+                        message.Contains("with the update (error " + code + ")") &&
+                        message.IndexOf("uninstall", StringComparison.OrdinalIgnoreCase) < 0 &&
+                        message.EndsWith(" It stays staged, and the next start tries again.", StringComparison.Ordinal) &&
+                        ReadOr(Path.Combine(install, id + ".dll")) == "old";
+                    notices.Add(code + (good ? " ok" : " wrong (fault hit " + thrown + "): " + (message ?? "no report")));
+                }
+                ok &= Check(sb, "modfix-swapword: a swap failing with Windows error 21 or 53 is told on the row as the update's failure, with its error, never as an uninstall (" +
+                    string.Join("; ", notices) + ")", notices.Count == 2 && notices.TrueForAll(n => n.EndsWith(" ok", StringComparison.Ordinal)));
+                string removal = PendingModuleRemovals.FailureReason(new System.ComponentModel.Win32Exception(21));
+                ok &= Check(sb, "modfix-swapword: CONTROL a removal failing with Windows error 21 still names the uninstall (" + removal + ")",
+                    removal.Contains("finish the uninstall (error 21)"));
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (modfix swap wording): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
+            return ok;
+        }
+
+        /// <summary>
+        /// N-modules-empty-stage-notice-01: a marked staged update for an installed module whose folder holds no file was
+        /// deleted with a log line only, while the sibling with files but no module DLL tells the row. ProcessPending with a
+        /// reporter: the installed copy is kept, the folder and the marker go, and exactly one notice, under the module's own
+        /// folder key, says the download could not be used and was discarded. CONTROL: an update for a module no longer
+        /// installed is still discarded with no notice.
+        /// </summary>
+        private static bool EmptyStageIsTold(StringBuilder sb)
+        {
+            string root = SelfTestScratch.Create("modfix-emptystage");
+            bool ok = true;
+            try
+            {
+                string modulesRoot = Path.Combine(root, "modules"), stagingRoot = Path.Combine(root, "staging");
+                string marker = Path.Combine(root, "pending-module-updates.txt");
+                string installed = Directory.CreateDirectory(Path.Combine(modulesRoot, "hollow")).FullName;
+                File.WriteAllText(Path.Combine(installed, "hollow.dll"), "old");
+                string staged = PendingModuleUpdates.PrepareStagingDirectory("hollow", stagingRoot);
+                Directory.CreateDirectory(Path.Combine(staged, "only-a-folder"));
+                PendingModuleUpdates.MarkForUpdate("hollow", marker);
+                var reported = new List<KeyValuePair<string, string>>();
+                PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, null,
+                    (folder, message) => reported.Add(new KeyValuePair<string, string>(folder, message)));
+                string got = "dll " + ReadOr(Path.Combine(installed, "hollow.dll")) + ", staged " + (Directory.Exists(staged) ? "kept" : "gone") +
+                             ", marker " + (File.Exists(marker) ? "kept" : "gone") + ", reported " + reported.Count +
+                             (reported.Count > 0 ? " [" + reported[0].Key + ": " + reported[0].Value + "]" : "");
+                ok &= Check(sb, "modfix-emptystage: an empty staged update for an installed module is discarded with exactly one notice on its row (" + got + ")",
+                    reported.Count == 1 && reported[0].Key == "hollow" &&
+                    reported[0].Value.StartsWith("The update downloaded for hollow held no files", StringComparison.Ordinal) &&
+                    reported[0].Value.Contains("it was discarded and the installed copy kept") &&
+                    ReadOr(Path.Combine(installed, "hollow.dll")) == "old" && !Directory.Exists(staged) && !File.Exists(marker));
+
+                string orphan = PendingModuleUpdates.PrepareStagingDirectory("departed", stagingRoot);
+                File.WriteAllText(Path.Combine(orphan, "departed.dll"), "new");
+                PendingModuleUpdates.MarkForUpdate("departed", marker);
+                var orphanReports = new List<string>();
+                PendingModuleUpdates.ProcessPending(modulesRoot, stagingRoot, marker, null, (folder, text) => orphanReports.Add(folder));
+                ok &= Check(sb, "modfix-emptystage: CONTROL an update for a module no longer installed is discarded with no notice (reported " +
+                    orphanReports.Count + ")",
+                    orphanReports.Count == 0 && !Directory.Exists(orphan) && !Directory.Exists(Path.Combine(modulesRoot, "departed")) && !File.Exists(marker));
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                sb.AppendLine("EXC (modfix empty stage): " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                string releaseDetail;
+                if (!SelfTestScratch.TryRelease(root, out releaseDetail))
+                    sb.AppendLine("NOTE: scratch left for the next sweep (" + releaseDetail + ")");
+            }
             return ok;
         }
 

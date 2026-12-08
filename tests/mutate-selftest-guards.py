@@ -978,10 +978,14 @@ CASES = (
      "does not load a folder whose removal is pending"),
 
     # F353: the discarded payload stays on disk again.
+    # Re-anchored by modfix-1207 (N-modules-empty-stage-notice-01): the not-installed discard and the empty-payload discard
+    # are two branches now, each with its own delete, so the anchor takes the not-installed branch's log line with it.
     ("a discarded update leaves its staging folder behind again",
      os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleUpdates.cs"),
-     b"                directories.DeleteIfPresent(staged);\n",
-     b"                if (installed) directories.DeleteIfPresent(staged);\n",
+     b"                directories.DeleteIfPresent(staged);\n"
+     b"                log?.Invoke(\"module '\" + id + \"' is no longer installed; discarded its update\");\n",
+     b"                if (installed) directories.DeleteIfPresent(staged);\n"
+     b"                log?.Invoke(\"module '\" + id + \"' is no longer installed; discarded its update\");\n",
      HOST_CSPROJ, HOST_DLL,
      "--module-host-selftest", "dp-module-host-selftest.txt",
      "a discarded payload's staging folder is removed"),
@@ -38636,8 +38640,10 @@ CASES += (
     # module's transfer began.
     ("w2-hostmods r3: Update all cancels an uninstall confirmed while it downloaded",
      W2_PANE,
-     b"                                string partial = Publish(folder, stagedHere, null);\n",
-     b"                                string partial = Publish(folder, stagedHere, RemovalRevisionNow(folder));\n",
+     # Re-anchored by modfix-1207 (N-modules-updateall-partial-dead-01): the batch's unreachable partial branch is gone, so
+     # the call no longer assigns a result.
+     b"                                Publish(folder, stagedHere, null);\n",
+     b"                                Publish(folder, stagedHere, RemovalRevisionNow(folder));\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      ("update-all-uninstall-since: Update all leaves a module whose uninstall was confirmed while it downloaded",
       "update-all-before-transfer: Update all's refusal over an uninstall confirmed before that module's transfer says only that it does not match")),
@@ -41800,6 +41806,36 @@ CASES += (
      b'            if (bSheepRemoved) BeginFarewell(sheep);\n',
      b'            if (bSheepRemoved) { BeginFarewell(sheep); if (!sheep.IsDisposed) sheeps[iSheeps++] = sheep; }\n',
      HOST_CSPROJ, HOST_DLL, "--pet-roster-selftest", "dp-pet-roster-selftest.txt", "C20_FAREWELL_OWNER"),
+)
+
+# marathon-1201 lane modfix (2026-12-08): the N-modules-* entries audit-1207 filed against the module host and the Modules
+# pane. Named "modfix-1207: ..." so one --only="modfix-1207: " run covers the lane. Each row puts back exactly one defect.
+MODFIX_CONSENT = os.path.join(REPO, "src", "dotNet", "Plugins", "ModulePermissionConsent.cs")
+CASES += (
+    # N-modules-consent-update-assurance-01: the promise about updating the app comes back, singular and plural.
+    ("modfix-1207: N-modules-consent-update-assurance-01: both consent questions promise that updating the app names the unknown permissions",
+     MODFIX_CONSENT,
+     b'                            : "") +\n'
+     b'                        ". ";\n',
+     b'                            : "") +\n'
+     b'                        "; updating the app names " + (unknown == 1 ? "it" : "them") + ". ";\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("modfix-consent: the update question counts the names it cannot name",
+      "modfix-consent: the reinstall question counts the names it cannot name")),
+    # N-modules-update-failure-uninstall-wording-01: the removal formatter is the update's fallback again.
+    ("modfix-1207: N-modules-update-failure-uninstall-wording-01: an update swap failing with another Windows error is told as an uninstall",
+     PENDING_UPDATES,
+     b'            return "Windows could not verify or finish replacing the module\'s folder with the update (error " + code + "). Check that the module folder is accessible and restart to retry.";\n',
+     b'            return PendingModuleRemovals.FailureReason(ex);\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "modfix-swapword: a swap failing with Windows error 21 or 53 is told on the row as the update's failure"),
+    # N-modules-empty-stage-notice-01: the empty payload goes with a log line only again.
+    ("modfix-1207: N-modules-empty-stage-notice-01: an empty staged update for an installed module is discarded with no notice",
+     PENDING_UPDATES,
+     b'                Report(reportFailure, id, "The update downloaded for " + id + " held no files when this start went to apply it, so it could not be used: it was discarded and the installed copy kept. Update it again from the catalog.");\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "modfix-emptystage: an empty staged update for an installed module is discarded with exactly one notice on its row"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
