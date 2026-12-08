@@ -31,15 +31,15 @@ namespace DesktopAICompanion
             ok &= ExitCase(report, "C31 session end inside a pumping constructor sends no queued startup notice", details => EarlySessionEndBalloon(true, details));
             ok &= ExitCase(report, "C31 WITNESS a queued startup notice made ready inside the constructor sends once", details => EarlySessionEndBalloon(false, details));
             // N-hostrt-b-guard-followups-01 F11(c): both session-end sources, in each order. The case's own label holds the run
-            // (no exception from either source or the driver, the loop ended before its deadline); the Settings close counted
+            // (no exception from either source or the driver, the loop returned without its guard timer firing); the Settings close counted
             // before the fixture's cleanup and each source's deliveries are labels of their own, folded in below. What the fake
             // icon cannot show (a native tray removal) is in the INFO line, as a limit. F11(d): an observation, recorded as INFO.
             var watcherFirstCounts = new bool[1];
-            ok &= ExitCase(report, "F11c watcher first: both sources driven under the main loop, no exception escaped, the loop ended before its deadline",
+            ok &= ExitCase(report, "F11c watcher first: both sources driven under the main loop, no exception escaped, the loop returned without its guard timer firing",
                 details => BothSessionEndSources(true, details, watcherFirstCounts));
             ok &= watcherFirstCounts[0];
             var systemEventsFirstCounts = new bool[1];
-            ok &= ExitCase(report, "F11c SystemEvents first: both sources driven under the main loop, no exception escaped, the loop ended before its deadline",
+            ok &= ExitCase(report, "F11c SystemEvents first: both sources driven under the main loop, no exception escaped, the loop returned without its guard timer firing",
                 details => BothSessionEndSources(false, details, systemEventsFirstCounts));
             ok &= systemEventsFirstCounts[0];
             ok &= ExitCase(report, "F11d an exit still posted after construction is delivered by the main loop", details => PendingExitAfterConstruction(details));
@@ -321,7 +321,7 @@ namespace DesktopAICompanion
             bool sources = watcherFirst
                 ? TrayAssert(report, order + "the watcher delivered once and SystemEvents' later delivery was suppressed (AppLifetime's window was gone)",
                     firstSource == "watcher" && watcherDeliveries == 1 && systemEventsDeliveries == 0)
-                : TrayAssert(report, order + "SystemEvents delivered once, on its owner thread, before the watcher",
+                : TrayAssert(report, order + "SystemEvents delivered first and exactly once",
                     firstSource == "SystemEvents" && systemEventsDeliveries == 1);
             counted[0] = closedOnce && sources;
             // The notices after exit and the icon's Dispose are recorded, not asserted: the early-stop cases above own the tray's

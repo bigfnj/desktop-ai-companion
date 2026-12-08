@@ -41675,7 +41675,7 @@ CASES += (
      b'            IDisposable lease = acquireSlot(root);\n            waitForReplaced();\n',
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      # Re-anchored by followup-1208 (DECISIONS 682 (3)(d)): the label now claims only what the fixture observes.
-     "slot-order: a replacement whose wait reported its stand-in predecessor's exit then took slot 1"),
+     "slot-order: a replacement whose wait reported its stand-in predecessor's exit and took slot 1"),
     # N-petload-localxml-notice-01: the text and the record are separate checks, so each mutant fails only its own.
     ("hostlife-1207: N-petload-localxml-notice-01: a localxml= file that cannot run is announced as the selected pet",
      HOSTLIFE_STARTUP,
@@ -41794,7 +41794,7 @@ CASES += (
      b"                else sessionEnd();\n",
      b"                else { }\n",
      HOST_CSPROJ, HOST_DLL, "--startup-exit-selftest", "dp-startup-exit-selftest.txt",
-     "F11c SystemEvents first: SystemEvents delivered once, on its owner thread, before the watcher"),
+     "F11c SystemEvents first: SystemEvents delivered first and exactly once"),
     # F11(c), the run labels: a session end that never ends the main loop. Each loop runs to its guard timer instead. A
     # documented six-label owner: watcher first, AppLifetime's window stays up, so SystemEvents delivers too (the suppression
     # label); both C24 cases and F11d end on their guard timers the same way.
@@ -41803,8 +41803,8 @@ CASES += (
      b"            finally { try { Application.Exit(); } catch { } }\n",
      b"            finally { }\n",
      HOST_CSPROJ, HOST_DLL, "--startup-exit-selftest", "dp-startup-exit-selftest.txt",
-     ("F11c watcher first: both sources driven under the main loop, no exception escaped, the loop ended before its deadline",
-      "F11c SystemEvents first: both sources driven under the main loop, no exception escaped, the loop ended before its deadline",
+     ("F11c watcher first: both sources driven under the main loop, no exception escaped, the loop returned without its guard timer firing",
+      "F11c SystemEvents first: both sources driven under the main loop, no exception escaped, the loop returned without its guard timer firing",
       "F11c watcher first: the watcher delivered once and SystemEvents' later delivery was suppressed (AppLifetime's window was gone)",
       "C24 tray session end closes Settings before exit",
       "C24 SystemEvents closes About on its UI thread before exit",
