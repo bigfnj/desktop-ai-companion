@@ -1999,6 +1999,40 @@ namespace DesktopAICompanion.Plugins
             return ok;
         }
 
+        private static bool CreateFixtureJunction(StringBuilder sb, string link, string target)
+        {
+            // cmd needs a short working directory. Keep the absolute paths out of its command text.
+            var start = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                "/d /v:off /c mklink /J \"%DP_FIXTURE_LINK%\" \"%DP_FIXTURE_TARGET%\"")
+            {
+                WorkingDirectory = Environment.SystemDirectory,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            start.Environment["DP_FIXTURE_LINK"] = DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(link);
+            start.Environment["DP_FIXTURE_TARGET"] = DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(target);
+
+            System.Diagnostics.Process process;
+            try { process = System.Diagnostics.Process.Start(start); }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                sb.AppendLine("  Could not start cmd.exe for the test junction (Win32 " + ex.NativeErrorCode + "): " + ex.Message);
+                return false;
+            }
+            using (process)
+            {
+                if (!process.WaitForExit(5000))
+                {
+                    process.Kill();
+                    process.WaitForExit();
+                    throw new IOException("Timed out creating the test junction.");
+                }
+                if (process.ExitCode == 0) return true;
+                sb.AppendLine("  mklink exited with code " + process.ExitCode + " for " + link);
+                return false;
+            }
+        }
+
         private static bool UpdatePathBoundaries(StringBuilder sb, string scratch)
         {
             string test = Directory.CreateDirectory(Path.Combine(scratch, "update-boundaries")).FullName;
@@ -2016,17 +2050,11 @@ namespace DesktopAICompanion.Plugins
             {
                 foreach (string alias in aliases)
                 {
-                    // All command operands are fixed fixture names. The scratch path is only the working directory.
-                    var start = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
-                        "/d /c mklink /J " + alias + " outside")
-                    { WorkingDirectory = test, UseShellExecute = false, CreateNoWindow = true };
-                    using (var process = System.Diagnostics.Process.Start(start))
-                    {
-                        if (!process.WaitForExit(5000)) { process.Kill(); process.WaitForExit(); throw new IOException("Timed out creating the test junction."); }
-                        if (process.ExitCode != 0) throw new IOException("Could not create the test junction.");
-                    }
-                    links.Add(Path.Combine(test, alias));
+                    string link = Path.Combine(test, alias);
+                    if (!CreateFixtureJunction(sb, link, outside)) break;
+                    links.Add(link);
                 }
+                if (!Check(sb, "UPDATE_JUNCTION_FIXTURE_CREATED", links.Count == aliases.Length)) return false;
 
                 if (!UpdateBoundaryDecisions(sb, modules, links[0], keep)) return false;
                 bool badNamesRefused = true;
@@ -3985,22 +4013,7 @@ namespace DesktopAICompanion.Plugins
             string sentinel = Path.Combine(outside, "keep.txt");
             File.WriteAllText(sentinel, "keep");
             string link = Path.Combine(root, "linked");
-            // Both operands are fixed relative paths. The scratch path never enters the command text.
-            var start = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
-                @"/d /c mklink /J modules\linked outside")
-            {
-                WorkingDirectory = test, UseShellExecute = false, CreateNoWindow = true
-            };
-            using (var process = System.Diagnostics.Process.Start(start))
-            {
-                if (!process.WaitForExit(5000))
-                {
-                    process.Kill();
-                    process.WaitForExit();
-                    throw new IOException("Timed out creating the test junction.");
-                }
-                if (process.ExitCode != 0) throw new IOException("Could not create the test junction.");
-            }
+            if (!Check(sb, "REMOVAL_JUNCTION_FIXTURE_CREATED", CreateFixtureJunction(sb, link, outside))) return false;
             try
             {
                 bool rejectsLink(bool forRemoval)
