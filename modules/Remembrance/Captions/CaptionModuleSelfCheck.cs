@@ -61,8 +61,84 @@ namespace DesktopAICompanion.RemembranceModule
             return CaptionRead.Showing(lines, "fake");
         }
 
+        // Drive the real tick and recording-stop caption paths without initializing a recorder or starting a UI timer.
+        internal static void SelfCheckCaptionGapReasons(Action<string, bool> check)
+        {
+            string scratch = Directory.CreateTempSubdirectory("remembrance-gap-").FullName;
+            try
+            {
+                var layout = CaptionRead.Unreadable(CaptionRead.LayoutWhy, "");
+                var ambiguous = CaptionRead.Unreadable(CaptionRead.AmbiguousWhy, "");
+                var source = new FakeCaptionSource().Then(layout, layout, layout, ambiguous, ambiguous, ambiguous);
+                TimeSpan clock = TimeSpan.Zero;
+                var paths = new CapturePaths { Captions = Path.Combine(scratch, "recording.captions.txt"), StartedAt = DateTimeOffset.UnixEpoch };
+                var session = new CaptionSession { Paths = paths, Elapsed = () => clock };
+                var module = new RemembranceModule
+                {
+                    _host = new QuestionsHost(), _pane = new OptionsPane(), _captions = session,
+                    CaptionSourceForDiagnostics = source, CaptionClockForDiagnostics = session.Elapsed,
+                    CaptionRunForDiagnostics = read => { read(); return Task.CompletedTask; }
+                };
+                void Tick(int second)
+                {
+                    clock = TimeSpan.FromSeconds(second);
+                    module.CaptionTick().GetAwaiter().GetResult();
+                }
+
+                Tick(1);
+                Tick(2);
+                Tick(3);
+                int refreshes = 0;
+                void OnRefresh() => refreshes++;
+                module._pane.InfoChanged += OnRefresh;
+                Tick(4);
+                int changeRefreshes = refreshes;
+                int gaps = session.Log.GapCount, version = session.Log.Version;
+                Tick(5);
+                Tick(6);
+                module._pane.InfoChanged -= OnRefresh;
+                bool repeatsUnchanged = gaps > 0 && session.Log.GapCount == gaps && session.Log.Version == version;
+                clock = TimeSpan.FromSeconds(7);
+                module.FinishCaptions(module.FreezeCaptions(), null);
+                string[] saved = File.ReadAllLines(paths.Captions);
+
+                // Check reason coverage separately from coalescing. Adjacent fragments with the right cause still
+                // cover the right times; the identical-reads assertion below detects the extra boundaries.
+                bool Covers(string why, int first, int last)
+                {
+                    string suffix = "] Gap: " + why + ".";
+                    string cursor = CaptionLog.Stamp(TimeSpan.FromSeconds(first));
+                    foreach (string line in saved.Where(line => line.EndsWith(suffix, StringComparison.Ordinal)))
+                    {
+                        string prefix = "[" + cursor + " to ";
+                        if (!line.StartsWith(prefix, StringComparison.Ordinal)) return false;
+                        cursor = line.Substring(prefix.Length, line.Length - prefix.Length - suffix.Length);
+                    }
+                    return cursor == CaptionLog.Stamp(TimeSpan.FromSeconds(last));
+                }
+
+                // A reason can also change before the third unreadable observation confirms the gap.
+                var pending = new CaptionLog();
+                pending.Apply(layout, TimeSpan.FromSeconds(1), true);
+                pending.Apply(ambiguous, TimeSpan.FromSeconds(2), true);
+                pending.Apply(ambiguous, TimeSpan.FromSeconds(3), true);
+                var history = pending.Entries;
+                string layoutReason = CaptionLog.GapReason(CaptionState.NotReadable, CaptionRead.LayoutWhy);
+                string ambiguousReason = CaptionLog.GapReason(CaptionState.NotReadable, CaptionRead.AmbiguousWhy);
+                check("CAPTION_GAP_REASON_SPANS", source.Reads == 6 && Covers(layoutReason, 1, 4) && Covers(ambiguousReason, 4, 7) &&
+                    saved.Any(line => line.EndsWith("Reading ended when the recording stopped, at 00:00:07.", StringComparison.Ordinal)) &&
+                    pending.StateSince == TimeSpan.FromSeconds(1) && history.Count == 2 &&
+                    history[0].At == TimeSpan.FromSeconds(1) && history[0].Until == TimeSpan.FromSeconds(2) && history[0].Why == CaptionRead.LayoutWhy &&
+                    history[1].At == TimeSpan.FromSeconds(2) && history[1].Why == CaptionRead.AmbiguousWhy);
+                check("CAPTION_GAP_REASON_REFRESH", changeRefreshes == 1 && refreshes == 1);
+                check("CAPTION_GAP_IDENTICAL_READS", repeatsUnchanged);
+            }
+            finally { Directory.Delete(scratch, true); }
+        }
+
         internal static void SelfCheckCaptionsInModule(Action<string, bool> check)
         {
+            SelfCheckCaptionGapReasons(check);
             string scratch = Path.Combine(Path.GetTempPath(), "dp-remembrance-captions-module-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             SynchronizationContext previous = SynchronizationContext.Current;
             var ui = new RecorderSelfCheck.QueueSynchronizationContext();

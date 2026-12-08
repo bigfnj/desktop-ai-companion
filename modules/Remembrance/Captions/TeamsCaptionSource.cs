@@ -29,7 +29,7 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
     /// several profiles counts once, and only when every one of them parses it to the same lines, the same items (by
     /// RuntimeId) with the same speaker and text in the same order; otherwise it is ambiguous too.
     ///
-    /// BETWEEN SEARCHES, for at most one locate interval, the held region alone is re-read, and only while Teams' windows,
+    /// BETWEEN SEARCHES the held region alone is re-read, and only while Teams' windows,
     /// as this read found them, are the ones the search looked in. Every read asks each Teams window for its RuntimeId; a
     /// window gone, a window added, or a RuntimeId that cannot be read or is empty means a full search at once, and the
     /// search drops the held region and anything else the last search established. With the same windows, the held read is
@@ -38,9 +38,9 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
     /// container by. A region that no longer matches is treated as gone and a full search runs at once; its lines are not
     /// returned, though the cache request has already brought its descendants' Names into this process. With no region
     /// held and the same windows, a read inside the interval says again what the last search established (none showing,
-    /// ambiguous, a failure) and fetches nothing from any region. A second matching region that appears inside an
-    /// unchanged set of Teams windows is found at the next search, within one locate interval (5 s), and until then the
-    /// held region's lines are still returned.
+    /// ambiguous, a failure) and fetches nothing from any region. With unchanged windows and the default interval,
+    /// a periodic search is due five seconds after the previous search began. A second matching region is found at
+    /// the next search, which can be postponed if no read is available when the search is due.
     ///
     /// A READ THAT THROWS (any read: taking the window list, reading the windows' identity, a search or a held read) is
     /// "not readable" with the exception's type, and so is every read after it that finds the same windows, until the next
@@ -65,9 +65,9 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
     {
         /// <summary>The process new Teams runs as.</summary>
         internal const string TeamsProcessName = "ms-teams";
-        /// <summary>How long what a search established (the region it holds, none, ambiguous, a failure) stands while Teams'
-        /// windows stay the same: the whole search runs again once it is up, and at once when the windows change. Not
-        /// shorter, because the search walks a large tree.</summary>
+        /// <summary>Time from the start of one search until another periodic search is due when Teams' windows stay
+        /// the same. Walking a large tree on every read would be costly. A read that observes changed windows searches
+        /// immediately.</summary>
         internal static readonly TimeSpan LocateEvery = TimeSpan.FromSeconds(5);
 
         /// <summary>
@@ -219,10 +219,11 @@ namespace DesktopAICompanion.RemembranceModule.CaptionReader
                 bool due = !_lastLocate.HasValue || Now() - _lastLocate.Value >= _locateEvery;
                 if (_held != null)
                 {
-                    // THE WHOLE SEARCH RUNS AGAIN ONCE A LOCATE INTERVAL, even while a region is held and has lines: a second
-                    // region that appeared since inside the same windows (a panel a profile also matches) is found within
-                    // one interval, and the read turns ambiguous rather than going on with the first. The same search is
-                    // what CONFIRMS AN EMPTY REGION: a provider may keep answering for an element taken out of its window,
+                    // With the same windows, the periodic search becomes due one interval after the previous search began
+                    // (five seconds by default). The next available read then searches even while a region still has lines.
+                    // A delayed read can postpone discovery of a second matching region. A change in the windows above or
+                    // loss of the held region below can trigger an earlier search. The same search confirms an empty region:
+                    // a provider may keep answering for an element taken out of its window,
                     // with no children rather than an error (WPF does: measured on the self-test's synthetic window), and a
                     // closed captions pane would then read as captions on with nobody talking, for the rest of the meeting.
                     // Between searches the held region alone is read, and its lines are returned only while it is still its

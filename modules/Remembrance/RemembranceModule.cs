@@ -96,18 +96,19 @@ namespace DesktopAICompanion.RemembranceModule
                                  //        captions found or as a layout Remembrance does not know, and the recording
                                  //        then follows your usual transcription settings. Each caption is read as the
                                  //        speaker's name, then the words; that order is a hypothesis from one sample
-                                 //        until it is checked in a real meeting, so the two may appear swapped. While
-                                 //        it reads, Remembrance searches Teams' windows for the captions about every 5
-                                 //        seconds, and at once when those windows change, and it reads captions only
-                                 //        when a search finds exactly one place that matches: when more than one place
+                                 //        until it is checked in a real meeting, so the two may appear swapped.
+                                 //        Remembrance reads captions only when a search of Teams' windows finds
+                                 //        exactly one place that matches. When more than one place
                                  //        looks like captions, or the layouts that found one place read it differently,
                                  //        it reads none of them and says so in words on the Captions row, the Status
                                  //        line and in the captions file. Between searches it re-reads only the place
                                  //        the last search found, and only while Teams' windows are the ones that search
                                  //        looked in and that place still matches the layout's description of the
-                                 //        captions area; otherwise it searches again at once. A second matching place
-                                 //        that appears while the windows stay the same is noticed at the next search,
-                                 //        within 5 seconds; until then the first place is still read. The script that
+                                 //        captions area. A read that finds changed windows or loses that place
+                                 //        searches again immediately. With the same windows, the next periodic
+                                 //        search is due five seconds after the previous search began. It runs on
+                                 //        the first available read at or after that point, so a delayed read can
+                                 //        postpone detection of a second matching place. The script that
                                  //        describes Teams' caption layout reads and reports the same properties as
                                  //        before; only its comments and the wording of its warning about sharing its
                                  //        output changed, and it is not part of the module download (the backlog

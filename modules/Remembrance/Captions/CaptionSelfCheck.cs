@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Threading;
 
 using DesktopAICompanion.RemembranceModule.CaptionReader;
 
@@ -42,11 +45,65 @@ namespace DesktopAICompanion.RemembranceModule
             {
                 try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); } catch { }
             }
+            RunWindowTimeout(check);
             RunReader(check);
             RunUniqueness(check);
             RunTeamsLayout(check);
             RunHeldRegion(check);
             RemembranceModule.SelfCheckCaptionsInModule(check);
+        }
+
+        internal static void RunWindowTimeout(Action<string, bool> check)
+        {
+            bool before = WindowTimeoutStopsWorker(duringShow: false);
+            bool during = WindowTimeoutStopsWorker(duringShow: true);
+            check("captions reader: timeouts before or during display release the worker and close an abandoned display", before && during);
+        }
+
+        private static bool WindowTimeoutStopsWorker(bool duringShow)
+        {
+            var parked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var showRequested = new TaskCompletionSource<Dispatcher>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bound = TimeSpan.FromSeconds(3);
+            bool parkedBeforeWait = false, resumed = false;
+            int closes = 0;
+            Thread closedOn = null;
+            Thread worker = null;
+            void HoldWorker()
+            {
+                parked.SetResult(true);
+                if (!release.Task.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+                resumed = true;
+            }
+            Action beforeOpen = duringShow ? null : (Action)HoldWorker;
+            try
+            {
+                using (var result = SyntheticCaptionsWindow.Open(TimeSpan.FromMilliseconds(25), beforeOpen, window =>
+                {
+                    showRequested.SetResult(Dispatcher.CurrentDispatcher);
+                    if (duringShow) HoldWorker();
+                }, window => { closedOn = Thread.CurrentThread; closes++; },
+                    () => { parkedBeforeWait = parked.Task.Wait(bound); }, out worker, out string failure))
+                {
+                    // Only a returned Open releases the parked worker. Join observes its own cleanup before ours can run.
+                    release.SetResult(true);
+                    bool exited = worker.Join(bound);
+                    return result == null && failure != null && failure.StartsWith("the window did not open within ", StringComparison.Ordinal) &&
+                        parkedBeforeWait && exited && resumed && showRequested.Task.IsCompleted == duringShow &&
+                        (duringShow ? closes == 1 && closedOn == worker : closes == 0);
+                }
+            }
+            finally
+            {
+                release.TrySetResult(true);
+                if (worker != null && worker.IsAlive)
+                {
+                    // The broken path pumps the actual dispatcher. Stop it even if Show is only reached after our bound.
+                    _ = showRequested.Task.ContinueWith(task => task.Result.BeginInvokeShutdown(DispatcherPriority.Send), TaskScheduler.Default);
+                    worker.Join(bound);
+                }
+            }
         }
 
         /// <summary>One read by <paramref name="source"/> on a pool thread, as the module makes it, bounded.</summary>

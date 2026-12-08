@@ -72,6 +72,8 @@ namespace DesktopAICompanion.RemembranceModule
         private CaptionState _pending = CaptionState.Starting;
         private TimeSpan _pendingSince;
         private int _pendingCount;
+        // Preserve the causes seen during the three unreadable reads that confirm a gap.
+        private readonly List<(TimeSpan At, string Why)> _pendingReasons = new();
         private Entry _openGap;
         private bool _off;
         private TimeSpan? _endedAt;
@@ -148,25 +150,33 @@ namespace DesktopAICompanion.RemembranceModule
             {
                 _pending = CaptionState.Starting;
                 _pendingCount = 0;
+                if (observed == CaptionState.NotReadable && _openGap.Why != LastWhy)
+                    Transition(observed, at, LastWhy);
                 return;
             }
             if (observed != _pending)
             {
+                _pendingReasons.Clear();
                 _pending = observed;
                 _pendingSince = at;
                 _pendingCount = 1;
             }
             else _pendingCount++;
+            if (observed == CaptionState.NotReadable && (_pendingReasons.Count == 0 || _pendingReasons[^1].Why != LastWhy))
+                _pendingReasons.Add((at, LastWhy));
             int needed = observed == CaptionState.NotReadable ? NotReadableReads : (observed == CaptionState.Stalled ? 1 : GapReads);
             if (_pendingCount >= needed)
             {
-                Transition(observed, _pendingSince);
+                if (observed == CaptionState.NotReadable)
+                    foreach (var reason in _pendingReasons) Transition(observed, reason.At, reason.Why);
+                else
+                    Transition(observed, _pendingSince);
                 _pending = CaptionState.Starting;
                 _pendingCount = 0;
             }
         }
 
-        private void Transition(CaptionState next, TimeSpan since)
+        private void Transition(CaptionState next, TimeSpan since, string why = "")
         {
             if (_openGap != null)
             {
@@ -176,11 +186,11 @@ namespace DesktopAICompanion.RemembranceModule
             }
             if (IsGap(next))
             {
-                _openGap = new Entry { Kind = EntryKind.Gap, At = since, Reason = next, Why = next == CaptionState.NotReadable ? LastWhy : "" };
+                _openGap = new Entry { Kind = EntryKind.Gap, At = since, Reason = next, Why = why };
                 _entries.Add(_openGap);
             }
+            if (_state != next) _stateSince = since;
             _state = next;
-            _stateSince = since;
             Version++;
         }
 

@@ -370,21 +370,24 @@ namespace DesktopAICompanion.RemembranceModule
         {
             CaptionState before, after;
             string why, profile;
+            bool reasonChanged;
             bool announce = false;
             lock (s.Lock)
             {
                 if (generation != Volatile.Read(ref _captionGeneration) || s.Frozen || s.Off) return;
                 s.StallApplied = false;
                 before = s.Log.State;
+                string previousWhy = s.Log.LastWhy;
                 TimeSpan now = s.Elapsed();
                 s.Log.Apply(read, now, teamsInCall);
                 after = s.Log.State;
+                why = s.Log.LastWhy;
+                reasonChanged = after == CaptionState.NotReadable && why != previousWhy;
                 WriteCaptionsWhenDue(s, now, after != before);
                 if (after == CaptionState.NotReadable && !s.Announced) { s.Announced = true; announce = true; }
-                why = s.Log.LastWhy;
                 profile = s.Log.LastProfile;
             }
-            if (after != before)
+            if (after != before || reasonChanged)
             {
                 Log("captions: " + CaptionLogPhrase(after, why, profile));
                 NotifyInfoChanged();

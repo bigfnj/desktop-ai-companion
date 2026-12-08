@@ -41753,6 +41753,33 @@ CASES += (
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None, "Same-pet startup notice episode: Saving a case-only ID edit repeated the same pet's delivered notice."),
 )
 
+CASES += (
+    ("rem-1208: a timed-out synthetic caption open leaves its worker dispatching",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "SyntheticCaptionsWindow.cs"),
+     b"if (!ready.Task.Wait(timeout) && ready.TrySetCanceled())",
+     b"if (!ready.Task.Wait(timeout))",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "captions reader: timeouts before or during display release the worker and close an abandoned display"),
+    ("rem-1208: an open caption gap keeps only its first cause",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "CaptionLog.cs"),
+     b"                if (observed == CaptionState.NotReadable && _openGap.Why != LastWhy)\n"
+     b"                    Transition(observed, at, LastWhy);\n",
+     b"",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "CAPTION_GAP_REASON_SPANS"),
+    ("rem-1208: the caption pane refreshes only when the state changes",
+     os.path.join(REPO, "modules", "Remembrance", "RemembranceModule.Captions.cs"),
+     b"            if (after != before || reasonChanged)\n", b"            if (after != before)\n",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "CAPTION_GAP_REASON_REFRESH"),
+    ("rem-1208: repeated identical caption reads open extra gaps",
+     os.path.join(REPO, "modules", "Remembrance", "Captions", "CaptionLog.cs"),
+     b"if (observed == CaptionState.NotReadable && _openGap.Why != LastWhy)",
+     b"if (observed == CaptionState.NotReadable)",
+     REMEMBRANCE_CSPROJ, REMEMBRANCE_DLL, "--module-selftest=remembrance", "dp-module-remembrance-selftest.txt",
+     "CAPTION_GAP_IDENTICAL_READS"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this

@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -105,58 +106,79 @@ namespace DesktopAICompanion.RemembranceModule
 
         private static SyntheticCaptionsWindow Open(bool several, bool teamsShape, out string failure)
         {
-            failure = null;
+            return Open(TimeSpan.FromSeconds(20), null, window => window.Show(several, teamsShape),
+                window => window._window?.Close(), null, out _, out failure);
+        }
+
+        // The timeout check gates the worker and substitutes nonvisual display and cleanup on the real STA.
+        internal static SyntheticCaptionsWindow Open(TimeSpan timeout, Action beforeOpen, Action<SyntheticCaptionsWindow> show,
+            Action<SyntheticCaptionsWindow> closeAbandoned, Action beforeWait, out Thread worker, out string failure)
+        {
             var made = new SyntheticCaptionsWindow();
-            var ready = new ManualResetEventSlim(false);
-            Exception error = null;
-            made._thread = new Thread(delegate()
+            var ready = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            worker = made._thread = new Thread(delegate()
             {
                 try
                 {
-                    made._list = new ListBox();
-                    AutomationProperties.SetAutomationId(made._list, ListId);
-                    VirtualizingPanel.SetIsVirtualizing(made._list, false);
-                    UIElement content = made._list;
-                    if (several)
-                    {
-                        made._regions = new StackPanel();
-                        if (!teamsShape) made._regions.Children.Add(made._list);
-                        content = made._regions;
-                    }
-                    made._window = new Window
-                    {
-                        Title = "Remembrance captions self-test",
-                        Width = 360,
-                        Height = 240,
-                        Left = -4000,
-                        Top = -4000,
-                        WindowStartupLocation = WindowStartupLocation.Manual,
-                        WindowStyle = WindowStyle.None,
-                        ShowActivated = false,
-                        ShowInTaskbar = false,
-                        Focusable = false,
-                        Content = content,
-                    };
-                    made._window.Show();
-                    made.Handle = new WindowInteropHelper(made._window).Handle;
+                    beforeOpen?.Invoke();
+                    if (ready.Task.IsCanceled) return;
+                    show(made);
                     made._dispatcher = Dispatcher.CurrentDispatcher;
+                    // Publish ownership before pumping. If timeout won during Show, this STA owns cleanup.
+                    if (ready.TrySetResult(null)) { Dispatcher.Run(); return; }
                 }
-                catch (Exception ex) { error = ex; }
-                finally { ready.Set(); }
-                if (error == null) Dispatcher.Run();
+                catch (Exception ex) { ready.TrySetResult(ex.GetType().Name); }
+                try { closeAbandoned(made); } catch (InvalidOperationException) { }
             });
-            made._thread.SetApartmentState(ApartmentState.STA);
-            made._thread.IsBackground = true;
-            made._thread.Start();
-            if (!ready.Wait(TimeSpan.FromSeconds(20))) { failure = "the window did not open within 20 s"; return null; }
-            if (error != null || made.Handle == IntPtr.Zero)
+            worker.SetApartmentState(ApartmentState.STA);
+            worker.IsBackground = true;
+            worker.Start();
+            beforeWait?.Invoke();
+            if (!ready.Task.Wait(timeout) && ready.TrySetCanceled())
             {
-                failure = error != null ? error.GetType().Name : "the window has no handle";
+                failure = "the window did not open within " + timeout.TotalSeconds + " s";
+                return null;
+            }
+            failure = ready.Task.Result;
+            if (failure != null) return null;
+            if (made.Handle == IntPtr.Zero)
+            {
+                failure = "the window has no handle";
                 made.Dispose();
                 return null;
             }
             made.Settle();
             return made;
+        }
+
+        private void Show(bool several, bool teamsShape)
+        {
+            _list = new ListBox();
+            AutomationProperties.SetAutomationId(_list, ListId);
+            VirtualizingPanel.SetIsVirtualizing(_list, false);
+            UIElement content = _list;
+            if (several)
+            {
+                _regions = new StackPanel();
+                if (!teamsShape) _regions.Children.Add(_list);
+                content = _regions;
+            }
+            _window = new Window
+            {
+                Title = "Remembrance captions self-test",
+                Width = 360,
+                Height = 240,
+                Left = -4000,
+                Top = -4000,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                WindowStyle = WindowStyle.None,
+                ShowActivated = false,
+                ShowInTaskbar = false,
+                Focusable = false,
+                Content = content,
+            };
+            _window.Show();
+            Handle = new WindowInteropHelper(_window).Handle;
         }
 
         /// <summary>The window as UI Automation sees it.</summary>
