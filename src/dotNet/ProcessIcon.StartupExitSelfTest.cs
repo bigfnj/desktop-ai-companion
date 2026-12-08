@@ -30,10 +30,18 @@ namespace DesktopAICompanion
             // N-startup-early-session-end-balloon-01, and its control: the same queued notice made ready the same way sends once.
             ok &= ExitCase(report, "C31 session end inside a pumping constructor sends no queued startup notice", details => EarlySessionEndBalloon(true, details));
             ok &= ExitCase(report, "C31 WITNESS a queued startup notice made ready inside the constructor sends once", details => EarlySessionEndBalloon(false, details));
-            // N-hostrt-b-guard-followups-01 F11(c) and F11(d): observations, recorded as INFO lines; each asserts only that the
-            // path stays harmless (no exception, one close, the loop ends, the tray is gone).
-            ok &= ExitCase(report, "F11c both session-end sources, watcher first, are harmless", details => BothSessionEndSources(true, details));
-            ok &= ExitCase(report, "F11c both session-end sources, SystemEvents first, are harmless", details => BothSessionEndSources(false, details));
+            // N-hostrt-b-guard-followups-01 F11(c): both session-end sources, in each order. The case's own label holds the run
+            // (no exception from either source or the driver, the loop ended before its deadline); the Settings close counted
+            // before the fixture's cleanup and each source's deliveries are labels of their own, folded in below. What the fake
+            // icon cannot show (a native tray removal) is in the INFO line, as a limit. F11(d): an observation, recorded as INFO.
+            var watcherFirstCounts = new bool[1];
+            ok &= ExitCase(report, "F11c watcher first: both sources driven under the main loop, no exception escaped, the loop ended before its deadline",
+                details => BothSessionEndSources(true, details, watcherFirstCounts));
+            ok &= watcherFirstCounts[0];
+            var systemEventsFirstCounts = new bool[1];
+            ok &= ExitCase(report, "F11c SystemEvents first: both sources driven under the main loop, no exception escaped, the loop ended before its deadline",
+                details => BothSessionEndSources(false, details, systemEventsFirstCounts));
+            ok &= systemEventsFirstCounts[0];
             ok &= ExitCase(report, "F11d an exit still posted after construction is delivered by the main loop", details => PendingExitAfterConstruction(details));
             WriteStartupExitMarker(report, ok);
             Console.Write(report.ToString());
@@ -214,24 +222,39 @@ namespace DesktopAICompanion
 
         // F11(c): TaskbarWatcher (WM_QUERYENDSESSION, posted to the UI thread) and AppLifetime (SystemEvents' SessionEnding,
         // raised here on its owner thread) each deliver a session end. Driven in both orders under the main loop with Settings
-        // open; the INFO line records what each did.
-        private static bool BothSessionEndSources(bool watcherFirst, StringBuilder report)
+        // open. Each source is driven once and its deliveries are counted on their own. The Settings close is counted when the
+        // loop returns, BEFORE the finally below can close the window itself: that fallback close only releases the fixture and
+        // is never counted. Limits, stated in the INFO line: the fake icon has no NotifyIcon, so no native tray removal
+        // (NIM_DELETE) is observed, only the managed Dispose the session end makes; a removal exception RequestSessionEndExit
+        // catches and logs is not counted; and this watcher is the fixture's own, so it outlives the icon's Dispose, which in
+        // the app destroys the icon's watcher with it (SystemEvents first, its later delivery is a fixture effect).
+        // counted[0] receives the two counted labels' verdict; the return value is the run's.
+        private static bool BothSessionEndSources(bool watcherFirst, StringBuilder report, bool[] counted)
         {
+            string order = watcherFirst ? "F11c watcher first: " : "F11c SystemEvents first: ";
             FieldInfo field = typeof(Wpf.OptionsShell).GetField("_openWindow", BindingFlags.NonPublic | BindingFlags.Static);
             if (field == null || field.GetValue(null) != null) throw new InvalidOperationException("Settings already open");
-            int deliveries = 0, sends = 0, closes = 0;
-            Exception thrown = null;
-            bool timedOut = false;
+            int watcherDeliveries = 0, systemEventsDeliveries = 0, sends = 0, closes = 0;
+            int closesAfterFirst = -1, closesBeforeCleanup = -1;
+            bool disposedAfterFirst = false, disposedBeforeCleanup = false, loopReturned = false, timedOut = false;
+            string firstSource = "none";
+            Exception watcherThrown = null, systemEventsThrown = null, driverThrown = null;
             using (var icon = new ProcessIcon(() => BalloonAvailability.Ready, (title, text, action) => { sends++; return true; }))
             {
-                MethodInvoker exit = delegate
+                using (var watcher = TaskbarWatcher.CreateMessageOnlyForSelfTest(icon.RequestOrderlyExit, delegate
                 {
-                    deliveries++;
+                    watcherDeliveries++;
+                    if (firstSource == "none") firstSource = "watcher";
                     try { icon.RequestSessionEndExit(); }
-                    catch (Exception ex) { thrown = ex; }
-                };
-                using (var watcher = TaskbarWatcher.CreateMessageOnlyForSelfTest(icon.RequestOrderlyExit, delegate { exit(); }))
-                using (var lifetime = new AppLifetime(exit))
+                    catch (Exception ex) { watcherThrown = ex; }
+                }))
+                using (var lifetime = new AppLifetime(delegate
+                {
+                    systemEventsDeliveries++;
+                    if (firstSource == "none") firstSource = "SystemEvents";
+                    try { icon.RequestSessionEndExit(); }
+                    catch (Exception ex) { systemEventsThrown = ex; }
+                }))
                 {
                     var window = new Wpf.OptionsWindow(new Wpf.ShellPane[0]) { ShowInTaskbar = false, ShowActivated = false };
                     window.Closed += delegate { closes++; };
@@ -245,37 +268,68 @@ namespace DesktopAICompanion
                             guard.Start();
                             lifetime.BeginInvoke((MethodInvoker)delegate
                             {
-                                var ending = new Microsoft.Win32.SessionEndingEventArgs(Microsoft.Win32.SessionEndReasons.Logoff);
-                                if (watcherFirst)
+                                try
                                 {
-                                    NativeSendMessage(watcher.Handle, 0x0011, IntPtr.Zero, IntPtr.Zero);
-                                    Application.DoEvents();
-                                    lifetime.OnSessionEnding(null, ending);
+                                    var ending = new Microsoft.Win32.SessionEndingEventArgs(Microsoft.Win32.SessionEndReasons.Logoff);
+                                    if (watcherFirst)
+                                    {
+                                        NativeSendMessage(watcher.Handle, 0x0011, IntPtr.Zero, IntPtr.Zero);
+                                        Application.DoEvents();
+                                        closesAfterFirst = closes;
+                                        disposedAfterFirst = icon.disposed;
+                                        lifetime.OnSessionEnding(null, ending);
+                                    }
+                                    else
+                                    {
+                                        lifetime.OnSessionEnding(null, ending);
+                                        closesAfterFirst = closes;
+                                        disposedAfterFirst = icon.disposed;
+                                        NativeSendMessage(watcher.Handle, 0x0011, IntPtr.Zero, IntPtr.Zero);
+                                        Application.DoEvents();
+                                    }
                                 }
-                                else
-                                {
-                                    lifetime.OnSessionEnding(null, ending);
-                                    NativeSendMessage(watcher.Handle, 0x0011, IntPtr.Zero, IntPtr.Zero);
-                                    Application.DoEvents();
-                                }
+                                catch (Exception ex) { driverThrown = ex; Application.ExitThread(); }
                             });
                             Application.Run(lifetime);
+                            loopReturned = true;
                         }
+                        // Counted here, before the finally below can close Settings on the fixture's behalf.
+                        closesBeforeCleanup = closes;
+                        disposedBeforeCleanup = icon.disposed;
                         icon.ShowBalloon("after", "session end", null);
                     }
                     finally
                     {
+                        // The fixture's own release, never counted as a session-end close.
                         if (closes == 0) window.Close();
                         if (ReferenceEquals(field.GetValue(null), window)) field.SetValue(null, null);
                     }
                 }
             }
-            report.AppendLine("INFO: F11c " + (watcherFirst ? "watcher first" : "SystemEvents first") + ": " + deliveries +
-                " session-end deliveries, Settings closed " + closes + " time(s), notices after exit " + sends +
-                ", exception " + (thrown == null ? "none" : thrown.GetType().Name) + ", deadline expired: " + timedOut);
-            // The notices after exit are recorded, not asserted: the early-stop case above owns the tray's refusal.
-            return deliveries >= 1 && thrown == null && closes == 1 && !timedOut;
+            report.AppendLine("INFO: " + order + "the watcher was queried once and delivered " + watcherDeliveries
+                + " time(s); SystemEvents was raised once and delivered " + systemEventsDeliveries + " time(s); first delivered by "
+                + firstSource + (watcherFirst ? "; SystemEvents' later delivery suppressed: " + (systemEventsDeliveries == 0)
+                    : "; the fixture's own watcher delivered after it: " + (watcherDeliveries > 0))
+                + "; Settings closes after the first source " + closesAfterFirst + ", before cleanup " + closesBeforeCleanup
+                + "; icon disposed after the first source " + disposedAfterFirst + ", before cleanup " + disposedBeforeCleanup
+                + " (managed Dispose only: the fake icon has no NotifyIcon, so no native tray removal is observed)"
+                + "; notices after exit " + sends + "; exceptions: watcher " + ExceptionName(watcherThrown) + ", SystemEvents "
+                + ExceptionName(systemEventsThrown) + ", driver " + ExceptionName(driverThrown) + "; loop returned " + loopReturned
+                + ", deadline expired " + timedOut);
+            bool closedOnce = TrayAssert(report, order + "Settings closed exactly once by the session end, counted before the fixture's cleanup",
+                closesBeforeCleanup == 1);
+            bool sources = watcherFirst
+                ? TrayAssert(report, order + "the watcher delivered once and SystemEvents' later delivery was suppressed (AppLifetime's window was gone)",
+                    firstSource == "watcher" && watcherDeliveries == 1 && systemEventsDeliveries == 0)
+                : TrayAssert(report, order + "SystemEvents delivered once, on its owner thread, before the watcher",
+                    firstSource == "SystemEvents" && systemEventsDeliveries == 1);
+            counted[0] = closedOnce && sources;
+            // The notices after exit and the icon's Dispose are recorded, not asserted: the early-stop cases above own the tray's
+            // refusal and the Dispose a session end makes before Mainthread.
+            return loopReturned && !timedOut && watcherThrown == null && systemEventsThrown == null && driverThrown == null;
         }
+
+        private static string ExceptionName(Exception error) { return error == null ? "none" : error.GetType().Name; }
 
         // F11(d): RunHostStartup checks ExitRequested before and after it constructs AppLifetime. A session end the watcher has
         // POSTED during construction, which nothing has pumped, is latched at neither check: prepare runs, and the main loop
