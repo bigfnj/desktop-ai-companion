@@ -345,6 +345,10 @@ try {
         if ($null -ne $mutationUnitExit -and $mutationUnitExit -ne 0) { $failures.Add("run_mutation_capture_checks.py (exit $mutationUnitExit)") }
     }
 
+    Write-Host '=== landing Python checks under a junction TEMP' -ForegroundColor Cyan
+    try { & (Join-Path $repoRoot 'tests\run-landing-set.ps1') -JunctionPythonOnly }
+    catch { $failures.Add('run-landing-set.ps1: ' + $_.Exception.Message) }
+
     # The parity policy registry build proof and its units run in tests\Invoke-OfflineScriptChecks.ps1 (called above), so CI
     # runs them too (N-bd-host-policy-1-03); this gate ran them alone until then.
 

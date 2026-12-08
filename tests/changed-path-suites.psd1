@@ -115,6 +115,12 @@
             Run     = @(@{ Native = 'python'; Args = @('-X', 'utf8', '{RepoRoot}\tests\run_mutation_capture_checks.py') })
         }
         @{
+            Id      = 'landing-junction-temp'
+            Gate    = 'landing Python checks under a junction TEMP'
+            Entries = @('tests/run-landing-set.ps1')
+            Run     = @(@{ Ps1 = 'tests\run-landing-set.ps1'; Params = @{ JunctionPythonOnly = $true } })
+        }
+        @{
             Id      = 'catalog-integrity'
             Gate    = 'catalog integrity'
             Entries = @('packaging/Test-ContentCatalogIntegrity.ps1')
