@@ -9006,8 +9006,8 @@ CASES += (
     ),
     ("w2-hostrt-b F2: the startup fixture creates a top-level watcher",
      os.path.join(REPO, "src", "dotNet", "ProcessIcon.StartupExitSelfTest.cs"),
-     b"TaskbarWatcher.CreateMessageOnlyForSelfTest(icon.RequestOrderlyExit, icon.RequestSessionEndExit)",
-     b"new TaskbarWatcher(null, icon.RequestOrderlyExit, icon.RequestSessionEndExit)",
+     b"using (var icon = new ProcessIcon())\n            using (var watcher = TaskbarWatcher.CreateMessageOnlyForSelfTest(icon.RequestOrderlyExit, icon.RequestSessionEndExit)",
+     b"using (var icon = new ProcessIcon())\n            using (var watcher = new TaskbarWatcher(null, icon.RequestOrderlyExit, icon.RequestSessionEndExit)",
      "host self-test --startup-exit-selftest delivers direct messages to a message-only watcher"),
     (
         "w2-hostrt-b F2: lower the pet roster marker assertion floor",
@@ -9266,6 +9266,17 @@ CASES += (
      b"                await Task.Delay(1000);\n"
      b"                RenderAvailable(newPets);\n",
      "and paints it as the next statement with nothing awaited between"),
+)
+
+# ---- integration int-1162 (marathon-1201) ---- hostlife-1207 added a runtime-hardening assertion that Main hands
+# OpenStartupSlot the predecessor wait (N-startup-fatal-slot-order-01) and proved it only by a hand mutation; this is
+# that mutation as a row: Main passes an empty wait, so the slot is claimed before the replaced process has exited.
+CASES += (
+    ("int-1162: Main hands the startup slot opening no predecessor wait",
+     PROGRAM,
+     b"(message, caption, icon) => MessageBox.Show(message, caption, MessageBoxButtons.OK, icon), waitForReplaced);",
+     b"(message, caption, icon) => MessageBox.Show(message, caption, MessageBoxButtons.OK, icon), delegate { });",
+     "a replacement waits for the process it replaces before it claims a startup slot"),
 )
 
 def repair_stranded_mutant():
