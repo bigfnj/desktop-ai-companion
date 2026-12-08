@@ -34698,7 +34698,9 @@ CASES += (
         'catalog install: 5 a crash between a write and its row leaves that file unproven: the retry asks exactly one question, naming it',
         'catalog install: R4 a set-aside then a plan that changed before Execute still says where the record was set aside',
       # catfix-1207 round 2, measured (runs/o2):
-      "catalog install: catfix-1207 U1 ", "catalog install: catfix-1207 U2 ", "catalog install: catfix-1207 SA1 ", "catalog install: catfix-1207 SA2 ", "catalog install: catfix-1207 O1 ", "catalog install: catfix-1207 O2 ")),
+      "catalog install: catfix-1207 U1 ", "catalog install: catfix-1207 U2 ", "catalog install: catfix-1207 SA1 ", "catalog install: catfix-1207 SA2 ", "catalog install: catfix-1207 O1 ", "catalog install: catfix-1207 O2 ",
+      # catfix-1207 round 5, measured (runs/o8):
+      "catalog install: catfix-1207 U7 ")),
     ('bl/c: an operation opened over an interrupted one forgets its writes (re-review 4)',
      # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine). Also design 4.1 item 5's mutant (the operation's record starts its rows from the plan).
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
@@ -34719,7 +34721,8 @@ CASES += (
         'tick variant: a failure on cleanup keeps the old member in the open record, and the retry removes it',
         "catalog install: 5 a migration interrupted after the helper's row resumes asking nothing and finishes with exactly the rows it wrote",
         'catalog install: 5 a crash between a write and its row leaves that file unproven: the retry asks exactly one question, naming it',
-     )),
+      # catfix-1207 round 5, measured (runs/o8):
+      "catalog install: catfix-1207 U5 ", "catalog install: catfix-1207 U7 ")),
     ('bl/c: an unfinished first install is not listed (re-review 4)',
      # Re-pointed by marathon-1201's tick lane, round two (schema-3 engine). Re-pointed again by marathon-1201 w2-catalog
      # round 2: each card is built, then given its token, then listed.
@@ -35888,7 +35891,9 @@ CASES += (
         'catalog install: 5 a crash between a write and its row leaves that file unproven: the retry asks exactly one question, naming it',
         "catalog install: A7 a member replace whose file changed before reconciliation keeps the backup and drops that file's row",
       # catfix-1207 round 2, measured (runs/o2):
-      "catalog install: catfix-1207 U1 ", "catalog install: catfix-1207 U2 ")),
+      "catalog install: catfix-1207 U1 ", "catalog install: catfix-1207 U2 ",
+      # catfix-1207 round 5, measured (runs/o8):
+      "catalog install: catfix-1207 U7 ", "catalog install: catfix-1207 U8 ", "catalog install: catfix-1207 U9 ")),
     ("bl/c r5: 4 a raced replace's kept copy is not listed",
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'            if (act.Kept != null)\n'
@@ -35928,7 +35933,9 @@ CASES += (
       # catfix-1207 round 2, measured (runs/o2):
       "catalog install: catfix-1207 U1 ", "catalog install: catfix-1207 U2 ", "catalog install: catfix-1207 U3 ", "catalog install: catfix-1207 U4 ",
       # catfix-1207 round 3, measured (runs/o6):
-      "catalog install: catfix-1207 U5 ", "catalog install: catfix-1207 U6 ")),
+      "catalog install: catfix-1207 U5 ", "catalog install: catfix-1207 U6 ",
+      # catfix-1207 round 5, measured (runs/o8):
+      "catalog install: catfix-1207 U7 ", "catalog install: catfix-1207 U8 ", "catalog install: catfix-1207 U9 ")),
     ('bl/c r5: 5 the migrated stamp rows are dropped when the record opens',
      os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs"),
      b'                if (plan.ValidRecord == null) foreach (CatalogWrittenRow r in plan.LegacyRows) record.Written.Add(r.Clone());\n',
@@ -42064,19 +42071,21 @@ CASES += (
 # ---- catfix-1207 round 4 (2026-12-08, Claude; Codex G's review of b781bbcd) ----
 # "catfix-1207: r4 " for one --only. One row per round-4 behaviour.
 CASES += (
-    # The repair's promise survives a record another program changed: it says the next attempt keeps the file without
-    # asking, from a row the record on disk no longer has.
+    # The repair's statement survives a record another program changed: it says the record already shows the bytes, from a
+    # row the record on disk no longer has (round 4 wording: that the next attempt keeps the file without asking).
     ("catfix-1207: r4 N-catalog-unrecorded-write-promise-01 a repair's keep-without-asking promise outlives a record changed before its save",
      CATFIX_1207_TICK,
-     b"            if (outcome.ProvenWrite != null) { outcome.UnconfirmedWrite = outcome.ProvenWrite; outcome.ProvenWrite = null; }\n",
+     # Re-anchored in round 5: the changed record has its own sentence (ChangedRecordWrite).
+     b"            if (outcome.ProvenWrite != null) { outcome.ChangedRecordWrite = outcome.ProvenWrite; outcome.ProvenWrite = null; }\n",
      b"",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: catfix-1207 U7 "),
-    # A first write's promise survives a record another program changed: it says the next attempt asks, when the record on
-    # disk now proves the bytes written.
+    # A first write's statement survives a record another program changed: it says the write is not recorded, when the
+    # record on disk now proves the bytes written (round 4 wording: that the next attempt asks).
     ("catfix-1207: r4 N-catalog-unrecorded-write-promise-01 a first write's asks-again promise outlives a record changed before its save",
      CATFIX_1207_TICK,
-     b"            if (outcome.UnrecordedWrite != null) { outcome.UnconfirmedWrite = outcome.UnrecordedWrite; outcome.UnrecordedWrite = null; }\n",
+     # Re-anchored in round 5, as above.
+     b"            if (outcome.UnrecordedWrite != null) { outcome.ChangedRecordWrite = outcome.UnrecordedWrite; outcome.UnrecordedWrite = null; }\n",
      b"",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: catfix-1207 U8 "),
@@ -42084,10 +42093,24 @@ CASES += (
     # this operation last saved it, so a changed record always looks confirmed.
     ("catfix-1207: r4 N-catalog-unrecorded-write-promise-01 the promise is confirmed against the record the failed save found",
      CATFIX_1207_TICK,
-     b"            try { confirmed = guard != null && CatalogFiles.Observe(guard.Path).SameAs(guard.Saved); }\n",
-     b"            try { confirmed = guard != null && CatalogFiles.Observe(guard.Path).SameAs(guard.Expected); }\n",
+     # Re-anchored in round 5: the look is the record's bounded read now.
+     b"            try { confirmed = guard != null && CatalogFiles.Read(guard.Path, MaximumRecordBytes, out seenBytes).SameAs(guard.Saved); }\n",
+     b"            try { confirmed = guard != null && CatalogFiles.Read(guard.Path, MaximumRecordBytes, out seenBytes).SameAs(guard.Expected); }\n",
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      ("catalog install: catfix-1207 U7 ", "catalog install: catfix-1207 U8 ")),
+)
+
+# ---- catfix-1207 round 5 (2026-12-08, Claude; lead's ruling on Codex G's review of b313f8a8) ----
+# "catfix-1207: r5 " for one --only.
+CASES += (
+    # The row's save goes on when its replace intent cannot be written (a folder at the intent's name): the record is
+    # replaced with no intent beside it, and the stopped first install of U9 completes instead.
+    ("catfix-1207: r5 N-catalog-unrecorded-write-promise-01 a record save goes on without its replace intent when the intent's name is taken",
+     CATFIX_1207_TICK,
+     b"                    if (wrote.Result != CatalogActResult.Done) throw new IOException(\"the record's replace intent could not be written: \" + wrote);\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: catfix-1207 U9 "),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

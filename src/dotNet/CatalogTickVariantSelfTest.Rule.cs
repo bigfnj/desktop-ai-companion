@@ -462,7 +462,9 @@ namespace DesktopAICompanion
             // then fails, through the fault after the write (U1) and as a save that returns a failure because another program
             // holds the record against replacement (U2). Each leaves the new bytes, the prior pending record with no row for
             // the file, and an answer (the formatter the pane shows) that never says the write was recorded and does say the
-            // next attempt asks before replacing that file; with any hold released, the retry asks one question, naming it.
+            // app could not record it; with any hold released, the retry asks one question, naming it. Round 5 (lead's ruling
+            // on Codex G's review of b313f8a8): the answer says that fact and that the next attempt checks the library again,
+            // never what that attempt asks; the question count is the retry's own behaviour, checked apart.
             // Round 2 (Codex G's review of 5a729810): the record as it stood at that step (the helper's row in it) must be the
             // record after, byte for byte, and the retry's question is counted through a real Ask callback. U3 and U4: a save
             // that wrote the record with the row (another writer's bytes displaced and kept) says the row is recorded, and one
@@ -529,9 +531,10 @@ namespace DesktopAICompanion
                 },
             });
             string uFaultSaid = uAnswer(uFault);
-            check("catalog install: catfix-1207 U1 a created main file whose row a fault kept out of the record is not said to be recorded; the answer says the next attempt asks, and it asks once, naming it (" +
+            check("catalog install: catfix-1207 U1 a created main file whose row a fault kept out of the record is said as not recorded, with no claim of what " +
+                  "the next attempt asks, and that attempt asks once, naming it (" +
                   uFaultSaid + ")", uLeft(uFault, uFaultSaid, "Couldn't finish downloading Tick pet: injected crash at record:after-write:dp-tickpet. " +
-                      "The app wrote dp-tickpet\\animations.xml but could not record that it did, so the next attempt asks before replacing that file."));
+                      "The app wrote dp-tickpet\\animations.xml but could not record that it did. The next attempt checks the companion library again."));
             clear();
             uPrior = null;
             FileStream uHold = null;
@@ -552,10 +555,11 @@ namespace DesktopAICompanion
             }
             finally { if (uHold != null) uHold.Dispose(); }
             string uHeldSaid = uAnswer(uHeld);
-            check("catalog install: catfix-1207 U2 a created main file whose row's save failed with the record held is not said to be recorded; the answer says the next attempt asks, and it asks once, naming it (" +
+            check("catalog install: catfix-1207 U2 a created main file whose row's save failed with the record held is said as not recorded, with no claim " +
+                  "of what the next attempt asks, and that attempt asks once, naming it (" +
                   uHeldSaid + ")", uHold != null && uSharingSeen && uLeft(uHeld, uHeldSaid, "Couldn't finish downloading Tick pet: the record could not be written: " +
                       "Unreadable: catalog.install.json could not be replaced: " + uSharing + ". " +
-                      "The app wrote dp-tickpet\\animations.xml but could not record that it did, so the next attempt asks before replacing that file."));
+                      "The app wrote dp-tickpet\\animations.xml but could not record that it did. The next attempt checks the companion library again."));
 
             // U3: at that save another program writes the record; the replace displaces its bytes (kept as .kept-1) and the
             // record holds the row.
@@ -601,17 +605,29 @@ namespace DesktopAICompanion
 
             // Round 3 (Codex G's review of c0e703ee). The next attempt after each stop, as the pane makes it: a fresh plan, its
             // questions through a real Ask callback (every one counted and kept), and Execute; the main file's step in that plan.
+            // Round 5 (Codex G's review of b313f8a8): as the pane's download branch (CompanionsPaneControl, after
+            // CatalogTickInstall.Ask), Ask's consent and outcome are kept: a refusal is Ask's own and nothing is executed; a
+            // consent (every question answered no means none, so only a plan that asks nothing has one) goes to Execute with
+            // Ask's outcome. The questions asked are kept in uAskedNow, apart from what the attempt then did.
+            var uAskedNow = new List<string>();
             Func<string> uNext = delegate
             {
                 fresh();
                 TickInstallPlan uRetry = plan(f.Variant);
-                var uAsked = new List<string>();
-                CatalogTickInstall.Ask(ref uRetry, delegate { return plan(f.Variant); }, library, "Tick pet",
-                    delegate (string q) { uAsked.Add(q); return false; }, new TickInstallOutcome());
+                uAskedNow.Clear();
+                var uAskedOutcome = new TickInstallOutcome();
+                CatalogConsent uConsent = CatalogTickInstall.Ask(ref uRetry, delegate { return plan(f.Variant); }, library, "Tick pet",
+                    delegate (string q) { uAskedNow.Add(q); return false; }, uAskedOutcome);
                 TickWrite uMain = uRetry.Writes.Find(w => w.Id == EntryId && w.Name == "animations.xml");
-                TickInstallOutcome uDone = run(uRetry, f.Bytes, null);
-                return uAsked.Count + " asked" + (uAsked.Count > 0 ? " (" + string.Join(" | ", uAsked.ToArray()) + ")" : "") +
-                    "; main " + (uMain == null ? "not planned" : uMain.Step.ToString()) + "; " + (uDone.Complete ? "complete" : uDone.Error ?? uDone.Refusal ?? "not complete") +
+                string uDid;
+                if (uConsent == null) uDid = "Ask refused: " + (uAskedOutcome.Refusal ?? "no refusal");
+                else
+                {
+                    TickInstallOutcome uDone = CatalogTickInstall.Execute(uRetry, f.Bytes, uConsent, library, f.Bundled, null, uAskedOutcome);
+                    uDid = uDone.Complete ? "complete" : uDone.Error ?? uDone.Refusal ?? "not complete";
+                }
+                return uAskedNow.Count + " asked" + (uAskedNow.Count > 0 ? " (" + string.Join(" | ", uAskedNow.ToArray()) + ")" : "") +
+                    "; main " + (uMain == null ? "not planned" : uMain.Step.ToString()) + "; " + uDid +
                     "; main " + (File.Exists(mainFile) && sha(mainFile) == shaOf(f.Main) ? "as written" : "changed or gone");
             };
             const string uKeptNext = "0 asked; main Keep; complete; main as written";
@@ -619,10 +635,11 @@ namespace DesktopAICompanion
             // U5, the repair route: the companion is installed, its main file is removed, and the download creates the same
             // bytes again; PlanWrite plans Create, and the earlier row stays in the saved record. Its new row's save is stopped
             // by a fault (U5a) or fails with the record held (U5b). The record is the one before, byte for byte, with the
-            // earlier row proving those bytes; the answer says the file was written again with the bytes its record shows and
-            // that the next attempt keeps it without asking; and the next attempt asks nothing, keeps it and finishes.
-            string u5Tail = " The app wrote dp-tickpet\\animations.xml again, with the same bytes its record already shows for it, " +
-                "so the next attempt keeps that file without asking.";
+            // earlier row proving those bytes; the answer says the file was written again with the bytes its record shows, and
+            // (round 5) only that the next attempt checks the library again; and the next attempt asks nothing, keeps it and
+            // finishes.
+            string u5Tail = " The app wrote dp-tickpet\\animations.xml again, with the same bytes its record already shows for it. " +
+                "The next attempt checks the companion library again.";
             Func<byte[], bool> u5Prior = delegate (byte[] prior)
             {
                 string u5Why;
@@ -672,7 +689,7 @@ namespace DesktopAICompanion
             bool u5bRow = File.Exists(mainFile) && sha(mainFile) == shaOf(f.Main) && u5Prior(u5bPrior);
             string u5bNext = uNext();
             check("catalog install: catfix-1207 U5 a repair that writes again the bytes its record's row already proves, whose new row's save then fails, " +
-                  "keeps that row, says the next attempt keeps the file without asking, and the next attempt asks nothing (" +
+                  "keeps that row, says the record already shows those bytes with no claim of what the next attempt keeps, and that attempt asks nothing (" +
                   u5aSaid + " | " + u5aNext + " || " + u5bSaid + " | " + u5bNext + ")",
                   u5aRemoved && u5aRow && u5aSaid == "Couldn't finish downloading Tick pet: injected crash at record:after-write:dp-tickpet." + u5Tail &&
                   u5aNext == uKeptNext &&
@@ -712,18 +729,19 @@ namespace DesktopAICompanion
 
             // Round 4 (Codex G's review of b781bbcd, F-D07): at the step between the main file's write and its row's save,
             // another program replaces the record with one that reads whole. U7, U5's repair: the other record is the one
-            // before minus only the main file's row, so the row a "keeps without asking" would ride on is gone. U8, U1's first
-            // install: the other record is the one before plus a row proving the very bytes the app wrote, so the question an
-            // "asks before replacing" names is never asked. The save finds the record changed and writes nothing. Each answer
-            // says the app could not confirm what its record shows, never what the next attempt does; the other program's
-            // bytes stay as written, and the next attempt does what that record says, its questions counted through a real
-            // Ask callback.
+            // before minus only the main file's row, so the row "already shows" named is gone. U8, U1's first install: the
+            // other record is the one before plus a row proving the very bytes the app wrote, so "could not record" no longer
+            // holds. The save finds the record changed and writes nothing. Each answer says the app found its record changed
+            // or unreadable when it stopped (round 5: its own sentence, apart from a replace that cannot be told), never what
+            // the next attempt does; the other program's bytes stay as written, and the next attempt does what that record
+            // says, its questions counted through a real Ask callback and its consent handled as the pane handles it.
             string uMainRow = EntryId + "/animations.xml";
             Func<byte[], byte[], string> uChanged = delegate (byte[] uFrom, byte[] uTo)
             {
                 return "Couldn't finish downloading Tick pet: the record could not be written: Changed: catalog.install.json changed since it was " +
                     "looked at (sha256 " + shaOf(uFrom).Substring(0, 12) + "..., now sha256 " + shaOf(uTo).Substring(0, 12) + "...). The app wrote " +
-                    "dp-tickpet\\animations.xml, and could not confirm whether its record shows that.";
+                    "dp-tickpet\\animations.xml, but found its record changed or unreadable when it stopped, so it cannot say what the record shows " +
+                    "for that file. The next attempt checks the companion library again.";
             };
             Func<byte[], CatalogInstallRecord> uParse = delegate (byte[] uRaw)
             {
@@ -763,9 +781,10 @@ namespace DesktopAICompanion
                 "stops there and that file is left as it is; a change made at the very moment it is replaced is kept beside it as a .kept file too. " +
                 "Another instance of this app waits its turn; another program can still write to these files.";
             check("catalog install: catfix-1207 U7 a repair whose record another program replaced before the new row's save, with the main file's row " +
-                  "taken out, is said as unconfirmed, never as kept without asking, and the next attempt asks once, naming it (" + u7Said + " | " + u7Next + ")",
+                  "taken out, is said as a changed record, never as one that already shows the bytes, and the next attempt asks once, naming it, " +
+                  "and on a no keeps it (" + u7Said + " | " + u7Next + ")",
                   u7Left && u7Prior != null && u7Said == uChanged(u7Prior, u7Other) &&
-                  u7Next == "1 asked (" + u7Question + "); main Replace; dp-tickpet\\animations.xml not agreed to; main as written");
+                  u7Next == "1 asked (" + u7Question + "); main Replace; Ask refused: dp-tickpet\\animations.xml was kept; main as written");
             clear();
             byte[] u8Prior = null, u8Other = null;
             TickInstallOutcome u8 = run(plan(f.Variant), f.Bytes, new CatalogSeams
@@ -792,8 +811,55 @@ namespace DesktopAICompanion
                 File.Exists(mainFile) && sha(mainFile) == shaOf(f.Main);
             string u8Next = uNext();
             check("catalog install: catfix-1207 U8 a first install whose record another program replaced before the main file's row was saved, with a row " +
-                  "proving the bytes written added, is said as unconfirmed, never as asked about again, and the next attempt asks nothing (" + u8Said + " | " + u8Next + ")",
+                  "proving the bytes written added, is said as a changed record, never as one that does not show the write, and the next attempt " +
+                  "asks nothing and finishes (" + u8Said + " | " + u8Next + ")",
                   u8Left && u8Prior != null && u8Said == uChanged(u8Prior, u8Other) && u8Next == uKeptNext);
+
+            // U9 (Codex G's review of b313f8a8, F-D07): a first install; at the step between the main file's write and its row's
+            // save a folder appears at the replace intent's name, and the step returns normally. The row's save cannot write
+            // its intent, so it replaces nothing: the main file holds the bytes written and the pending record is the one
+            // before, byte for byte, with no row for the main file (the record the app last saved, so the stop says the write
+            // was not recorded). The whole answer states that and that the next attempt checks the library again; the next
+            // attempt's first question, through the real Ask, is whether to set the record aside, not one about the file. The
+            // folder is removed inside the case.
+            clear();
+            string u9Intent = Path.Combine(mainDir, CatalogTickInstall.IntentFileName);
+            byte[] u9Prior = null;
+            bool u9Made = false, u9Left = false;
+            string u9Said = "", u9Next = "", u9First = "";
+            try
+            {
+                TickInstallOutcome u9 = run(plan(f.Variant), f.Bytes, new CatalogSeams
+                {
+                    Fault = delegate (string step)
+                    {
+                        if (step != uStep || u9Prior != null) return;
+                        u9Prior = File.ReadAllBytes(recordFile);
+                        Directory.CreateDirectory(u9Intent);
+                        u9Made = Directory.Exists(u9Intent);
+                    },
+                });
+                u9Said = uAnswer(u9);
+                CatalogInstallRecord u9Before = uParse(u9Prior);
+                u9Left = u9Made && Directory.Exists(u9Intent) && u9Prior != null && bytesAt(recordFile) == Convert.ToBase64String(u9Prior) &&
+                    u9Before != null && u9Before.Pending != null && CatalogTickInstall.ProvenSha(u9Before, uMainRow) == null &&
+                    CatalogTickInstall.ProvenSha(u9Before, HelperId + "/animations.xml") == shaOf(f.Helper) &&
+                    File.Exists(mainFile) && sha(mainFile) == shaOf(f.Main);
+                u9Next = uNext();
+                u9First = uAskedNow.Count > 0 ? uAskedNow[0] : "no question";
+            }
+            finally { if (Directory.Exists(u9Intent)) Directory.Delete(u9Intent, true); }
+            string u9Opening = "The record of what the app installed for " + (char)0x201C + "Tick pet" + (char)0x201D + " reads whole, but ";
+            check("catalog install: catfix-1207 U9 a first install whose row's save met a folder at the replace intent's name is said as not recorded, " +
+                  "with no claim of what the next attempt asks, and that attempt's first question is the set-aside one (" + u9Said + " | " + u9Next + ")",
+                  u9Left && !Directory.Exists(u9Intent) &&
+                  u9Said == "Couldn't finish downloading Tick pet: the record could not be written: Unreadable: catalog.install.json could not be replaced: " +
+                      "the record's replace intent could not be written: Changed: catalog.install.json.replacing changed since it was looked at (absent, " +
+                      "now not a file (a folder or a link, not a file the app wrote)). The app wrote dp-tickpet\\animations.xml but could not record that it did. " +
+                      "The next attempt checks the companion library again." &&
+                  u9First.StartsWith(u9Opening, StringComparison.Ordinal) &&
+                  u9First.IndexOf("\n\nSet the record aside (it is kept beside the files as catalog.install.json.damaged", StringComparison.Ordinal) > 0 &&
+                  u9First.IndexOf("- dp-tickpet\\animations.xml (", StringComparison.Ordinal) < 0);
 
             // N-catalog-card-token-library-scan-01 (catfix-1207): Cancel, Clear and Show what stays check the selected card's
             // token from that entry alone. With two unrelated companions installed, every look the checks make

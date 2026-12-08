@@ -370,19 +370,24 @@ namespace DesktopAICompanion
         /// <summary>The record changed at the first Execute check, before it wrote any companion files.</summary>
         public bool RecordChangedBeforeWriting;
         /// <summary>A file Execute created whose row was not saved when it stopped, as "id\\name" (the row's save failed, or
-        /// a fault came first): unproven on the next attempt, which asks before replacing it, so the answer says that and
-        /// not that what was done is recorded (N-catalog-unrecorded-write-promise-01, catfix-1207).</summary>
+        /// a fault came first): the answer says the app wrote it and could not record that, never that what was done is
+        /// recorded (N-catalog-unrecorded-write-promise-01, catfix-1207). Round 5 (lead's ruling on Codex G's review of
+        /// b313f8a8): it states only that fact and that the next attempt checks the library again; what that attempt asks
+        /// or keeps also depends on the file's bytes and the record's sidecars, which can change before it.</summary>
         public string UnrecordedWrite;
         /// <summary>Round 2 (Codex G's review of 5a729810): the same created file when its row's save failed only after the
         /// record was certainly written with the row (a replace that kept displaced bytes, or verified after a conflict), so
-        /// the row is recorded; and when whether it was written cannot be told. Each has its own sentence. Round 4 (Codex G's
-        /// review of b781bbcd): UnconfirmedWrite is also what an UnrecordedWrite or ProvenWrite becomes when the record on disk
-        /// is no longer the one its promise was made from.</summary>
+        /// the row is recorded; and when whether it was written cannot be told. Each has its own sentence.</summary>
         public string RecordedWrite;
         public string UnconfirmedWrite;
+        /// <summary>Round 5 (Codex G's review of b313f8a8): the same created file when the record, looked at as the operation
+        /// stopped, is not the one this operation last saved, or could not be read (another program changed it). What
+        /// UnrecordedWrite or ProvenWrite would have said of the record is then not known to hold; this has its own sentence,
+        /// apart from UnconfirmedWrite's replace that cannot be told.</summary>
+        public string ChangedRecordWrite;
         /// <summary>Round 3 (Codex G's review of c0e703ee): the same created file when a row of the saved record already
-        /// proves the very bytes it wrote (a repair of a removed file) and its new row's save wrote nothing: that row stays
-        /// in force, so the next attempt keeps the file without asking.</summary>
+        /// proves the very bytes it wrote (a repair of a removed file) and its new row's save wrote nothing: that row stays.
+        /// Round 5: the answer states that fact only, never what the next attempt keeps.</summary>
         public string ProvenWrite;
         /// <summary>A damaged record was set aside during this operation: where its copy was kept ("id\\name").</summary>
         public string SetAsideAs;
@@ -484,7 +489,7 @@ namespace DesktopAICompanion
         internal bool Committed;
         /// <summary>Round 4 (Codex G's review of b781bbcd, F-D07): the record as this operation last saved it, or as it was
         /// handed in. <see cref="Expected"/> takes what a write found there instead when the record had changed; this does
-        /// not, so what an answer promises from the record before a save can be checked against the record on disk after
+        /// not, so what an answer says of the record before a save can be checked against the record on disk after
         /// it.</summary>
         internal CatalogFileObservation Saved;
 
@@ -2217,13 +2222,16 @@ namespace DesktopAICompanion
             string head = SetAsideSentence(display, installed) + "Couldn't finish " + (isUpdate ? "updating " : "downloading ") + display + ": ";
             string tail = installed.RecordChangedBeforeWriting ? ". The next attempt checks the companion library again."
                 : installed.UnrecordedWrite != null
-                ? ". The app wrote " + installed.UnrecordedWrite + " but could not record that it did, so the next attempt asks before replacing that file."
+                ? ". The app wrote " + installed.UnrecordedWrite + " but could not record that it did. The next attempt checks the companion library again."
+                : installed.ChangedRecordWrite != null
+                ? ". The app wrote " + installed.ChangedRecordWrite + ", but found its record changed or unreadable when it stopped, so it cannot say what " +
+                    "the record shows for that file. The next attempt checks the companion library again."
                 : installed.UnconfirmedWrite != null
                 ? ". The app wrote " + installed.UnconfirmedWrite + ", and could not confirm whether its record shows that."
                 : installed.RecordedWrite != null
                 ? ". The app wrote " + installed.RecordedWrite + ", and its record shows that."
                 : installed.ProvenWrite != null
-                ? ". The app wrote " + installed.ProvenWrite + " again, with the same bytes its record already shows for it, so the next attempt keeps that file without asking."
+                ? ". The app wrote " + installed.ProvenWrite + " again, with the same bytes its record already shows for it. The next attempt checks the companion library again."
                 : ". What was done is recorded; " + (isUpdate ? "Update" : "Download") + " again finishes it.";
             shown = head + Wpf.PaneText.Short(installed.Error) + tail;
             return head + installed.Error + tail;
@@ -3057,7 +3065,7 @@ namespace DesktopAICompanion
         {
             var outcome = new TickInstallOutcome { Entry = plan.Entry };
             if (!Admit(plan, consent, outcome)) return outcome;
-            // Round 4: outside the try, so its finally can check a promise against the record this operation last saved.
+            // Round 4: outside the try, so its finally can check the record against the one this operation last saved.
             RecordGuard guard = null;
             IDisposable lease = AcquireLease(libraryRoot);
             if (lease == null) { outcome.Refusal = BusyText; return outcome; }
@@ -3186,23 +3194,26 @@ namespace DesktopAICompanion
             return outcome;
         }
 
-        /// <summary>Round 4 (Codex G's review of b781bbcd, F-D07): a stop that leaves <see cref="TickInstallOutcome.ProvenWrite"/>
-        /// or <see cref="TickInstallOutcome.UnrecordedWrite"/> says what the next attempt does, from the record as this operation
-        /// last saved it (<see cref="RecordGuard.Saved"/>), never from what a save found there instead. The promise stands only
-        /// while the record on disk is still that one. When another program has changed it, the record may now lack the row a
-        /// "keeps without asking" rode on, or prove the bytes an "asks before replacing" was about, so the answer says only that
-        /// the app could not confirm what its record shows. Never throws: what cannot be observed is not confirmed.</summary>
+        /// <summary>Round 4 (Codex G's review of b781bbcd, F-D07), reworded in round 5: <see cref="TickInstallOutcome.ProvenWrite"/>
+        /// says the record already shows the bytes written, and <see cref="TickInstallOutcome.UnrecordedWrite"/> that the record
+        /// does not show the write. Both describe the record as this operation last saved it (<see cref="RecordGuard.Saved"/>),
+        /// never what a save found there instead, so each stands only while the record on disk, looked at as the operation stops,
+        /// is still that one. Otherwise (another program changed it, it is past the record's 1 MiB bound, or it could not be
+        /// read) the file is said as <see cref="TickInstallOutcome.ChangedRecordWrite"/>. The look is the record's own bounded
+        /// read (<see cref="MaximumRecordBytes"/>, as ReadRecord), so a substituted oversized record is refused unread. Never
+        /// throws: what cannot be observed is not confirmed.</summary>
         private static void SettlePromise(TickInstallOutcome outcome, RecordGuard guard)
         {
             if (outcome.ProvenWrite == null && outcome.UnrecordedWrite == null) return;
             bool confirmed;
-            try { confirmed = guard != null && CatalogFiles.Observe(guard.Path).SameAs(guard.Saved); }
+            byte[] seenBytes;
+            try { confirmed = guard != null && CatalogFiles.Read(guard.Path, MaximumRecordBytes, out seenBytes).SameAs(guard.Saved); }
             catch (Exception) { confirmed = false; }
             if (confirmed) return;
-            // The repair's promise: the row it rode on may be gone.
-            if (outcome.ProvenWrite != null) { outcome.UnconfirmedWrite = outcome.ProvenWrite; outcome.ProvenWrite = null; }
-            // A first write's promise: the record may now prove the very bytes the question was to be about.
-            if (outcome.UnrecordedWrite != null) { outcome.UnconfirmedWrite = outcome.UnrecordedWrite; outcome.UnrecordedWrite = null; }
+            // A repair's "already shows": the row it named may be gone.
+            if (outcome.ProvenWrite != null) { outcome.ChangedRecordWrite = outcome.ProvenWrite; outcome.ProvenWrite = null; }
+            // A first write's "could not record": the record may now show the very bytes written.
+            if (outcome.UnrecordedWrite != null) { outcome.ChangedRecordWrite = outcome.UnrecordedWrite; outcome.UnrecordedWrite = null; }
         }
 
         private static bool FolderExists(string libraryRoot, string id)
@@ -3269,14 +3280,15 @@ namespace DesktopAICompanion
             {
                 // Round 3 (Codex G's review of c0e703ee): a repair that created again the very bytes a row of the saved record
                 // already proves (PlanWrite plans Create for a removed file whatever its row says) leaves that row in force
-                // while this save writes nothing, so the next attempt keeps the file and asks nothing.
+                // while this save writes nothing, and the answer says the record already shows those bytes (round 5: that fact
+                // only, never what the next attempt keeps).
                 bool provenBefore = !intent && string.Equals(ProvenSha(record, w.File), sha, StringComparison.OrdinalIgnoreCase);
                 record.Pending.Replacing.RemoveAll(r => string.Equals(r.File, w.File, StringComparison.OrdinalIgnoreCase));
                 record.Written.RemoveAll(r => string.Equals(r.File, w.File, StringComparison.OrdinalIgnoreCase));
                 record.Written.Add(new CatalogWrittenRow { File = w.File, Sha256 = sha, Proof = "write" });
                 // N-catalog-unrecorded-write-promise-01 (catfix-1207): a file this write created, with no replace intent kept, is
                 // unproven until its row is saved; a stop before that (a fault, or a save that failed) must not be answered
-                // with "What was done is recorded", because the next attempt asks before replacing it.
+                // with "What was done is recorded", because the record does not show the write.
                 if (!intent) { if (provenBefore) outcome.ProvenWrite = w.Shown; else outcome.UnrecordedWrite = w.Shown; }
                 Step(seams, "record:after-write:" + (w.Name == FileName ? w.Id : w.File));
                 string persisted;
@@ -3284,7 +3296,9 @@ namespace DesktopAICompanion
                 catch
                 {
                     // Round 3: a save that threw once the record was replaced (at its after-replace step) may have left the
-                    // record holding the row, so the row is neither said to be left out nor said to be recorded.
+                    // record holding the row, so the row is neither said to be left out nor said to be recorded. Round 5: the
+                    // replace was this operation's own, so it is said as one that cannot be told, not as the changed record
+                    // SettlePromise would find (Saved is not moved by a replace that threw).
                     if (!intent && !guard.Unwritten) { outcome.UnrecordedWrite = null; outcome.ProvenWrite = null; outcome.UnconfirmedWrite = w.Shown; }
                     throw;
                 }
