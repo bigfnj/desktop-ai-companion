@@ -2071,10 +2071,14 @@ foreach ($selector in $nestedHostSelectors.Keys) {
     Assert-True ($owned) "$selector is covered by registered parent $parentSelector"
 }
 # setref-1207 R7: the stock WPF Run reaches RunCases only through the startup guard and reports that verdict.
+# The WHOLE body is pinned, not a substring of it: the same two statements inside an optional conditional followed
+# by an unconditional success contain the substring and still skip the cases (the setref merge review, 2026-12-08).
+# Comments and string literals are already blanked by $selectorTokens, so only code is compared.
 $wpfRunCode = $selectorTokens.Replace([IO.File]::ReadAllText((Join-Path $repoRoot 'src/dotNet/WpfOptionsSelfTest.cs')), ' ')
 $wpfRunBody = Get-MethodBody $wpfRunCode 'public static bool Run()'
-Assert-True ($wpfRunBody -cmatch ('bool\s+ok\s*=\s*RunWithStartupRedirect\(sb,\s*StartupGuardLabel,\s*startupRunKey\s*=>\s*' +
-    'RunCases\(sb,\s*startupRunKey\)\);\s*return\s+WriteOptionsResult\(sb,\s*ok\);')) (
+Assert-True ($wpfRunBody -cmatch ('\Apublic static bool Run\(\)\s*\{\s*var\s+sb\s*=\s*new\s+StringBuilder\(\);\s*' +
+    'bool\s+ok\s*=\s*RunWithStartupRedirect\(sb,\s*StartupGuardLabel,\s*startupRunKey\s*=>\s*' +
+    'RunCases\(sb,\s*startupRunKey\)\);\s*return\s+WriteOptionsResult\(sb,\s*ok\);\s*\}\s*\z')) (
     'the stock WPF suite runs its cases through the startup guard and reports their verdict')
 
 # Check the actual table used by Get-HostSelfTestFloorFailure, independently of selector occurrences elsewhere.

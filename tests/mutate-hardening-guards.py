@@ -9456,6 +9456,19 @@ CASES += (
      b"bool ok = RunWithStartupRedirect(sb, StartupGuardLabel, startupRunKey => RunCases(sb, startupRunKey));",
      b"bool ok = RunWithStartupRedirect(sb, StartupGuardLabel, startupRunKey => true);",
      "the stock WPF suite runs its cases through the startup guard and reports their verdict"),
+    # PIN2 on b3334565: the same two statements inside an optional conditional, then an unconditional success.
+    # The substring check passed this shape; the whole-body check must not.
+    ("setref-1207: R7 gate: the stock WPF Run grades its cases only under an optional condition",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.cs"),
+     b"            bool ok = RunWithStartupRedirect(sb, StartupGuardLabel, startupRunKey => RunCases(sb, startupRunKey));\n"
+     b"            return WriteOptionsResult(sb, ok);\n",
+     b"            if (sb.Length < 0)\n"
+     b"            {\n"
+     b"                bool ok = RunWithStartupRedirect(sb, StartupGuardLabel, startupRunKey => RunCases(sb, startupRunKey));\n"
+     b"                return WriteOptionsResult(sb, ok);\n"
+     b"            }\n"
+     b"            return WriteOptionsResult(sb, true);\n",
+     "the stock WPF suite runs its cases through the startup guard and reports their verdict"),
 )
 
 def repair_stranded_mutant():
