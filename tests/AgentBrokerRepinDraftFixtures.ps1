@@ -1,5 +1,8 @@
 # Stateful offline double for Invoke-AgentBrokerRepinCheck.ps1 -SelfTest.
 function Test-RepinDraftSupersession {
+    & (Join-Path $PSScriptRoot 'Test-AgentBrokerRepinHelp.ps1')
+    $script:checks++
+
     $DryRun = $false
     $BaseBranch = 'master'
     $repository = 'fixture-owner/fixture-repo'

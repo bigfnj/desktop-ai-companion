@@ -113,6 +113,17 @@ CASES = tuple(
         "PROVENANCE_RULES_HELPER_HELD_THROUGH_PARSE",
     ),
     (
+        "pack-1207: E-D04 re-pin help promises protection for every reopen",
+        os.path.join(REPO, "tools", "agentbroker", "Invoke-AgentBrokerRepinCheck.ps1"),
+        b"    run's eligible builds. It preserves unmarked drafts and resumes an interrupted close on retry.\n"
+        b"    Reopening a marked draft at or after the bot's first supersession comment on that draft for the same\n"
+        b"    product protects it from cleanup. Closing and reopening to trigger a build follows the same rule.\n"
+        b"    A reopen before that comment leaves the draft eligible for cleanup.\n",
+        b"    run's eligible builds. It preserves unmarked and reopened drafts and resumes an interrupted close on retry.\n",
+        os.path.join(TESTS, "Test-AgentBrokerRepinHelp.ps1"), "pwsh",
+        "REPIN_REOPEN_HELP:",
+    ),
+    (
         "petload r2: accept any NOT RUN as a valid shard verdict",
         os.path.join(REPO, "tools", "agentbroker", "Invoke-MutationShards.ps1"),
         b"        elseif ($row.Groups['outcome'].Value -ceq 'NOT RUN' -and $id -cin $allowedWithheld) {\n            Assert-Fixed ($row.Groups['details'].Value.Contains('DESKTOP_AI_COMPANION_SELFTEST_NO_REAL_INPUT=1')) 'withheld_reason_invalid'\n",
