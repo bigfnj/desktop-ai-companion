@@ -142,6 +142,24 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             }
         }
 
+        /// <summary>The refusal of the first top-level action whose name an earlier one already has, or null
+        /// (N-converter-duplicate-action-early-01). ShimejiEngine.ConvertSkin and BundleConverter.ConvertBundle run it once
+        /// parsing ends, before any sprite is loaded; EmitCore keeps its own check, worded the same, for a caller that hands
+        /// <see cref="Emit"/> a config directly.</summary>
+        internal static string DuplicateActionNameError(ShimejiConfig config)
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (ShimejiAction action in config.Actions)
+                if (action != null && !string.IsNullOrEmpty(action.Name) && !names.Add(action.Name))
+                    return DuplicateActionNameMessage(action.Name);
+            return null;
+        }
+
+        private static string DuplicateActionNameMessage(string name)
+        {
+            return "Duplicate action name '" + name + "'. Give each top-level action its own name.";
+        }
+
         /// <summary>How much per-conversion state the three statics still hold: zero between conversions.
         /// Exposed for the self-test, which is the only way to assert the release in the finally above
         /// without making the fields themselves visible.</summary>
@@ -158,7 +176,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Emit
             {
                 if (!string.IsNullOrEmpty(action.Name) && !actionNames.Add(action.Name))
                 {
-                    result.Error = "Duplicate action name '" + action.Name + "'. Give each top-level action its own name.";
+                    result.Error = DuplicateActionNameMessage(action.Name);
                     return result;
                 }
             }

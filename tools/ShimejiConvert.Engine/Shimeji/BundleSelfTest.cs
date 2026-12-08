@@ -511,6 +511,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             CheckDecodeBudget(failures);
             CheckUnsizedWebP(failures);
             CheckDecodeBoundaries(failures);
+            CheckDuplicateKeyEarly(failures);
 
             var sb = new StringBuilder();
             sb.AppendLine("bundle self-test: manifest.json + animation.json -> ShimejiConfig -> accepted pet; one WebP through dwebp");
@@ -616,6 +617,7 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             var failures = new List<string>();
             if (name == "webp-unsized-admission") CheckUnsizedWebP(failures);
             else if (name == "decode-boundaries") CheckDecodeBoundaries(failures);
+            else if (name == "duplicate-early") CheckDuplicateKeyEarly(failures);
             else
             {
                 detail = "bundle self-test unknown case: " + name;
@@ -749,6 +751,45 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             catch (Exception ex)
             {
                 failures.Add("bundle decode boundary fixture threw -- " + ex.Message);
+            }
+            finally
+            {
+                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { /* best-effort cleanup */ }
+            }
+        }
+
+        // ---- 11) TWO ANIMATION KEYS OF ONE NAME ARE REFUSED BEFORE ANY SPRITE IS DECODED (N-converter-duplicate-action-early-01) ----
+        // Through ConvertBundle: the synthetic PNG bundle with walk_left renamed to a second "stand" is refused with the
+        // emitter's wording once parsing ends, so no sprite is decoded (WIC copies none, dwebp starts for none). The unique-key
+        // bundle is the control: it decodes its sprites and converts. BUNDLE_DUPLICATE_KEY in the whole suite goes through
+        // ConvertBundle too and so now meets this early check; the emitter's own refusal is guarded by EmitterSelfTest, which
+        // calls PetEmitter.Emit directly.
+        private static void CheckDuplicateKeyEarly(List<string> failures)
+        {
+            string root = Path.Combine(Path.GetTempPath(), "shimeji-duplicate-early-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string duplicateDir = Path.Combine(root, "duplicate"), uniqueDir = Path.Combine(root, "unique");
+                WriteDuplicateKeyFixture(duplicateDir);
+                WriteSyntheticBundle(uniqueDir);
+                string error;
+                int wic = WebPLoader.WicDecodes, launches = WebPLoader.DwebpLaunches;
+                ConversionResult duplicate = BundleConverter.ConvertBundle(duplicateDir, "Duplicate", out error);
+                int decoded = (WebPLoader.WicDecodes - wic) + (WebPLoader.DwebpLaunches - launches);
+                if (duplicate != null || error != "Duplicate action name 'stand'. Give each top-level action its own name." || decoded != 0)
+                    failures.Add("BUNDLE_DUPLICATE_EARLY: two animation keys named stand were not refused by name before any sprite was decoded ("
+                        + decoded + " sprite decodes; " + (error ?? "converted") + ")");
+
+                wic = WebPLoader.WicDecodes;
+                ConversionResult unique = BundleConverter.ConvertBundle(uniqueDir, "Unique", out error);
+                int uniqueDecodes = WebPLoader.WicDecodes - wic;
+                if (unique == null || !unique.Accepted || uniqueDecodes == 0)
+                    failures.Add("BUNDLE_DUPLICATE_CONTROL: the same bundle with unique keys did not decode its sprites and convert ("
+                        + uniqueDecodes + " WIC decodes; " + (unique == null ? error : unique.Accepted ? "accepted" : "not accepted: " + unique.Error) + ")");
+            }
+            catch (Exception ex)
+            {
+                failures.Add("bundle duplicate-early fixture threw -- " + ex.GetType().Name + ": " + ex.Message);
             }
             finally
             {

@@ -859,9 +859,12 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             {
                 bool scripted = IsScript(durAttr);
                 duration = scripted ? ScriptDurationFallback : 1;
+                // What the parser assumed, not what playback does (N-converter-duration-note-playback-01): the emitter times
+                // an animation from its first and last poses, and a one-frame rest takes its interval from the rest timing,
+                // so no pose is promised to hold for its own parsed Duration.
                 if (durAttr != null)
-                    notes?.Add(scripted ? "A script sets Duration. The converted pose holds for 8 ticks."
-                                        : "An unreadable Duration was replaced with a one-tick hold.");
+                    notes?.Add(scripted ? "A script sets Duration. The converter cannot run scripts, so it assumed a Duration of 8 ticks."
+                                        : "An unreadable Duration was assumed to be 1 tick.");
             }
             if (notes != null && !string.IsNullOrWhiteSpace(Attr(p, "ImageRight")))
                 notes.Add("ImageRight artwork is omitted. The converted pet mirrors its left-facing artwork when it faces right.");

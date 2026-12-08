@@ -5,6 +5,7 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using DesktopAICompanion.Tools.ShimejiConvert.Emit;
 
 namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
 {
@@ -19,6 +20,15 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
     {
         public static bool Run(out string detail)
         {
+            return Run(out detail, null);
+        }
+
+        /// <summary>As <see cref="Run(out string)"/>; a non-null <paramref name="onlyCase"/> runs that one named classic-route
+        /// case alone (the CLI's "selftest compositor/&lt;case&gt;"), so a mutation case grades its labels without the suite's
+        /// other fixtures beside them. The whole suite runs every named case as well.</summary>
+        public static bool Run(out string detail, string onlyCase)
+        {
+            if (onlyCase != null) return RunCase(onlyCase, out detail);
             var failures = new List<string>();
 
             // Four synthetic frames. "big" is 400x300 so it forces a downscale below the 256 px cap.
@@ -389,6 +399,8 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             }
 
             FileLoaderContainment(failures);
+            CheckClassicPredecodeBudget(failures);
+            CheckClassicDuplicateEarly(failures);
 
             var sb = new StringBuilder();
             sb.AppendLine("compositor self-test: 4 synthetic frames -> equal-cell magenta-keyed sheet");
@@ -754,6 +766,140 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
             {
                 failures.Add("CLASSIC_LONG_SPRITE: " + error.GetType().Name + ": " + error.Message);
             }
+        }
+
+        private static bool RunCase(string name, out string detail)
+        {
+            var failures = new List<string>();
+            if (name == "classic-predecode-budget") CheckClassicPredecodeBudget(failures);
+            else if (name == "classic-duplicate-early") CheckClassicDuplicateEarly(failures);
+            else
+            {
+                detail = "compositor self-test unknown case: " + name;
+                return false;
+            }
+            var sb = new StringBuilder("compositor self-test: case " + name + Environment.NewLine);
+            foreach (string f in failures) sb.AppendLine("  FAIL " + f);
+            if (failures.Count == 0) sb.Append("  compositor PASS " + name);
+            detail = sb.ToString().TrimEnd();
+            return failures.Count == 0;
+        }
+
+        // ---- N-converter-classic-predecode-budget-01 ----
+        // Through ShimejiEngine.ConvertSkin's own wiring with its combined decoded sprite budget lowered: one classic action
+        // showing two 4 x 4 PNGs (16 pixels each). At a budget of 31 the second needs 16 where 15 are left, and its PNG header
+        // says so: it is refused by name with no decode of its own (both files opened, both headers read, /a.png alone
+        // decoded). At 32 the second meets exactly what is left: the compositor decodes both, /a.png then /b.png, and the
+        // skin converts. Only those first two decodes are asserted: the emitter's own later reads (its icon) are its business,
+        // so a change there is not this label's. ConvertSkin handing Build the plain loader, or the budget-aware loader
+        // ignoring what is left, decodes /b.png before refusing it, which the first pair's sequence shows; a pre-decode check
+        // that refuses equality fails the second pair.
+        private static void CheckClassicPredecodeBudget(List<string> failures)
+        {
+            string root = Path.Combine(Path.GetTempPath(), "classic-predecode-" + Guid.NewGuid().ToString("N"));
+            string conf = Path.Combine(root, "conf"), img = Path.Combine(root, "img");
+            var reads = new List<string>();
+            Action<string, string> previous = SpriteSheetBuilder.SourceSpriteReadForSelfTest;
+            try
+            {
+                Directory.CreateDirectory(conf);
+                Directory.CreateDirectory(img);
+                File.WriteAllText(Path.Combine(conf, "actions.xml"), ClassicActionsXml(
+                    "<Action Name=\"Stand\" Type=\"Stay\" BorderType=\"Floor\"><Animation>"
+                    + "<Pose Image=\"/a.png\" ImageAnchor=\"2,4\" Velocity=\"0,0\" Duration=\"5\" />"
+                    + "<Pose Image=\"/b.png\" ImageAnchor=\"2,4\" Velocity=\"0,0\" Duration=\"5\" /></Animation></Action>"), new UTF8Encoding(false));
+                using (Bitmap b = Solid(4, 4, Color.FromArgb(255, 200, 40, 40))) b.Save(Path.Combine(img, "a.png"), ImageFormat.Png);
+                using (Bitmap b = Solid(4, 4, Color.FromArgb(255, 40, 40, 200))) b.Save(Path.Combine(img, "b.png"), ImageFormat.Png);
+                SpriteSheetBuilder.SourceSpriteReadForSelfTest = (stage, image) => reads.Add(stage + " " + image);
+
+                string error;
+                ConversionResult over = ShimejiEngine.ConvertSkin(conf, img, "Budget", out error, true, 31);
+                string overReads = string.Join(", ", reads);
+                if (over != null || error != "sprite '/b.png' would exceed the combined decoded sprite limit of 31 pixels (16 already loaded, 16 in this sprite)."
+                    || overReads != "open /a.png, header /a.png, decode /a.png, open /b.png, header /b.png")
+                    failures.Add("CLASSIC_PREDECODE_BUDGET: the classic sprite that crosses the remaining budget was decoded or not refused by name ("
+                        + overReads + "; " + (error ?? "converted") + ")");
+
+                reads.Clear();
+                ConversionResult exact = ShimejiEngine.ConvertSkin(conf, img, "Budget", out error, true, 32);
+                List<string> decodeList = reads.FindAll(r => r.StartsWith("decode ", StringComparison.Ordinal));
+                string decodes = string.Join(", ", decodeList);
+                if (exact == null || !exact.Accepted || decodeList.Count < 2 || decodeList[0] != "decode /a.png" || decodeList[1] != "decode /b.png")
+                    failures.Add("CLASSIC_PREDECODE_BOUNDARY: two classic sprites exactly filling the budget were not both decoded and converted ("
+                        + decodes + "; " + (exact == null ? error : exact.Accepted ? "accepted" : "not accepted: " + exact.Error) + ")");
+            }
+            catch (Exception ex) { failures.Add("CLASSIC_PREDECODE: the fixture threw -- " + ex.GetType().Name + ": " + ex.Message); }
+            finally
+            {
+                SpriteSheetBuilder.SourceSpriteReadForSelfTest = previous;
+                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        // ---- N-converter-duplicate-action-early-01, classic route ----
+        // A sounded classic skin with two top-level actions named Stand, through ConvertSkin: refused with the emitter's own
+        // wording before any sprite is opened and before ShimejiEngine.BakerFactory builds the sound baker (the real one probes
+        // for ffmpeg in its constructor). The control renames the second action: the same skin then reads its sprites and
+        // converts. Its baker count is printed, not asserted: "a sounded skin builds its baker" is the burn-tools row's guard
+        // in the aggregate run (it would fail here too, beside its own label), and the early-check mutant's own failure
+        // line shows the counter live (one baker built before the emitter's late refusal). The emitter's own refusal keeps
+        // its guard in EmitterSelfTest, which calls PetEmitter.Emit.
+        private static void CheckClassicDuplicateEarly(List<string> failures)
+        {
+            string root = Path.Combine(Path.GetTempPath(), "classic-duplicate-" + Guid.NewGuid().ToString("N"));
+            string conf = Path.Combine(root, "conf"), img = Path.Combine(root, "img", "Dup");
+            var reads = new List<string>();
+            int bakers = 0;
+            Action<string, string> previousReads = SpriteSheetBuilder.SourceSpriteReadForSelfTest;
+            Func<string, string, SoundBaker> previousFactory = ShimejiEngine.BakerFactory;
+            try
+            {
+                Directory.CreateDirectory(conf);
+                Directory.CreateDirectory(img);
+                using (Bitmap b = Solid(40, 60, Color.FromArgb(255, 200, 40, 40))) b.Save(Path.Combine(img, "n1.png"), ImageFormat.Png);
+                using (Bitmap b = Solid(40, 60, Color.FromArgb(255, 40, 40, 200))) b.Save(Path.Combine(img, "n2.png"), ImageFormat.Png);
+                Func<string, string> actions = second => ClassicActionsXml(
+                    "<Action Name=\"Stand\" Type=\"Stay\" BorderType=\"Floor\"><Animation>"
+                    + "<Pose Image=\"/n1.png\" ImageAnchor=\"20,60\" Velocity=\"0,0\" Duration=\"250\" Sound=\"/hi.wav\" /></Animation></Action>"
+                    + "<Action Name=\"" + second + "\" Type=\"Stay\" BorderType=\"Floor\"><Animation>"
+                    + "<Pose Image=\"/n2.png\" ImageAnchor=\"20,60\" Velocity=\"0,0\" Duration=\"250\" /></Animation></Action>");
+                SpriteSheetBuilder.SourceSpriteReadForSelfTest = (stage, image) => reads.Add(stage + " " + image);
+                ShimejiEngine.BakerFactory = delegate(string searchRoot, string imageSet)
+                {
+                    bakers++;
+                    return SoundBaker.WithoutTranscoder(searchRoot);
+                };
+
+                string error;
+                File.WriteAllText(Path.Combine(conf, "actions.xml"), actions("Stand"), new UTF8Encoding(false));
+                ConversionResult duplicate = ShimejiEngine.ConvertSkin(conf, img, "Duplicate", out error);
+                if (duplicate != null || error != "Duplicate action name 'Stand'. Give each top-level action its own name."
+                    || reads.Count != 0 || bakers != 0)
+                    failures.Add("CLASSIC_DUPLICATE_EARLY: two top-level actions named Stand were not refused by name before any sprite was read and before the sound baker was built ("
+                        + reads.Count + " sprite reads, " + bakers + " bakers; " + (error ?? "converted") + ")");
+
+                reads.Clear();
+                bakers = 0;
+                File.WriteAllText(Path.Combine(conf, "actions.xml"), actions("Rest"), new UTF8Encoding(false));
+                ConversionResult unique = ShimejiEngine.ConvertSkin(conf, img, "Unique", out error);
+                int decodes = reads.FindAll(r => r.StartsWith("decode ", StringComparison.Ordinal)).Count;
+                if (unique == null || !unique.Accepted || decodes == 0)
+                    failures.Add("CLASSIC_DUPLICATE_CONTROL: the same sounded skin with unique action names did not read its sprites and convert ("
+                        + decodes + " decodes, " + bakers + " bakers; " + (unique == null ? error : unique.Accepted ? "accepted" : "not accepted: " + unique.Error) + ")");
+            }
+            catch (Exception ex) { failures.Add("CLASSIC_DUPLICATE: the fixture threw -- " + ex.GetType().Name + ": " + ex.Message); }
+            finally
+            {
+                SpriteSheetBuilder.SourceSpriteReadForSelfTest = previousReads;
+                ShimejiEngine.BakerFactory = previousFactory;
+                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        private static string ClassicActionsXml(string actions)
+        {
+            return "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<Mascot xmlns=\"http://www.group-finity.com/Mascot\"><ActionList>"
+                + actions + "</ActionList></Mascot>";
         }
 
         private static Bitmap Solid(int w, int h, Color c)

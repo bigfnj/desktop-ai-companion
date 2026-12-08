@@ -422,6 +422,10 @@ namespace DesktopAICompanion.Tools.ShimejiConvert
             // The sprite compositor and its file loader on their own (N-audit-1106-161), without the emitter
             // suites that the aggregate and classic-emitter runs bundle with it.
             else if (group == "compositor") ok = CompositorSelfTest.Run(out detail);
+            // One of the compositor suite's named classic-route cases on its own (N-converter-classic-predecode-budget-01,
+            // N-converter-duplicate-action-early-01), as bundle/<case> runs one bundle case.
+            else if (group.StartsWith("compositor/", StringComparison.Ordinal))
+                ok = CompositorSelfTest.Run(out detail, group.Substring("compositor/".Length));
             // The parser and classifier fixture, and the Android bundle path, on their own (lane
             // burndown/w7-converter-1), so a mutation case on either grades one suite rather than all thirteen.
             else if (group == "classifier") ok = ClassifierSelfTest.Run(out detail);

@@ -26037,10 +26037,12 @@ CASES = (
     # Re-pointed by bd-w9-converter-1 (N-bd-codex-converter-1-01): the CLI fixture's 1025th tile (the blank one) is now
     # refused by SpriteSheetBuilder.Build, which reserves it before the fit, so no product input reaches the emitter's
     # preflight any more. Same intent at the caller: a refusal before any document exists keeps its reason.
+    # Re-anchored by conv-1208 (N-converter-classic-predecode-budget-01): the Build call now passes the budget on the line
+    # that ends the condition; the mutant is unchanged.
     ('bd-codex-converter-1: revision emitter preflight reaches empty-output caller path; bd-codex-converter-1-final-revision:; bd-w9-converter-1: re-pointed at the compositor refusal',
      os.path.join(REPO, 'tools', 'ShimejiConvert.Engine', 'Engine.cs'),
-     b'alpha, out sheet, out error))\n                return null;\n',
-     b'alpha, out sheet, out error))\n                { error = "composite failed"; return null; }\n',
+     b'maximumDecodedFramePixels, out sheet, out error))\n                return null;\n',
+     b'maximumDecodedFramePixels, out sheet, out error))\n                { error = "composite failed"; return null; }\n',
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, 'cli-roundtrip', 'CLI_PREFLIGHT_REFUSAL'),
     ('bd-codex-converter-1: revision floor admission is mistaken for actual emitted Group2 use',
      PET_EMITTER,
@@ -37561,7 +37563,9 @@ CASES += (
      "classic source: malformed Velocity was accepted without its coordinate note"),
     ("w2-studio: F-C48 silently uses the fallback Duration",
      SHIMEJI_PARSER,
-     b"                if (durAttr != null)\n                    notes?.Add(scripted ? \"A script sets Duration. The converted pose holds for 8 ticks.\"\n                                        : \"An unreadable Duration was replaced with a one-tick hold.\");\n",
+     # Re-anchored by conv-1208 (N-converter-duration-note-playback-01): the two notes now say what the parser assumed. The
+     # mutant is unchanged: both notes removed.
+     b"                if (durAttr != null)\n                    notes?.Add(scripted ? \"A script sets Duration. The converter cannot run scripts, so it assumed a Duration of 8 ticks.\"\n                                        : \"An unreadable Duration was assumed to be 1 tick.\");\n",
      b"",
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, None,
      "classic source: unreadable Duration was accepted without its fallback note"),
@@ -37678,12 +37682,13 @@ CASES += (
      b'if (file.Position > directoryEnd)',
      PETSTUDIO_CSPROJ, PETSTUDIO_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
      "Studio verifies the ZIP record count against the actual directory"),
-    ("w2-studio: r2 M1 a bundle returns a conversion without an XML document",
-     os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Shimeji", "BundleConverter.cs"),
-     b'            error = ConversionResult.MissingDocumentReason(result, null);\n            if (error != null) return null;\n',
-     b'            error = ConversionResult.MissingDocumentReason(result, null);\n',
-     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle",
-     "BUNDLE_DUPLICATE_KEY:"),
+    # RETIRED 2026-12-08 by lane conv-1208 on the lead's ruling (marathon-1201 DECISIONS row 699): "w2-studio: r2 M1 a bundle
+    # returns a conversion without an XML document" removed BundleConverter.ConvertBundle's MissingDocumentReason return
+    # and expected BUNDLE_DUPLICATE_KEY. ConvertBundle now refuses a duplicate key once parsing ends
+    # (N-converter-duplicate-action-early-01), with EmitCore's own predicate and comparer (Ordinal, empty names skipped),
+    # so no bundle reaches EmitCore's duplicate refusal. EmitCore's only other no-document return, WithImageLessFrame, needs
+    # an image-less pose, and BundleParser gives every frame an Image. Every other path sets Root and EmittedXml or throws.
+    # No input reaches the guard, so the mutant could only SURVIVE. The guard stays in BundleConverter as a cheap backstop.
     ("w2-studio: r2 M1 a CLI publication refusal exits successfully",
      os.path.join(REPO, "tools", "ShimejiConvert", "Program.cs"),
      b'            Console.Error.WriteLine("Convert failed: " + reason);\n            return 1;',
@@ -40471,12 +40476,23 @@ CASES += (
      "The line that stops a refusal's repeats does not call it a refusal"),
     # Round 2 (Codex C's review of 1654b326): the count saturates after the last logged repeat, so it can never wrap and
     # log the repeats again; and two types on one refusal log keep their own counts.
+    # conv-1208 (N-tick-refusal-throttle-dead-tail-01): Next's closing `return null` was unreachable and is gone, so the line
+    # after `n <= Repeats` returns the stopping line for the one count left. This mutant is unchanged, but its effect moved:
+    # with the guard gone every call past the third now answers the stopping line, so each throttle test that calls past
+    # the fourth fails, and TestTickRefusalCountSaturates stops at its first leg (nine lines where it expects five, :983-984)
+    # before its int-boundary assertion is reached. Labels as derived by reading the four tests at ddc05721; measured in
+    # the conv-1208 lane run named in its record.
     ("w2-catalog: F-C38 a refusal's count runs on past its last logged repeat",
      W2_CATALOG_TICK_ENVIRONMENT,
      b"            if (n > Repeats) return null;\n",
      b"",
      CORETESTS_CSPROJ, CORETESTS_DLL, CORETESTS, None,
-     "The refusal count ran on past its last logged repeat"),
+     (
+        "A repeated fault was not logged three times and then once as suppressed",
+        "A fault whose message ends with a changing value was counted as a new fault each time",
+        "Refused births of a BreedMove at the cap reached the host log unthrottled",
+        "A refused birth of another type was silenced by the first type's repeats",
+     )),
     ("w2-catalog: F-C38 the refusal log keys a refusal by its reason alone",
      W2_CATALOG_TICK_ENVIRONMENT,
      b'            string line = _refusals.Next(parent.Type.Name, "a birth was refused: " + reason);\n',
@@ -41616,6 +41632,63 @@ CASES += (
      b"            if (declared >= maximumPixels) throw new SpritePixelBudgetException(name, declared, maximumPixels);\n",
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle/decode-boundaries",
      "WIC_DECODE_BOUNDARY: the WIC frame check refused a sprite at exactly the remaining budget"),
+)
+
+# ---- marathon-1201 lane conv (2026-12-08) ----
+# "conv-1208:" for one --only. BACKLOG.md at e011c1af: N-converter-duration-note-playback-01, N-converter-classic-predecode-
+# budget-01 and N-converter-duplicate-action-early-01. Each row runs one focused group (selftest classic-emitter,
+# compositor/<case> or bundle/<case>) and must fail exactly its label. N-parity-trace-transient-nonfinite-01 has no row
+# here: its behaviour labels run only under --shimeji-window-selftest (CI), so its rows belong in
+# tests/mutate-hardening-guards.py, grading a source invariant on the order and the condition of the trace-off check.
+CONV_1208_ENGINE = os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Engine.cs")
+CONV_1208_BUNDLE_CONVERTER = os.path.join(REPO, "tools", "ShimejiConvert.Engine", "Shimeji", "BundleConverter.cs")
+CASES += (
+    # The wording as it shipped: each note restored alone. The emitted XML is unchanged (the hub's endpoint intervals keep
+    # their own passing label, and the failure prints the XML's SHA-256 beside the clean run's PASS line).
+    ("conv-1208: N-converter-duration-note-playback-01 the scripted Duration note promises playback again",
+     SHIMEJI_PARSER,
+     b"A script sets Duration. The converter cannot run scripts, so it assumed a Duration of 8 ticks.\"",
+     b"A script sets Duration. The converted pose holds for 8 ticks.\"",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "classic-emitter",
+     "classic source: unreadable Duration was accepted without its fallback note"),
+    ("conv-1208: N-converter-duration-note-playback-01 the unreadable Duration note promises playback again",
+     SHIMEJI_PARSER,
+     b": \"An unreadable Duration was assumed to be 1 tick.\");",
+     b": \"An unreadable Duration was replaced with a one-tick hold.\");",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "classic-emitter",
+     "classic source: unreadable Duration was accepted without its fallback note"),
+    # The classic route as it was: ConvertSkin hands Build the plain loader, whose adapter drops what is left.
+    ("conv-1208: N-converter-classic-predecode-budget-01 ConvertSkin composites through the plain loader",
+     CONV_1208_ENGINE,
+     b"            if (!SpriteSheetBuilder.Build(PetEmitter.PosesToComposite(config), SpriteSheetBuilder.FileLoaderWithin(imgDir), alpha,\n",
+     b"            if (!SpriteSheetBuilder.Build(PetEmitter.PosesToComposite(config), SpriteSheetBuilder.FileLoader(imgDir), alpha,\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "compositor/classic-predecode-budget",
+     "CLASSIC_PREDECODE_BUDGET: the classic sprite that crosses the remaining budget was decoded or not refused by name"),
+    ("conv-1208: N-converter-classic-predecode-budget-01 the budget-aware classic loader ignores what is left",
+     SPRITE_SHEET_BUILDER,
+     b"                    return ReadSourceSprite(input, maximumPixels, image, remaining);\n",
+     b"                    return ReadSourceSprite(input, maximumPixels, image, long.MaxValue);\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "compositor/classic-predecode-budget",
+     "CLASSIC_PREDECODE_BUDGET: the classic sprite that crosses the remaining budget was decoded or not refused by name"),
+    ("conv-1208: N-converter-classic-predecode-budget-01 the classic pre-decode check refuses a sprite at exactly what is left",
+     SPRITE_SHEET_BUILDER,
+     b"            if (pixels > remaining) throw new SpritePixelBudgetException(sprite, pixels, remaining);\n",
+     b"            if (pixels >= remaining) throw new SpritePixelBudgetException(sprite, pixels, remaining);\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "compositor/classic-predecode-budget",
+     "CLASSIC_PREDECODE_BOUNDARY: two classic sprites exactly filling the budget were not both decoded and converted"),
+    # Each route's early name check removed alone: the emitter still refuses with the same words, after the sheet is built.
+    ("conv-1208: N-converter-duplicate-action-early-01 ConvertSkin builds the sheet before refusing a duplicate action name",
+     CONV_1208_ENGINE,
+     b"            error = PetEmitter.DuplicateActionNameError(config);\n            if (error != null) return null;\n",
+     b"",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "compositor/classic-duplicate-early",
+     "CLASSIC_DUPLICATE_EARLY: two top-level actions named Stand were not refused by name before any sprite was read"),
+    ("conv-1208: N-converter-duplicate-action-early-01 ConvertBundle builds the sheet before refusing a duplicate animation key",
+     CONV_1208_BUNDLE_CONVERTER,
+     b"            error = PetEmitter.DuplicateActionNameError(config);\n            if (error != null) return null;\n",
+     b"",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle/duplicate-early",
+     "BUNDLE_DUPLICATE_EARLY: two animation keys named stand were not refused by name before any sprite was decoded"),
 )
 
 # ---- lane setpane-1207 (marathon-1201) ---- One contiguous block; run with --only="setpane-1207: ". Graded through
