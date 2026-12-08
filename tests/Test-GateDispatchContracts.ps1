@@ -63,4 +63,9 @@ try {
     [IO.Directory]::Delete($scratch, $false)
 }
 Check (-not [IO.Directory]::Exists($scratch)) 'GATE_FIXTURE_REMOVED'
+. (Join-Path $PSScriptRoot 'HarnessOutput.ps1')
+Invoke-CheckedHarnessScript -Path (Join-Path $PSScriptRoot 'Test-LandingSetCoverage.ps1') -SummaryName 'LandingSetCoverageChecks'
+$checks++
+Invoke-CheckedHarnessScript -Path (Join-Path $PSScriptRoot 'Test-LandingWorkerEvidenceContract.ps1') -SummaryName 'LandingWorkerEvidenceContractChecks'
+$checks++
 Write-Output "GateDispatchChecks=$checks"

@@ -486,6 +486,14 @@ CASES += (
         os.path.join(TESTS, "Test-GateDispatchContracts.ps1"), "pwsh",
         "run-gate.ps1: LANDING_JUNCTION_PYTHON_IS_GATED",
     ),
+    (
+        "tools-1207: landing omits the Worker suite for a Worker.Tests change",
+        os.path.join(REPO, "tests", "run-landing-set.ps1"),
+        b"'tests/AgentBroker.Worker.Tests/'",
+        b"'tests/NoMatchingWorkerFixtureDirectory/'",
+        os.path.join(TESTS, "Test-LandingSetCoverage.ps1"), "pwsh",
+        "LANDING_REQUIRED_WORKER_OMISSION_IS_REFUSED",
+    ),
 )
 
 

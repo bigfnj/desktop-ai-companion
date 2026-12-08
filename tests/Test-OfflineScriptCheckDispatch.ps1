@@ -4,13 +4,17 @@
     Run the real offline runner against disposable script fixtures and prove each new dispatch can fail.
 .EXAMPLE
     ./tests/Test-OfflineScriptCheckDispatch.ps1 -CheckTableOnly
-    Compare the checked-child registrations and fixture names without starting a child process.
+    Compare the runner's checked and direct child registrations with its fixture names.
 #>
-[CmdletBinding()]
-param([string]$PythonExecutable = '', [switch]$HealthyOnly, [switch]$CheckTableOnly)
+[CmdletBinding(DefaultParameterSetName = 'Fixture')]
+param(
+    [Parameter(ParameterSetName = 'Fixture')][string]$PythonExecutable = '',
+    [Parameter(ParameterSetName = 'Fixture')][switch]$HealthyOnly,
+    [Parameter(ParameterSetName = 'Fixture')][switch]$CheckTableOnly,
+    [Parameter(Mandatory, ParameterSetName = 'Registrations')][AllowEmptyString()][string]$RegistrationSource
+)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-. (Join-Path $PSScriptRoot 'HarnessOutput.ps1')
 # This expected contract is independent of the runner's registry. Removing a route from that registry
 # must fail the healthy fixture too, even though the remaining children all succeed.
 $checks = @(
@@ -76,16 +80,20 @@ $checks = @(
     @{ Name = 'Test-IsolatedMsiApiLogging.ps1'; Relative = 'tests/Test-IsolatedMsiApiLogging.ps1'; Summary = 'PASS: 1 in-memory MSI API logging checks; no MSI, registry, process, GUI, configuration or protected fixture access.'; New = $true },
     @{ Name = 'Test-IsolatedMsiApiLoggingCase.ps1'; Relative = 'tests/Test-IsolatedMsiApiLoggingCase.ps1'; Summary = 'PASS: 1 in-memory orchestration checks; no install, process, MSI, registry, GUI, configuration or protected fixtures accessed.'; New = $true }
 )
-# Compare the checked-child registrations with their independent fixture rows before starting
-# children. The full test also exercises the older checks that launch without Invoke-CheckedChild.
+# Compare the runner's registrations with independent fixture names before starting children.
 $parseErrors = $null
-$runnerAst = [Management.Automation.Language.Parser]::ParseFile(
-    (Join-Path $PSScriptRoot 'Invoke-OfflineScriptChecks.ps1'), [ref]$null, [ref]$parseErrors)
+if ($PSCmdlet.ParameterSetName -eq 'Registrations') {
+    # The landing comparison passes immutable Git blob text. Only inspect its syntax tree.
+    $runnerAst = [Management.Automation.Language.Parser]::ParseInput($RegistrationSource, [ref]$null, [ref]$parseErrors)
+} else {
+    $runnerAst = [Management.Automation.Language.Parser]::ParseFile(
+        (Join-Path $PSScriptRoot 'Invoke-OfflineScriptChecks.ps1'), [ref]$null, [ref]$parseErrors)
+}
 if ($parseErrors.Count) { throw $parseErrors[0].Message }
 $summaryPatterns = @{}
 $registered = @(foreach ($call in $runnerAst.FindAll({
     param($node)
-    $node -is [Management.Automation.Language.CommandAst] -and $node.GetCommandName() -ceq 'Invoke-CheckedChild'
+    $node -is [Management.Automation.Language.CommandAst] -and $node.GetCommandName() -ieq 'Invoke-CheckedChild'
 }, $true)) {
     $name = $call.CommandElements[1]
     if ($name -is [Management.Automation.Language.StringConstantExpressionAst]) {
@@ -121,7 +129,86 @@ $registered = @(foreach ($call in $runnerAst.FindAll({
         }
     } else { throw ('Unknown checked-child registration: ' + $call.Extent.Text) }
 })
-$expected = @($checks | Where-Object { $_.New } | ForEach-Object { $_.Name })
+# Compare direct launches by PowerShell tokens. Comments, wrapping, and indentation do not
+# describe a child. Keep the few pre-registry commands explicit so a new shape cannot disappear.
+function Get-DispatchSyntax([string]$SourceText) {
+    $tokens = $null
+    $null = [Management.Automation.Language.Parser]::ParseInput($SourceText, [ref]$tokens, [ref]$null)
+    return (($tokens | Where-Object { $_.Kind -notin 'Comment', 'NewLine', 'LineContinuation', 'EndOfInput' } |
+        ForEach-Object { $_.Text }) -join ' ')
+}
+$knownDirect = @{}
+$observed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($pair in @{
+    '& $gitBash $corpusScript --check 2>&1' = 'build-corpus.sh --check'
+    '& $PythonExecutable -B (Join-Path $PSScriptRoot ''..\tools\ShimejiParity\comparer\compare.py'') --self-test 2>&1' = 'Shimeji parity comparer --self-test'
+    '& $PythonExecutable -B (Join-Path $PSScriptRoot ''..\tools\ShimejiParity\scenarios\make_packs.py'') --self-test 2>&1' = 'Shimeji parity pack generator --self-test'
+    # These launch the checked child or its grader, or discover the available tools and capabilities.
+    '& $Executable @Arguments' = ''
+    '& $Summary $output' = ''
+    '& $git.Source --exec-path 2>$null' = ''
+    '& $PythonExecutable -B -c ''import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)''' = ''
+    '& $PythonExecutable -B -c ''from PIL import Image, ImageDraw'' 2>&1' = ''
+    '& $pwshPath -NoProfile -ExecutionPolicy Bypass -File $probe' = '@probeCall'
+    # Two direct children receive their script path through a local variable.
+    '$probe = Join-Path $PSScriptRoot ''Get-ChildEnvironmentAliasCapabilities.ps1''' = '@probePath'
+    '$corpusScript = (Join-Path $PSScriptRoot ''..\src\Fortunes\build-corpus.sh'')' = '@corpusPath'
+    '$corpusScript = [IO.Path]::GetFullPath($corpusScript).Replace(''\'', ''/'')' = ''
+}.GetEnumerator()) { $knownDirect[(Get-DispatchSyntax $pair.Key)] = $pair.Value }
+
+$unclassified = 'LANDING_OFFLINE_DISPATCH_UNCLASSIFIED: use Invoke-CheckedChild for a new direct invocation, or extend its dispatch fixture.'
+$directRegistered = @(foreach ($node in $runnerAst.FindAll({
+    param($n)
+    if ($n -is [Management.Automation.Language.AssignmentStatementAst]) {
+        return $n.Left.Extent.Text -in '$probe', '$corpusScript'
+    }
+    if ($n -isnot [Management.Automation.Language.CommandAst]) { return $false }
+    return $n.InvocationOperator -in 'Ampersand', 'Dot' -or
+        $n.GetCommandName() -match '\.(?:ps1|py|m?js|sh|cmd|bat|exe)$|^(?:pwsh|powershell|python[0-9.]*|py|node|bash|cmd|dotnet|Start-Process|Invoke-Expression)$'
+}, $true)) {
+    $syntax = Get-DispatchSyntax $node.Extent.Text
+    if ($knownDirect.ContainsKey($syntax)) {
+        $route = $knownDirect[$syntax]
+        if ($route) {
+            $null = $observed.Add($route)
+            if (-not $route.StartsWith('@')) { $route }
+        }
+        $knownDirect.Remove($syntax)
+        continue
+    }
+    # The older PowerShell checks invoke each literal in a foreach list directly. Tie
+    # the actual command's Join-Path operand to that loop's own variable before expanding it.
+    if ($node -is [Management.Automation.Language.CommandAst] -and $node.InvocationOperator -eq 'Ampersand') {
+        $loop = $node.Parent
+        while ($null -ne $loop -and $loop -isnot [Management.Automation.Language.ForEachStatementAst]) { $loop = $loop.Parent }
+        if ($loop -and $syntax -ceq (Get-DispatchSyntax ('& (Join-Path $PSScriptRoot ' + $loop.Variable.Extent.Text + ')'))) {
+            if ($loop.Condition.PipelineElements.Count -ne 1) { throw $unclassified }
+            try { $names = $loop.Condition.PipelineElements[0].Expression.SafeGetValue() }
+            catch { throw $unclassified }
+            foreach ($name in $names) {
+                if ($name -isnot [string] -or $name -notmatch '\.ps1$') { throw $unclassified }
+                $name
+            }
+            continue
+        }
+    }
+    throw $unclassified
+})
+if (($observed.Contains('build-corpus.sh --check') -and -not $observed.Contains('@corpusPath')) -or
+    ($observed.Contains('@probeCall') -and -not $observed.Contains('@probePath'))) { throw $unclassified }
+$registered += $directRegistered
+if ($PSCmdlet.ParameterSetName -eq 'Registrations') {
+    # A valid earlier runner may predate its first registered child.
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($route in $registered) {
+        if ([string]::IsNullOrWhiteSpace($route) -or -not $seen.Add($route)) {
+            throw "Missing or duplicate offline child registration: '$route'."
+        }
+    }
+    return $registered
+}
+. (Join-Path $PSScriptRoot 'HarnessOutput.ps1')
+$expected = @($checks | ForEach-Object { $_.Name })
 $differences = @(Compare-Object -ReferenceObject $registered -DifferenceObject $expected -CaseSensitive)
 if ($differences.Count) {
     $details = foreach ($difference in $differences) {
