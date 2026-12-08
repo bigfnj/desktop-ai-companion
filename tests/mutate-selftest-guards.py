@@ -41690,10 +41690,14 @@ CASES += (
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle/duplicate-early",
      "BUNDLE_DUPLICATE_EARLY: two animation keys named stand were not refused by name before the sprite loader was entered"),
     # Round 2 (Codex H's cold read). Item 4: the equality case asserts the compositor's own decodes exactly, marked off from
-    # the emitter's icon read by Build's "built" mark. The compositor decoding a sprite it already holds, or the mark gone,
+    # the emitter's icon read by Build's "built" mark. The compositor loading a sprite it already holds, or the mark gone,
     # each fail only the boundary label. Item 5: the bundle case counts loader entries; the counter gone leaves the
     # duplicate's zero vacuous, which the unique control's own entries catch.
-    ("conv-1208: N-converter-classic-predecode-budget-01 R2 the compositor decodes a sprite it already holds",
+    # Round 3 (Codex H's delta read) renamed the reuse row to what it measures: with the reuse check gone the third pose
+    # loads /a.png again, its header asks for 16 pixels where none are left, and the budget refuses it before any third
+    # decode (runs\rm2: "decode /a.png, decode /b.png; marks: 0", refused at 32 of 32). It was "R2 the compositor decodes a
+    # sprite it already holds".
+    ("conv-1208: N-converter-classic-predecode-budget-01 R2 the compositor loads a sprite it already holds again, and the budget refuses it",
      SPRITE_SHEET_BUILDER,
      b"                    if (images.ContainsKey(f.Image)) continue;\n",
      b"",
@@ -41712,6 +41716,16 @@ CASES += (
      b"                System.Threading.Interlocked.Add(ref LoaderEntries, 0);\n",
      SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "bundle/duplicate-early",
      "BUNDLE_DUPLICATE_CONTROL: the same bundle with unique keys did not enter the sprite loader"),
+    # Round 3: the comparator alone. The conversion is accepted with one mark, and one SYNTHETIC decode event (no image is
+    # decoded) stands before the mark, so the compositor phase reads /a.png, /b.png, /a.png. Only the exact list
+    # comparison can refuse this; the two rows above fail through a refused conversion or a missing mark.
+    ("conv-1208: N-converter-classic-predecode-budget-01 R3 an accepted conversion reports an extra decode before its mark",
+     SPRITE_SHEET_BUILDER,
+     b"                        SourceSpriteReadForSelfTest?.Invoke(\"built\", null);\n",
+     b"                        SourceSpriteReadForSelfTest?.Invoke(\"decode\", \"/a.png\");\n"
+     b"                        SourceSpriteReadForSelfTest?.Invoke(\"built\", null);\n",
+     SHIMEJI_CSPROJ, SHIMEJI_ENGINE_DLL, SHIMEJI, "compositor/classic-predecode-budget",
+     "CLASSIC_PREDECODE_BOUNDARY: two classic sprites exactly filling the budget were not both decoded and converted"),
 )
 
 # ---- lane setpane-1207 (marathon-1201) ---- One contiguous block; run with --only="setpane-1207: ". Graded through

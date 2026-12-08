@@ -790,8 +790,10 @@ namespace DesktopAICompanion.Tools.ShimejiConvert.Shimeji
         // ---- N-converter-classic-predecode-budget-01 ----
         // Through ShimejiEngine.ConvertSkin's own wiring with its combined decoded sprite budget lowered: one classic action
         // showing two 4 x 4 PNGs (16 pixels each), /a.png, /b.png and /a.png again at another anchor (a distinct pose of a
-        // held image: PosesToComposite already folds a repeat at the same anchor), so "exactly once each" also covers the
-        // compositor's reuse of a sprite it already holds. At a budget of 31 the second needs 16 where 15 are left, and its PNG header
+        // held image: PosesToComposite already folds a repeat at the same anchor). The compositor must reuse the /a.png it
+        // holds: loading it again asks the budget for 16 more pixels where none are left at 32, which refuses the skin before
+        // any third decode, so this case fails through the refusal, not through the decode list (measured by the conv-1208
+        // mutation rows). At a budget of 31 the second needs 16 where 15 are left, and its PNG header
         // says so: it is refused by name with no decode of its own (both files opened, both headers read, /a.png alone
         // decoded). At 32 the second meets exactly what is left: the skin converts, and the compositor's phase (every read
         // before Build's "built" mark) decodes exactly /a.png then /b.png, once each, with one mark. The reads after the mark

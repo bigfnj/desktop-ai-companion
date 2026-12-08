@@ -8652,7 +8652,8 @@ CASES = (
      "lane pfshim: F-A31 the trace writer ends each checkpoint of its motion memory once, after every step of both modes"),
     # ---- lane conv-1208 (N-parity-trace-transient-nonfinite-01) ---- the trace-off checkpoint checks each companion's stored
     # numeric variables after it steps it, as the traced line's vars refuse a non-finite one. The window self-test's three
-    # "transient" labels grade the behaviour in CI; these grade the order and the condition on agent lanes.
+    # "transient" labels and its pending-companion witness grade the behaviour in CI; these grade the order, the
+    # reachability and the condition on agent lanes.
     ("conv-1208: N-parity-trace-transient-nonfinite-01 the trace-off checkpoint stops checking its companions' variables",
      os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityRun.cs"),
      b"                foreach (TickMascot m in world.Mascots) { _motion.Step(m.Sid, m.Anchor, true); RequireFiniteVars(m); }\n",
@@ -8678,6 +8679,24 @@ CASES = (
      os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityRun.cs"),
      b"        public void States(TickWorld world)\n        {\n            if (_traceOff)\n",
      b"        public void States(TickWorld world)\n        {\n            if (_traceOff && world.Pending.Count > 0) return;\n            if (_traceOff)\n",
+     "lane conv-1208: N-parity-trace-transient-nonfinite-01 a trace-off checkpoint checks every stored numeric variable"),
+    # Round 3 (Codex H's delta read): both loops intact. The round 2 form searched for each loop on its own, so it passed
+    # these two (measured statically against e90551c4's assertion). A return between the loops that fires only when both
+    # lists hold someone skips every pending companion's step and check; swapped loops check Pending first.
+    ("conv-1208: N-parity-trace-transient-nonfinite-01 R3 the trace-off branch returns between its two intact loops",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityRun.cs"),
+     b"                foreach (TickMascot m in world.Mascots) { _motion.Step(m.Sid, m.Anchor, true); RequireFiniteVars(m); }\n"
+     b"                foreach (TickMascot m in world.Pending) { _motion.Step(m.Sid, m.Anchor, true); RequireFiniteVars(m); }\n",
+     b"                foreach (TickMascot m in world.Mascots) { _motion.Step(m.Sid, m.Anchor, true); RequireFiniteVars(m); }\n"
+     b"                if (world.Mascots.Count > 0 && world.Pending.Count > 0) return;\n"
+     b"                foreach (TickMascot m in world.Pending) { _motion.Step(m.Sid, m.Anchor, true); RequireFiniteVars(m); }\n",
+     "lane conv-1208: N-parity-trace-transient-nonfinite-01 a trace-off checkpoint checks every stored numeric variable"),
+    ("conv-1208: N-parity-trace-transient-nonfinite-01 R3 the trace-off branch checks Pending before Mascots",
+     os.path.join(REPO, "src", "dotNet", "Shimeji", "ParityRun.cs"),
+     b"                foreach (TickMascot m in world.Mascots) { _motion.Step(m.Sid, m.Anchor, true); RequireFiniteVars(m); }\n"
+     b"                foreach (TickMascot m in world.Pending) { _motion.Step(m.Sid, m.Anchor, true); RequireFiniteVars(m); }\n",
+     b"                foreach (TickMascot m in world.Pending) { _motion.Step(m.Sid, m.Anchor, true); RequireFiniteVars(m); }\n"
+     b"                foreach (TickMascot m in world.Mascots) { _motion.Step(m.Sid, m.Anchor, true); RequireFiniteVars(m); }\n",
      "lane conv-1208: N-parity-trace-transient-nonfinite-01 a trace-off checkpoint checks every stored numeric variable"),
     # ---- lane pfshim F-A30 ---- the registry reports a disposed entry only after its pair is disposed, and StartUp wires both
     # preview-record hooks. CoreTests grades TickRetiredPreviews; this grades the order and the wiring.
