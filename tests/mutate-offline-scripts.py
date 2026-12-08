@@ -585,6 +585,31 @@ CASES += (
 )
 
 
+CASES += (
+    ("toolsfu-1208: N1 landing ignores TestSupport changes",
+     os.path.join(TESTS, "run-landing-set.ps1"),
+     b"'tests/AgentBroker.TestSupport/', ", b"",
+     os.path.join(TESTS, "Test-LandingSetCoverage.ps1"), "pwsh",
+     "LANDING_TEST_SUPPORT_CHANGE_REQUIRES_WORKER:"),
+    ("toolsfu-1208: N1 landing ignores added offline routes",
+     os.path.join(TESTS, "run-landing-set.ps1"),
+     b" -or $addedRoutes.Count -gt 0", b"",
+     os.path.join(TESTS, "Test-LandingSetCoverage.ps1"), "pwsh",
+     "LANDING_ADDED_REGISTRATION_REQUIRES_WORKER:"),
+    ("toolsfu-1208: WiX treats whitespace as an explicit root",
+     os.path.join(REPO, "installer", "build-installer.ps1"),
+     b"if ([string]::IsNullOrWhiteSpace($WixToolRoot) -ne [string]::IsNullOrWhiteSpace($WixExtensionRoot)) {\n",
+     b"if (($WixToolRoot -ne '') -ne ($WixExtensionRoot -ne '')) {\n",
+     os.path.join(TESTS, "Test-InstallerPathSafety.ps1"), "pwsh",
+     "WIX_ROOT_PAIR_WHITESPACE"),
+    ("toolsfu-1208: landing cleanup leaves ordinary child TEMP contents",
+     os.path.join(TESTS, "run_landing_python.py"),
+     b"            remove_ordinary_contents(backing)\n", b"            pass\n",
+     os.path.join(TESTS, "Test-LandingTempCleanup.ps1"), "pwsh",
+     "LANDING_TEMP_ORDINARY_LEFTOVERS"),
+)
+
+
 def windows_powershell_env():
     """Windows PowerShell's own module path for a 5.1 child (N-fortunes-01; tests/mutate-hardening-guards.py says why)."""
     env = dict(os.environ)

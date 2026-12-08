@@ -224,6 +224,8 @@ PASS LANDING_JUNCTION_TEMP_CLEANUP""")
     $gate = Invoke-LandingCase @{ JunctionPythonOnly = $true }
     Check (-not $gate.Failure -and $gate.Full.Count -eq 0 -and $gate.Calls -ceq '' -and
         $gate.Lines -ccontains 'PASS LANDING_JUNCTION_TEMP_CLEANUP') 'LANDING_GATE_ONLY_NEVER_REPORTS_FULL_PASS' $gate
+    & (Join-Path $PSScriptRoot 'Test-LandingTempCleanup.ps1') -PythonExecutable $PythonExecutable
+    $checks++
     Write-FixtureFile 'tests/run_landing_python.py' @'
 from pathlib import Path
 (Path(__file__).resolve().parents[2] / 'dirty-driver-ran').touch()

@@ -90,8 +90,28 @@ def check_catalog(name, env):
     return f"PASS {name} --check: {summaries[0]}"
 
 
-def clean(root, original, link, backing):
-    # Each child owns its temporary files. Leave unexpected contents available for inspection.
+def remove_ordinary_contents(backing):
+    # Children have exited. Check the whole backing tree before removing any of its contents.
+    directories = [backing]
+    files = []
+    for directory in directories:
+        with os.scandir(directory) as children:
+            for child in children:
+                attributes = child.stat(follow_symlinks=False).st_file_attributes
+                if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise RuntimeError(f"reparse point in landing TEMP backing: {child.path}")
+                path = Path(child.path)
+                if attributes & stat.FILE_ATTRIBUTE_DIRECTORY:
+                    directories.append(path)
+                else:
+                    files.append(path)
+    for path in files:
+        path.unlink()
+    for directory in reversed(directories[1:]):
+        directory.rmdir()
+
+
+def clean(root, original, link, backing, successful_backing):
     current = root.lstat()
     if not os.path.samestat(original, current) or current.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
         raise RuntimeError("landing scratch identity changed during cleanup")
@@ -103,7 +123,11 @@ def clean(root, original, link, backing):
             continue
         if path == link and entry.st_reparse_tag != stat.IO_REPARSE_TAG_MOUNT_POINT:
             raise RuntimeError("landing TEMP is no longer a junction")
-        path.rmdir()  # Nonrecursive, including for a junction.
+        if path == backing and successful_backing is not None:
+            if entry.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT or not os.path.samestat(successful_backing, entry):
+                raise RuntimeError("landing TEMP backing identity changed during cleanup")
+            remove_ordinary_contents(backing)
+        path.rmdir()
     for path in paths:
         try:
             path.lstat()
@@ -119,8 +143,10 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="dpl-", dir=parent))
     original = root.lstat()
     backing, link = root / "b", root / "j"
+    backing_identity = None
     try:
         backing.mkdir()
+        backing_identity = backing.lstat()
         # Only child environments change. All five inherit the same spelling as the real tempfile probe.
         env = dict(os.environ, TEMP=str(link), TMP=str(link), TMPDIR=str(link))
         make_junction(link, backing, os.environ)
@@ -134,7 +160,8 @@ def main():
     finally:
         primary_error = sys.exc_info()[1]
         try:
-            clean(root, original, link, backing)
+            # Failed checks may have left evidence for diagnosis. Only clear leftovers after success.
+            clean(root, original, link, backing, backing_identity if primary_error is None else None)
         except (OSError, RuntimeError) as error:
             detail = f"landing TEMP cleanup failed at {root}: {error}"
             if primary_error is None:
