@@ -467,6 +467,14 @@ CASES += (
         os.path.join(TESTS, "Test-InstallerPathSafety.ps1"), "pwsh",
         "both explicit WiX roots resolve with an empty USERPROFILE.",
     ),
+    (
+        "tools-1207: freshness cleanup exhausts its original six attempts",
+        os.path.join(REPO, "tests", "Test-ModulePublishFreshnessRules.ps1"),
+        b"$maxAttempts = 21",
+        b"$maxAttempts = 6",
+        os.path.join(TESTS, "Test-ModulePublishFreshnessRules.ps1"), "pwsh",
+        "FRESHNESS_RULES_CLEANUP_LONG_SHARE: removes an owned fixture after a sharing violation lasts beyond the original retry budget",
+    ),
 )
 
 

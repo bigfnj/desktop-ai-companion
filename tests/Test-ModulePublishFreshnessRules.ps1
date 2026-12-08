@@ -110,11 +110,12 @@ function Invoke-FixtureIo([string]$Step, [scriptblock]$Action) {
 }
 
 # A Windows sharing violation (HRESULT 0x80070020) was observed during synthetic Git cleanup.
-# Retry only that error, at most five times, after rechecking this exact owned root and every link check.
+# Retry only that error, with up to ten seconds of waits. Recheck the exact owned root and its links each time.
 # Authorization and other errors refuse immediately; final absence remains required. Never print a path.
 function Remove-FixtureRepository([string]$Path, [string]$Parent) {
     $firstHResult = $null
-    for ($attempt = 1; $attempt -le 6; $attempt++) {
+    $maxAttempts = 21
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
         $resolved = [IO.Path]::GetFullPath($Path)
         if ([IO.Path]::GetDirectoryName($resolved) -cne $Parent -or
             [IO.Path]::GetFileName($resolved) -cnotmatch '^dac-freshness-rules-[0-9a-f]{32}\z') {
@@ -142,15 +143,66 @@ function Remove-FixtureRepository([string]$Path, [string]$Parent) {
                 throw ('FRESHNESS_RULES_CLEANUP: remove failed (' + $exception.GetType().Name + '; HRESULT ' + $exception.HResult + ').')
             }
             if ($null -eq $firstHResult) { $firstHResult = $exception.HResult }
-            if ($attempt -eq 6) {
+            if ($attempt -eq $maxAttempts) {
                 throw ('FRESHNESS_RULES_CLEANUP: remove failed (IOException; first HRESULT ' + $firstHResult +
-                       '; last HRESULT ' + $exception.HResult + '; attempts 6).')
+                       '; last HRESULT ' + $exception.HResult + '; attempts ' + $maxAttempts + ').')
             }
             Start-Sleep -Milliseconds 500
             continue
         }
         if (Test-Path -LiteralPath $resolved) { throw 'FRESHNESS_RULES_CLEANUP: the synthetic repository remains.' }
         return
+    }
+}
+
+# A real sharing violation on one file. Release it only after six completed waits:
+# a scheduling delay cannot turn the original five waits into a passing control.
+Invoke-Case 'CLEANUP_LONG_SHARE' 'removes an owned fixture after a sharing violation lasts beyond the original retry budget' {
+    $parent = Join-Path ([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) ('dac-cleanup-witness-' + [guid]::NewGuid().ToString('N'))
+    $fixture = Join-Path $parent ('dac-freshness-rules-' + [guid]::NewGuid().ToString('N'))
+    $sibling = Join-Path $parent 'untouched'
+    $state = @{ ParentOwned = $false; Held = $null; WaitedMs = 0; Entries = @() }
+    $completed = $false
+    function Start-Sleep([int]$Milliseconds) {
+        Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds
+        $state.WaitedMs += $Milliseconds
+        if ($state.WaitedMs -ge 3000 -and $null -ne $state.Held) {
+            $state.Held.Dispose()
+            $state.Held = $null
+        }
+    }
+    try {
+        Invoke-FixtureIo 'create the locked cleanup witness' {
+            $null = New-Item -Path $parent -ItemType Directory
+            $state.ParentOwned = $true
+            $null = [IO.Directory]::CreateDirectory($fixture)
+            $null = [IO.Directory]::CreateDirectory($sibling)
+            $state.Held = [IO.File]::Open((Join-Path $fixture 'held'), 'CreateNew', 'Write', 'None')
+        }
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        Remove-FixtureRepository -Path $fixture -Parent $parent
+        $clock.Stop()
+        Invoke-FixtureIo 'list the cleanup witness parent' { $state.Entries = [IO.Directory]::GetFileSystemEntries($parent) }
+        $passed = $state.WaitedMs -ge 3000 -and $clock.ElapsedMilliseconds -gt 2500 -and
+            $state.Entries.Count -eq 1 -and $state.Entries[0] -ceq $sibling -and [IO.Directory]::Exists($sibling)
+        $completed = $true
+        $passed
+    }
+    finally {
+        try {
+            if ($null -ne $state.Held) { $state.Held.Dispose() }
+            if ($state.ParentOwned) {
+                # A failed case may leave its fixture. Use the same scope and reparse checks for recovery.
+                if ([IO.Directory]::Exists($fixture)) { Remove-FixtureRepository -Path $fixture -Parent $parent }
+                Invoke-FixtureIo 'remove the empty cleanup witness parent' {
+                    if ([IO.Directory]::Exists($sibling)) { [IO.Directory]::Delete($sibling, $false) }
+                    [IO.Directory]::Delete($parent, $false)
+                }
+            }
+        } catch {
+            if ($completed) { throw }
+            Write-Warning -WarningAction Continue ('FRESHNESS_RULES_CLEANUP: witness teardown also failed (' + (Get-InnermostExceptionTypeName $_) + ').')
+        }
     }
 }
 
