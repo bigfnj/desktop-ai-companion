@@ -933,8 +933,8 @@ namespace DesktopAICompanion.Wpf
         {
             try
             {
-                IEnumerable<KeyValuePair<string, string>> loaded = loadedModules != null ? loadedModules() : LoadedModuleNames();
-                foreach (KeyValuePair<string, string> pair in loaded ?? Enumerable.Empty<KeyValuePair<string, string>>())
+                if (loadedModules == null) return AdmittedModuleName(moduleId, HostAdmissions());
+                foreach (KeyValuePair<string, string> pair in loadedModules() ?? Enumerable.Empty<KeyValuePair<string, string>>())
                     if (string.Equals(pair.Key, moduleId, StringComparison.OrdinalIgnoreCase))
                         return string.IsNullOrWhiteSpace(pair.Value) ? pair.Key : pair.Value;
             }
@@ -942,14 +942,40 @@ namespace DesktopAICompanion.Wpf
             return null;
         }
 
-        private static IEnumerable<KeyValuePair<string, string>> LoadedModuleNames()
+        /// <summary>
+        /// The running host's lookup (N-tray-trigger-speech-installed-01, codexg's round-3 delta review): the module the
+        /// loader ADMITTED as <paramref name="moduleId"/> (ModuleAdmission.Id, never a live Info.Id, which a module can
+        /// change after admission), named by that one module's Info.Name, or by its admitted id when that getter throws or
+        /// gives no name. No other module's Info is read, so an unrelated module whose getter throws cannot make a loaded
+        /// module read "not loaded" in the tray and Preferences, as reading every module's Info first did.
+        /// </summary>
+        internal static string AdmittedModuleName(string moduleId, IEnumerable<DesktopAICompanion.Plugins.ModuleAdmission> admissions)
         {
-            var names = new List<KeyValuePair<string, string>>();
-            if (Program.Mainthread == null) return names;
-            foreach (DesktopAICompanion.Modules.IModule m in Program.Mainthread.LoadedModules)
-                if (m != null && m.Info != null && !string.IsNullOrEmpty(m.Info.Id))
-                    names.Add(new KeyValuePair<string, string>(m.Info.Id, m.Info.Name));
-            return names;
+            if (string.IsNullOrEmpty(moduleId) || admissions == null) return null;
+            foreach (DesktopAICompanion.Plugins.ModuleAdmission admitted in admissions)
+            {
+                if (admitted == null || !string.Equals(admitted.Id, moduleId, StringComparison.OrdinalIgnoreCase)) continue;
+                string name = null;
+                try
+                {
+                    DesktopAICompanion.Modules.ModuleInfo info = admitted.Module != null ? admitted.Module.Info : null;
+                    name = info != null ? info.Name : null;
+                }
+                catch { /* this module's own getter: its admitted id still names it */ }
+                return string.IsNullOrWhiteSpace(name) ? admitted.Id : name;
+            }
+            return null;
+        }
+
+        /// <summary>The admissions a self-test stands in for the running host's; null reads the host's.</summary>
+        internal static Func<IEnumerable<DesktopAICompanion.Plugins.ModuleAdmission>> AdmissionsForSelfTest;
+
+        private static IEnumerable<DesktopAICompanion.Plugins.ModuleAdmission> HostAdmissions()
+        {
+            Func<IEnumerable<DesktopAICompanion.Plugins.ModuleAdmission>> standIn = AdmissionsForSelfTest;
+            if (standIn != null) return standIn();
+            return Program.Mainthread != null ? Program.Mainthread.AdmittedModules
+                : Enumerable.Empty<DesktopAICompanion.Plugins.ModuleAdmission>();
         }
 
         private static IEnumerable<KeyValuePair<string, string>> TriggerSpeechResponders()

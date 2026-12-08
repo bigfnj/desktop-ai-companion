@@ -2563,8 +2563,15 @@ namespace DesktopAICompanion
             // was discarded on an ordinary run and a fault that needed explaining left no trace at all. The
             // window is the live view; the log is the record. Nothing may return between here and the write.
             DiagnosticLog.Write(DiagnosticLog.Infer(text), type.ToString(), null, text);
+            Action<DEBUG_TYPE, string> sink = DebugLineSinkForSelfTest;
+            if (sink != null) sink(type, text);
             ShowInDebugWindow(type, text);
         }
+
+        /// <summary>A self-test's view of the lines this thread hands the log and the debug window, taken where every
+        /// caller's line passes (N-settings-unreadable-refusal-01, codexg's round-3 delta review: what a real caller
+        /// delivered, not a text the test rebuilt). Null outside a self-test.</summary>
+        [ThreadStatic] internal static Action<DEBUG_TYPE, string> DebugLineSinkForSelfTest;
 
         private static void ShowInDebugWindow(DEBUG_TYPE type, string text)
         {

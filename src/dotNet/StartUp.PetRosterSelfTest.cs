@@ -46,6 +46,13 @@ namespace DesktopAICompanion
         // Initializes the ordinary roster fields without starting the tray, modules, or a timer.
         private StartUp() { }
 
+        /// <summary>The real PersistMix on a host with nothing on screen, as closing its last pet leaves it, for the
+        /// unreadable-settings case of --preferences-selection-selftest (N-settings-unreadable-refusal-01).</summary>
+        internal static void PersistEmptyMixForSelfTest()
+        {
+            new StartUp().PersistMix();
+        }
+
         internal static bool RunPetRosterSelfTest()
         {
             var output = new StringBuilder();

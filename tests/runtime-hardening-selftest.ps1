@@ -3648,7 +3648,9 @@ Assert-True ($applyCountAt -ge 0 -and $applyCallAt -gt $applyCountAt -and $apply
     'the settings window''s Apply names an unreadable settings file: it counts the writes before Apply and its dialog text comes from ApplyFailureText')
 $dropBody = Get-MethodBody (Remove-LineComments $formPetSource) 'private void Form2_DragDrop(object sender, DragEventArgs e)' @("`n        private ", "`n        internal ", "`n        public ")
 $dropCountAt = $dropBody.IndexOf('int attemptsBefore = data != null ? data.SaveAttempts : 0;')
-$dropCallAt = $dropBody.IndexOf('Program.Mainthread.LoadNewXMLFromString(candidate,')
+# The negated call, its arguments left to stale-pet-xml's origin assertion: the dialog is the refusal's branch, and an
+# inverted condition (dialog on success, silence on refusal) must fail here (codexg's round-3 delta review).
+$dropCallAt = $dropBody.IndexOf('if (!Program.Mainthread.LoadNewXMLFromString(candidate,')
 $dropLineAt = $dropBody.IndexOf('DroppedPetRejectedText(data, attemptsBefore),')
 Assert-True ($dropCountAt -ge 0 -and $dropCallAt -gt $dropCountAt -and $dropLineAt -gt $dropCallAt) (
     'a dropped pet whose save is refused names an unreadable settings file: the drop counts the writes before LoadNewXMLFromString and its dialog text comes from DroppedPetRejectedText')
@@ -3685,8 +3687,9 @@ $r3Stops = @("`n        private ", "`n        internal ", "`n        public ")
 $r3Tray = Remove-LineComments $contextMenuSource
 $r3TraySave = Get-MethodBody $r3Tray 'private static string SavePetSpeech(Func<LocalData, bool> save)' $r3Stops
 $r3TrayCount = $r3TraySave.IndexOf('int attemptsBefore = data != null ? data.SaveAttempts : 0;')
-# Each call is anchored on its name alone, here and below: the call's arguments and result belong to older assertions
-# (w2-hostrt-a, stale-pet-xml) whose rows mutate them, and a full-line anchor here would fail first on those mutants.
+# Each call is anchored on its name, and the mix and staged calls on their negation too, here and below: the calls'
+# arguments and the tray's result belong to older assertions (w2-hostrt-a, stale-pet-xml) whose rows mutate them, and
+# a full-line anchor here would fail first on those mutants. The "if (!" stays, so an inverted condition fails here.
 $r3TrayCall = $r3TraySave.IndexOf('save(data)')
 $r3TrayText = $r3TraySave.IndexOf('failure = data != null ? data.DescribeSaveFailureSince(failure, attemptsBefore) : failure;')
 $r3TrayLog = $r3TraySave.IndexOf('StartUp.AddDebugInfo(StartUp.DEBUG_TYPE.error, failure);')
@@ -3694,7 +3697,7 @@ Assert-True ($r3TrayCount -ge 0 -and $r3TrayCall -gt $r3TrayCount -and $r3TrayTe
     'the tray speech save names an unreadable settings file: it counts the writes before the save and logs its line through DescribeSaveFailureSince')
 $r3Mix = Get-MethodBody $startUpCodeHost 'private void PersistMix()' $r3Stops
 $r3MixCount = $r3Mix.IndexOf('int attemptsBefore = Program.MyData.SaveAttempts;')
-$r3MixCall = $r3Mix.IndexOf('Program.MyData.PersistObservedPetMix(')
+$r3MixCall = $r3Mix.IndexOf('if (!Program.MyData.PersistObservedPetMix(')
 $r3MixLog = $r3Mix.IndexOf('AddDebugInfo(DEBUG_TYPE.error, MixSaveFailureText(Program.MyData, attemptsBefore));')
 Assert-True ($r3MixCount -ge 0 -and $r3MixCall -gt $r3MixCount -and $r3MixLog -gt $r3MixCall) (
     'the on-screen mix save names an unreadable settings file: PersistMix counts the writes before its save and logs MixSaveFailureText')
@@ -3706,7 +3709,7 @@ Assert-True ($r3LoadCount -ge 0 -and $r3LoadCall -gt $r3LoadCount -and $r3LoadLo
     'the startup pet commit names an unreadable settings file: LoadActivePet counts the writes before Commit and logs its warning through DescribeSaveFailureSince')
 $r3Stage = Get-MethodBody $startUpCodeHost 'public bool LoadNewXMLFromString(' $r3Stops
 $r3StageCount = $r3Stage.IndexOf('int stagedAttemptsBefore = Program.MyData.SaveAttempts;')
-$r3StageCall = $r3Stage.IndexOf('Program.MyData.TrySetPetAssets(strXml,')
+$r3StageCall = $r3Stage.IndexOf('if (!Program.MyData.TrySetPetAssets(strXml,')
 $r3StageThrow = $r3Stage.IndexOf('throw new IOException(StagedPetSaveFailureText(Program.MyData, stagedAttemptsBefore));')
 $r3StageLog = $r3Stage.IndexOf('AddDebugInfo(DEBUG_TYPE.error, "Could not activate the staged pet: " + ex.Message);')
 Assert-True ($r3StageCount -ge 0 -and $r3StageCall -gt $r3StageCount -and $r3StageThrow -gt $r3StageCall -and $r3StageLog -gt $r3StageThrow) (

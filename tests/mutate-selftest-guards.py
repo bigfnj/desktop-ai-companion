@@ -41772,7 +41772,10 @@ CASES += (
      b"                    : savedModule + \" (not loaded)\";\n",
      b"                string missing = savedModule + \" (not loaded)\";\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     "trigger speech: a saved module that is installed but has no responder is shown as installed and keeps its ID"),
+     # setref-1207 R4: the two loaded-module identity cases read this field through the same check.
+     ("trigger speech: a saved module that is installed but has no responder is shown as installed and keeps its ID",
+      "loaded module identity: a loaded module without a responder stays installed in the tray and Preferences when an unrelated module's Info getter throws",
+      "loaded module identity: a loaded module without a responder whose live Info id changed stays installed in the tray and Preferences")),
     # N-pane-uninstall-sibling-refusal-context-01: each refusal site of the sibling ownership check gives its bare reason
     # again; each must fail only its own pane check. N-pane-uninstall-missing-card-refresh-01: the early return without the
     # refresh comes back, and the stale card stays.
@@ -41871,6 +41874,11 @@ SETREF_1207_UNREADABLE = (
     "unreadable refusal: the startup pet commit names the unreadable settings file",
     "unreadable refusal: the staged-pet write names the unreadable settings file",
 )
+# Round 4: the loaded-module identity cases, which read a loaded module through the running host's admissions.
+SETREF_1207_IDENTITY = (
+    "loaded module identity: a loaded module without a responder stays installed in the tray and Preferences when an unrelated module's Info getter throws",
+    "loaded module identity: a loaded module without a responder whose live Info id changed stays installed in the tray and Preferences",
+)
 CASES += (
     ("setref-1207: N-settings-unreadable-refusal-01 the store's refusal drops the unreadable file's name",
      SETREF_1207_STORE,
@@ -41933,7 +41941,8 @@ CASES += (
      # The test stays, emptied, so loadedName is still read and the mutant builds under warnings-as-errors.
      b"                if (loadedName != null) { }\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     "tray speech: a saved module that is installed but has no responder is labelled installed and keeps its ID"),
+     ("tray speech: a saved module that is installed but has no responder is labelled installed and keeps its ID",
+      SETREF_1207_IDENTITY[0], SETREF_1207_IDENTITY[1])),
     ("setref-1207: N-tray-trigger-speech-installed-01 the tray calls a module that is not loaded not installed again",
      SETREF_1207_TRAY,
      b' not loaded",\n',
@@ -41993,7 +42002,8 @@ CASES += (
      b'        internal const string TriggerSpeechSilentSuffix = " (not installed)";\n',
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
      ("tray speech: a saved module that is installed but has no responder is labelled installed and keeps its ID",
-      "trigger speech: a saved module that is installed but has no responder is shown as installed and keeps its ID")),
+      "trigger speech: a saved module that is installed but has no responder is shown as installed and keeps its ID") +
+     SETREF_1207_IDENTITY),
     # Finding 2: the inserted system default is gone, so an empty enumeration offers only the absent saved device.
     ("setref-1207: N-settings-absent-choice-default-01 no system default is offered when none is enumerated",
      PREFERENCES_SHELL,
@@ -42008,6 +42018,45 @@ CASES += (
      b'refusal = SiblingCheckRefusal(id, other, "a different reason");',
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "catalog uninstall (pane): a sibling folder that cannot be held is refused naming the selected companion and the sibling"),
+    # ---- round 4 (codexg's round-3 delta review) ----
+    # 266: the system default kept in both maps but missing from the visible list; only a test that takes the offered
+    # entry from the list fails, since a posted literal still maps.
+    ("setref-1207: R4 the system default is mapped but missing from the visible list",
+     PREFERENCES_SHELL,
+     b"                listed.Insert(0, new KeyValuePair<string, string>(Guid.Empty.ToString(), SystemDefaultDeviceLabel));\n",
+     b"                { nameToGuid[SystemDefaultDeviceLabel] = Guid.Empty.ToString(); guidToName[Guid.Empty.ToString()] = SystemDefaultDeviceLabel; }\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "absent choice: with no devices enumerated, the system default is offered beside an absent saved device and saves an empty id"),
+    # 398: the lookup reads each admitted module's Info on its way to the id match, so an unrelated throwing getter
+    # aborts it.
+    ("setref-1207: R4 the loaded-module lookup reads every admitted module's Info first",
+     PREFERENCES_SHELL,
+     b"                if (admitted == null || !string.Equals(admitted.Id, moduleId, StringComparison.OrdinalIgnoreCase)) continue;\n",
+     b"                if (admitted == null || admitted.Module.Info == null || !string.Equals(admitted.Id, moduleId, StringComparison.OrdinalIgnoreCase)) continue;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_IDENTITY[0]),
+    # 398: the admitted module is matched again on its live Info.Id, so a module whose live id changed reads not loaded.
+    ("setref-1207: R4 the loaded-module lookup requires the live Info id",
+     PREFERENCES_SHELL,
+     b"                    name = info != null ? info.Name : null;\n",
+     b"                    if (info == null || !string.Equals(info.Id, admitted.Id, StringComparison.OrdinalIgnoreCase)) return null;\n"
+     b"                    name = info.Name;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_IDENTITY[1]),
+    # 267: each real caller's line suppressed only when the settings file refused the write; the formatter is untouched,
+    # so only a test that captures what the caller delivered fails.
+    ("setref-1207: R4 the mix save logs nothing on a refused write",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b"                    AddDebugInfo(DEBUG_TYPE.error, MixSaveFailureText(Program.MyData, attemptsBefore));\n",
+     b"                    { if (Program.MyData.LastSaveRefusal == null) AddDebugInfo(DEBUG_TYPE.error, MixSaveFailureText(Program.MyData, attemptsBefore)); }\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[14]),
+    ("setref-1207: R4 the startup pet commit logs nothing on a refused write",
+     os.path.join(REPO, "src", "dotNet", "StartUp.cs"),
+     b"                if (!persisted) AddDebugInfo(DEBUG_TYPE.warning, Program.MyData.DescribeSaveFailureSince(persistWarning, commitAttemptsBefore));\n",
+     b"                if (!persisted && Program.MyData.LastSaveRefusal == null) AddDebugInfo(DEBUG_TYPE.warning, Program.MyData.DescribeSaveFailureSince(persistWarning, commitAttemptsBefore));\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     SETREF_1207_UNREADABLE[15]),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

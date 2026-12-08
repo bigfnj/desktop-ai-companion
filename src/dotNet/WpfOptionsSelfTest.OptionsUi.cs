@@ -163,7 +163,10 @@ namespace DesktopAICompanion
             bool deleteLeg = CorruptPrimaryLeg(sb, copyFails: false);
             bool unreadable = UnreadableRefusalCases(sb);
             bool traySpeech = TraySpeechInstalledCase(sb);
-            return ok && speakerCase && deviceCase && noDeviceCase && silentModule && copyLeg && deleteLeg && unreadable && traySpeech;
+            bool throwingNeighbour = LoadedModuleIdentityCase(sb, throwingNeighbour: true);
+            bool changedId = LoadedModuleIdentityCase(sb, throwingNeighbour: false);
+            return ok && speakerCase && deviceCase && noDeviceCase && silentModule && copyLeg && deleteLeg && unreadable && traySpeech &&
+                throwingNeighbour && changedId;
         }
 
         internal const string UnreadableApplyLabel = "unreadable refusal: Preferences Apply names the unreadable settings file";
@@ -349,29 +352,48 @@ namespace DesktopAICompanion
                     return pane.StatusTextForSelfTest;
                 }, named: false);
             // The debug-window routes (the lead's ruling: the Shift-start debug window is on screen). The two tray routes run
-            // their real code through ForSelfTest wrappers that return the line logged; the three host routes compose their
-            // line in a StartUp helper, driven here after the same write, and a hardening assertion holds each caller to it.
+            // their real code through ForSelfTest wrappers that return the line logged. The mix save and the startup commit
+            // run their real StartUp caller, and the line read is the one AddDebugInfo recorded (its self-test sink), so a
+            // caller that stops delivering it fails (codexg's round-3 delta review). The staged-pet write composes its line
+            // in a StartUp helper driven after the same write: its caller needs a tray icon to reach the write, and a
+            // hardening assertion holds that caller to the helper.
             ok &= UnreadableCase(sb, UnreadableTraySpeechLabel, "Could not save the tray speech settings.", (data, scratch) =>
                 // As the tray's source item saves it (ContextMenus.BuildSpeechSourceMenu: child.Click).
                 ContextMenus.SavePetSpeechForSelfTest(d => d.SetTriggerSpeechModule("", "fixture-module")) ?? "(the save succeeded)");
             ok &= UnreadableCase(sb, UnreadableTrayResetLabel, "Could not save the tray speech settings.", (data, scratch) =>
                 ContextMenus.ResetAllPetSpeechForSelfTest() ?? "(the reset succeeded)");
             ok &= UnreadableCase(sb, UnreadableMixLabel, StartUp.MixSaveFailure, (data, scratch) =>
-            {
-                int before = data.SaveAttempts;
-                if (data.PersistObservedPetMix(new List<CompanionCountEntry> { new CompanionCountEntry { Id = "fixture-mix", Count = 2 } }))
-                    return "the mix was saved";
-                return StartUp.MixSaveFailureText(data, before);
-            });
+                // PersistMix itself, on a host with nothing on screen; the stored mix (seeded while the file read) differs,
+                // so it asks for a write and meets the damaged file.
+                RecordedLine(StartUp.DEBUG_TYPE.error, StartUp.MixSaveFailure, StartUp.PersistEmptyMixForSelfTest),
+                seed: data => data.PersistObservedPetMix(
+                    new List<CompanionCountEntry> { new CompanionCountEntry { Id = "fixture-mix", Count = 2 } }));
             ok &= UnreadableCase(sb, UnreadableStartupCommitLabel, "The active pet could not be persisted; ", (data, scratch) =>
             {
-                // As LoadActivePet commits its choice: Commit with the store's SetXml, then the warning through the formatter.
-                int before = data.SaveAttempts;
-                var choice = new ActiveCompanionSource.Choice { Xml = "<animations/>", Source = "", Kind = ActiveCompanionSource.Kind.CompanionFile };
-                string keptAt, warning;
-                if (ActiveCompanionSource.Commit(choice, "fixture-commit", data.SetXml, scratch, out keptAt, out warning))
-                    return "the commit saved";
-                return data.DescribeSaveFailureSince(warning ?? "(no warning)", before);
+                // LoadActivePet itself, as a launch runs it: the built-in companion stages from its companion file, and the
+                // commit of its copy meets the damaged file. Its notices and the active animation binding are put back.
+                string previousOverride = Program.InitialXmlOverride, previousOverridePath = Program.InitialXmlOverridePath;
+                Xml previousActive = Animations.Xml;
+                try
+                {
+                    Program.InitialXmlOverride = "";
+                    Program.InitialXmlOverridePath = "";
+                    return RecordedLine(StartUp.DEBUG_TYPE.warning, "The active pet could not be persisted; ", () =>
+                    {
+                        Xml xml;
+                        Animations animations;
+                        bool custom;
+                        StartUp.LoadActivePet((message, submitted) => { }, out xml, out animations, out custom);
+                        using (xml)
+                        using (animations) { }
+                    });
+                }
+                finally
+                {
+                    Program.InitialXmlOverride = previousOverride;
+                    Program.InitialXmlOverridePath = previousOverridePath;
+                    typeof(Animations).GetProperty(nameof(Animations.Xml)).SetValue(null, previousActive);
+                }
             });
             ok &= UnreadableCase(sb, UnreadableStagedPetLabel, "Could not activate the staged pet: " + StartUp.StagedPetSaveFailure,
                 (data, scratch) =>
@@ -401,12 +423,27 @@ namespace DesktopAICompanion
             return ok;
         }
 
+        // The line of this type, starting with prefix, that StartUp.AddDebugInfo recorded on this thread while drive ran
+        // (through its self-test sink: what the log and the debug window were given), or what it recorded instead.
+        private static string RecordedLine(StartUp.DEBUG_TYPE type, string prefix, Action drive)
+        {
+            var lines = new List<KeyValuePair<StartUp.DEBUG_TYPE, string>>();
+            Action<StartUp.DEBUG_TYPE, string> previous = StartUp.DebugLineSinkForSelfTest;
+            StartUp.DebugLineSinkForSelfTest = (t, text) => lines.Add(new KeyValuePair<StartUp.DEBUG_TYPE, string>(t, text ?? ""));
+            try { drive(); }
+            finally { StartUp.DebugLineSinkForSelfTest = previous; }
+            foreach (KeyValuePair<StartUp.DEBUG_TYPE, string> line in lines)
+                if (line.Key == type && line.Value.StartsWith(prefix, StringComparison.Ordinal)) return line.Value;
+            return "(no such line recorded; recorded: " + string.Join(" | ", lines.Select(l => l.Key + ": " + l.Value)) + ")";
+        }
+
         // The readable settings bytes UnreadableCase saw before it damaged the file, for a case that restores them.
         [ThreadStatic] private static byte[] UnreadableGood;
 
         // named: the shown text starts with generic and names the file. Not named: it is exactly generic, with no file name.
+        // seed: a write made while the file still reads, before it is damaged (a stored value the route must differ from).
         private static bool UnreadableCase(StringBuilder sb, string label, string generic, Func<LocalData, string, string> drive,
-            bool named = true)
+            bool named = true, Func<LocalData, bool> seed = null)
         {
             var scratch = Path.Combine(Path.GetTempPath(), "dp-pref-unread-" + Guid.NewGuid().ToString("N"));
             var path = Path.Combine(scratch, "settings.json");
@@ -419,6 +456,7 @@ namespace DesktopAICompanion
                 Directory.CreateDirectory(scratch);
                 AppPaths.LibraryOverrideForSelfTest = scratch;
                 LocalData data = Program.MyData = new LocalData(new AppSettingsStore(path, new string[0]));
+                if (seed != null && !seed(data)) throw new IOException("Could not seed " + label + ".");
                 UnreadableGood = File.ReadAllBytes(path);
                 File.WriteAllBytes(path, damaged);
                 string shown = drive(data, scratch) ?? "(null)";
@@ -687,6 +725,100 @@ namespace DesktopAICompanion
             return ok;
         }
 
+        internal const string AdmittedThrowingNeighbourLabel =
+            "loaded module identity: a loaded module without a responder stays installed in the tray and Preferences when an unrelated module's Info getter throws";
+        internal const string AdmittedChangedIdLabel =
+            "loaded module identity: a loaded module without a responder whose live Info id changed stays installed in the tray and Preferences";
+
+        /// <summary>
+        /// N-tray-trigger-speech-installed-01, codexg's round-3 delta review. The tray and Preferences decide "loaded" through
+        /// the running host's modules. That lookup read every module's live Info first, inside one catch, so an unrelated
+        /// module whose getter throws made a loaded module read "not loaded", and so did a module whose live Info.Id is no
+        /// longer the id it was admitted with. Both surfaces here go through the real lookup (no loaded-module seam), with
+        /// the host's admissions stood in: the saved module is admitted, registers no responder, and must read as installed
+        /// in the Preferences field and the tray's first item, its saved id kept.
+        /// </summary>
+        private static bool LoadedModuleIdentityCase(StringBuilder sb, bool throwingNeighbour)
+        {
+            const string module = "triggerSpeech", silentId = "silent-module";
+            // Written here, not taken from OptionsShell.TriggerSpeechSilentSuffix.
+            const string expected = "Silent Module (installed, does not answer a right-click)";
+            string label = throwingNeighbour ? AdmittedThrowingNeighbourLabel : AdmittedChangedIdLabel;
+            var scratch = Path.Combine(Path.GetTempPath(), "dp-pref-admitted-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Combine(scratch, "settings.json");
+            LocalData previous = Program.MyData;
+            string library = AppPaths.LibraryOverrideForSelfTest;
+            Func<IEnumerable<Plugins.ModuleAdmission>> previousAdmissions = Wpf.OptionsShell.AdmissionsForSelfTest;
+            LocalData ReadDisk() { return new LocalData(new AppSettingsStore(path, new string[0])); }
+            bool ok;
+            try
+            {
+                Directory.CreateDirectory(scratch);
+                AppPaths.LibraryOverrideForSelfTest = scratch;
+                LocalData data = Program.MyData = ReadDisk();
+                if (!data.SetTriggerSpeechModule("", silentId)) throw new IOException("Could not seed the saved module.");
+                var admissions = new List<Plugins.ModuleAdmission>();
+                // Admitted before the saved module, so a lookup that reads each module's Info on its way meets it first.
+                if (throwingNeighbour)
+                    admissions.Add(new Plugins.ModuleAdmission { Module = new ThrowingInfoFixtureModule(), Id = "unrelated-module" });
+                admissions.Add(new Plugins.ModuleAdmission
+                {
+                    Module = new FixedInfoFixtureModule(throwingNeighbour ? silentId : "renamed-module", "Silent Module"),
+                    Id = silentId,
+                });
+                Wpf.OptionsShell.AdmissionsForSelfTest = () => admissions;
+                var responders = new List<KeyValuePair<string, string>> {
+                    new KeyValuePair<string, string>("speaking-module", "Speaking Module") };
+                var pane = Wpf.OptionsShell.BuildPreferencesPane(new KeyValuePair<string, string>[0], () => responders, null,
+                    () => new List<CompanionCountEntry>());
+                string paneShown = pane.Load()[module];
+                List<string> labels;
+                Dictionary<string, string> labelToModule, moduleToLabel;
+                Wpf.OptionsShell.BuildTriggerSpeechOptions(out labels, out labelToModule, out moduleToLabel, null, () => responders);
+                System.Windows.Forms.ToolStripMenuItem menu =
+                    ContextMenus.BuildSpeechSourceMenuForSelfTest("All companions", "", labels, labelToModule, moduleToLabel, null);
+                var first = menu.DropDownItems.Count > 0 ? menu.DropDownItems[0] as System.Windows.Forms.ToolStripMenuItem : null;
+                string trayShown = first != null ? first.Text ?? "" : "(none)";
+                ContextMenus.DisposeItemTree(menu);
+                string kept = ReadDisk().GetTriggerSpeechModule("");
+                ok = Check(sb, label + " (Preferences '" + paneShown + "', tray '" + trayShown + "', kept '" + kept + "')",
+                    paneShown == expected && trayShown == expected && kept == silentId);
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXC: " + label + ": " + ex.GetType().Name + ": " + ex.Message);
+                ok = false;
+            }
+            finally
+            {
+                Wpf.OptionsShell.AdmissionsForSelfTest = previousAdmissions;
+                Program.MyData = previous;
+                AppPaths.LibraryOverrideForSelfTest = library;
+                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
+                catch (IOException ex) { sb.AppendLine("EXC: " + label + " cleanup: " + ex.Message); ok = false; }
+                catch (UnauthorizedAccessException ex) { sb.AppendLine("EXC: " + label + " cleanup: " + ex.Message); ok = false; }
+            }
+            return ok;
+        }
+
+        /// <summary>An admitted module whose Info getter throws, as a third-party getter can after admission.</summary>
+        private sealed class ThrowingInfoFixtureModule : IModule
+        {
+            public ModuleInfo Info { get { throw new InvalidOperationException("metadata getter fails (loaded-module identity fixture)"); } }
+            public void Init(IHost host) { }
+            public void Shutdown() { }
+        }
+
+        /// <summary>An admitted module answering a fixed live Info, whose id need not be the one it was admitted with.</summary>
+        private sealed class FixedInfoFixtureModule : IModule
+        {
+            private readonly ModuleInfo _info;
+            public FixedInfoFixtureModule(string liveId, string name) { _info = new ModuleInfo { Id = liveId, Name = name, Version = "1.0.0" }; }
+            public ModuleInfo Info { get { return _info; } }
+            public void Init(IHost host) { }
+            public void Shutdown() { }
+        }
+
         internal const string AbsentSpeakerDefaultLabel =
             "absent choice: First companion on screen chosen over an absent saved speaker is saved";
         internal const string AbsentDeviceDefaultLabel =
@@ -737,16 +869,21 @@ namespace DesktopAICompanion
                     audioChanges.Add,
                     () => new List<CompanionCountEntry> { new CompanionCountEntry { Id = "fixture-speaker", Count = 1 } });
                 string shown = pane.Load()[field];
-                bool listed = pane.Schema.Single(f => f.Id == field).Options.Contains(shown);
+                string[] options = pane.Schema.Single(f => f.Id == field).Options;
+                bool listed = options.Contains(shown);
+                // The default the user can pick: the visible entry itself, taken from the field's options and posted as
+                // chosen there, not a label posted blind (codexg's round-3 delta review: a default kept in the map but
+                // missing from the list passed).
+                string offered = options.FirstOrDefault(o => o == fallback);
                 // Apply posts every field; this one left as Load showed it.
                 bool untouched = pane.Save(new Dictionary<string, string> { { field, shown } });
                 string kept = Stored(ReadDisk());
-                bool chosen = pane.Save(new Dictionary<string, string> { { field, fallback } });
+                bool chosen = offered != null && pane.Save(new Dictionary<string, string> { { field, offered } });
                 string stored = Stored(ReadDisk());
                 bool told = speakerField || (audioChanges.Count == 1 && audioChanges[0] == "");
-                ok = Check(sb, label + " (shown '" + shown + "', kept '" + kept + "', stored '" + stored + "', runtime told " +
-                    audioChanges.Count + " time(s): '" + string.Join("', '", audioChanges) + "')",
-                    shown != fallback && listed && untouched && kept == absentValue && chosen && stored == "" && told);
+                ok = Check(sb, label + " (shown '" + shown + "', default offered '" + (offered ?? "(none)") + "', kept '" + kept +
+                    "', stored '" + stored + "', runtime told " + audioChanges.Count + " time(s): '" + string.Join("', '", audioChanges) + "')",
+                    shown != fallback && listed && offered != null && untouched && kept == absentValue && chosen && stored == "" && told);
             }
             catch (Exception ex)
             {

@@ -9321,6 +9321,23 @@ CASES += (
      b"throw new IOException(StagedPetSaveFailureText(Program.MyData, stagedAttemptsBefore));",
      b"throw new IOException(StagedPetSaveFailure);",
      "the staged-pet write names an unreadable settings file"),
+    # ---- round 4 (codexg's round-3 delta review): each caller's condition inverted, so its failure line would follow a
+    # success and a refusal would say nothing. The call and its arguments are unchanged; the anchors keep "if (!".
+    ("setref-1207: R4 polarity: a dropped pet's dialog follows a successful drop",
+     FORMPET,
+     b"if (!Program.Mainthread.LoadNewXMLFromString(candidate, false))",
+     b"if (Program.Mainthread.LoadNewXMLFromString(candidate, false))",
+     "a dropped pet whose save is refused names an unreadable settings file"),
+    ("setref-1207: R4 polarity: the mix line follows a saved mix",
+     STARTUP,
+     b"if (!Program.MyData.PersistObservedPetMix(OnScreenMix()))",
+     b"if (Program.MyData.PersistObservedPetMix(OnScreenMix()))",
+     "the on-screen mix save names an unreadable settings file"),
+    ("setref-1207: R4 polarity: the staged-pet refusal follows a saved pet",
+     STARTUP,
+     b"if (!Program.MyData.TrySetPetAssets(strXml, \"\", \"\", newSource))",
+     b"if (Program.MyData.TrySetPetAssets(strXml, \"\", \"\", newSource))",
+     "the staged-pet write names an unreadable settings file"),
 )
 
 def repair_stranded_mutant():
