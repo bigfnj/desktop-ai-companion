@@ -44,7 +44,14 @@ public sealed partial class AgentBrokerModule : IModule
     {
         Id = "agentbroker",
         Name = "AgentBroker",
-        Version = "2.0.1",   // Acknowledgements: from one day after a message expires, the end of its retention, a recipient's first or
+        Version = "2.0.2",   // During the 24 hours starting at a message's deadline, retrying the original message locally or forwarding it
+                             //        again from a paired broker now returns Uncertain (receipt_unconfirmed) if it was Submitted and never
+                             //        confirmed. A receipt lookup gives the same status. Previously the retry could still return Submitted
+                             //        until a receipt lookup or delivery pass updated the record. Accepted or Held messages still return
+                             //        Expired during that period. When that retention period ends, a paired broker retrying a file attachment
+                             //        can receive invalid_message even while the receiving broker still has the old record. Previously it
+                             //        could return the stored receipt in that case (the backlog marathon of 2026-12-01).
+                             // 2.0.1: Acknowledgements: from one day after a message expires, the end of its retention, a recipient's first or
                              //        repeated acknowledgement is refused (recipient_mismatch) and changes nothing; 2.0.0 could still record
                              //        a first one then. A Delivered or Refused acknowledgement that passes its checks just before that cutoff
                              //        returns its receipt even if saving it finishes just after. Receipts: a paired broker's receipt lookup
