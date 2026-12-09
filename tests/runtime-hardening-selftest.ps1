@@ -3588,12 +3588,13 @@ Assert-True (
 Assert-True (-not $conventionSummaryShell.Contains('Still add the flag to tests\run-gate.ps1')) 'ModuleConventionSelfTest''s class summary no longer sends authors to the retired run-gate.ps1 and build.yml flag lists'
 
 # The Preferences Save reads the Run-key registration BACK after writing it, and so does the reset (RA-320,
-# RA-321). StartupRegistration.Set is a swallowing void, so a Run key a policy has made read-only made Apply
-# report success while the rebuilt pane silently un-ticked the box; the read-back (IsEnabled() == b) is what
-# lets the refusal be said. ORDER asserted in both bodies: Set, then the read-back. $prefsSaveBody and
-# $resetBodyHost are the comment-stripped slices the F369 and F371 checks above cut.
+# RA-321). StartupRegistration.Set swallows every failure, so a Run key a policy has made read-only made Apply
+# report success while the rebuilt pane silently un-ticked the box; the read-back is what lets the refusal be
+# said. The Preferences Save reads it with TryReadEnabled, which says null for a key it cannot read, so a
+# refused untick is not taken as held (setstart-1208 A12). ORDER asserted in both bodies: Set, then the
+# read-back. $prefsSaveBody and $resetBodyHost are the comment-stripped slices the F369 and F371 checks above cut.
 $prefsStartupSet = $prefsSaveBody.IndexOf('StartupRegistration.Set(b);')
-$prefsStartupReadBack = $prefsSaveBody.IndexOf('StartupRegistration.IsEnabled() == b')
+$prefsStartupReadBack = $prefsSaveBody.IndexOf('StartupRegistration.TryReadEnabled() == b')
 Assert-True ($prefsStartupSet -ge 0 -and $prefsStartupReadBack -gt $prefsStartupSet) (
     'the Preferences Save reads the Run-key registration back after writing it, so a refused write is reported')
 $resetStartupSet = $resetBodyHost.IndexOf('StartupRegistration.Set(false);')

@@ -30,6 +30,8 @@ namespace DesktopAICompanion
             // N-startup-early-session-end-balloon-01, and its control: the same queued notice made ready the same way sends once.
             ok &= ExitCase(report, "C31 session end inside a pumping constructor sends no queued startup notice", details => EarlySessionEndBalloon(true, details));
             ok &= ExitCase(report, "C31 WITNESS a queued startup notice made ready inside the constructor sends once", details => EarlySessionEndBalloon(false, details));
+            // N-startup-early-close-balloon-01 (setstart-1208): the same, for an installer's WM_CLOSE, with Settings open.
+            ok &= ExitCase(report, "C31 WM_CLOSE inside a pumping constructor sends no queued startup notice", details => EarlyCloseBalloon(details));
             // N-hostrt-b-guard-followups-01 F11(c): both session-end sources, in each order. The case's own label holds the run
             // (no exception from either source or the driver, the loop returned without its guard timer firing); the Settings close counted
             // before the fixture's cleanup and each source's deliveries are labels of their own, folded in below. What the fake
@@ -218,6 +220,58 @@ namespace DesktopAICompanion
             return sessionEnd
                 ? deliveries == 1 && sends == 0
                 : deliveries == 0 && sends == 1 && sent == "Companion at startup|queued at startup" && preparations == 1 && loops == 1;
+        }
+
+        // N-startup-early-close-balloon-01. As EarlySessionEndBalloon, but the message is WM_CLOSE (an installer), which takes
+        // the orderly route, and a Settings window a tray handler opened before Mainthread exists is up when it arrives. The
+        // icon's own state is read inside the constructor, before the fixture's using disposes it, so only the close can have
+        // made it true; the notice is then made ready and flushed exactly as the healthy witness does.
+        private static bool EarlyCloseBalloon(StringBuilder report)
+        {
+            var state = BalloonAvailability.WaitingForIcon;
+            int sends = 0, closes = 0, initializes = 0, preparations = 0, loops = 0;
+            bool queued = false, latched = false, disposedByClose = false, noticeDropped = false, settingsClosed = false, closedByClose = false;
+            FieldInfo slot = typeof(Wpf.OptionsShell).GetField("_openWindow", BindingFlags.NonPublic | BindingFlags.Static);
+            if (slot == null || slot.GetValue(null) != null) throw new InvalidOperationException("Settings already open");
+            var window = new Wpf.OptionsWindow(new Wpf.ShellPane[0]) { ShowInTaskbar = false, ShowActivated = false };
+            window.Closed += delegate { settingsClosed = true; };
+            try
+            {
+                using (var icon = new ProcessIcon(() => state, (title, text, action) => { sends++; return true; }))
+                using (var watcher = TaskbarWatcher.CreateMessageOnlyForSelfTest(delegate { closes++; icon.RequestOrderlyExit(); },
+                           icon.RequestSessionEndExit))
+                {
+                    Program.RunHostStartup(icon, delegate
+                    {
+                        initializes++;
+                        icon.ShowStartupBalloon("queued at startup", null);
+                        queued = sends == 0 && icon.pendingBalloon != null;
+                        slot.SetValue(null, window);
+                        new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
+                        NativeSendMessage(watcher.Handle, WmCloseForTest, IntPtr.Zero, IntPtr.Zero);
+                        Application.DoEvents();
+                        latched = icon.ExitRequested;
+                        disposedByClose = icon.disposed;
+                        noticeDropped = icon.pendingBalloon == null;
+                        closedByClose = settingsClosed;
+                        state = BalloonAvailability.Ready;
+                        icon.FlushPendingBalloon();
+                    }, delegate { preparations++; }, delegate { loops++; });
+                }
+            }
+            finally
+            {
+                try { if (!settingsClosed) window.Close(); }
+                finally { if (ReferenceEquals(slot.GetValue(null), window)) slot.SetValue(null, null); }
+            }
+            // The latch and the skipped startup actions and loop are recorded, not asserted: they are the orderly C31 case's
+            // own ("C31 delivered orderly exit skips startup actions and loop"), and asserting them here too made that case's
+            // row fail this one beside it (setstart-1208 A10). This case owns the notice, the icon and Settings.
+            report.AppendLine("INFO: WM_CLOSE inside construction: " + closes + " close(s) delivered, " + sends +
+                " startup notice(s) sent, icon disposed by the close: " + disposedByClose + ", queued notice dropped: " + noticeDropped +
+                ", Settings closed by the close: " + closedByClose + "; recorded only: exit latched " + latched + ", " + preparations +
+                " startup action(s), " + loops + " loop(s)");
+            return initializes == 1 && queued && closes == 1 && disposedByClose && noticeDropped && closedByClose && sends == 0;
         }
 
         // F11(c): TaskbarWatcher (WM_QUERYENDSESSION, posted to the UI thread) and AppLifetime (SystemEvents' SessionEnding,

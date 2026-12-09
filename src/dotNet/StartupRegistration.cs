@@ -42,10 +42,44 @@ namespace DesktopAICompanion
             }
         }
 
+        /// <summary>--preferences-selection-selftest's seam (setstart-1208 A8): the redirected key path whose write and
+        /// reads throw here, as a denied key's do. It never applies to the real Run key, only under a redirect. Null in
+        /// the app.</summary>
+        internal static string FaultKeyForSelfTest { get { return faultKeyForSelfTest; } set { faultKeyForSelfTest = value; } }
+        [ThreadStatic] private static string faultKeyForSelfTest;
+        /// <summary>With <see cref="FaultKeyForSelfTest"/>, only the reads throw (setstart-1208 A12): the write completes and
+        /// its readback is refused. False in the app.</summary>
+        internal static bool FaultReadsOnlyForSelfTest { get { return faultReadsOnlyForSelfTest; } set { faultReadsOnlyForSelfTest = value; } }
+        [ThreadStatic] private static bool faultReadsOnlyForSelfTest;
+
+        private static void FaultForSelfTest(string path, bool write)
+        {
+            if (write && FaultReadsOnlyForSelfTest) return;
+            if (FaultKeyForSelfTest != null && !string.Equals(path, RealKeyPath, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(path, FaultKeyForSelfTest, StringComparison.Ordinal))
+                throw new UnauthorizedAccessException("injected startup registration fault (self-test)");
+        }
+
+        /// <summary>The registration as read, or null when it cannot be read (setstart-1208 A8). IsEnabled says false for
+        /// both, which is right for its best-effort callers and wrong for a readback that moves a baseline.</summary>
+        internal static bool? TryReadEnabled()
+        {
+            try
+            {
+                string path = KeyPath;
+                FaultForSelfTest(path, false);
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(path, false))
+                    return key != null &&
+                        (key.GetValue(ValueName) != null || key.GetValue(LegacyValueName) != null);
+            }
+            catch { return null; }
+        }
+
         public static bool IsEnabled()
         {
             try
             {
+                FaultForSelfTest(KeyPath, false);
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(KeyPath, false))
                     return key != null &&
                         (key.GetValue(ValueName) != null || key.GetValue(LegacyValueName) != null);
@@ -53,14 +87,17 @@ namespace DesktopAICompanion
             catch { return false; }
         }
 
-        public static void Set(bool enabled)
+        /// <summary>Best effort, as before: every failure is swallowed. The result says whether the write completed
+        /// (setstart-1208 A8); callers other than the Preferences Save ignore it.</summary>
+        public static bool Set(bool enabled)
         {
             try
             {
+                FaultForSelfTest(KeyPath, true);
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(KeyPath, true)
                                          ?? Registry.CurrentUser.CreateSubKey(KeyPath))
                 {
-                    if (key == null) return;
+                    if (key == null) return false;
                     // Either way the legacy entry goes: enabling replaces it with the current name and the
                     // current executable path, disabling must not leave the old one still starting the app.
                     if (key.GetValue(LegacyValueName) != null)
@@ -70,8 +107,9 @@ namespace DesktopAICompanion
                     else if (key.GetValue(ValueName) != null)
                         key.DeleteValue(ValueName, false);
                 }
+                return true;
             }
-            catch { /* startup registration is best-effort */ }
+            catch { /* startup registration is best-effort */ return false; }
         }
 
         /// <summary>
