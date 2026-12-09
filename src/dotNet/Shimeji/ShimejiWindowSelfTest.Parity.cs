@@ -2643,8 +2643,11 @@ namespace DesktopAICompanion.Shimeji
         }
 
         /// <summary>
-        /// N-parity-trace-transient-nonfinite-01. The Walk action's Duration, read uncached at every HasNext, counts its
-        /// evaluations in 'n' and stores 'ratio' as 0 / 0 while n is in [<paramref name="low"/>, <paramref name="high"/>],
+        /// N-parity-trace-transient-nonfinite-01. The Walk action's Duration is a frame-cached script: the first read after
+        /// the frame cache is cleared evaluates it (ActionBase.next clears it once per tick, between that tick's two
+        /// HasNext reads) and every other read reuses the cached value. Cache "none" would make it a literal string that
+        /// never runs (TickModel's ParseLiteral). It counts its evaluations in 'n' and stores 'ratio' as 0 / 0 while n is
+        /// in [<paramref name="low"/>, <paramref name="high"/>],
         /// else 3; it always answers 100, so the action runs the whole scenario. The transient fixture uses [3, 4]: 'ratio'
         /// is NaN at the checkpoints where n is 3 or 4 and 3 again by the end. The finite control uses a range n never
         /// reaches, so its 'n' runs exactly as the transient's does and 'ratio' is never non-finite. Two values of the range,
@@ -2655,25 +2658,27 @@ namespace DesktopAICompanion.Shimeji
             var doc = ParDocument(false);
             doc.Header.Features += " variables";
             var duration = doc.Animations.Animation[2].Act.Params[0];
-            duration.Cache = "none";
+            duration.Cache = "frame";
             duration.Value = "(mascot.variables.put('n', mascot.variables.get('n') + 1) == null || true)"
                 + " && (mascot.variables.put('ratio', mascot.variables.get('n') >= " + low.ToString(CultureInfo.InvariantCulture)
                 + " && mascot.variables.get('n') <= " + high.ToString(CultureInfo.InvariantCulture) + " ? 0 / 0 : 3) == null || true) ? 100 : 100";
             return Serialize(doc, Color.Red, Color.Blue);
         }
 
-        /// <summary>Each state line's tick and its stored 'n' (null when it holds none), in trace order.</summary>
-        private static List<KeyValuePair<int, double?>> StateCounts(string trace)
+        /// <summary>Each state line's tick and its stored variable <paramref name="key"/> ('n' unless named), in trace
+        /// order: null when the line holds none or holds something other than a JSON number (a null, a string).</summary>
+        private static List<KeyValuePair<int, double?>> StateCounts(string trace, string key = "n")
         {
             var counts = new List<KeyValuePair<int, double?>>();
             foreach (string line in (trace ?? "").Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 using (var row = JsonDocument.Parse(line))
                 {
-                    JsonElement type, tick, vars, n;
+                    JsonElement type, tick, vars, v;
                     if (!row.RootElement.TryGetProperty("type", out type) || type.GetString() != "state") continue;
                     row.RootElement.TryGetProperty("tick", out tick);
-                    double? value = row.RootElement.TryGetProperty("vars", out vars) && vars.TryGetProperty("n", out n) ? n.GetDouble() : (double?)null;
+                    double? value = row.RootElement.TryGetProperty("vars", out vars) && vars.TryGetProperty(key, out v)
+                        && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : (double?)null;
                     counts.Add(new KeyValuePair<int, double?>(tick.GetInt32(), value));
                 }
             }
@@ -2731,8 +2736,13 @@ namespace DesktopAICompanion.Shimeji
                     + ", expected checkpoints " + k + " of 9: " + OneLine(result[2]));
         }
 
-        /// <summary>The transient fixture with a range its count never reaches: every variable finite, exit 0 and a complete
-        /// footer in both modes (N-parity-trace-transient-nonfinite-01's control).</summary>
+        /// <summary>The transient fixture with a range its count never reaches: every variable finite, exit 0, a complete
+        /// footer and a final state whose 'n' is past 4 and whose 'ratio' is a JSON number, in both modes
+        /// (N-parity-trace-transient-nonfinite-01's control). The count is what proves the Duration script ran: a fixture
+        /// whose Duration never runs (166618e4 marked it cache "none", a literal) stores no 'n' and its companion is
+        /// disposed at tick 0, yet the run still exits 0 with a complete footer. The number is what proves the finite arm
+        /// stores a finite value: an arm that stored null would also exit 0, since only a stored non-finite Number fails a
+        /// checkpoint.</summary>
         private static void CheckTransientFiniteControl(string root)
         {
             string map = ParMapJson("Par", false, ParPoses("Par", false));
@@ -2744,8 +2754,15 @@ namespace DesktopAICompanion.Shimeji
                 if (footer != null)
                     using (var parsed = JsonDocument.Parse(footer))
                         status = parsed.RootElement.GetProperty("status").GetString();
-                if (result[0] != "0" || status != "complete")
+                double? last = null, ratio = null;
+                foreach (KeyValuePair<int, double?> c in StateCounts(result[1]))
+                    if (c.Key == 8) last = c.Value;
+                foreach (KeyValuePair<int, double?> c in StateCounts(result[1], "ratio"))
+                    if (c.Key == 8) ratio = c.Value;
+                if (result[0] != "0" || status != "complete" || !last.HasValue || last.Value <= 4 || !ratio.HasValue)
                     throw new InvalidDataException((traceOff ? "trace-off" : "traced") + " finite control: exit " + result[0] + ", footer " + status
+                        + ", n at tick 8 " + (last.HasValue ? last.Value.ToString(CultureInfo.InvariantCulture) : "none")
+                        + ", ratio at tick 8 " + (ratio.HasValue ? ratio.Value.ToString(CultureInfo.InvariantCulture) : "not a number")
                         + ": " + OneLine(result[2]));
             }
         }
