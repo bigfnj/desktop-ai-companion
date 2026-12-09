@@ -185,7 +185,10 @@ namespace DesktopAICompanion.AiBrainModule
         {
             Id = "aibrain",
             Name = "AI Brain",
-            Version = "1.8.1",   // 1.8.1: When local availability returns first, a cloud check can still be running.
+            Version = "1.8.2",   // 1.8.2: AI Brain works as before. This release republishes it after two misplaced code
+                                 //        comments were attached to the methods they describe (the backlog marathon of
+                                 //        2026-12-01).
+                                 // 1.8.1: When local availability returns first, a cloud check can still be running.
                                  //        Once a newer cloud check has reported, an older result can no longer
                                  //        overwrite it and change where the next remark goes (F-A3). The settings
                                  //        file's cross-session lock releases the Windows identity it opens to read the
