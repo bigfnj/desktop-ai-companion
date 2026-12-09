@@ -129,7 +129,10 @@ namespace DesktopAICompanion.FortunesModule
         {
             Id = "fortunes",
             Name = "Fortunes",
-            Version = "1.3.1",   // 1.3.1: On app 1.15.0 or later, closing or rebuilding the Fortunes pane while Check
+            Version = "1.3.2",   // 1.3.2: Nothing changes in what Fortunes does: this version only republishes it from
+                                 //        source whose code comments were corrected (the backlog marathon of
+                                 //        2026-12-01).
+                                 // 1.3.1: On app 1.15.0 or later, closing or rebuilding the Fortunes pane while Check
                                  //        online for packs is still waiting no longer counts as a failed check: the
                                  //        packs already listed, your ticks and the card's hint stay as they were, where
                                  //        before the list and ticks were cleared and the card said it could not reach
