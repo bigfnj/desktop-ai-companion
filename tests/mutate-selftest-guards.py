@@ -43292,7 +43292,11 @@ CASES += (
      b"            if (disposition != RegCreatedNewKey)\n",
      b"            if (disposition == 0)\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     "startup guard control: a branded parent that already exists is left intact and runs no case"),
+     ("startup guard control: a branded parent that already exists is left intact and runs no case",
+      "startup guard control: a branded parent another owner creates after the absence check is left to that owner",
+      "startup guard control: a read that throws after the run is a failure naming the read",
+      "startup guard control: a redirect capture that throws after the claim is a failure naming it",
+      "startup guard control: another owner's sentinel capture that throws is a failure naming it")),
 
     # setstart-1208 (marathon row 734). N-settings-run-at-startup-redirect-01: the Preferences Save writes the shared Run-key
     # value only when the box changed from what Load showed, and a write that read back is the new baseline even when the
@@ -43307,8 +43311,8 @@ CASES += (
       "run at startup: an Apply that changes only the volume keeps a registration another copy added after Load")),
     ("setstart-1208: a Run-key write that read back is not the new baseline",
      PREFERENCES_SHELL,
-     b"                        if (startupOk) shownStartup = b;\n",
-     b"                        if (startupOk) { }\n",
+     b"                        if (startupWritten && StartupRegistration.TryReadEnabled() == b) shownStartup = b;\n",
+     b"                        if (startupWritten && StartupRegistration.TryReadEnabled() == b) { }\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
      "run at startup: after an Apply whose registry write held but whose settings save failed, unticking and applying removes the registration"),
     ("setstart-1208: the Preferences Save compares the box with the Run key now, not with what Load showed",
@@ -43352,7 +43356,22 @@ CASES += (
      b"            catch (IOException ex) when (ex.HResult == ErrorPrivilegeNotHeld)\n",
      b"            catch (Exception ex) when (ex != null)\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     ("RevealsPath symlink leg: a run that cannot create a symbolic link says so on a line of its own",
+      "RevealsPath symlink leg: an IOException with another HResult is a failure, not a degraded run")),
+    # A11: the real run's leg writes into a report nobody reads, and the witness must see that the caller's own report
+    # did not gain the leg's line.
+    ("setstart-1208: the RevealsPath run hands its symlink leg a report nobody reads",
+     WPF_SELFTEST,
+     b"                    ok &= RevealSymlinkLeg(sb, revealRoot, outsideFile);\n",
+     b"                    ok &= RevealSymlinkLeg(new StringBuilder(), revealRoot, outsideFile);\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "RevealsPath symlink leg: a run that cannot create a symbolic link says so on a line of its own"),
+    ("setstart-1208: the symlink leg degrades on any IOException",
+     WPF_SELFTEST,
+     b"            catch (IOException ex) when (ex.HResult == ErrorPrivilegeNotHeld)\n",
+     b"            catch (IOException ex) when (ex != null)\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "RevealsPath symlink leg: an IOException with another HResult is a failure, not a degraded run"),
     ("setstart-1208: the RevealsPath run makes its symlink check inline again",
      WPF_SELFTEST,
      b"                    ok &= RevealSymlinkLeg(sb, revealRoot, outsideFile);\n",
@@ -43370,27 +43389,49 @@ CASES += (
     # after the run cannot skip that cleanup.
     ("setstart-1208: A7 the control's cleanup deletes its parent without a receipt",
      os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
-     b"                    if (owned)\n"
-     b"                    {\n"
-     b"                        Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);\n",
-     b"                    Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);\n"
-     b"                    if (owned)\n"
-     b"                    {\n"
-     b"                        Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);\n",
+     b"                        if (owned)\n"
+     b"                        {\n"
+     b"                            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);\n",
+     b"                        Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);\n"
+     b"                        if (owned)\n"
+     b"                        {\n"
+     b"                            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     "startup guard control: a branded parent another owner creates after the absence check is left to that owner"),
+     ("startup guard control: a branded parent another owner creates after the absence check is left to that owner",
+      "startup guard control: another owner's sentinel capture that throws is a failure naming it")),
     ("setstart-1208: A7 a control's read moves back before its protected cleanup",
      os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
-     b"            try\n"
-     b"            {\n"
-     b'                readFailure = StartupControlRead(readFailure, readFault, "parent", () => {\n'
-     b"                    using (var left = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) parentLeft = left != null; });\n",
-     b'            StartupReadFault(readFault, "parent");\n'
-     b"            using (var left = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) parentLeft = left != null;\n"
-     b"            try\n"
-     b"            {\n",
+     b"                try   // this control's lifetime: the run and every capture, then its receipt-bound cleanup\n"
+     b"                {\n"
+     b"                    RunUnderGuard();\n",
+     b"                RunUnderGuard();\n"
+     b'                StartupReadFault(readFault, "parent");\n'
+     b"                try   // this control's lifetime: the run and every capture, then its receipt-bound cleanup\n"
+     b"                {\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
      "startup guard control: a read that throws after the run is a failure naming the read"),
+    # A9: the redirect capture after the claim moves back out of the control's protected scope (the round 2 shape).
+    ("setstart-1208: A9 the redirect capture moves back before the control's protected cleanup",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b"                try   // this control's lifetime: the run and every capture, then its receipt-bound cleanup\n"
+     b"                {\n"
+     b"                    RunUnderGuard();\n"
+     b'                    captureFailure = StartupControlRead(captureFailure, fixtureFault, "redirect capture", () => {\n'
+     b"                        after = Environment.GetEnvironmentVariable(StartupTestKeyVariable); });\n",
+     b"                RunUnderGuard();\n"
+     b'                StartupReadFault(fixtureFault, "redirect capture");\n'
+     b"                after = Environment.GetEnvironmentVariable(StartupTestKeyVariable);\n"
+     b"                try   // this control's lifetime: the run and every capture, then its receipt-bound cleanup\n"
+     b"                {\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "startup guard control: a redirect capture that throws after the claim is a failure naming it"),
+    # A8: the baseline moves on the old readback, which says false for a key it cannot read.
+    ("setstart-1208: A8 the startup baseline moves on the old readback",
+     PREFERENCES_SHELL,
+     b"                        if (startupWritten && StartupRegistration.TryReadEnabled() == b) shownStartup = b;\n",
+     b"                        if (startupOk) shownStartup = b;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "run at startup: an untick whose write and readback were both refused stays a change"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

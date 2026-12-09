@@ -590,8 +590,9 @@ namespace DesktopAICompanion.Wpf
                     if (data == null || values == null) return false;
                     bool ok = true;
                     string s; int n; bool b;
-                    // The Run key is READ BACK after it is written (RA-320, RA-321). StartupRegistration.Set is
-                    // a swallowing void, so a Run key a policy has made read-only used to make Apply report
+                    // The Run key is READ BACK after it is written (RA-320, RA-321). StartupRegistration.Set
+                    // swallows every failure (it now also returns whether the write completed, which only the
+                    // baseline below uses), so a Run key a policy has made read-only used to make Apply report
                     // success while the rebuilt pane silently un-ticked the box. IsEnabled reads both the
                     // current and the legacy value names, which Set removes, so the read-back is exact. It
                     // lives outside the batch and outside `ok` on purpose: the registry is not the store, and
@@ -602,11 +603,13 @@ namespace DesktopAICompanion.Wpf
                     // the shared value since, and an untouched box must not undo that.
                     if (values.TryGetValue("runAtStartup", out s) && bool.TryParse(s, out b) && b != shownStartup)
                     {
-                        StartupRegistration.Set(b);
+                        bool startupWritten = StartupRegistration.Set(b);
                         startupOk = StartupRegistration.IsEnabled() == b;
                         // The registry is not the store: a write that read back is the new baseline even if the batch
-                        // below fails, so unticking after that Apply is still a change.
-                        if (startupOk) shownStartup = b;
+                        // below fails, so unticking after that Apply is still a change. Only a write that completed and a
+                        // readback that could be read and equals the box move it (setstart-1208 A8): IsEnabled says false
+                        // for a key it cannot read, so a refused untick would otherwise read as held and never be retried.
+                        if (startupWritten && StartupRegistration.TryReadEnabled() == b) shownStartup = b;
                     }
                     // ONE durable write for the whole page (F361). Each setter below used to write the full
                     // 1.17 MB document on its own, 22 times per Apply. Inside the batch the setters apply in

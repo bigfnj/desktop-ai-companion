@@ -1066,8 +1066,12 @@ namespace DesktopAICompanion
                     // junction above already covers the property, so this is an extra rather than the
                     // only coverage, and a check that vanishes on some machines is not a check.
                     int symlinkLegRunsBefore = symlinkLegRuns;
+                    int symlinkLegOutputStart = sb.Length;
                     ok &= RevealSymlinkLeg(sb, revealRoot, outsideFile);
-                    ok &= RevealSymlinkLegWitness(sb, revealRoot, outsideFile, symlinkLegRunsBefore);
+                    // What the real run added to its own report, so the witness grades that and not a copy (A11).
+                    string symlinkLegOutput = sb.ToString(symlinkLegOutputStart, sb.Length - symlinkLegOutputStart);
+                    ok &= RevealSymlinkLegWitness(sb, revealRoot, outsideFile, symlinkLegRunsBefore, symlinkLegOutput);
+                    ok &= RevealSymlinkLegFilterCase(sb, revealRoot, outsideFile);
 
                     // The ROOT reached through a junction (F376). The escape check above compares the
                     // FILE's resolved path against the root, so the root has to be resolved the same way:
@@ -1896,9 +1900,14 @@ namespace DesktopAICompanion
         /// <summary>The leg's witness, right after the real run: that run went through the leg, and the leg, made to meet the
         /// missing privilege, writes exactly one line, the one the self-test runner counts as degraded (its pattern, written
         /// here), and no pass; made to meet any other failure, it writes a failure and no degraded line.</summary>
-        private static bool RevealSymlinkLegWitness(StringBuilder sb, string revealRoot, string outsideFile, int runsBefore)
+        private static bool RevealSymlinkLegWitness(StringBuilder sb, string revealRoot, string outsideFile, int runsBefore,
+            string realOutput)
         {
             bool realRun = symlinkLegRuns == runsBefore + 1;
+            // The real run's own segment of its report is exactly one line, the leg's: the counted degraded line where this
+            // account cannot make a link, its pass where it can. A leg handed a report nobody reads leaves this empty.
+            string[] realLines = (realOutput ?? "").Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+            bool realLine = realLines.Length == 1 && (realLines[0] == SymlinkLegDegradedLine || realLines[0] == "PASS: " + SymlinkLegCheck);
             var degraded = new StringBuilder();
             var other = new StringBuilder();
             bool degradedResult, otherResult;
@@ -1916,9 +1925,33 @@ namespace DesktopAICompanion
             string otherText = other.ToString();
             bool otherFails = !otherResult && otherText.StartsWith("FAIL: " + SymlinkLegCheck, StringComparison.Ordinal) &&
                 !otherText.Contains("DEGRADED") && !otherText.Contains("PASS");
-            return Check(sb, SymlinkLegWitnessLabel + " (real run through the leg " + realRun + "; privilege missing: returned " +
+            return Check(sb, SymlinkLegWitnessLabel + " (real run through the leg " + realRun + ", its report gained [" +
+                string.Join(" | ", realLines) + "]; privilege missing: returned " +
                 degradedResult + ", wrote [" + string.Join(" | ", lines) + "]; another failure: returned " + otherResult + ", wrote [" +
-                otherText.Trim() + "])", realRun && degradedResult && counted && otherFails);
+                otherText.Trim() + "])", realRun && realLine && degradedResult && counted && otherFails);
+        }
+
+        internal const string SymlinkLegFilterLabel =
+            "RevealsPath symlink leg: an IOException with another HResult is a failure, not a degraded run";
+        // ERROR_ALREADY_EXISTS (183) as the HRESULT on an IOException, a failure CreateSymbolicLink can really return.
+        private const int ErrorAlreadyExists = unchecked((int)0x800700B7);
+
+        /// <summary>The filter itself (A11): an IOException that is not the missing privilege is a failure naming its HRESULT,
+        /// never the degraded line.</summary>
+        private static bool RevealSymlinkLegFilterCase(StringBuilder sb, string revealRoot, string outsideFile)
+        {
+            var leg = new StringBuilder();
+            bool result;
+            try
+            {
+                symlinkFailureForSelfTest = new IOException("fixture: the file already exists", ErrorAlreadyExists);
+                result = RevealSymlinkLeg(leg, revealRoot, outsideFile);
+            }
+            finally { symlinkFailureForSelfTest = null; }
+            string text = leg.ToString().Trim();
+            return Check(sb, SymlinkLegFilterLabel + " (returned " + result + ", wrote [" + text + "])",
+                !result && text.StartsWith("FAIL: " + SymlinkLegCheck, StringComparison.Ordinal) && text.Contains("0x800700B7") &&
+                !text.Contains("DEGRADED") && text.IndexOf('\n') < 0);
         }
 
         /// <summary>What a failing pixel check adds to its line when a render it read came back blank: it names the state,

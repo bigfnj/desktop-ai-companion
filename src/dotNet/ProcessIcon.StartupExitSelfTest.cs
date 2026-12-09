@@ -264,11 +264,14 @@ namespace DesktopAICompanion
                 try { if (!settingsClosed) window.Close(); }
                 finally { if (ReferenceEquals(slot.GetValue(null), window)) slot.SetValue(null, null); }
             }
+            // The latch and the skipped startup actions and loop are recorded, not asserted: they are the orderly C31 case's
+            // own ("C31 delivered orderly exit skips startup actions and loop"), and asserting them here too made that case's
+            // row fail this one beside it (setstart-1208 A10). This case owns the notice, the icon and Settings.
             report.AppendLine("INFO: WM_CLOSE inside construction: " + closes + " close(s) delivered, " + sends +
-                " startup notice(s) sent, exit latched: " + latched + ", icon disposed by the close: " + disposedByClose +
-                ", queued notice dropped: " + noticeDropped + ", Settings closed by the close: " + closedByClose);
-            return initializes == 1 && queued && closes == 1 && latched && disposedByClose && noticeDropped && closedByClose &&
-                sends == 0 && preparations == 0 && loops == 0;
+                " startup notice(s) sent, icon disposed by the close: " + disposedByClose + ", queued notice dropped: " + noticeDropped +
+                ", Settings closed by the close: " + closedByClose + "; recorded only: exit latched " + latched + ", " + preparations +
+                " startup action(s), " + loops + " loop(s)");
+            return initializes == 1 && queued && closes == 1 && disposedByClose && noticeDropped && closedByClose && sends == 0;
         }
 
         // F11(c): TaskbarWatcher (WM_QUERYENDSESSION, posted to the UI thread) and AppLifetime (SystemEvents' SessionEnding,
