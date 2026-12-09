@@ -65,7 +65,9 @@ namespace DesktopAICompanion.ReminderModule
         {
             Id = Id,
             Name = "Reminder",
-            Version = "1.3.3",  // 1.3.3: A calendar feed whose JSON has no usable events array (missing, null, or a
+            Version = "1.3.4",  // 1.3.4: Nothing changes in what Reminder does: this version only republishes it from
+                                //        source whose code comments were corrected (the backlog marathon of 2026-12-01).
+                                // 1.3.3: A calendar feed whose JSON has no usable events array (missing, null, or a
                                 //        single object) is now a failed read, so the last good calendar stays and
                                 //        reminders already shown are not announced again; an explicit empty array is
                                 //        still an empty calendar (F-A1). Each speech style field set gets its own copy
