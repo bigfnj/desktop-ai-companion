@@ -26,7 +26,26 @@ namespace DesktopAICompanion.PetStudioModule
         {
             Id = "petstudio",
             Name = "Companion Studio",
-            Version = "1.6.5",   // 1.6.5: During pack or Android bundle import, if a sprite's header shows it would exceed
+            Version = "1.6.6",   // 1.6.6: Companion Studio now checks more sprite sizes before decoding. Classic skin import gives the
+                                 //        same combined pixel limit error as before when the next PNG fits its own limit but its
+                                 //        header shows that the skin would exceed the combined limit. It now gives that error before
+                                 //        decoding the sprite. Android bundle import already checked that limit before decoding a PNG.
+                                 //        In pack import, if the header of a sprite in a zero-duration pose declares more than 4,096
+                                 //        pixels on either side, Studio reports the sprite name and dimensions before decoding it.
+                                 //        Pack import also reads the header dimensions of files such as JPEG, GIF or BMP images saved
+                                 //        as .png. It uses those dimensions to check the remaining pixel budget for a displayed frame
+                                 //        or the side limit for a zero-duration pose. It refuses a file whose header gives no usable
+                                 //        dimensions. Previously, these files reached the decoder without a size check. If a sprite's
+                                 //        header on the second read differs in dimensions from the first measurement, Studio names the
+                                 //        sprite and asks you to convert again before decoding it a second time. Android bundle import
+                                 //        now refuses a WebP sprite by name before decoding when its header gives no usable size and
+                                 //        the remaining combined budget cannot fit a 16,384 by 16,384 image. After reading a classic
+                                 //        skin or Android bundle, Studio now checks for duplicate top-level action names or bundle
+                                 //        animation keys before loading sprites. Previously the duplicate check ran after compositing.
+                                 //        The Import loss list for a classic skin now reports the Duration that Studio assumed, using
+                                 //        8 ticks for a scripted value and 1 tick for an unreadable value. The pixel limits themselves
+                                 //        are unchanged (the backlog marathon of 2026-12-01).
+                                 // 1.6.5: During pack or Android bundle import, if a sprite's header shows it would exceed
                                  //        the remaining pixel budget, Studio names the sprite and stops before decoding its pixels.
                                  //        The pixel limits are unchanged. Classic import now refuses a sprite whose ImageAnchor lies
                                  //        more than 4,096 pixels beyond any edge of its frame. When the anchor extents fit the
