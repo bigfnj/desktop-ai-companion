@@ -71,11 +71,17 @@ COMPANIONSPANE = "src/Portable/Wpf/CompanionsPaneControl.cs"   # lane feature/ho
 # (name, file, find, replace, checker, expected fragment of the failing assertion)
 CASES = [
     # --- source invariants: the gate reads the file, so no rebuild needed --------------------
+    # 324d1e97 (setref-1207 R4) put the self-test sink between the log write and the window hand-off, so the
+    # four-line body moves as one: the window call goes first and the write and the sink keep their order.
     ("AddDebugInfo logs after the window instead of before", STARTUP,
      "            DiagnosticLog.Write(DiagnosticLog.Infer(text), type.ToString(), null, text);\n"
+     "            Action<DEBUG_TYPE, string> sink = DebugLineSinkForSelfTest;\n"
+     "            if (sink != null) sink(type, text);\n"
      "            ShowInDebugWindow(type, text);",
      "            ShowInDebugWindow(type, text);\n"
-     "            DiagnosticLog.Write(DiagnosticLog.Infer(text), type.ToString(), null, text);",
+     "            DiagnosticLog.Write(DiagnosticLog.Infer(text), type.ToString(), null, text);\n"
+     "            Action<DEBUG_TYPE, string> sink = DebugLineSinkForSelfTest;\n"
+     "            if (sink != null) sink(type, text);",
      "gate", "AddDebugInfo writes to the log first"),
 
     ("a guard clause returns before the log write", STARTUP,
