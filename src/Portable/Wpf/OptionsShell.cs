@@ -393,13 +393,15 @@ namespace DesktopAICompanion.Wpf
         /// desktop. Null in the app.</summary>
         internal static Action<string> ShowStartupRefusalForSelfTest;
 
-        /// <summary>What the Preferences Save says when the Run-key change is not confirmed (setstart-1208 A12): a write that did
-        /// not complete was refused; a write that completed but whose readback could not be read, or differs from the box,
-        /// could not be confirmed. The second sentence follows the store's own result, never the registry's.</summary>
-        internal static string StartupRefusalText(bool written, bool otherSettingsSaved)
+        /// <summary>What the Preferences Save says when the Run-key change is not confirmed (setstart-1208 A12, A15): a Set that
+        /// failed was refused; a Set that completed but whose readback could not be read, or differs from the box, could not be
+        /// confirmed, and that is all it says. A completed Set need not have written anything (an untick whose values another
+        /// copy already removed writes nothing), and the readback may have been unreadable or different, so the words name no
+        /// write and no particular readback result. The second sentence follows the store's own result, never the registry's.</summary>
+        internal static string StartupRefusalText(bool setCompleted, bool otherSettingsSaved)
         {
-            return (written
-                    ? "Windows could not confirm the change to \"Run at Windows startup\": the HKCU Run key was written, but reading it back did not show the change."
+            return (setCompleted
+                    ? "Windows could not confirm the change to \"Run at Windows startup\"."
                     : "Windows refused the change to \"Run at Windows startup\": the HKCU Run key could not be written.") +
                 "\n\n" + (otherSettingsSaved ? "The other settings were saved." : "The other settings could not be saved either.");
         }
@@ -619,6 +621,8 @@ namespace DesktopAICompanion.Wpf
                     // the shared value since, and an untouched box must not undo that.
                     if (values.TryGetValue("runAtStartup", out s) && bool.TryParse(s, out b) && b != shownStartup)
                     {
+                        // Set's true means it completed, not that it wrote (A15): an untick whose values another copy has
+                        // already removed writes nothing and still returns true.
                         startupWritten = StartupRegistration.Set(b);
                         // ONE confirmed result for the refusal below and for the baseline (setstart-1208 A8, A12): the write
                         // completed, and a readback that could be read equals the box. Anything else is a refusal. IsEnabled

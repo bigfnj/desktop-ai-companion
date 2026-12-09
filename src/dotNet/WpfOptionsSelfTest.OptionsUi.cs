@@ -506,8 +506,12 @@ namespace DesktopAICompanion
             "run at startup refusal: a refused untick with the other settings saved says the Run key could not be written and that they were saved";
         internal const string StartupUnconfirmedWarningLabel =
             "run at startup refusal: an untick written but not read back, with the other settings saved, says Windows could not confirm the change";
+        // A15: Set returns true and writes nothing when both values are already gone, so the could-not-confirm words must not
+        // claim a write, nor any particular readback result.
+        internal const string StartupNoOpUnconfirmedWarningLabel =
+            "run at startup refusal: an untick another copy had already made after Load, with its readback refused and the other settings saved, says only that Windows could not confirm the change and claims no write";
 
-        private enum StartupApplyKind { KeepsOther, NoRestore, KeepsAdded, Untick, Tick, FailedSave, DeniedUntick, DeniedUntickSaved, UnconfirmedUntick }
+        private enum StartupApplyKind { KeepsOther, NoRestore, KeepsAdded, Untick, Tick, FailedSave, DeniedUntick, DeniedUntickSaved, UnconfirmedUntick, NoOpUnconfirmedUntick }
 
         // What the Preferences Save would have shown as its run-at-startup refusal, captured through its seam (A12). Every
         // case below runs with the seam set, so no case can put that MessageBox on the desktop, whatever a mutant does.
@@ -530,6 +534,7 @@ namespace DesktopAICompanion
                 ok &= RunAtStartupApplyCase(sb, StartupApplyKind.DeniedUntick, expectedRunKey);
                 ok &= RunAtStartupApplyCase(sb, StartupApplyKind.DeniedUntickSaved, expectedRunKey);
                 ok &= RunAtStartupApplyCase(sb, StartupApplyKind.UnconfirmedUntick, expectedRunKey);
+                ok &= RunAtStartupApplyCase(sb, StartupApplyKind.NoOpUnconfirmedUntick, expectedRunKey);
                 return ok;
             }
             finally
@@ -552,11 +557,14 @@ namespace DesktopAICompanion
                 : kind == StartupApplyKind.Tick ? StartupTickLabel
                 : kind == StartupApplyKind.FailedSave ? StartupFailedSaveLabel
                 : kind == StartupApplyKind.DeniedUntick ? StartupDeniedUntickLabel
-                : kind == StartupApplyKind.DeniedUntickSaved ? StartupDeniedSavedLabel : StartupUnconfirmedWarningLabel;
+                : kind == StartupApplyKind.DeniedUntickSaved ? StartupDeniedSavedLabel
+                : kind == StartupApplyKind.UnconfirmedUntick ? StartupUnconfirmedWarningLabel : StartupNoOpUnconfirmedWarningLabel;
             bool denied = kind == StartupApplyKind.DeniedUntick || kind == StartupApplyKind.DeniedUntickSaved;
-            bool unconfirmed = kind == StartupApplyKind.UnconfirmedUntick;
+            // A15's no-op untick: both values are removed after Load, so Set(false) completes without writing anything.
+            bool noOp = kind == StartupApplyKind.NoOpUnconfirmedUntick;
+            bool unconfirmed = kind == StartupApplyKind.UnconfirmedUntick || noOp;
             bool faulted = denied || unconfirmed;
-            // A denied case grades its refusal on a line of its own; the unconfirmed case is only its refusal.
+            // A denied case grades its refusal on a line of its own; each unconfirmed case is only its refusal.
             string warningLabel = kind == StartupApplyKind.DeniedUntick ? StartupDeniedUntickWarningLabel
                 : kind == StartupApplyKind.DeniedUntickSaved ? StartupDeniedSavedWarningLabel : null;
             string warningDetail = "(not run)";
@@ -604,6 +612,21 @@ namespace DesktopAICompanion
                     post["volume"] = shown["volume"] == "3" ? "4" : "3";
                     if (kind == StartupApplyKind.NoRestore) Seed(null);         // another copy unregistered after Load
                     if (kind == StartupApplyKind.KeepsAdded) Seed(other);       // another copy registered after Load
+                    string valuesBeforeSave = "(not read)";
+                    if (noOp)
+                    {
+                        // A15: another copy unregistered after Load, under both names, so the untick below is already in
+                        // effect and Set(false) completes without a write.
+                        using (var runKey = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(ownRunKey))
+                        {
+                            runKey.DeleteValue(StartupRegistration.ValueName, false);
+                            runKey.DeleteValue(StartupRegistration.LegacyValueName, false);
+                        }
+                        using (var runKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(ownRunKey, false))
+                            valuesBeforeSave = runKey == null ? "no key"
+                                : runKey.GetValue(StartupRegistration.ValueName) == null && runKey.GetValue(StartupRegistration.LegacyValueName) == null
+                                    ? "none" : "a value";
+                    }
                     if (kind == StartupApplyKind.Untick || faulted) post["runAtStartup"] = "false";
                     if (kind == StartupApplyKind.Tick || kind == StartupApplyKind.FailedSave) post["runAtStartup"] = "true";
                     bool applied, firstApplied = true, firstValueHeld = true;
@@ -621,9 +644,9 @@ namespace DesktopAICompanion
                     {
                         // A8: the write and every read of this case's own redirected key throw, as a denied key's do (a
                         // StartupRegistration seam; no ACL changes). In the A8 case the settings save fails too; in the A12
-                        // case it succeeds, and the refusal must still be said. In the unconfirmed case only the reads throw,
-                        // so the write completes and its readback is refused. Then the faults (and the lock) are cleared and
-                        // the same pane applies the same values again.
+                        // case it succeeds, and the refusal must still be said. In the unconfirmed cases only the reads throw,
+                        // so Set completes (with a write, or with nothing to write in A15's no-op case) and its readback is
+                        // refused. Then the faults (and the lock) are cleared and the same pane applies the same values again.
                         try
                         {
                             StartupRegistration.FaultKeyForSelfTest = ownRunKey;
@@ -660,9 +683,11 @@ namespace DesktopAICompanion
                         (kind == StartupApplyKind.FailedSave || faulted ? ", first Apply " + firstApplied +
                             " with the registry value " + (firstValueHeld ? "present" : "absent") : "") +
                         (faulted ? ", the first Apply's refusals " + firstRefusals.Count + " " + Shown(firstRefusals) : "") +
+                        (noOp ? ", values before the first Apply: " + valuesBeforeSave : "") +
                         ", the Apply's refusals " + refusals.Count +
                         ", the case's key now holds " + (value ?? "no value") + ")";
-                    passed = applied && expectedValue && shownStartup == (seeded ? "true" : "false") && firstHeld;
+                    passed = applied && expectedValue && shownStartup == (seeded ? "true" : "false") && firstHeld &&
+                        (!noOp || valuesBeforeSave == "none");
                     if (faulted)
                     {
                         // A12.5: the first Apply says its refusal once, in the words for what the registry did (refused the
@@ -674,9 +699,22 @@ namespace DesktopAICompanion
                             : "The other settings were saved.";
                         warningPassed = firstRefusals.Count == 1 && firstRefusals[0].Contains(registryWords) &&
                             firstRefusals[0].Contains(storeWords) && refusals.Count == 0;
+                        string claimsWrite = "";
+                        if (noOp)
+                        {
+                            // A15.2: exactly the could-not-confirm sentence, then the sentence for the store's own result
+                            // (the first Apply's return), and the word "written" nowhere: nothing was written.
+                            string storeResult = firstApplied ? "The other settings were saved." : "The other settings could not be saved either.";
+                            bool wrote = firstRefusals.Any(r => r.IndexOf("written", StringComparison.OrdinalIgnoreCase) >= 0);
+                            warningPassed = firstRefusals.Count == 1 && !wrote &&
+                                firstRefusals[0] == "Windows could not confirm the change to \"Run at Windows startup\".\n\n" + storeResult &&
+                                refusals.Count == 0;
+                            claimsWrite = ", claims a write " + wrote;
+                        }
                         warningDetail = "(first Apply " + firstApplied + ", it showed " + firstRefusals.Count + " " + Shown(firstRefusals) +
-                            ", the next Apply showed " + refusals.Count + " " + Shown(refusals) + ")";
+                            claimsWrite + ", the next Apply showed " + refusals.Count + " " + Shown(refusals) + ")";
                         if (unconfirmed) passed &= warningPassed;
+                        if (noOp) detail += " (" + claimsWrite.TrimStart(',', ' ') + ")";
                     }
                     return true;
                 });

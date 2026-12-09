@@ -43323,11 +43323,13 @@ CASES += (
      b'                    if (values.TryGetValue("runAtStartup", out s) && bool.TryParse(s, out b) && b != StartupRegistration.IsEnabled())\n',
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
      # A12: the compare reads the denied key as unregistered, so each faulted untick is never tried and nothing is said.
+     # A15: the no-op untick's faulted read says unregistered too, so it is never tried either.
      ("run at startup: an Apply that changes only the volume does not put back a registration another copy removed",
       "run at startup: an Apply that changes only the volume keeps a registration another copy added after Load",
       "run at startup refusal: a refused untick whose settings save failed too",
       "run at startup refusal: a refused untick with the other settings saved",
-      "run at startup refusal: an untick written but not read back")),
+      "run at startup refusal: an untick written but not read back",
+      "run at startup refusal: an untick another copy had already made after Load")),
     # N-settings-recovery-file-unset-01 (AMENDMENTS A1): the copy is named before the delete is tried.
     ("setstart-1208: the recovery copy is named only after the delete succeeds",
      APPSETTINGS_STORE,
@@ -43447,7 +43449,7 @@ CASES += (
      ("run at startup: an untick whose write and readback were both refused, with the settings save failed too, stays a change",
       "run at startup: an untick whose write and readback were both refused, with the other settings saved, stays a change")),
     # A12: the refusal alone goes back to the best-effort comparison (the cff22a9f shape). A12.5 grades the refusal on
-    # every faulted path, so none of the three is said.
+    # every faulted path, so none of the three is said; A15's no-op untick is a fourth faulted path.
     ("setstart-1208: A12 the startup refusal compares the best-effort readback again",
      PREFERENCES_SHELL,
      b"                        startupOk = startupWritten && StartupRegistration.TryReadEnabled() == b;\n"
@@ -43457,7 +43459,8 @@ CASES += (
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
      ("run at startup refusal: a refused untick whose settings save failed too",
       "run at startup refusal: a refused untick with the other settings saved",
-      "run at startup refusal: an untick written but not read back")),
+      "run at startup refusal: an untick written but not read back",
+      "run at startup refusal: an untick another copy had already made after Load")),
     # A12.5: the refusal's words. The store's sentence ignores the store; the registry's ignores a completed write.
     ("setstart-1208: A12 the startup refusal says the other settings were saved when the store refused them too",
      PREFERENCES_SHELL,
@@ -43470,7 +43473,17 @@ CASES += (
      b"                        string startupRefusal = StartupRefusalText(startupWritten, ok);\n",
      b"                        string startupRefusal = StartupRefusalText(false, ok);\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     "run at startup refusal: an untick written but not read back"),
+     # A15: the no-op untick's Set completed too, so it is told the key could not be written as well.
+     ("run at startup refusal: an untick written but not read back",
+      "run at startup refusal: an untick another copy had already made after Load")),
+    # A15 (J's round 4 read): the could-not-confirm words claim a write and a particular readback again (the round 4
+    # sentence), which a completed Set with nothing to write makes false.
+    ("setstart-1208: A15 the could-not-confirm refusal claims the Run key was written again",
+     PREFERENCES_SHELL,
+     b'                    ? "Windows could not confirm the change to \\"Run at Windows startup\\"."\n',
+     b'                    ? "Windows could not confirm the change to \\"Run at Windows startup\\": the HKCU Run key was written, but reading it back did not show the change."\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "run at startup refusal: an untick another copy had already made after Load"),
     # A14 (K's round 3 read): the restore's failure folds into the expected capture failure again; the control's cleanup
     # leaves its spent receipt outstanding, so the owner's fallback deletes a replacement; the final redirect read is
     # unnamed again and throws past the control's diagnostics.
@@ -43495,16 +43508,41 @@ CASES += (
      b"            string now = Environment.GetEnvironmentVariable(StartupTestKeyVariable);\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
      "startup guard control witness: a final redirect read that throws beside the expected capture failure"),
-    # A13: the witness requires the line for the branch the real run took, terminator included. The link-made branch
-    # writes the degraded line; the line check accepts either branch's line; the line check drops the terminator.
-    ("setstart-1208: A13 the symlink leg's link-made branch writes the degraded line",
+    # A13: the witness requires the line for the branch the real run took, terminator included. The two branches write
+    # each other's line; the line check accepts either branch's line; the line check drops the terminator.
+    # A16 (J's round 4 read): the first row used to change the link-made writer alone, so a host that can make a link
+    # also failed the real witness and graded it FIRED-IN-GROUP. Both branches now swap their benign lines (return values
+    # untouched), so the real run writes the other branch's line whichever branch it takes, the witness fails on either
+    # kind of host, and the mode control fails on both of its driven branches: one tuple on both kinds of host.
+    ("setstart-1208: A13 the symlink leg's two branches write each other's line",
      WPF_SELFTEST,
+     b"                symlinkLegBranch = SymlinkBranchPrivilegeMissing;\n"
+     b"                sb.AppendLine(SymlinkLegDegradedLine);\n"
+     b"                return true;\n"
+     b"            }\n"
+     b"            catch (Exception ex)\n"
+     b"            {\n"
+     b"                symlinkLegBranch = SymlinkBranchOtherFailure;\n"
+     b'                return Check(sb, SymlinkLegCheck + " (the link could not be made: " + ex.GetType().Name + " 0x" +\n'
+     b'                    ex.HResult.ToString("X8") + ": " + ex.Message + ")", false);\n'
+     b"            }\n"
      b"            return Check(sb, SymlinkLegCheck,\n"
      b"                DesktopAICompanion.Wpf.PaneView.ResolveRevealTarget(linkPath, revealRoot, out refusal) == null);\n",
+     b"                symlinkLegBranch = SymlinkBranchPrivilegeMissing;\n"
+     b'                sb.AppendLine("PASS: " + SymlinkLegCheck);\n'
+     b"                return true;\n"
+     b"            }\n"
+     b"            catch (Exception ex)\n"
+     b"            {\n"
+     b"                symlinkLegBranch = SymlinkBranchOtherFailure;\n"
+     b'                return Check(sb, SymlinkLegCheck + " (the link could not be made: " + ex.GetType().Name + " 0x" +\n'
+     b'                    ex.HResult.ToString("X8") + ": " + ex.Message + ")", false);\n'
+     b"            }\n"
      b"            sb.AppendLine(SymlinkLegDegradedLine);\n"
      b"            return DesktopAICompanion.Wpf.PaneView.ResolveRevealTarget(linkPath, revealRoot, out refusal) == null;\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "RevealsPath symlink leg: each branch writes its own line with its terminator"),
+     ("RevealsPath symlink leg: a run that cannot create a symbolic link says so on a line of its own",
+      "RevealsPath symlink leg: each branch writes its own line with its terminator")),
     ("setstart-1208: A13 the symlink line check accepts either branch's line",
      WPF_SELFTEST,
      b"            return segment == expected + Environment.NewLine;\n",
