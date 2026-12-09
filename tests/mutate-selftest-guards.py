@@ -43296,7 +43296,9 @@ CASES += (
       "startup guard control: a branded parent another owner creates after the absence check is left to that owner",
       "startup guard control: a read that throws after the run is a failure naming the read",
       "startup guard control: a redirect capture that throws after the claim is a failure naming it",
-      "startup guard control: another owner's sentinel capture that throws is a failure naming it")),
+      "startup guard control: another owner's sentinel capture that throws is a failure naming it",
+      # setstart-1208 A14: the replacement control's own parent pre-exists too.
+      "startup guard control: a parent another owner makes under the same name after the control's release")),
 
     # setstart-1208 (marathon row 734). N-settings-run-at-startup-redirect-01: the Preferences Save writes the shared Run-key
     # value only when the box changed from what Load showed, and a write that read back is the new baseline even when the
@@ -43311,8 +43313,8 @@ CASES += (
       "run at startup: an Apply that changes only the volume keeps a registration another copy added after Load")),
     ("setstart-1208: a Run-key write that read back is not the new baseline",
      PREFERENCES_SHELL,
-     b"                        if (startupWritten && StartupRegistration.TryReadEnabled() == b) shownStartup = b;\n",
-     b"                        if (startupWritten && StartupRegistration.TryReadEnabled() == b) { }\n",
+     b"                        if (startupOk) shownStartup = b;\n",
+     b"                        if (startupOk) { }\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
      "run at startup: after an Apply whose registry write held but whose settings save failed, unticking and applying removes the registration"),
     ("setstart-1208: the Preferences Save compares the box with the Run key now, not with what Load showed",
@@ -43320,8 +43322,12 @@ CASES += (
      b'                    if (values.TryGetValue("runAtStartup", out s) && bool.TryParse(s, out b) && b != shownStartup)\n',
      b'                    if (values.TryGetValue("runAtStartup", out s) && bool.TryParse(s, out b) && b != StartupRegistration.IsEnabled())\n',
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     # A12: the compare reads the denied key as unregistered, so each faulted untick is never tried and nothing is said.
      ("run at startup: an Apply that changes only the volume does not put back a registration another copy removed",
-      "run at startup: an Apply that changes only the volume keeps a registration another copy added after Load")),
+      "run at startup: an Apply that changes only the volume keeps a registration another copy added after Load",
+      "run at startup refusal: a refused untick whose settings save failed too",
+      "run at startup refusal: a refused untick with the other settings saved",
+      "run at startup refusal: an untick written but not read back")),
     # N-settings-recovery-file-unset-01 (AMENDMENTS A1): the copy is named before the delete is tried.
     ("setstart-1208: the recovery copy is named only after the delete succeeds",
      APPSETTINGS_STORE,
@@ -43350,7 +43356,9 @@ CASES += (
      b"                return true;\n",
      b'                return Check(sb, "RevealsPath refuses a symlink (DEGRADED: this account cannot create one, junction case covered it)", true);\n',
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "RevealsPath symlink leg: a run that cannot create a symbolic link says so on a line of its own"),
+     # A13: the mode control drives the same branch, so it sees the pass-label form too.
+     ("RevealsPath symlink leg: a run that cannot create a symbolic link says so on a line of its own",
+      "RevealsPath symlink leg: each branch writes its own line with its terminator")),
     ("setstart-1208: the symlink leg degrades on any failure to make the link",
      WPF_SELFTEST,
      b"            catch (IOException ex) when (ex.HResult == ErrorPrivilegeNotHeld)\n",
@@ -43424,14 +43432,91 @@ CASES += (
      b"                try   // this control's lifetime: the run and every capture, then its receipt-bound cleanup\n"
      b"                {\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     "startup guard control: a redirect capture that throws after the claim is a failure naming it"),
-    # A8: the baseline moves on the old readback, which says false for a key it cannot read.
+     # A14's two witnesses run the same capture fault, so its escape hides their second fault too.
+     ("startup guard control: a redirect capture that throws after the claim is a failure naming it",
+      "startup guard control witness: a redirect restore that throws beside the expected capture failure",
+      "startup guard control witness: a final redirect read that throws beside the expected capture failure")),
+    # A8: the baseline moves on the old readback, which says false for a key it cannot read. Re-anchored by A12, where
+    # one confirmed result decides the refusal and the baseline: the baseline alone goes back to the best-effort read,
+    # and both denied-untick cases lose their retry.
     ("setstart-1208: A8 the startup baseline moves on the old readback",
      PREFERENCES_SHELL,
-     b"                        if (startupWritten && StartupRegistration.TryReadEnabled() == b) shownStartup = b;\n",
      b"                        if (startupOk) shownStartup = b;\n",
+     b"                        if (StartupRegistration.IsEnabled() == b) shownStartup = b;\n",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     "run at startup: an untick whose write and readback were both refused stays a change"),
+     ("run at startup: an untick whose write and readback were both refused, with the settings save failed too, stays a change",
+      "run at startup: an untick whose write and readback were both refused, with the other settings saved, stays a change")),
+    # A12: the refusal alone goes back to the best-effort comparison (the cff22a9f shape). A12.5 grades the refusal on
+    # every faulted path, so none of the three is said.
+    ("setstart-1208: A12 the startup refusal compares the best-effort readback again",
+     PREFERENCES_SHELL,
+     b"                        startupOk = startupWritten && StartupRegistration.TryReadEnabled() == b;\n"
+     b"                        if (startupOk) shownStartup = b;\n",
+     b"                        startupOk = StartupRegistration.IsEnabled() == b;\n"
+     b"                        if (startupWritten && StartupRegistration.TryReadEnabled() == b) shownStartup = b;\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     ("run at startup refusal: a refused untick whose settings save failed too",
+      "run at startup refusal: a refused untick with the other settings saved",
+      "run at startup refusal: an untick written but not read back")),
+    # A12.5: the refusal's words. The store's sentence ignores the store; the registry's ignores a completed write.
+    ("setstart-1208: A12 the startup refusal says the other settings were saved when the store refused them too",
+     PREFERENCES_SHELL,
+     b"                        string startupRefusal = StartupRefusalText(startupWritten, ok);\n",
+     b"                        string startupRefusal = StartupRefusalText(startupWritten, true);\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "run at startup refusal: a refused untick whose settings save failed too"),
+    ("setstart-1208: A12 the startup refusal says the key could not be written when the write completed",
+     PREFERENCES_SHELL,
+     b"                        string startupRefusal = StartupRefusalText(startupWritten, ok);\n",
+     b"                        string startupRefusal = StartupRefusalText(false, ok);\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "run at startup refusal: an untick written but not read back"),
+    # A14 (K's round 3 read): the restore's failure folds into the expected capture failure again; the control's cleanup
+    # leaves its spent receipt outstanding, so the owner's fallback deletes a replacement; the final redirect read is
+    # unnamed again and throws past the control's diagnostics.
+    ("setstart-1208: A14 the redirect restore's failure folds into the capture failure again",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b'                    restoreFailure = StartupControlRead(restoreFailure, secondFault, "redirect restore", () => {\n',
+     b'                    captureFailure = StartupControlRead(captureFailure, secondFault, "redirect restore", () => {\n',
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "startup guard control witness: a redirect restore that throws beside the expected capture failure"),
+    ("setstart-1208: A14 the control's cleanup leaves its spent receipt outstanding",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b"                            receipt.Outstanding = false;   // spent (A14): the owner's fallback must not delete this name again\n",
+     b"",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "startup guard control: a parent another owner makes under the same name after the control's release"),
+    ("setstart-1208: A14 the final redirect read throws past the control's diagnostics",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b"            string now = null;\n"
+     b'            finalFailure = StartupControlRead(finalFailure, secondFault, "final redirect", () => {\n'
+     b"                now = Environment.GetEnvironmentVariable(StartupTestKeyVariable); });\n",
+     b'            StartupReadFault(secondFault, "final redirect");\n'
+     b"            string now = Environment.GetEnvironmentVariable(StartupTestKeyVariable);\n",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "startup guard control witness: a final redirect read that throws beside the expected capture failure"),
+    # A13: the witness requires the line for the branch the real run took, terminator included. The link-made branch
+    # writes the degraded line; the line check accepts either branch's line; the line check drops the terminator.
+    ("setstart-1208: A13 the symlink leg's link-made branch writes the degraded line",
+     WPF_SELFTEST,
+     b"            return Check(sb, SymlinkLegCheck,\n"
+     b"                DesktopAICompanion.Wpf.PaneView.ResolveRevealTarget(linkPath, revealRoot, out refusal) == null);\n",
+     b"            sb.AppendLine(SymlinkLegDegradedLine);\n"
+     b"            return DesktopAICompanion.Wpf.PaneView.ResolveRevealTarget(linkPath, revealRoot, out refusal) == null;\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "RevealsPath symlink leg: each branch writes its own line with its terminator"),
+    ("setstart-1208: A13 the symlink line check accepts either branch's line",
+     WPF_SELFTEST,
+     b"            return segment == expected + Environment.NewLine;\n",
+     b"            return segment == \"PASS: \" + SymlinkLegCheck + Environment.NewLine || segment == SymlinkLegDegradedLine + Environment.NewLine;\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "RevealsPath symlink leg: each branch writes its own line with its terminator"),
+    ("setstart-1208: A13 the symlink line check drops the terminator",
+     WPF_SELFTEST,
+     b"            return segment == expected + Environment.NewLine;\n",
+     b"            return segment.TrimEnd('\\r', '\\n') == expected;\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "RevealsPath symlink leg: each branch writes its own line with its terminator"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

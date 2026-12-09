@@ -388,6 +388,22 @@ namespace DesktopAICompanion.Wpf
             return BuildPreferencesPane(AudioOutput.EnumerateDevices(), null, null);
         }
 
+        /// <summary>The self-tests' seam (setstart-1208 A12): when set, the Preferences Save hands it the run-at-startup
+        /// refusal in place of the MessageBox, so a case reads what the user would be told without putting a window on the
+        /// desktop. Null in the app.</summary>
+        internal static Action<string> ShowStartupRefusalForSelfTest;
+
+        /// <summary>What the Preferences Save says when the Run-key change is not confirmed (setstart-1208 A12): a write that did
+        /// not complete was refused; a write that completed but whose readback could not be read, or differs from the box,
+        /// could not be confirmed. The second sentence follows the store's own result, never the registry's.</summary>
+        internal static string StartupRefusalText(bool written, bool otherSettingsSaved)
+        {
+            return (written
+                    ? "Windows could not confirm the change to \"Run at Windows startup\": the HKCU Run key was written, but reading it back did not show the change."
+                    : "Windows refused the change to \"Run at Windows startup\": the HKCU Run key could not be written.") +
+                "\n\n" + (otherSettingsSaved ? "The other settings were saved." : "The other settings could not be saved either.");
+        }
+
         internal static OptionsPane BuildPreferencesPane(IEnumerable<KeyValuePair<string, string>> devices,
             Func<IEnumerable<KeyValuePair<string, string>>> responders, Action<string> applyDevice,
             Func<List<CompanionCountEntry>> onScreenMix = null,
@@ -591,25 +607,27 @@ namespace DesktopAICompanion.Wpf
                     bool ok = true;
                     string s; int n; bool b;
                     // The Run key is READ BACK after it is written (RA-320, RA-321). StartupRegistration.Set
-                    // swallows every failure (it now also returns whether the write completed, which only the
-                    // baseline below uses), so a Run key a policy has made read-only used to make Apply report
-                    // success while the rebuilt pane silently un-ticked the box. IsEnabled reads both the
-                    // current and the legacy value names, which Set removes, so the read-back is exact. It
-                    // lives outside the batch and outside `ok` on purpose: the registry is not the store, and
-                    // the store's own result must keep meaning what the "could not be saved" dialog says. The
-                    // refusal is said in its own words below, after the store has been written.
-                    bool startupOk = true;
+                    // swallows every failure (it now also returns whether the write completed), so a Run key a
+                    // policy has made read-only used to make Apply report success while the rebuilt pane
+                    // silently un-ticked the box. TryReadEnabled reads both the current and the legacy value
+                    // names, which Set removes, so the read-back is exact, and it says null for a key it cannot
+                    // read. It lives outside the batch and outside `ok` on purpose: the registry is not the
+                    // store, and the store's own result must keep meaning what the "could not be saved" dialog
+                    // says. The refusal is said in its own words below, after the store has been written.
+                    bool startupOk = true, startupWritten = false;
                     // Only a box changed from what Load showed is written: another copy may have registered or removed
                     // the shared value since, and an untouched box must not undo that.
                     if (values.TryGetValue("runAtStartup", out s) && bool.TryParse(s, out b) && b != shownStartup)
                     {
-                        bool startupWritten = StartupRegistration.Set(b);
-                        startupOk = StartupRegistration.IsEnabled() == b;
-                        // The registry is not the store: a write that read back is the new baseline even if the batch
-                        // below fails, so unticking after that Apply is still a change. Only a write that completed and a
-                        // readback that could be read and equals the box move it (setstart-1208 A8): IsEnabled says false
-                        // for a key it cannot read, so a refused untick would otherwise read as held and never be retried.
-                        if (startupWritten && StartupRegistration.TryReadEnabled() == b) shownStartup = b;
+                        startupWritten = StartupRegistration.Set(b);
+                        // ONE confirmed result for the refusal below and for the baseline (setstart-1208 A8, A12): the write
+                        // completed, and a readback that could be read equals the box. Anything else is a refusal. IsEnabled
+                        // says false for a key it cannot read, so comparing it with an untick took a refused untick as held:
+                        // no refusal was said, and the next Apply never retried it. The registry is not the store: a write
+                        // that read back is the new baseline even if the batch below fails, so unticking after that Apply is
+                        // still a change.
+                        startupOk = startupWritten && StartupRegistration.TryReadEnabled() == b;
+                        if (startupOk) shownStartup = b;
                     }
                     // ONE durable write for the whole page (F361). Each setter below used to write the full
                     // 1.17 MB document on its own, 22 times per Apply. Inside the batch the setters apply in
@@ -749,13 +767,13 @@ namespace DesktopAICompanion.Wpf
                     try { ContextMenus.RefreshSpeechMenuItem(); } catch { }
                     if (!startupOk)
                     {
-                        // Its own words, not the store's dialog: the store DID save (or said so above), and
-                        // the rebuilt pane will show the box as the Run key actually has it.
+                        // Its own words, not the store's dialog, saying what became of the other settings: a store that
+                        // refused them shows its own dialog too. The rebuilt pane shows the box as the Run key has it.
+                        string startupRefusal = StartupRefusalText(startupWritten, ok);
                         try
                         {
-                            System.Windows.MessageBox.Show(
-                                "Windows refused the change to \"Run at Windows startup\": the HKCU Run key could not be written.\n\n" +
-                                "The other settings were saved.",
+                            if (ShowStartupRefusalForSelfTest != null) ShowStartupRefusalForSelfTest(startupRefusal);
+                            else System.Windows.MessageBox.Show(startupRefusal,
                                 "Settings", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
                         }
                         catch { }

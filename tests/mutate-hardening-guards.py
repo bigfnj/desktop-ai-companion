@@ -2241,11 +2241,12 @@ CASES = (
     ),
 
     # RA-320 / RA-321: the Preferences Save stops reading the Run key back, so a refused write is success again;
-    # and the reset path likewise.
+    # and the reset path likewise. Re-anchored by setstart-1208 A12: the Save reads back with TryReadEnabled, and one
+    # confirmed result decides both the refusal and the baseline.
     (
         "the Preferences Save stops reading the Run key back",
         OPTIONS_SHELL,
-        b"                        startupOk = StartupRegistration.IsEnabled() == b;\n",
+        b"                        startupOk = startupWritten && StartupRegistration.TryReadEnabled() == b;\n",
         b"                        startupOk = true;\n",
         "reads the Run-key registration back after writing it",
     ),

@@ -1072,6 +1072,7 @@ namespace DesktopAICompanion
                     string symlinkLegOutput = sb.ToString(symlinkLegOutputStart, sb.Length - symlinkLegOutputStart);
                     ok &= RevealSymlinkLegWitness(sb, revealRoot, outsideFile, symlinkLegRunsBefore, symlinkLegOutput);
                     ok &= RevealSymlinkLegFilterCase(sb, revealRoot, outsideFile);
+                    ok &= RevealSymlinkLegModeControl(sb, revealRoot, outsideFile);
 
                     // The ROOT reached through a junction (F376). The escape check above compares the
                     // FILE's resolved path against the root, so the root has to be resolved the same way:
@@ -1866,35 +1867,69 @@ namespace DesktopAICompanion
         private const int ErrorPrivilegeNotHeld = unchecked((int)0x80070522);
         // The witness's seam: the failure the link's creation is made to throw instead of creating it. Null in the app.
         [ThreadStatic] private static Exception symlinkFailureForSelfTest;
+        // The mode control's seam (A13): the leg takes the link-made branch without creating a link, so that branch's line is
+        // graded on a host that cannot make one. False in the app.
+        [ThreadStatic] private static bool symlinkMadeForSelfTest;
         // How many times the leg ran, so the witness can tell the real run went through it.
         private static int symlinkLegRuns;
+        // The branch the leg's last run took (A13), so the witness requires that mode's line and no other.
+        private static string symlinkLegBranch;
+        private const string SymlinkBranchMade = "link made";
+        private const string SymlinkBranchPrivilegeMissing = "privilege missing";
+        private const string SymlinkBranchOtherFailure = "other failure";
+
+        private static string SymlinkLegLinkPath(string revealRoot) { return Path.Combine(revealRoot, "shortcut.log"); }
 
         /// <summary>N-ci-wpf-inline-degraded-01 (setstart-1208). The symlink leg of the RevealsPath checks: a symlink inside the
         /// root whose target is outside it is refused.</summary>
         private static bool RevealSymlinkLeg(StringBuilder sb, string revealRoot, string outsideFile)
         {
             symlinkLegRuns++;
-            string linkPath = Path.Combine(revealRoot, "shortcut.log");
+            symlinkLegBranch = null;
+            string linkPath = SymlinkLegLinkPath(revealRoot);
             string refusal;
             try
             {
                 if (symlinkFailureForSelfTest != null) throw symlinkFailureForSelfTest;
-                File.CreateSymbolicLink(linkPath, outsideFile);
+                if (!symlinkMadeForSelfTest) File.CreateSymbolicLink(linkPath, outsideFile);
+                symlinkLegBranch = SymlinkBranchMade;
             }
             catch (IOException ex) when (ex.HResult == ErrorPrivilegeNotHeld)
             {
                 // Only the missing privilege is a degraded run, said on a line of its own that the runner counts and
                 // that claims no pass; the junction case above still covered a reparse point inside the root.
+                symlinkLegBranch = SymlinkBranchPrivilegeMissing;
                 sb.AppendLine(SymlinkLegDegradedLine);
                 return true;
             }
             catch (Exception ex)
             {
+                symlinkLegBranch = SymlinkBranchOtherFailure;
                 return Check(sb, SymlinkLegCheck + " (the link could not be made: " + ex.GetType().Name + " 0x" +
                     ex.HResult.ToString("X8") + ": " + ex.Message + ")", false);
             }
             return Check(sb, SymlinkLegCheck,
                 DesktopAICompanion.Wpf.PaneView.ResolveRevealTarget(linkPath, revealRoot, out refusal) == null);
+        }
+
+        /// <summary>A13: whether a segment of a report is exactly the one line the leg writes for the branch it took, with that
+        /// line's terminator and nothing else. The link-made branch writes its check's pass; the missing privilege writes the
+        /// counted degraded line; another failure has no line a witness accepts.</summary>
+        private static bool SymlinkLegLineIs(string branch, string segment)
+        {
+            string expected = branch == SymlinkBranchMade ? "PASS: " + SymlinkLegCheck
+                : branch == SymlinkBranchPrivilegeMissing ? SymlinkLegDegradedLine : null;
+            if (expected == null || segment == null) return false;
+            // The terminator is part of the line: without it the next line of the report runs onto this one.
+            return segment == expected + Environment.NewLine;
+        }
+
+        /// <summary>Whether a symbolic link is at the leg's path, read from the file system rather than from the leg (A13).</summary>
+        private static bool SymlinkObservedAt(string linkPath)
+        {
+            try { return (File.GetAttributes(linkPath) & FileAttributes.ReparsePoint) != 0; }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
         }
 
         /// <summary>The leg's witness, right after the real run: that run went through the leg, and the leg, made to meet the
@@ -1904,10 +1939,15 @@ namespace DesktopAICompanion
             string realOutput)
         {
             bool realRun = symlinkLegRuns == runsBefore + 1;
-            // The real run's own segment of its report is exactly one line, the leg's: the counted degraded line where this
-            // account cannot make a link, its pass where it can. A leg handed a report nobody reads leaves this empty.
-            string[] realLines = (realOutput ?? "").Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
-            bool realLine = realLines.Length == 1 && (realLines[0] == SymlinkLegDegradedLine || realLines[0] == "PASS: " + SymlinkLegCheck);
+            // The real run's own segment of its report is exactly the line for the branch that run took, terminator included
+            // (A13): the counted degraded line where this account could not make the link, its pass where it could. The
+            // branch the leg recorded must agree with the file system, so a leg that wrote the other mode's line fails here
+            // on a host of either kind. A leg handed a report nobody reads leaves the segment empty.
+            string realBranch = symlinkLegBranch;
+            bool linkObserved = SymlinkObservedAt(SymlinkLegLinkPath(revealRoot));
+            bool branchAgrees = realBranch != null && (realBranch == SymlinkBranchMade) == linkObserved;
+            string[] realLines = (realOutput ?? "").Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+            bool realLine = branchAgrees && SymlinkLegLineIs(realBranch, realOutput);
             var degraded = new StringBuilder();
             var other = new StringBuilder();
             bool degradedResult, otherResult;
@@ -1925,8 +1965,8 @@ namespace DesktopAICompanion
             string otherText = other.ToString();
             bool otherFails = !otherResult && otherText.StartsWith("FAIL: " + SymlinkLegCheck, StringComparison.Ordinal) &&
                 !otherText.Contains("DEGRADED") && !otherText.Contains("PASS");
-            return Check(sb, SymlinkLegWitnessLabel + " (real run through the leg " + realRun + ", its report gained [" +
-                string.Join(" | ", realLines) + "]; privilege missing: returned " +
+            return Check(sb, SymlinkLegWitnessLabel + " (real run through the leg " + realRun + ", branch '" + (realBranch ?? "(none)") +
+                "', link observed " + linkObserved + ", its report gained [" + string.Join(" | ", realLines) + "]; privilege missing: returned " +
                 degradedResult + ", wrote [" + string.Join(" | ", lines) + "]; another failure: returned " + otherResult + ", wrote [" +
                 otherText.Trim() + "])", realRun && realLine && degradedResult && counted && otherFails);
         }
@@ -1952,6 +1992,43 @@ namespace DesktopAICompanion
             return Check(sb, SymlinkLegFilterLabel + " (returned " + result + ", wrote [" + text + "])",
                 !result && text.StartsWith("FAIL: " + SymlinkLegCheck, StringComparison.Ordinal) && text.Contains("0x800700B7") &&
                 !text.Contains("DEGRADED") && text.IndexOf('\n') < 0);
+        }
+
+        internal const string SymlinkLegModeLabel =
+            "RevealsPath symlink leg: each branch writes its own line with its terminator, and the line check refuses the other branch's line and an unterminated one";
+
+        /// <summary>A13's focused control, on one host (Q6: no hosted two-mode run). The leg is driven down both branches through
+        /// its seams: made to take the link-made branch without creating a link, and made to meet the missing privilege. Each
+        /// must write exactly its own line, terminator included, and the witness's line check must refuse the other branch's
+        /// line and each line without its terminator.</summary>
+        private static bool RevealSymlinkLegModeControl(StringBuilder sb, string revealRoot, string outsideFile)
+        {
+            var made = new StringBuilder();
+            var missing = new StringBuilder();
+            bool madeResult, missingResult;
+            string madeBranch, missingBranch;
+            try
+            {
+                symlinkMadeForSelfTest = true;
+                madeResult = RevealSymlinkLeg(made, revealRoot, outsideFile);
+                madeBranch = symlinkLegBranch;
+                symlinkMadeForSelfTest = false;
+                symlinkFailureForSelfTest = new IOException("fixture: a required privilege is not held by the client", ErrorPrivilegeNotHeld);
+                missingResult = RevealSymlinkLeg(missing, revealRoot, outsideFile);
+                missingBranch = symlinkLegBranch;
+            }
+            finally { symlinkMadeForSelfTest = false; symlinkFailureForSelfTest = null; }
+            string madeText = made.ToString(), missingText = missing.ToString();
+            bool eachOwn = madeResult && madeBranch == SymlinkBranchMade && SymlinkLegLineIs(SymlinkBranchMade, madeText) &&
+                missingResult && missingBranch == SymlinkBranchPrivilegeMissing && SymlinkLegLineIs(SymlinkBranchPrivilegeMissing, missingText);
+            bool crossRefused = !SymlinkLegLineIs(SymlinkBranchMade, missingText) && !SymlinkLegLineIs(SymlinkBranchPrivilegeMissing, madeText);
+            bool unterminatedRefused = !SymlinkLegLineIs(SymlinkBranchMade, madeText.TrimEnd('\r', '\n')) &&
+                !SymlinkLegLineIs(SymlinkBranchPrivilegeMissing, missingText.TrimEnd('\r', '\n'));
+            return Check(sb, SymlinkLegModeLabel + " (link made: branch '" + (madeBranch ?? "(none)") + "', returned " + madeResult +
+                ", wrote [" + madeText.Replace("\r", "\\r").Replace("\n", "\\n") + "]; privilege missing: branch '" + (missingBranch ?? "(none)") +
+                "', returned " + missingResult + ", wrote [" + missingText.Replace("\r", "\\r").Replace("\n", "\\n") + "]; each branch its own line " +
+                eachOwn + ", the other branch's line refused " + crossRefused + ", an unterminated line refused " + unterminatedRefused + ")",
+                eachOwn && crossRefused && unterminatedRefused);
         }
 
         /// <summary>What a failing pixel check adds to its line when a render it read came back blank: it names the state,

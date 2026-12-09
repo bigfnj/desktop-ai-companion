@@ -198,6 +198,13 @@ namespace DesktopAICompanion
             ok &= GuardControlCase(sb, StartupCaptureFaultControlLabel, runKey, true, fixtureFault: "redirect capture");
             ok &= GuardControlCase(sb, StartupOtherOwnerFaultControlLabel, runKey, false, foreignOccupant: true,
                 fixtureFault: "other owner's sentinel");
+            // A14: a parent another owner makes under the same name once the control has released its own must survive the
+            // owner's fallback, which deletes only a claim the control's cleanup did not discharge.
+            ok &= GuardControlCase(sb, StartupReplacementControlLabel, runKey, true, replaceAfterRelease: true);
+            // A14: a second failure beside the expected capture failure is not absorbed by it. Each witness runs the capture
+            // fault control with one more fault in a private report: that control must fail, naming both.
+            ok &= SecondFaultWitness(sb, StartupRestoreWitnessLabel, runKey, "redirect restore", "restore failure 'the redirect restore read threw");
+            ok &= SecondFaultWitness(sb, StartupFinalReadWitnessLabel, runKey, "final redirect", "final read failure 'the final redirect read threw");
             // The case-level check: an identity case handed a key that is not the run-wide redirect refuses before it seeds.
             var inner = new StringBuilder();
             bool ran = LoadedModuleIdentityCase(inner, IdentityKind.ChangedId, never);
@@ -216,6 +223,31 @@ namespace DesktopAICompanion
             "startup guard control: a redirect capture that throws after the claim is a failure naming it, and the claimed parent is still deleted";
         internal const string StartupOtherOwnerFaultControlLabel =
             "startup guard control: another owner's sentinel capture that throws is a failure naming it, and that owner's parent is still deleted";
+        internal const string StartupReplacementControlLabel =
+            "startup guard control: a parent another owner makes under the same name after the control's release survives the owner's fallback";
+        internal const string StartupRestoreWitnessLabel =
+            "startup guard control witness: a redirect restore that throws beside the expected capture failure fails the control, and both are named";
+        internal const string StartupFinalReadWitnessLabel =
+            "startup guard control witness: a final redirect read that throws beside the expected capture failure fails the control, and both are named";
+
+        private static bool SecondFaultWitness(StringBuilder sb, string label, string runKey, string secondFault, string named)
+        {
+            var report = new StringBuilder();
+            bool control = GuardControlCase(report, StartupCaptureFaultControlLabel, runKey, true, fixtureFault: "redirect capture",
+                secondFault: secondFault);
+            // The control's own label is shortened here, so a run that fails that control and this witness together names
+            // each once.
+            string text = report.ToString().Trim().Replace(StartupCaptureFaultControlLabel, "the capture fault control");
+            // The fault skipped a restore or a read the control would have made; the run-wide redirect is still this run's key.
+            string redirect = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
+            return Check(sb, label + " (the control returned " + control + ", redirect after '" + redirect + "': " + text + ")",
+                !control && text.Contains("capture failure 'the redirect capture read threw") && text.Contains(named) &&
+                text.Contains("read after the control returned: absent") && redirect == runKey);
+        }
+
+        // The owner's receipt for a control parent GuardControlCase claimed (A14). It stays outstanding until the control's own
+        // cleanup has deleted the parent by it, so the owner's fallback deletes only a claim nothing has discharged.
+        private sealed class ControlParentReceipt { internal bool Outstanding; }
 
         /// <summary>
         /// One guard control (setstart-1208 A9). Its parent's name is chosen here, so this reads that exact path itself once
@@ -225,37 +257,71 @@ namespace DesktopAICompanion
         /// skip, after its own read. No other key is read or deleted.
         /// </summary>
         private static bool GuardControlCase(StringBuilder sb, string label, string runKey, bool ownParent, string inherited = null,
-            bool omitSet = false, string fault = null, bool foreignOccupant = false, string readFault = null, string fixtureFault = null)
+            bool omitSet = false, string fault = null, bool foreignOccupant = false, string readFault = null, string fixtureFault = null,
+            string secondFault = null, bool replaceAfterRelease = false)
         {
             string parent = SelfTestRegistryParentPrefix + Guid.NewGuid().ToString("N");
             var inner = new StringBuilder();
-            bool receipt = false, controlOk = false, residue = false;
-            string escaped = null, residueFailure = null, releaseFailure = null;
+            var receipt = new ControlParentReceipt();
+            bool controlOk = false, residue = false, replacementReceipt = false, replacementKept = false, replacementRemoved = true;
+            string escaped = null, residueFailure = null, releaseFailure = null, replacementFailure = null;
             using (var existing = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false))
                 if (existing != null) return Check(sb, label + " (not run: its fresh parent HKCU\\" + parent + " already exists)", false);
-            try
+            try   // a replacement owner's lifetime (A14): from its claim below to its own receipt-bound delete
             {
-                if (ownParent && !(receipt = ClaimControlParent(parent)))
-                    return Check(sb, label + " (not run: HKCU\\" + parent + " could not be claimed as a new key)", false);
                 try
                 {
-                    controlOk = StartupGuardControl(inner, label, runKey, parent, receipt, inherited, omitSet, fault, foreignOccupant,
-                        readFault, fixtureFault);
+                    if (ownParent && !(receipt.Outstanding = ClaimControlParent(parent)))
+                        return Check(sb, label + " (not run: HKCU\\" + parent + " could not be claimed as a new key)", false);
+                    try
+                    {
+                        controlOk = StartupGuardControl(inner, label, runKey, parent, receipt, inherited, omitSet, fault, foreignOccupant,
+                            readFault, fixtureFault, secondFault);
+                    }
+                    catch (Exception ex) { escaped = ex.GetType().Name + ": " + ex.Message; }
+                    try { using (var left = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) residue = left != null; }
+                    catch (Exception ex) { residueFailure = ex.GetType().Name + ": " + ex.Message; }
+                    // The seam: another owner takes the same name after the absence read, holding its own receipt.
+                    if (replaceAfterRelease && (replacementReceipt = ClaimControlParent(parent)))
+                        using (var made = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(parent + @"\SelfTest\Run"))
+                            made.SetValue("sentinel", "replacement");
                 }
-                catch (Exception ex) { escaped = ex.GetType().Name + ": " + ex.Message; }
-                try { using (var left = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) residue = left != null; }
-                catch (Exception ex) { residueFailure = ex.GetType().Name + ": " + ex.Message; }
+                finally
+                {
+                    // The fallback, only for a claim the control's own cleanup did not discharge (a cleanup it skipped).
+                    if (receipt.Outstanding)
+                        try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false); receipt.Outstanding = false; }
+                        catch (Exception ex) { releaseFailure = ex.GetType().Name + ": " + ex.Message; }
+                }
             }
             finally
             {
-                if (receipt)
-                    try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false); }
-                    catch (Exception ex) { releaseFailure = ex.GetType().Name + ": " + ex.Message; }
+                if (replacementReceipt)
+                {
+                    try
+                    {
+                        using (var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent + @"\SelfTest\Run", false))
+                            replacementKept = run != null && run.GetValue("sentinel") as string == "replacement";
+                    }
+                    catch (Exception ex) { replacementFailure = ex.GetType().Name + ": " + ex.Message; }
+                    finally
+                    {
+                        try
+                        {
+                            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);
+                            using (var gone = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) replacementRemoved = gone == null;
+                        }
+                        catch (Exception) { replacementRemoved = false; }
+                    }
+                }
             }
             return Check(sb, label + " (control: " + (escaped != null ? "escaped " + escaped : inner.ToString().Trim()) +
                 "; HKCU\\" + parent + " read after the control returned: " + (residueFailure ?? (residue ? "present" : "absent")) +
-                (releaseFailure != null ? "; the owner's release threw " + releaseFailure : "") + ")",
-                controlOk && escaped == null && residueFailure == null && !residue && releaseFailure == null);
+                (releaseFailure != null ? "; the owner's release threw " + releaseFailure : "") +
+                (replaceAfterRelease ? "; a replacement made after the release: claimed " + replacementReceipt + ", kept " + replacementKept +
+                    (replacementFailure != null ? " (its read threw " + replacementFailure + ")" : "") + ", removed by its owner " + replacementRemoved : "") + ")",
+                controlOk && escaped == null && residueFailure == null && !residue && releaseFailure == null &&
+                (!replaceAfterRelease || (replacementReceipt && replacementKept && replacementFailure == null && replacementRemoved)));
         }
 
         // A claim made the way ClaimStartupParent makes the guard's: one RegCreateKeyEx, kept only when Windows says this
@@ -291,14 +357,15 @@ namespace DesktopAICompanion
         /// <summary>The control itself. `owned` is the receipt GuardControlCase lent it for a sentinel parent it claimed; the
         /// simulated other owner claims inside the run and holds its own. Each owner's lifetime, from its claim through every
         /// capture, is inside a try whose finally is that owner's receipt-bound delete (A9).</summary>
-        private static bool StartupGuardControl(StringBuilder sb, string label, string runKey, string parent, bool owned,
-            string inherited, bool omitSet, string fault, bool foreignOccupant, string readFault, string fixtureFault)
+        private static bool StartupGuardControl(StringBuilder sb, string label, string runKey, string parent, ControlParentReceipt receipt,
+            string inherited, bool omitSet, string fault, bool foreignOccupant, string readFault, string fixtureFault, string secondFault)
         {
             var inner = new StringBuilder();
+            bool owned = receipt != null && receipt.Outstanding;
             bool result = false, entered = false, foreignReceipt = false, parentLeft = false, cleaned = true, unownedLeft = false;
             bool foreignKept = false, foreignRemoved = true;
             string threw = null, after = null, sentinel = null, readFailure = null, captureFailure = null, cleanupFailure = null;
-            string foreignFailure = null;
+            string foreignFailure = null, restoreFailure = null, finalFailure = null;
             void RunUnderGuard()
             {
                 try
@@ -335,7 +402,8 @@ namespace DesktopAICompanion
                     RunUnderGuard();
                     captureFailure = StartupControlRead(captureFailure, fixtureFault, "redirect capture", () => {
                         after = Environment.GetEnvironmentVariable(StartupTestKeyVariable); });
-                    captureFailure = StartupControlRead(captureFailure, null, "redirect restore", () => {
+                    // The restore's result is its own (A14): an expected capture failure must not absorb it.
+                    restoreFailure = StartupControlRead(restoreFailure, secondFault, "redirect restore", () => {
                         Environment.SetEnvironmentVariable(StartupTestKeyVariable, runKey); });
                     readFailure = StartupControlRead(readFailure, readFault, "parent", () => {
                         using (var left = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) parentLeft = left != null; });
@@ -352,6 +420,7 @@ namespace DesktopAICompanion
                         if (owned)
                         {
                             Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);
+                            receipt.Outstanding = false;   // spent (A14): the owner's fallback must not delete this name again
                             using (var gone = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) cleaned = gone == null;
                         }
                         else
@@ -383,8 +452,12 @@ namespace DesktopAICompanion
                 }
             }
             string text = inner.ToString();
-            string now = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
+            // Named like every other read (A14): a throw here is this control's failure and keeps the diagnostics above.
+            string now = null;
+            finalFailure = StartupControlRead(finalFailure, secondFault, "final redirect", () => {
+                now = Environment.GetEnvironmentVariable(StartupTestKeyVariable); });
             bool expected = !result && threw == null && cleaned && cleanupFailure == null && unownedLeft == foreignOccupant && now == runKey &&
+                restoreFailure == null && finalFailure == null &&
                 (readFault == null ? readFailure == null : readFailure != null && readFailure.Contains("the " + readFault + " read threw")) &&
                 (fixtureFault == "redirect capture" ? captureFailure != null && captureFailure.Contains("the redirect capture read threw")
                     : captureFailure == null) &&
@@ -402,6 +475,8 @@ namespace DesktopAICompanion
                 (after ?? "(not captured)") + "', parent left " + parentLeft + ", sentinel '" + (sentinel ?? "(none)") + "', receipt " + owned +
                 ", unowned parent left " + unownedLeft + (foreignReceipt ? ", other owner's sentinel kept " + foreignKept + ", removed by its owner " + foreignRemoved : "") +
                 ", read failure '" + (readFailure ?? "none") + "', capture failure '" + (captureFailure ?? "none") + "'" +
+                (restoreFailure != null ? ", restore failure '" + restoreFailure + "'" : "") +
+                (finalFailure != null ? ", final read failure '" + finalFailure + "'" : "") +
                 (foreignFailure != null ? ", other owner's failure '" + foreignFailure + "'" : "") +
                 ", control cleanup " + cleaned + (cleanupFailure != null ? " (" + cleanupFailure + ")" : "") + ")",
                 expected);
@@ -415,25 +490,53 @@ namespace DesktopAICompanion
             "run at startup: an Apply that changes only the volume keeps a registration another copy added after Load";
         internal const string StartupUntickLabel = "run at startup: unticking and applying removes the registration";
         internal const string StartupTickLabel = "run at startup: ticking and applying registers this copy's executable";
+        // The two denied-untick cases prove the baseline on the SAME pane (A12.6): a second Save on the descriptor whose first
+        // Save was refused. A rebuilt window reloads the pane, and its Load reads the box from the best-effort IsEnabled.
         internal const string StartupDeniedUntickLabel =
-            "run at startup: an untick whose write and readback were both refused stays a change, so the next Apply removes the registration";
+            "run at startup: an untick whose write and readback were both refused, with the settings save failed too, stays a change, so the same pane's next Apply removes the registration";
         internal const string StartupFailedSaveLabel =
             "run at startup: after an Apply whose registry write held but whose settings save failed, unticking and applying removes the registration";
+        internal const string StartupDeniedSavedLabel =
+            "run at startup: an untick whose write and readback were both refused, with the other settings saved, stays a change, so the same pane's next Apply removes the registration";
+        // The refusal each path shows, captured through OptionsShell's seam (A12.5): its words follow the registry's result and,
+        // separately, the store's.
+        internal const string StartupDeniedUntickWarningLabel =
+            "run at startup refusal: a refused untick whose settings save failed too says the Run key could not be written and that the other settings were not saved";
+        internal const string StartupDeniedSavedWarningLabel =
+            "run at startup refusal: a refused untick with the other settings saved says the Run key could not be written and that they were saved";
+        internal const string StartupUnconfirmedWarningLabel =
+            "run at startup refusal: an untick written but not read back, with the other settings saved, says Windows could not confirm the change";
 
-        private enum StartupApplyKind { KeepsOther, NoRestore, KeepsAdded, Untick, Tick, FailedSave, DeniedUntick }
+        private enum StartupApplyKind { KeepsOther, NoRestore, KeepsAdded, Untick, Tick, FailedSave, DeniedUntick, DeniedUntickSaved, UnconfirmedUntick }
+
+        // What the Preferences Save would have shown as its run-at-startup refusal, captured through its seam (A12). Every
+        // case below runs with the seam set, so no case can put that MessageBox on the desktop, whatever a mutant does.
+        private static readonly List<string> startupRefusalsShown = new List<string>();
 
         // N-settings-run-at-startup-redirect-01 (setstart-1208). Every Apply posts every field, so the Run-key value (shared by
         // every copy of the app) was rewritten to this copy, or removed, on an Apply that never touched the box.
         private static bool RunAtStartupApplyCases(StringBuilder sb, string expectedRunKey)
         {
-            bool ok = RunAtStartupApplyCase(sb, StartupApplyKind.KeepsOther, expectedRunKey);
-            ok &= RunAtStartupApplyCase(sb, StartupApplyKind.NoRestore, expectedRunKey);
-            ok &= RunAtStartupApplyCase(sb, StartupApplyKind.KeepsAdded, expectedRunKey);
-            ok &= RunAtStartupApplyCase(sb, StartupApplyKind.Untick, expectedRunKey);
-            ok &= RunAtStartupApplyCase(sb, StartupApplyKind.Tick, expectedRunKey);
-            ok &= RunAtStartupApplyCase(sb, StartupApplyKind.FailedSave, expectedRunKey);
-            ok &= RunAtStartupApplyCase(sb, StartupApplyKind.DeniedUntick, expectedRunKey);
-            return ok;
+            Action<string> previousRefusalSeam = Wpf.OptionsShell.ShowStartupRefusalForSelfTest;
+            Wpf.OptionsShell.ShowStartupRefusalForSelfTest = text => startupRefusalsShown.Add(text);
+            try
+            {
+                bool ok = RunAtStartupApplyCase(sb, StartupApplyKind.KeepsOther, expectedRunKey);
+                ok &= RunAtStartupApplyCase(sb, StartupApplyKind.NoRestore, expectedRunKey);
+                ok &= RunAtStartupApplyCase(sb, StartupApplyKind.KeepsAdded, expectedRunKey);
+                ok &= RunAtStartupApplyCase(sb, StartupApplyKind.Untick, expectedRunKey);
+                ok &= RunAtStartupApplyCase(sb, StartupApplyKind.Tick, expectedRunKey);
+                ok &= RunAtStartupApplyCase(sb, StartupApplyKind.FailedSave, expectedRunKey);
+                ok &= RunAtStartupApplyCase(sb, StartupApplyKind.DeniedUntick, expectedRunKey);
+                ok &= RunAtStartupApplyCase(sb, StartupApplyKind.DeniedUntickSaved, expectedRunKey);
+                ok &= RunAtStartupApplyCase(sb, StartupApplyKind.UnconfirmedUntick, expectedRunKey);
+                return ok;
+            }
+            finally
+            {
+                Wpf.OptionsShell.ShowStartupRefusalForSelfTest = previousRefusalSeam;
+                startupRefusalsShown.Clear();
+            }
         }
 
         /// <summary>One case on its own private store and its own claimed scratch key (refused unless the run-wide redirect is
@@ -447,7 +550,18 @@ namespace DesktopAICompanion
                 : kind == StartupApplyKind.KeepsAdded ? StartupKeepsAddedLabel
                 : kind == StartupApplyKind.Untick ? StartupUntickLabel
                 : kind == StartupApplyKind.Tick ? StartupTickLabel
-                : kind == StartupApplyKind.FailedSave ? StartupFailedSaveLabel : StartupDeniedUntickLabel;
+                : kind == StartupApplyKind.FailedSave ? StartupFailedSaveLabel
+                : kind == StartupApplyKind.DeniedUntick ? StartupDeniedUntickLabel
+                : kind == StartupApplyKind.DeniedUntickSaved ? StartupDeniedSavedLabel : StartupUnconfirmedWarningLabel;
+            bool denied = kind == StartupApplyKind.DeniedUntick || kind == StartupApplyKind.DeniedUntickSaved;
+            bool unconfirmed = kind == StartupApplyKind.UnconfirmedUntick;
+            bool faulted = denied || unconfirmed;
+            // A denied case grades its refusal on a line of its own; the unconfirmed case is only its refusal.
+            string warningLabel = kind == StartupApplyKind.DeniedUntick ? StartupDeniedUntickWarningLabel
+                : kind == StartupApplyKind.DeniedUntickSaved ? StartupDeniedSavedWarningLabel : null;
+            string warningDetail = "(not run)";
+            bool warningPassed = false;
+            startupRefusalsShown.Clear();
             string runWide = Environment.GetEnvironmentVariable(StartupTestKeyVariable);
             if (!StartupRedirectIsExactly(runWide, expectedRunKey))
                 return Check(sb, label + " (not run: the run-wide startup redirect is not this run's key)", false);
@@ -479,7 +593,7 @@ namespace DesktopAICompanion
                         }
                     }
                     bool seeded = kind == StartupApplyKind.KeepsOther || kind == StartupApplyKind.NoRestore || kind == StartupApplyKind.Untick ||
-                        kind == StartupApplyKind.DeniedUntick;
+                        faulted;
                     Seed(seeded ? other : null);
                     var pane = Wpf.OptionsShell.BuildPreferencesPane(new KeyValuePair<string, string>[0],
                         () => new List<KeyValuePair<string, string>>(), null, () => new List<CompanionCountEntry>());
@@ -490,7 +604,7 @@ namespace DesktopAICompanion
                     post["volume"] = shown["volume"] == "3" ? "4" : "3";
                     if (kind == StartupApplyKind.NoRestore) Seed(null);         // another copy unregistered after Load
                     if (kind == StartupApplyKind.KeepsAdded) Seed(other);       // another copy registered after Load
-                    if (kind == StartupApplyKind.Untick || kind == StartupApplyKind.DeniedUntick) post["runAtStartup"] = "false";
+                    if (kind == StartupApplyKind.Untick || faulted) post["runAtStartup"] = "false";
                     if (kind == StartupApplyKind.Tick || kind == StartupApplyKind.FailedSave) post["runAtStartup"] = "true";
                     bool applied, firstApplied = true, firstValueHeld = true;
                     if (kind == StartupApplyKind.FailedSave)
@@ -502,31 +616,68 @@ namespace DesktopAICompanion
                         firstValueHeld = Value() != null;
                         post["runAtStartup"] = "false";
                     }
-                    if (kind == StartupApplyKind.DeniedUntick)
+                    var firstRefusals = new List<string>();
+                    if (faulted)
                     {
                         // A8: the write and every read of this case's own redirected key throw, as a denied key's do (a
-                        // StartupRegistration seam; no ACL changes), while the settings save fails too. Then the faults and the
-                        // lock are cleared and the same pane applies the same values again.
+                        // StartupRegistration seam; no ACL changes). In the A8 case the settings save fails too; in the A12
+                        // case it succeeds, and the refusal must still be said. In the unconfirmed case only the reads throw,
+                        // so the write completes and its readback is refused. Then the faults (and the lock) are cleared and
+                        // the same pane applies the same values again.
                         try
                         {
                             StartupRegistration.FaultKeyForSelfTest = ownRunKey;
-                            using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-                                firstApplied = pane.Save(post);
+                            StartupRegistration.FaultReadsOnlyForSelfTest = unconfirmed;
+                            if (kind == StartupApplyKind.DeniedUntick)
+                            {
+                                using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                                    firstApplied = pane.Save(post);
+                            }
+                            else firstApplied = pane.Save(post);
                         }
-                        finally { StartupRegistration.FaultKeyForSelfTest = null; }
+                        finally
+                        {
+                            StartupRegistration.FaultKeyForSelfTest = null;
+                            StartupRegistration.FaultReadsOnlyForSelfTest = false;
+                        }
                         firstValueHeld = Value() != null;
+                        firstRefusals.AddRange(startupRefusalsShown);
+                        startupRefusalsShown.Clear();
                     }
                     applied = pane.Save(post);
+                    var refusals = new List<string>(startupRefusalsShown);
                     string value = Value();
                     string mine = "\"" + System.Windows.Forms.Application.ExecutablePath + "\"";
                     bool expectedValue = kind == StartupApplyKind.KeepsOther || kind == StartupApplyKind.KeepsAdded ? value == other
                         : kind == StartupApplyKind.Tick ? value == mine : value == null;
+                    // The store's result and the registry's are read apart (A12.5): the first Apply's own result, and whether
+                    // the value was still there after it.
+                    bool firstHeld = kind == StartupApplyKind.FailedSave || kind == StartupApplyKind.DeniedUntick ? !firstApplied && firstValueHeld
+                        : kind == StartupApplyKind.DeniedUntickSaved ? firstApplied && firstValueHeld
+                        : unconfirmed ? firstApplied && !firstValueHeld : true;
+                    string Shown(List<string> said) { return "[" + string.Join(" | ", said.Select(r => r.Replace("\r", " ").Replace("\n", " "))) + "]"; }
                     detail = "(Load showed '" + shownStartup + "', Apply " + applied +
-                        (kind == StartupApplyKind.FailedSave || kind == StartupApplyKind.DeniedUntick ? ", first Apply " + firstApplied +
+                        (kind == StartupApplyKind.FailedSave || faulted ? ", first Apply " + firstApplied +
                             " with the registry value " + (firstValueHeld ? "present" : "absent") : "") +
+                        (faulted ? ", the first Apply's refusals " + firstRefusals.Count + " " + Shown(firstRefusals) : "") +
+                        ", the Apply's refusals " + refusals.Count +
                         ", the case's key now holds " + (value ?? "no value") + ")";
-                    passed = applied && expectedValue && shownStartup == (seeded ? "true" : "false") &&
-                        (kind != StartupApplyKind.FailedSave && kind != StartupApplyKind.DeniedUntick || (!firstApplied && firstValueHeld));
+                    passed = applied && expectedValue && shownStartup == (seeded ? "true" : "false") && firstHeld;
+                    if (faulted)
+                    {
+                        // A12.5: the first Apply says its refusal once, in the words for what the registry did (refused the
+                        // write, or took it and could not show it back) and, apart from that, for what the store did; the
+                        // Apply that then confirms the untick says nothing.
+                        string registryWords = unconfirmed ? "Windows could not confirm the change to \"Run at Windows startup\""
+                            : "Windows refused the change to \"Run at Windows startup\": the HKCU Run key could not be written.";
+                        string storeWords = kind == StartupApplyKind.DeniedUntick ? "The other settings could not be saved either."
+                            : "The other settings were saved.";
+                        warningPassed = firstRefusals.Count == 1 && firstRefusals[0].Contains(registryWords) &&
+                            firstRefusals[0].Contains(storeWords) && refusals.Count == 0;
+                        warningDetail = "(first Apply " + firstApplied + ", it showed " + firstRefusals.Count + " " + Shown(firstRefusals) +
+                            ", the next Apply showed " + refusals.Count + " " + Shown(refusals) + ")";
+                        if (unconfirmed) passed &= warningPassed;
+                    }
                     return true;
                 });
             }
@@ -541,8 +692,10 @@ namespace DesktopAICompanion
             string runWideValue;
             using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(expectedRunKey, false))
                 runWideValue = key == null ? null : key.GetValue(StartupRegistration.ValueName) as string;
-            return Check(sb, label + " " + detail + (runWideValue != null ? " (the run-wide key holds " + runWideValue + ")" : ""),
+            bool caseOk = Check(sb, label + " " + detail + (runWideValue != null ? " (the run-wide key holds " + runWideValue + ")" : ""),
                 ok && passed && runWideValue == null);
+            if (warningLabel != null) caseOk &= Check(sb, warningLabel + " " + warningDetail, ok && warningPassed);
+            return caseOk;
         }
 
         // Exercise the schema's Load/Save without a window or hardware. Post the three enum

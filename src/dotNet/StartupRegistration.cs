@@ -47,9 +47,14 @@ namespace DesktopAICompanion
         /// the app.</summary>
         internal static string FaultKeyForSelfTest { get { return faultKeyForSelfTest; } set { faultKeyForSelfTest = value; } }
         [ThreadStatic] private static string faultKeyForSelfTest;
+        /// <summary>With <see cref="FaultKeyForSelfTest"/>, only the reads throw (setstart-1208 A12): the write completes and
+        /// its readback is refused. False in the app.</summary>
+        internal static bool FaultReadsOnlyForSelfTest { get { return faultReadsOnlyForSelfTest; } set { faultReadsOnlyForSelfTest = value; } }
+        [ThreadStatic] private static bool faultReadsOnlyForSelfTest;
 
-        private static void FaultForSelfTest(string path)
+        private static void FaultForSelfTest(string path, bool write)
         {
+            if (write && FaultReadsOnlyForSelfTest) return;
             if (FaultKeyForSelfTest != null && !string.Equals(path, RealKeyPath, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(path, FaultKeyForSelfTest, StringComparison.Ordinal))
                 throw new UnauthorizedAccessException("injected startup registration fault (self-test)");
@@ -62,7 +67,7 @@ namespace DesktopAICompanion
             try
             {
                 string path = KeyPath;
-                FaultForSelfTest(path);
+                FaultForSelfTest(path, false);
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(path, false))
                     return key != null &&
                         (key.GetValue(ValueName) != null || key.GetValue(LegacyValueName) != null);
@@ -74,7 +79,7 @@ namespace DesktopAICompanion
         {
             try
             {
-                FaultForSelfTest(KeyPath);
+                FaultForSelfTest(KeyPath, false);
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(KeyPath, false))
                     return key != null &&
                         (key.GetValue(ValueName) != null || key.GetValue(LegacyValueName) != null);
@@ -88,7 +93,7 @@ namespace DesktopAICompanion
         {
             try
             {
-                FaultForSelfTest(KeyPath);
+                FaultForSelfTest(KeyPath, true);
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(KeyPath, true)
                                          ?? Registry.CurrentUser.CreateSubKey(KeyPath))
                 {
