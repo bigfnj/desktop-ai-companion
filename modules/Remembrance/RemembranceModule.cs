@@ -87,7 +87,23 @@ namespace DesktopAICompanion.RemembranceModule
         {
             Id = Id,
             Name = "Remembrance",
-            Version = "2.13.0",  // 2.13.0: Remembrance can now read Teams' live captions in one layout: new Teams
+            Version = "2.13.1",  // 2.13.1: Remembrance confirms an unreadable-captions gap after three consecutive
+                                 //        reads in Teams report that problem. If the reason changes during those reads
+                                 //        or later in the same gap, each stretch now starts at the first read that
+                                 //        reported its reason. Previously the whole gap carried one reason. A change
+                                 //        of reason also refreshes the open Remembrance pane. For example, when an
+                                 //        unfamiliar layout gives way to multiple possible captions areas, both the
+                                 //        Captions row and Status line show the new reason. Other gaps, such as Teams
+                                 //        not running or no captions found, are recorded as before. The search
+                                 //        interval is unchanged. With the same Teams windows, a periodic search
+                                 //        becomes due five seconds after the previous search began and runs on the
+                                 //        first available read at or after that point. A late read can therefore delay
+                                 //        discovery of another matching area beyond the five seconds stated
+                                 //        previously. If the self-test times out while its hidden captions window is
+                                 //        opening, the window's own thread now tries to close it. Previously the
+                                 //        window could stay open. This change is confined to the self-test (the
+                                 //        backlog marathon of 2026-12-01).
+                                 // 2.13.0: Remembrance can now read Teams' live captions in one layout: new Teams
                                  //        version 26304 with the captions at the bottom of the meeting window. Reading
                                  //        them is still off until you turn it on under Sources. The layout's only
                                  //        marker is its English label "Live Captions", so Teams in another display
