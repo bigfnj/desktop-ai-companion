@@ -190,7 +190,10 @@ namespace DesktopAICompanion.AgentFlow
         {
             Id = "agentflow",
             Name = "AgentFlow",
-            Version = "1.13.1",  // 1.13.1: Before it reads the table of listening ports that Windows returns, AgentFlow
+            Version = "1.13.2",  // 1.13.2: Nothing changes in what AgentFlow does: this version only republishes it
+                                 //        from source whose code comments were corrected (the backlog marathon of
+                                 //        2026-12-01).
+                                 // 1.13.1: Before it reads the table of listening ports that Windows returns, AgentFlow
                                  //        checks that the table holds the whole header and every row it claims,
                                  //        including a row count large enough to overflow, and treats a table that does
                                  //        not as no answer instead of reading past its end. Its self-test also covers a
