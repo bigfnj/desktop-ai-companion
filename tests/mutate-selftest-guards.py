@@ -37594,7 +37594,11 @@ CASES += (
      COMPANION_HOST, b"if (catalog.Kind != CatalogKind.NotCatalog)",
      b"if (bytes == null && catalog.Kind != CatalogKind.NotCatalog)",
      HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
-     "studio host install: catalog ids and reserved members are refused by name at the write"),
+     # A documented three-label owner (hostfu-1209, measured through PetStudioModuleSelfTest.CheckStudioInstallFile by
+     # reflection): with the write's catalog check gone, both hostfu-1209 write refusals fail beside this one.
+     ("studio host install: catalog ids and reserved members are refused by name at the write",
+      "studio host install: hostfu-1209 a readable legacy catalog stamp",
+      "studio host install: hostfu-1209 a valid catalog member")),
     ("w2-studio: F-C37 a confirmed replacement ignores a changed file",
      COMPANION_HOST, b"if (!string.Equals(expectedSha256, currentSha256, StringComparison.Ordinal))",
      b"if (expectedSha256 == null && !string.Equals(expectedSha256, currentSha256, StringComparison.Ordinal))",
@@ -43769,6 +43773,16 @@ CASES += (
      b'            folder.Length + StagedSuffix.Length < ModuleUpdateDirectories.MaximumNameLength;\n',
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      "hostfu-1209 legacy: L248 "),
+    # N-petstudio-legacy-stamp-refusal-01: a readable legacy catalog stamp is refused with the ownership claim again.
+    # Graded by the lane through PetStudioModuleSelfTest.CheckStudioInstallFile loaded by reflection (rule 8).
+    ("hostfu-1209: a legacy catalog stamp is refused as a catalog install again",
+     COMPANION_HOST,
+     b'                        else if (catalog.Kind == CatalogKind.Legacy)\n'
+     b'                            error = "Studio cannot use \'" + typeId + "\' because its folder contains a catalog stamp file named " +\n'
+     b'                                CatalogTickInstall.StampFileName + ". Choose another id.";\n',
+     b'',
+     HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
+     "studio host install: hostfu-1209 a readable legacy catalog stamp"),
 )
 # ---- end hostfu-1209 ----
 

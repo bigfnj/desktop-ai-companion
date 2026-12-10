@@ -669,10 +669,39 @@ namespace DesktopAICompanion.Plugins
             File.WriteAllText(catalogXml, "before catalog");
             bool inspectedPlain = Apply("catalog-fox", null, null);
             string approved = seen;
-            File.WriteAllText(Path.Combine(catalogDir, CatalogTickInstall.StampFileName), "catalog stamp");
+            string legacyStamp = Path.Combine(catalogDir, CatalogTickInstall.StampFileName);
+            File.WriteAllText(legacyStamp, "catalog stamp");
             bool nowCatalog = !Apply("catalog-fox", "would replace a catalog companion", approved) && error.Contains("'catalog-fox'") &&
-                error.Contains("belongs to a catalog install") && File.ReadAllText(catalogXml) == "before catalog";
+                File.ReadAllText(catalogXml) == "before catalog";
+            string legacyRefusal = error;
             sb.AppendLine("INFO: Studio response to a catalog.sha256 containing 'catalog stamp': " + error);
+            // N-petstudio-legacy-stamp-refusal-01 (hostfu-1209): the write's refusal of a readable stamp with no record names
+            // that file, never a catalog install, in words chosen here; the folder keeps its definition and stamp, and gains
+            // no kept copy.
+            ok &= Check(sb, "studio host install: hostfu-1209 a readable legacy catalog stamp is refused at the write by naming the stamp, " +
+                "never as a catalog install, and its files are kept (" + legacyRefusal + "; " + CatalogTickInstall.KindOf("catalog-fox", library) + ")",
+                nowCatalog && legacyRefusal == "Studio cannot use 'catalog-fox' because its folder contains a catalog stamp file named catalog.sha256. Choose another id." &&
+                File.ReadAllText(legacyStamp) == "catalog stamp" && Directory.GetFileSystemEntries(catalogDir).Length == 2);
+            // A valid catalog member, plain when inspected, then named by another entry's valid record: the write keeps the
+            // ownership wording, and both files stay as they were.
+            string memberDir = Directory.CreateDirectory(Path.Combine(library, "member-fox")).FullName;
+            string memberXml = Path.Combine(memberDir, CatalogTickInstall.FileName);
+            File.WriteAllText(memberXml, "member definition");
+            bool inspectedMember = Apply("member-fox", null, null);
+            string memberApproved = seen;
+            string memberOwner = Directory.CreateDirectory(Path.Combine(library, "member-pack")).FullName;
+            var memberRecord = new CatalogInstallRecord { Entry = "member-pack" };
+            memberRecord.Released.Add("member-fox");
+            byte[] memberRecordBytes = CatalogTickInstall.Serialize(memberRecord);
+            string memberRecordPath = Path.Combine(memberOwner, CatalogTickInstall.RecordFileName);
+            File.WriteAllBytes(memberRecordPath, memberRecordBytes);
+            bool memberRefused = !Apply("member-fox", "would replace a catalog member", memberApproved);
+            string memberRefusal = error;
+            ok &= Check(sb, "studio host install: hostfu-1209 a valid catalog member is refused at the write as a catalog install, and its files are kept (" +
+                memberRefusal + "; " + CatalogTickInstall.KindOf("member-fox", library) + ")",
+                inspectedMember && memberApproved != null && memberRefused &&
+                memberRefusal == "'member-fox' belongs to a catalog install. Choose another id." && File.ReadAllText(memberXml) == "member definition" &&
+                Directory.GetFileSystemEntries(memberDir).Length == 1 && File.ReadAllBytes(memberRecordPath).AsSpan().SequenceEqual(memberRecordBytes));
             // A record can reserve a helper that has no folder. Folder existence alone cannot authorize creating it.
             string owner = Path.Combine(library, "pack");
             Directory.CreateDirectory(owner);

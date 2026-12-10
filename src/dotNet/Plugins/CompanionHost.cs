@@ -2083,6 +2083,12 @@ namespace DesktopAICompanion.Plugins
                             else if (own.Damaged) reason = "its catalog record could not be verified";
                             error = "Studio cannot use '" + typeId + "' because " + reason + ". Choose another id.";
                         }
+                        // N-petstudio-legacy-stamp-refusal-01 (hostfu-1209): a readable catalog stamp with no record is what
+                        // refuses the id, and any readable file of that name is one, so the answer names the file; only a
+                        // validated record says the folder belongs to a catalog install.
+                        else if (catalog.Kind == CatalogKind.Legacy)
+                            error = "Studio cannot use '" + typeId + "' because its folder contains a catalog stamp file named " +
+                                CatalogTickInstall.StampFileName + ". Choose another id.";
                         else error = "'" + typeId + "' belongs to a catalog install. Choose another id.";
                         return false;
                     }
