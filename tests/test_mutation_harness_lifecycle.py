@@ -614,27 +614,56 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
 
     def test_guards_wpf_data_and_temp_are_apart_in_both_directions(self):
         harness = self.harness
-        marker = "dp-wpf-options-selftest.txt"
+        routes = {"--wpf-options-selftest": "dp-wpf-options-selftest.txt",
+                  "--preferences-selection-selftest": "dp-preferences-selection.txt"}
+        tokens = []
 
         def capture(command, *, env, **options):
-            self.assertEqual(command, [harness.EXE, "--wpf-options-selftest"])
+            self.assertIn(command[1], routes)
+            self.assertEqual(command, [harness.EXE, command[1]])
             private = Path(env["DESKTOP_AI_COMPANION_DATA_ROOT"]).resolve()
             for name in ("TEMP", "TMP"):
                 temp = Path(env[name]).resolve()
                 self.assertFalse(private.is_relative_to(temp) or temp.is_relative_to(private),
                                  "WPF catalog uninstall requires disjoint TEMP and data directories")
-            (temp / marker).write_text("RESULT=PASS\n", encoding="utf-8")
+            token = env["DESKTOP_AI_COMPANION_MUTATION_REGISTRY_TOKEN"]
+            self.assertRegex(token, r"^[0-9a-f]{32}$")
+            tokens.append(token)
+            journal = temp / ("mutation-registry-" + token + ".txt")
+            self.assertEqual(journal.read_bytes(), b"")
+            name = "Software\\DesktopAICompanion-SelfTest-" + token
+            journal.write_text(f"attempt {name}\nexisting {name}\n", encoding="ascii")
+            (temp / routes[command[1]]).write_text("RESULT=PASS\n", encoding="utf-8")
             return subprocess.CompletedProcess(command, 0)
 
         def score(plan):
             with patch.object(harness.mutation_process, "run_bytes", side_effect=capture), \
                     patch.object(harness, "BASELINE_SECONDS", {}):
-                self.assertEqual(harness.selftest("--wpf-options-selftest", marker), ("RESULT=PASS\n", 0))
+                for flag, marker in routes.items():
+                    self.assertEqual(harness.selftest(flag, marker), ("RESULT=PASS\n", 0))
+                self.assertEqual(len(set(tokens)), len(routes))
             return 0
 
         with tempfile.TemporaryDirectory(prefix="guard-wpf-", dir=TESTS) as folder, self.synthetic_main(folder, score):
             self.assertEqual(harness.main(), 0)
             self.assertEqual(list(Path(folder).iterdir()), [], "a clean run removed both run directories")
+
+    def test_guarded_child_without_registry_attempt_preserves_exit_in_its_infrastructure_failure(self):
+        harness = self.harness
+        with tempfile.TemporaryDirectory(dir=TESTS) as folder, \
+                patch.object(harness, "RUN_TEMP", folder), patch.object(harness, "RUN_DATA", folder):
+            for flag, child_exit in (("--wpf-options-selftest", 0), ("--preferences-selection-selftest", 17)):
+                with self.subTest(flag=flag, child_exit=child_exit):
+                    command = (harness.EXE, flag, "extra-fixture-argument")
+                    returned = subprocess.CompletedProcess(command, child_exit)
+                    launch = Mock(return_value=returned)
+                    with self.assertRaisesRegex(RuntimeError, f"MUTATION_REGISTRY_NO_ATTEMPT: child exit {child_exit};") as caught:
+                        harness.run_isolated_child(launch, command, env={})
+                    child_env = launch.call_args.kwargs["env"]
+                    token = child_env["DESKTOP_AI_COMPANION_MUTATION_REGISTRY_TOKEN"]
+                    journal = Path(folder) / ("mutation-registry-" + token + ".txt")
+                    self.assertIn(str(journal), str(caught.exception))
+                    self.assertEqual(journal.read_bytes(), b"")
 
     def test_guards_coretests_uses_private_temp_and_data(self):
         harness = self.harness

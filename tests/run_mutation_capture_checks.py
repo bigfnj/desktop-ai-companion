@@ -1,7 +1,9 @@
-"""Run only synthetic mutation-infrastructure checks with checkout-local TEMP.
+r"""Run mutation-infrastructure checks with checkout-local TEMP.
 
 python -X utf8 tests/run_mutation_capture_checks.py
-No product build, mutation run, live client input or configuration is performed.
+Most inputs are synthetic. On Windows the registry fixture creates and removes its own fresh
+HKCU\Software\DesktopAICompanion-MutationFixture-<guid> tree. The account needs permission to
+create scratch keys there. No product build, mutation run, or live client input is performed.
 """
 
 import argparse

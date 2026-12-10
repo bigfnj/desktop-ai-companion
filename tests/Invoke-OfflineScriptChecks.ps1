@@ -18,7 +18,10 @@
     junction under build\ and a sentinel folder under artifacts\, start one hidden synthetic PowerShell child that the
     timeout check kills after 2.5 s, create and remove a synthetic git repository under build\privacy-selftest\, and
     read the Desktop and local application data folder PATHS without opening anything in them. Test-TrayIconRecords.ps1
-    (added 2026-11-02) creates and removes a scratch key under HKCU\Software and never opens the real tray records. No
+    (added 2026-11-02) creates and removes a scratch key under HKCU\Software and never opens the real tray records.
+    On Windows, run_mutation_capture_checks.py also creates and removes its own real HKCU\Software key named
+    DesktopAICompanion-MutationFixture-<guid> and private children. Its runner account needs permission to create
+    scratch keys there and use Windows registry transactions for the owned-empty-key check. No
     MSI is executed and no native binary is built or launched. The mutation TEMP-budget test compiles the existing
     small C# fixture method with Add-Type; mutation restoration tests use disposable sources and fake builds.
 

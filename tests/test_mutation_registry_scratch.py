@@ -2,10 +2,11 @@
 
 import ctypes
 from ctypes import wintypes
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -17,6 +18,23 @@ import mutation_registry_scratch as scratch
 
 
 class MutationRegistryJournalTests(unittest.TestCase):
+    def test_startup_guard_reads_the_mutation_driver_registry_token(self):
+        from run_codex_tolerant_note_mutations import CSHARP_LITERALS_AND_COMMENTS, without_csharp_comments
+
+        source = Path(__file__).resolve().parents[1] / "src/dotNet/WpfOptionsSelfTest.OptionsUi.cs"
+        text = source.read_text(encoding="utf-8-sig")
+        # Find the real declaration. Preserve offsets so the method's string arguments can be read.
+        code = CSHARP_LITERALS_AND_COMMENTS.sub(lambda m: " " * len(m[0]), text)
+        signatures = list(re.finditer(r"\bprivate\s+static\s+string\s+MutationRegistryToken\s*\(\s*\)\s*\{", code))
+        self.assertEqual(len(signatures), 1)
+        body = without_csharp_comments(text[signatures[0].end():])
+        read_and_return = re.match(
+            r'\s*string\s+(\w+)\s*=\s*Environment\s*\.\s*GetEnvironmentVariable\s*\(\s*"([^"]+)"\s*\)\s*;'
+            r'\s*return\s+Guid\s*\.\s*TryParseExact\s*\(\s*\1\s*,\s*"N"\s*,\s*out\s+_\s*\)'
+            r'\s*\?\s*\1\s*:\s*null\s*;\s*\}', body)
+        self.assertIsNotNone(read_and_return, "the guard must validate and return the token it read")
+        self.assertEqual(read_and_return[2], scratch.TOKEN_VARIABLE)
+
     def test_native_refusal_finishes_the_attempt_and_preserves_an_existing_claim(self):
         prefix = "DesktopAICompanion-SelfTest-"
         owned, refused = prefix + uuid.uuid4().hex, prefix + uuid.uuid4().hex
@@ -26,14 +44,19 @@ class MutationRegistryJournalTests(unittest.TestCase):
         states, pending = scratch._receipts(records)
         self.assertEqual(states, {owned: "created", refused: "refused"})
         self.assertEqual(pending, set())
+        with redirect_stdout(io.StringIO()) as output:
+            scratch.sweep_registry_scratch(None, uuid.uuid4().hex, records[-2:])
+        self.assertEqual(output.getvalue().splitlines(), ["registry scratch " + refused + ": refused"])
 
     def test_an_unfinished_new_attempt_after_release_is_reported_and_left_alone(self):
         name = "DesktopAICompanion-SelfTest-" + uuid.uuid4().hex
         records = [event + " Software\\" + name for event in ("attempt", "created", "released", "attempt")]
         with patch.object(scratch, "RegistryTransactions") as registry:
-            with self.assertRaisesRegex(RuntimeError, name + ": incomplete create receipt"):
+            with redirect_stdout(io.StringIO()) as output, self.assertRaisesRegex(RuntimeError, name + ": incomplete create receipt"):
                 scratch.sweep_registry_scratch("private fixture", uuid.uuid4().hex, records)
             registry.assert_not_called()
+        self.assertEqual(output.getvalue().splitlines(), [
+            "registry scratch " + name + ": incomplete create after released, left untouched"])
 
     def test_capture_must_finish_or_reap_before_the_registry_is_swept(self):
         for outcome in ("returned", "reaped timeout", "unreaped timeout"):
@@ -64,11 +87,13 @@ class MutationRegistryJournalTests(unittest.TestCase):
                     self.assertEqual(lines, observed)
                     events.append("sweep")
 
+                def launch(args, *, env, **options):
+                    journal = Path(folder, "mutation-registry-" + env[scratch.TOKEN_VARIABLE] + ".txt")
+                    journal.write_text("\n".join(lines) + "\n", encoding="ascii")
+                    return mutation_process.run_bytes(args, env=env, **options)
+
                 def capture():
-                    with scratch.watch_registry_scratch(env):
-                        journal = Path(folder, "mutation-registry-" + env[scratch.TOKEN_VARIABLE] + ".txt")
-                        journal.write_text("\n".join(lines) + "\n", encoding="ascii")
-                        mutation_process.run_bytes(command, timeout=1)
+                    return scratch.run_with_registry_scratch(launch, command, env=env, timeout=1)
 
                 with patch.object(subprocess, "Popen", return_value=child), redirect_stderr(log), \
                         patch.object(mutation_process, "_CAPTURE_DIRECTORY", folder), \
@@ -148,6 +173,7 @@ class MutationRegistryScratchTests(unittest.TestCase):
         claim(owned)
         claim(owned)  # A nested open must not discharge this case's earlier create.
         claim(foreign, owner=False)
+        claim(foreign)  # The nested existing-key open preserves the foreign owner's disposition.
         self.assertEqual(self.create(fixture, unreported), 1)  # An independent owner sends no journal event.
         claim(with_value)
         with winreg.OpenKey(fixture, with_value, 0, winreg.KEY_SET_VALUE) as key:
@@ -163,8 +189,13 @@ class MutationRegistryScratchTests(unittest.TestCase):
         claim(stale)
         winreg.DeleteKey(fixture, stale)
         self.assertEqual(self.create(fixture, stale), 1)  # A foreign replacement before a release was recorded.
+        gone = name()
+        claim(gone)
+        winreg.DeleteKey(fixture, gone)
 
-        scratch.sweep_registry_scratch(fixture, token, records)
+        with redirect_stdout(io.StringIO()) as output:
+            scratch.sweep_registry_scratch(fixture, token, records)
+        print(output.getvalue(), end="")
 
         for kept in (preexisting, foreign, unreported, with_value, with_child, replaced, stale):
             with self.subTest(kept=kept), winreg.OpenKey(fixture, kept) as key:
@@ -177,3 +208,32 @@ class MutationRegistryScratchTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError, msg="the newly owned empty registry key leaked"):
             with winreg.OpenKey(fixture, owned):
                 pass
+        self.assertEqual(output.getvalue().splitlines(), ["registry scratch %s: %s" % entry for entry in (
+            (preexisting, "existing"), (owned, "removed owned empty key"), (foreign, "foreign"),
+            (with_value, "retained, nonempty (0 subkeys, 1 values)"),
+            (with_child, "retained, nonempty (1 subkeys, 0 values)"),
+            (replaced, "released"), (stale, "retained, different owner"), (gone, "already absent"))])
+
+        # Force the change at the commit boundary: a new owner arrives before the independent read.
+        reused = name()
+        self.assertEqual(self.create(fixture, reused, token), 1)
+        transaction = scratch.RegistryTransactions()
+        commit = transaction.commit
+
+        def commit_then_replace(handle):
+            committed = commit(handle)
+            if committed:
+                self.assertEqual(self.create(fixture, reused), 1)
+            return committed
+
+        with patch.object(transaction, "commit", side_effect=commit_then_replace):
+            result = transaction.sweep_one(fixture, reused, token)
+        self.assertEqual(result, "owned deletion committed, name present at readback; occupant left untouched")
+        with winreg.OpenKey(fixture, reused) as new_owner:
+            self.assertEqual(winreg.QueryInfoKey(new_owner)[:2], (0, 0))
+
+        unreadable = name()
+        self.assertEqual(self.create(fixture, unreadable, token), 1)
+        with patch.object(winreg, "OpenKey", side_effect=PermissionError("fixture access refused")):
+            with self.assertRaisesRegex(OSError, "deletion committed, could not verify absence at readback"):
+                transaction.sweep_one(fixture, unreadable, token)

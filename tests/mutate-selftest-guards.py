@@ -44,7 +44,6 @@ Restore is byte-exact from a copy read into memory first, never from git.
 """
 
 import argparse
-from contextlib import nullcontext
 from functools import partial
 import ast
 from mutation_caseplan import add_selection_arguments, plan_arguments
@@ -43710,6 +43709,11 @@ CASES += (
      b'                RecordMutationRegistryEvent(token, "released", claimed);\n', b"",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
      "startup guard control: a successful deletion retires its mutation receipt before independent readback"),
+    ("harnfu: the startup guard reads a different mutation registry token variable",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b'Environment.GetEnvironmentVariable("DESKTOP_AI_COMPANION_MUTATION_REGISTRY_TOKEN")',
+     b'Environment.GetEnvironmentVariable("DESKTOP_AI_COMPANION_MUTATION_REGISTRY_TOKEN_RENAMED")',
+     None, None, MUTATION_UNITTESTS, None, "test_startup_guard_reads_the_mutation_driver_registry_token"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
@@ -44222,8 +44226,11 @@ def run_isolated_child(launch, command, *, env=None, attended=False, **options):
             child_env.update(TEMP=child_temp, TMP=child_temp)
     # Script routes such as TEMPLATE invoke dotnet with the environment they inherit.
     mutation_process.set_isolated_build_environment(child_env)
-    uses_startup_guard = command in ([EXE, "--wpf-options-selftest"], [EXE, "--preferences-selection-selftest"])
-    with mutation_registry_scratch.watch_registry_scratch(child_env) if uses_startup_guard else nullcontext():
+    guarded_selectors = ("--wpf-options-selftest", "--preferences-selection-selftest")
+    if (command and os.path.normcase(os.path.abspath(command[0])) == os.path.normcase(os.path.abspath(EXE))
+            and any(flag in command[1:] for flag in guarded_selectors)):
+        result = mutation_registry_scratch.run_with_registry_scratch(launch, command, env=child_env, **options)
+    else:
         result = launch(command, env=child_env, **options)
     if result.returncode == 0:
         finish_run_directory(data_root, False, "child scratch")

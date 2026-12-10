@@ -1,6 +1,6 @@
 """Sweep exact, still-owned empty WPF self-test keys after one mutation child."""
 
-from contextlib import contextmanager, ExitStack
+from contextlib import ExitStack
 import ctypes
 from ctypes import wintypes
 from pathlib import Path
@@ -36,8 +36,8 @@ def _receipts(lines):
             if name not in pending:
                 raise ValueError("mutation registry create result without an attempt: " + name)
             pending.remove(name)
-            # An open or a refusal grants nothing and must not retire the enclosing fixture's claim.
-            if event in ("created", "foreign") or states[name] != "created":
+            # Opening or failing to open the same key does not change who created it.
+            if event in ("created", "foreign") or states[name] not in ("created", "foreign"):
                 states[name] = event
     return states, pending
 
@@ -101,7 +101,13 @@ class RegistryTransactions:
                 self.close_key(key)
             if not self.commit(transaction):
                 raise ctypes.WinError(ctypes.get_last_error())
-            return "removed owned empty key"
+            try:
+                with winreg.OpenKey(software, name, 0, winreg.KEY_QUERY_VALUE):
+                    return "owned deletion committed, name present at readback; occupant left untouched"
+            except FileNotFoundError:
+                return "removed owned empty key"
+            except OSError as error:
+                raise OSError("owned deletion committed, could not verify absence at readback: " + str(error)) from error
         finally:
             # Closing the last handle rolls back any uncommitted transaction.
             self.close(transaction)
@@ -137,14 +143,18 @@ def _sweep_receipts(software, token, receipts, pending):
         raise RuntimeError("mutation registry scratch cleanup incomplete: " + "; ".join(failures))
 
 
-@contextmanager
-def watch_registry_scratch(env):
+def run_with_registry_scratch(launch, command, *, env, **options):
+    """A returned child must journal an attempt. A cleanup failure then aborts the stock run.
+
+    A reaped timeout retains its timeout verdict and reports secondary cleanup failures. Other
+    capture errors defer cleanup and keep the journal because the direct child may still be writing.
+    """
     token = uuid.uuid4().hex
     journal = Path(env["TEMP"]) / ("mutation-registry-" + token + ".txt")
     journal.touch(exist_ok=False)
     env[TOKEN_VARIABLE] = token
     try:
-        yield
+        result = launch(command, env=env, **options)
     except subprocess.TimeoutExpired as child_error:
         # run_bytes rethrows TimeoutExpired only after the direct child was killed and reaped.
         try:
@@ -158,5 +168,9 @@ def watch_registry_scratch(env):
         print("registry scratch cleanup deferred after capture error (%s); journal %s" % (error, journal),
               file=sys.stderr, flush=True)
         raise
-    else:
-        sweep_registry_scratch(None, token, journal.read_text(encoding="ascii").splitlines())
+    lines = journal.read_text(encoding="ascii").splitlines()
+    if not any(line.startswith("attempt ") for line in lines):
+        raise RuntimeError(f"MUTATION_REGISTRY_NO_ATTEMPT: child exit {result.returncode}; "
+                           f"no registry creation attempt recorded in {journal}")
+    sweep_registry_scratch(None, token, lines)
+    return result
