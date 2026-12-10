@@ -7470,6 +7470,60 @@ $w6SoakVerdictAt = $w6Soak.IndexOf("foreach (`$counter in @('GdiObjects', 'UserO
 Assert-True ($w6SoakSettledAt -ge 0 -and $w6SoakGuard.Success -and $w6SoakGuard.Index -gt $w6SoakSettledAt -and $w6SoakVerdictAt -gt $w6SoakGuard.Index) (
     "w6-tests-scripts-1: the resource soak refuses a settled sample below 1 on gdi, user or handles before it reads a growth verdict (series at $w6SoakSettledAt, guard at $($w6SoakGuard.Index), verdict at $w6SoakVerdictAt)")
 
+# N-ci-leak-soak-noise-01. These checks read the churn launch and timer without starting the windowed host.
+$soakParseErrors = $null
+$soakAst = [Management.Automation.Language.Parser]::ParseFile(
+    (Join-Path $repoRoot 'tests\runtime-resource-soak.ps1'), [ref]$null, [ref]$soakParseErrors)
+$soakDriverTry = @($soakAst.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] })
+$soakMain = @($soakDriverTry | ForEach-Object { $_.Body.Statements } | ForEach-Object { $_.Extent.Text -replace '\s+', ' ' })
+$soakFloor = @($soakAst.EndBlock.Statements | Where-Object { ($_.Extent.Text -replace '\s+', ' ') -ceq '$minimumSettledSamples = 4' })
+$soakArgsAt = [Array]::IndexOf($soakMain, '$startInfo.Arguments = ''--resource-churn-selftest''')
+$soakSendAt = [Array]::IndexOf($soakMain, '$startInfo.EnvironmentVariables[''DESKTOPPET_RESOURCE_CHURN_MIN_SETTLED_SAMPLES''] = [string]$minimumSettledSamples')
+$soakInstallAt = [Array]::IndexOf($soakMain, '$process.StartInfo = $startInfo')
+Assert-True ($soakParseErrors.Count -eq 0 -and $soakDriverTry.Count -eq 1 -and $soakFloor.Count -eq 1 -and
+    $soakFloor[0].Extent.EndOffset -lt $soakDriverTry[0].Extent.StartOffset -and
+    $soakArgsAt -ge 0 -and $soakSendAt -gt $soakArgsAt -and $soakInstallAt -gt $soakSendAt -and
+    $soakInstallAt + 1 -lt $soakMain.Count -and $soakMain[$soakInstallAt + 1] -cmatch '^if \(-not \$process\.Start\(\)\) \{') (
+    'resource soak: the driver sends its own four-sample floor to the churn process it starts')
+
+$soakConfig = Get-MethodBody $w3ProgramCode 'internal static bool TryCreate('
+$soakMarker = Get-MethodBody $w3ProgramCode 'private void WriteMarker(bool passed, Exception failure)'
+Assert-True ($soakConfig -cmatch 'MinimumSettledSamples = ReadBoundedInteger\(\s*"DESKTOPPET_RESOURCE_CHURN_MIN_SETTLED_SAMPLES",\s*2,\s*2,\s*4\),' -and
+    $soakMarker -cmatch '\["minimumSettledSamples"\]\s*=\s*configuration\.MinimumSettledSamples,') (
+    'resource soak: the host reads the requested sample floor and reports the configured value')
+
+$soakTick = Get-MethodBody $w3ProgramCode 'private void CycleTimer_Tick(object sender, EventArgs e)'
+$soakPass = 'RunCycle\(cycles\);\s*cycles\+\+;\s*long elapsedMilliseconds = elapsed\.ElapsedMilliseconds;\s*' +
+    'bool minimumRunComplete = cycles >= configuration\.Cycles &&\s*elapsedMilliseconds >= configuration\.MinimumDurationMilliseconds;\s*' +
+    'if \(minimumRunComplete && settledSeries\.Count >= configuration\.MinimumSettledSamples\)\s*\{\s*Finish\(true, null\);\s*return;\s*\}'
+Assert-True ($soakTick -cmatch $soakPass -and [regex]::Matches($soakTick, '\bFinish\(true,').Count -eq 1) (
+    'resource soak: a successful child finish requires the target cycles, duration and actual settled sample count')
+$soakCeiling = 'Finish\(true, null\);\s*return;\s*\}\s*if \(elapsedMilliseconds >= configuration\.MaximumDurationMilliseconds\)\s*\{\s*' +
+    'Finish\(false, new TimeoutException\([^;]*\)\);\s*return;\s*\}\s*' +
+    'if \(minimumRunComplete\) extendedForSettledSamples = true;\s*cycleTimer\.Start\(\);'
+Assert-True ($soakTick -cmatch $soakCeiling) (
+    'resource soak: the child fails at its duration ceiling before scheduling another cycle')
+
+$soakReducer = @($soakAst.EndBlock.Statements | Where-Object {
+    $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'Get-SettledResourceResult'
+} | ForEach-Object { $_.Body.EndBlock.Statements } | ForEach-Object { $_.Extent.Text -replace '\s+', ' ' })
+$soakReducerCall = @($soakMain -cmatch '^\$settledResult = Get-SettledResourceResult -churn \$churn -minimumSettledSamples \$minimumSettledSamples\b')
+$soakSamplesAt = [Array]::IndexOf($soakReducer, '$settled = @($churn.settledSeries)')
+$soakFirstAt = [Array]::IndexOf($soakReducer, '$settledFirst = $settled[0]')
+Assert-True ($soakReducerCall.Count -eq 1 -and $soakSamplesAt -ge 0 -and $soakFirstAt -gt $soakSamplesAt + 1 -and
+    $soakReducer[$soakSamplesAt + 1] -cmatch '^if \(\$settled\.Count -lt \$minimumSettledSamples\) \{ throw\b') (
+    'resource soak: the driver rejects a short actual sample series against its own floor before grading growth')
+$soakIntervalsAt = [Array]::IndexOf($soakReducer, '$observedIntervals = $intervalSeries.Count')
+$soakMeasurePairs = '^\$intervalSeries = @\(for \(\$i = 1; \$i -lt \$settled\.Count; \$i\+\+\) \{ ' +
+    '\$previous = \$settled\[\$i - 1\] \$current = \$settled\[\$i\]'
+$soakIntervalGuard = '^if \(\$observedIntervals -lt \(\$minimumSettledSamples - 1\) -or ' +
+    '\$observedIntervals -ne \(\$settled\.Count - 1\)\) \{ throw\b'
+$soakMedian = @($soakReducer -cmatch '^\$medianOf = \{')
+Assert-True ($soakIntervalsAt -gt 0 -and $soakIntervalsAt + 1 -lt $soakReducer.Count -and
+    $soakReducer[$soakIntervalsAt - 1] -cmatch $soakMeasurePairs -and $soakReducer[$soakIntervalsAt + 1] -cmatch $soakIntervalGuard -and
+    $soakMedian.Count -eq 1 -and [Array]::IndexOf($soakReducer, $soakMedian[0]) -gt $soakIntervalsAt + 1) (
+    'resource soak: the driver counts actual adjacent intervals and rejects a short series before taking its median')
+
 # N-bd-codex-converter-1-03: the ShimejiConvert suite floor EQUALS the suites the selftest runs: RunAll's registrations
 # plus each suite Program.SelfTest calls and counts after them (the CLI round-trip suite, the only permanent killer of
 # Verify's wiring). The gate's and CI's floors sat at 9 while the suites grew to 13, so removing the CLI suite left both

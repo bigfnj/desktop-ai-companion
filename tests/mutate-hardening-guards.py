@@ -9503,6 +9503,32 @@ CASES += (
      STFU_STOCK_FAILURE),
 )
 
+RESOURCE_SOAK = os.path.join(REPO, "tests", "runtime-resource-soak.ps1")
+CASES += (
+    ("soak-1209: the driver asks the churn process for two settled samples",
+     RESOURCE_SOAK, b"[string]$minimumSettledSamples\n", b"[string]2\n",
+     "the driver sends its own four-sample floor to the churn process it starts"),
+    ("soak-1209: the host reads a different sample-floor variable and uses its fallback",
+     PROGRAM, b'"DESKTOPPET_RESOURCE_CHURN_MIN_SETTLED_SAMPLES",', b'"DESKTOPPET_UNUSED_MIN_SETTLED_SAMPLES",',
+     "the host reads the requested sample floor and reports the configured value"),
+    ("soak-1209: two samples suffice to publish a successful child finish",
+     PROGRAM, b"if (minimumRunComplete && settledSeries.Count >= configuration.MinimumSettledSamples)",
+     b"if (minimumRunComplete && settledSeries.Count >= 2)",
+     "a successful child finish requires the target cycles, duration and actual settled sample count"),
+    ("soak-1209: a child short of samples can continue past its duration ceiling",
+     PROGRAM, b"if (elapsedMilliseconds >= configuration.MaximumDurationMilliseconds)",
+     b"if (settledSeries.Count >= configuration.MinimumSettledSamples && elapsedMilliseconds >= configuration.MaximumDurationMilliseconds)",
+     "the child fails at its duration ceiling before scheduling another cycle"),
+    ("soak-1209: the driver grades its sample count against the child's echoed floor",
+     RESOURCE_SOAK, b"if ($settled.Count -lt $minimumSettledSamples) {",
+     b"if ($settled.Count -lt [int]$churn.minimumSettledSamples) {",
+     "the driver rejects a short actual sample series against its own floor before grading growth"),
+    ("soak-1209: the driver assumes one interval per adjacent pair without counting the interval series",
+     RESOURCE_SOAK, b"$observedIntervals = $intervalSeries.Count", b"$observedIntervals = $settled.Count - 1",
+     "the driver counts actual adjacent intervals and rejects a short series before taking its median"),
+)
+
+
 def repair_stranded_mutant():
     """Put back a mutant a hard-killed run left (N-bd-w6-tests-harness-1-01). Returns None to go on, or the exit code to
     stop with: 2 when the record cannot be acted on, or when the file it put back is one this process already imported,

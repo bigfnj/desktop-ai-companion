@@ -16,6 +16,9 @@
     and prove the counters are readable for the process at all; they do not decide the other three. A
     settled series that reports any counter below 1 is refused rather than read, because a sample that
     failed and came back zero would difference to "no growth" and pass every bound (N-audit-1106-358).
+    The churn can extend to collect four settled samples. The report includes the signed deltas over
+    each 40-cycle interval and their median for each counter. Growth.PrivateBytes is the last raw
+    sample minus the first for this run.
 
     Two legs. First, launch normally and require a responsive message loop (WaitForInputIdle) -- a plain
     "does it start" smoke test. Then relaunch with --resource-churn-selftest, which makes the app run its own
@@ -68,12 +71,13 @@ $scratchRoot = Join-Path $resolvedTemp (
 $churnMarker = Join-Path $scratchRoot 'resource-churn-result.json'
 $churnTargetSeconds = $StabilizationSeconds + $DurationSeconds
 $churnIntervalMilliseconds = 250
+$minimumSettledSamples = 4
 $churnCycles = [Math]::Max(
     12,
     [Math]::Min(100, [Math]::Ceiling($DurationSeconds / 2)))
 $churnMinimumDurationMilliseconds = $churnTargetSeconds * 1000
 # The ceiling on the child's self-extension. The churn keeps cycling past its minimum duration until
-# it has published two settled samples (RuntimeResourceChurn.CycleTimer_Tick says why), so this has
+# it has published the requested settled samples (RuntimeResourceChurn.CycleTimer_Tick), so this has
 # to sit INSIDE the completion deadline below -- otherwise a slow box would trade a specific failure
 # for the generic "did not publish its completion marker", which is the less useful of the two.
 $churnMaximumDurationMilliseconds = [Math]::Max(
@@ -162,6 +166,110 @@ function Get-ResourceSample {
     }
 }
 
+function Get-SettledResourceResult {
+    param(
+        [Parameter(Mandatory = $true)]$churn,
+        [Parameter(Mandatory = $true)][int]$minimumSettledSamples,
+        [Parameter(Mandatory = $true)][int]$MaximumGdiGrowth,
+        [Parameter(Mandatory = $true)][int]$MaximumUserGrowth,
+        [Parameter(Mandatory = $true)][int]$MaximumHandleGrowth
+    )
+
+    # BUG-004: bitmap and window handles survive until finalization. The first pet also
+    # warms caches (+31 GDI at cycle 40, then flat through 548 cycles). Grade the first
+    # post-warm-up sample against the last, and retain every intervening signed delta.
+    $settled = @($churn.settledSeries)
+    if ($settled.Count -lt $minimumSettledSamples) {
+        throw ("The churn published $($settled.Count) settled sample(s); the driver requires at least " +
+               "$minimumSettledSamples. Check the child build and its completion ceiling.")
+    }
+    if ([int]$churn.minimumSettledSamples -ne $minimumSettledSamples) {
+        throw "The churn marker reports a minimum of $($churn.minimumSettledSamples) settled samples; the driver requested $minimumSettledSamples."
+    }
+
+    # GetGuiResources can return zero on error. A flat series of unreadable counters
+    # would otherwise satisfy every growth bound (N-audit-1106-358).
+    foreach ($settledSample in $settled) {
+        foreach ($settledField in @('gdi', 'user', 'handles')) {
+            if ([long]$settledSample.$settledField -lt 1) {
+                throw ("The churn's settled sample at cycle $($settledSample.cycle) reports " +
+                       "$settledField=$($settledSample.$settledField). A live companion holds at least one of " +
+                       'each, so the in-process series is degenerate and a growth verdict read from it would ' +
+                       'pass whatever the app leaked.')
+            }
+        }
+    }
+    $settledFirst = $settled[0]
+    $settledLast = $settled[$settled.Count - 1]
+    $settledGrowth = [pscustomobject][ordered]@{
+        FromCycle   = [int]$settledFirst.cycle
+        ToCycle     = [int]$settledLast.cycle
+        GdiObjects  = [int]$settledLast.gdi - [int]$settledFirst.gdi
+        UserObjects = [int]$settledLast.user - [int]$settledFirst.user
+        Handles     = [int]$settledLast.handles - [int]$settledFirst.handles
+    }
+
+    # The historical allowance is calibrated per 40-cycle interval. Missing observations
+    # cannot increase the bound or contribute a delta to the median.
+    $settledSpacing = 40
+    if ($settledGrowth.FromCycle -ne $settledSpacing) {
+        throw "The first settled sample is at cycle $($settledGrowth.FromCycle); expected $settledSpacing."
+    }
+    $intervalSeries = @(for ($i = 1; $i -lt $settled.Count; $i++) {
+        $previous = $settled[$i - 1]
+        $current = $settled[$i]
+        if (([int]$current.cycle - [int]$previous.cycle) -ne $settledSpacing) {
+            throw "The settled samples at cycles $($previous.cycle) and $($current.cycle) do not span $settledSpacing cycles."
+        }
+        [pscustomobject][ordered]@{
+            FromCycle   = [int]$previous.cycle
+            ToCycle     = [int]$current.cycle
+            GdiObjects  = [int]$current.gdi - [int]$previous.gdi
+            UserObjects = [int]$current.user - [int]$previous.user
+            Handles     = [int]$current.handles - [int]$previous.handles
+        }
+    })
+    $observedIntervals = $intervalSeries.Count
+    if ($observedIntervals -lt ($minimumSettledSamples - 1) -or $observedIntervals -ne ($settled.Count - 1)) {
+        throw "The driver measured $observedIntervals settled intervals from $($settled.Count) samples."
+    }
+
+    foreach ($counter in @('GdiObjects', 'UserObjects', 'Handles')) {
+        $perInterval = switch ($counter) {
+            'GdiObjects'  { $MaximumGdiGrowth }
+            'UserObjects' { $MaximumUserGrowth }
+            'Handles'     { $MaximumHandleGrowth }
+        }
+        $bound = $perInterval * $observedIntervals
+        $value = $settledGrowth.$counter
+        if ($value -gt $bound) {
+            throw ("Post-finalization $counter growth exceeded the bound between cycle " +
+                   "$($settledGrowth.FromCycle) and $($settledGrowth.ToCycle): $value > $bound " +
+                   "($perInterval per settled interval x $observedIntervals observed). " +
+                   'It survived a forced collection, so this is a real leak and not finalizer lag.')
+        }
+    }
+
+    $medianOf = {
+        param([int[]]$values)
+        $sorted = @($values | Sort-Object)
+        $mid = [int][Math]::Floor($sorted.Count / 2)
+        if ($sorted.Count % 2 -eq 1) { return $sorted[$mid] }
+        return ([long]$sorted[$mid - 1] + $sorted[$mid]) / 2.0
+    }
+    [pscustomobject][ordered]@{
+        SettledGrowth = $settledGrowth
+        SettledPerInterval = [pscustomobject][ordered]@{
+            Intervals = $observedIntervals
+            Confidence = 'median of the per-interval deltas'
+            MedianGdiObjects  = (& $medianOf @($intervalSeries | ForEach-Object { $_.GdiObjects }))
+            MedianUserObjects = (& $medianOf @($intervalSeries | ForEach-Object { $_.UserObjects }))
+            MedianHandles     = (& $medianOf @($intervalSeries | ForEach-Object { $_.Handles }))
+            Series = $intervalSeries
+        }
+    }
+}
+
 try {
     $runningCopies = @(
         Get-Process -Name 'DesktopAICompanion' -ErrorAction SilentlyContinue |
@@ -226,6 +334,8 @@ try {
         [string]$churnIntervalMilliseconds
     $startInfo.EnvironmentVariables['DESKTOPPET_RESOURCE_CHURN_MIN_DURATION_MS'] =
         [string]$churnMinimumDurationMilliseconds
+    $startInfo.EnvironmentVariables['DESKTOPPET_RESOURCE_CHURN_MIN_SETTLED_SAMPLES'] =
+        [string]$minimumSettledSamples
     $startInfo.EnvironmentVariables['DESKTOPPET_RESOURCE_CHURN_MAX_DURATION_MS'] =
         [string]$churnMaximumDurationMilliseconds
     $startInfo.EnvironmentVariables['DESKTOPPET_RESOURCE_CHURN_EXIT_DELAY_MS'] =
@@ -299,6 +409,9 @@ try {
         }
     }
     $actualChurnCycles = [int]$churn.cycles
+    if ($churn.result -eq 'FAIL') {
+        throw "The dynamic resource churn failed: $($churn.error)"
+    }
     if ($churn.result -ne 'PASS' -or
         $actualChurnCycles -lt $churnCycles -or
         [int]$churn.targetCycles -ne $churnCycles -or
@@ -345,161 +458,13 @@ try {
         throw 'Windows GUI resource counters were unavailable for the running process.'
     }
 
-    # ---- the leak verdict: the SETTLED series, not the raw sawtooth (BUG-004) --------------------
-    #
-    # This used to assert raw first-vs-last GDI/USER/handle growth, and that is not a leak test.
-    # Bitmap, Font, Icon and Form hold their native handles until a FINALIZER runs, so the raw
-    # counters are a sawtooth and the verdict depended entirely on where the last sample happened to
-    # land relative to a collection. Measured 2026-09-10 on one unchanged build: raw GDI growth came
-    # out +81, +206, -22 and -3 on four runs of different lengths -- two FAILs and two PASSes for
-    # identical code. The pre-1.0.0 baseline of "GDI -24" recorded in docs/HISTORY-pre-1.0.0.md was a
-    # run that ended just after a collection, so it never demonstrated health either.
-    #
-    # The app now forces GC -> WaitForPendingFinalizers -> GC before sampling, periodically during the
-    # run (RuntimeResourceChurn.SettleAndSample), and publishes the series. That answers the question
-    # this gate exists to ask: after everything collectable HAS been collected, does the process keep
-    # losing handles?
-    #
-    # Compared from the FIRST post-warm-up sample rather than from the cold baseline, deliberately.
-    # The first pet legitimately and permanently costs a sprite decode, cached fonts and brushes, a
-    # bubble region and the tray icon: measured at +31 GDI, reached by cycle 40 and then EXACTLY flat
-    # (46, 46, 46 ...) for all 548 cycles of a three-minute run. Charging that one-time cost to a leak
-    # is what made this gate cry wolf; charging it to nothing at all would let a real leak hide inside
-    # the allowance. Warm-up is therefore excluded by construction, and anything growing after it
-    # fails -- which is the same reasoning module-window-soak.ps1 already uses when it compares its
-    # LAST segment against the previous one instead of against a cold start.
-    $settled = @($churn.settledSeries)
-    # A run that had to extend itself SAYS so, every time. The extension is invisible in the verdict
-    # -- the growth bounds scale with the intervals observed -- so without this line a box that is
-    # quietly too slow to hit the sample floor on schedule would look identical to a fast one.
     if ($churn.extendedForSettledSamples) {
         Write-Host ("  note: the churn extended past its $churnMinimumDurationMilliseconds ms minimum " +
-                    "to reach $($settled.Count) settled sample(s), finishing at " +
+                    "to reach $(@($churn.settledSeries).Count) settled sample(s), finishing at " +
                     "$([long]$churn.elapsedMilliseconds) ms.")
     }
-    if ($settled.Count -lt [int]$churn.minimumSettledSamples) {
-        throw ("The churn published $($settled.Count) settled sample(s) in " +
-               "$([long]$churn.elapsedMilliseconds) ms; at least $([int]$churn.minimumSettledSamples) " +
-               'are needed to tell a warming cache from a leak. The run already extends itself past ' +
-               'its minimum duration to reach that floor, so this means the ceiling of ' +
-               "$([long]$churn.maximumDurationMilliseconds) ms was hit first. Raise " +
-               '-CompletionGraceSeconds, which is what the ceiling is derived from.')
-    }
-    # A DEGENERATE SERIES IS NOT A FLAT ONE (N-audit-1106-358). Everything below reads only what the app
-    # reports about itself, and GetGuiResources answers 0 when it fails, so a series of zeros differences to
-    # growth 0 and passes every bound: the leak verdict would be vacuous while looking like the healthiest run
-    # possible. A live process with a pet, a bubble and a tray icon holds at least one GDI object, one USER
-    # object and one handle, which the outside sample above already required of this same process, so a
-    # settled sample below 1 on any of the three is a marker this driver cannot read, and it says so.
-    foreach ($settledSample in $settled) {
-        foreach ($settledField in @('gdi', 'user', 'handles')) {
-            if ([long]$settledSample.$settledField -lt 1) {
-                throw ("The churn's settled sample at cycle $($settledSample.cycle) reports " +
-                       "$settledField=$($settledSample.$settledField). A live companion holds at least one of " +
-                       'each, so the in-process series is degenerate and a growth verdict read from it would ' +
-                       'pass whatever the app leaked.')
-            }
-        }
-    }
-    $settledFirst = $settled[0]
-    $settledLast = $settled[$settled.Count - 1]
-    $settledGrowth = [pscustomobject][ordered]@{
-        FromCycle   = [int]$settledFirst.cycle
-        ToCycle     = [int]$settledLast.cycle
-        GdiObjects  = [int]$settledLast.gdi - [int]$settledFirst.gdi
-        UserObjects = [int]$settledLast.user - [int]$settledFirst.user
-        Handles     = [int]$settledLast.handles - [int]$settledFirst.handles
-    }
-    if ($settledGrowth.ToCycle -le $settledGrowth.FromCycle) {
-        throw 'The settled samples are not ordered by cycle; the churn marker is malformed.'
-    }
-    # THE BOUND IS A RATE, NOT A TOTAL, AND THAT IS A CORRECTION.
-    #
-    # These bounds used to be compared, as absolute counts, against growth measured from the first
-    # settled sample to the last. Growth accumulates with cycle count, so the pass mark was set by
-    # -DurationSeconds rather than by the code: a long enough run failed ANY build. Measured
-    # 2026-09-25 -- v1.2.4, the SHIPPED release, passes a 180-second run once and fails the next at
-    # +95, while the same build passes the documented 30-second default every time. That cost most of
-    # an afternoon: a phantom regression was bisected across single samples and a good fix was
-    # briefly reverted before the released build disproved it.
-    #
-    # The defaults are calibrated for ONE settled interval, which is what the default duration
-    # produces (cycles 40 and 80). Scaling by the number of intervals actually observed keeps exactly
-    # that tolerance -- the same permitted growth per interval -- while making every duration
-    # comparable instead of quietly stricter. A leak faster than the calibrated rate still fails at
-    # any length, which is the property worth having.
-    #
-    # Its sibling tests\module-window-soak.ps1 avoids this by comparing the LAST segment against the
-    # previous one rather than against a cold start. Same idea, arrived at independently.
-    $settledSpacing = [int]$settled[1].cycle - [int]$settled[0].cycle
-    if ($settledSpacing -le 0) {
-        throw 'The settled samples are not spaced by a positive number of cycles; the marker is malformed.'
-    }
-    $observedIntervals = [Math]::Max(
-        1, [int][Math]::Round(($settledGrowth.ToCycle - $settledGrowth.FromCycle) / $settledSpacing))
-
-    foreach ($counter in @('GdiObjects', 'UserObjects', 'Handles')) {
-        $perInterval = switch ($counter) {
-            'GdiObjects'  { $MaximumGdiGrowth }
-            'UserObjects' { $MaximumUserGrowth }
-            'Handles'     { $MaximumHandleGrowth }
-        }
-        $bound = $perInterval * $observedIntervals
-        $value = $settledGrowth.$counter
-        if ($value -gt $bound) {
-            throw ("Post-finalization $counter growth exceeded the bound between cycle " +
-                   "$($settledGrowth.FromCycle) and $($settledGrowth.ToCycle): $value > $bound " +
-                   "($perInterval per settled interval x $observedIntervals observed). " +
-                   'It survived a forced collection, so this is a real leak and not finalizer lag.')
-        }
-    }
-
-    # n>1, PUBLISHED BESIDE THE NUMBER.
-    #
-    # A single settled delta from this harness is weak evidence in BOTH directions. Across identical
-    # configurations on one unchanged build the handle figure came out +82, -39, -19, +95, -18, -32
-    # and +1, while GDI and USER over those same runs sat at 0, 0, -6 and 2. Handles do not settle
-    # the way the other two do, even after the forced GC + WaitForPendingFinalizers + GC that BUG-004
-    # documents as the answer to exactly this. That asymmetry is how an afternoon went into bisecting
-    # a handle regression that did not exist -- and it equally means a slow real leak can hide inside
-    # the noise for several runs.
-    #
-    # The BOUND is deliberately left alone. Changing a pass criterion on a metric this noisy, without
-    # data to set the new one, is the shape of the mistake this text exists to describe. What changes
-    # is that the headline delta is no longer reported alone: the per-interval series ships with it,
-    # so a reader can see the spread the single number came out of.
-    $intervalSeries = @()
-    for ($i = 1; $i -lt $settled.Count; $i++) {
-        $intervalSeries += [pscustomobject][ordered]@{
-            FromCycle   = [int]$settled[$i - 1].cycle
-            ToCycle     = [int]$settled[$i].cycle
-            GdiObjects  = [int]$settled[$i].gdi - [int]$settled[$i - 1].gdi
-            UserObjects = [int]$settled[$i].user - [int]$settled[$i - 1].user
-            Handles     = [int]$settled[$i].handles - [int]$settled[$i - 1].handles
-        }
-    }
-    $medianOf = {
-        param([int[]]$values)
-        if ($values.Count -eq 0) { return $null }
-        $sorted = @($values | Sort-Object)
-        $mid = [int][Math]::Floor($sorted.Count / 2)
-        if ($sorted.Count % 2 -eq 1) { return $sorted[$mid] }
-        return [int][Math]::Round(($sorted[$mid - 1] + $sorted[$mid]) / 2)
-    }
-    $perInterval = [pscustomobject][ordered]@{
-        Intervals = $intervalSeries.Count
-        # A median needs three or more to mean anything. Below that this SAYS n=1 rather than
-        # dressing one observation up as a summary statistic, which is the whole complaint.
-        Confidence = $(if ($intervalSeries.Count -ge 3) {
-                'median of the per-interval deltas'
-            } else {
-                "n=$($intervalSeries.Count) -- treat as a HINT; repeat the run before acting on a surprise"
-            })
-        MedianGdiObjects  = (& $medianOf @($intervalSeries | ForEach-Object { $_.GdiObjects }))
-        MedianUserObjects = (& $medianOf @($intervalSeries | ForEach-Object { $_.UserObjects }))
-        MedianHandles     = (& $medianOf @($intervalSeries | ForEach-Object { $_.Handles }))
-        Series = $intervalSeries
-    }
+    $settledResult = Get-SettledResourceResult -churn $churn -minimumSettledSamples $minimumSettledSamples `
+        -MaximumGdiGrowth $MaximumGdiGrowth -MaximumUserGrowth $MaximumUserGrowth -MaximumHandleGrowth $MaximumHandleGrowth
 
     # Private bytes are NOT finalizer-bound in the same way and stay on the raw samples.
     if ($growth.PrivateBytes -gt $MaximumPrivateByteGrowth) {
@@ -518,10 +483,8 @@ try {
         First = $first
         Last = $last
         Growth = $growth
-        SettledGrowth = $settledGrowth
-        # Ships WITH SettledGrowth, never instead of it: the point is that the headline delta is
-        # read next to the spread it came from.
-        SettledPerInterval = $perInterval
+        SettledGrowth = $settledResult.SettledGrowth
+        SettledPerInterval = $settledResult.SettledPerInterval
     } | ConvertTo-Json -Depth 6
 }
 finally {
