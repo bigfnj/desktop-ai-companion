@@ -43610,9 +43610,9 @@ CASES += (
      b"                }\n",
      b"",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "catfu-1208 updates: U3 "),
+     ("catfu-1208 updates: U3 ", "catfu-1208 updates: U4a ", "catfu-1208 updates: U4b ")),
     # A refused or stopped Update draws the lists again but keeps its stale card. U2's Cancel raises a Forget, whose posted
-    # prune takes the card, so only the two routes no Forget reaches fail.
+    # prune takes the card. U1, U3 and U4a observe the stale card on the routes no Forget reaches.
     ("catfu-1208: N-companions-update-target-gone-01 a refused Update keeps the card of a companion that is not there",
      W2_CATALOG_PANE,
      b"            RenderAvailable(DiffNew());\n"
@@ -43625,7 +43625,7 @@ CASES += (
      b"\n"
      b"        /// <summary>The reason an Update of a companion that is not in the writable library refuses (catfu-1208): what was\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     ("catfu-1208 updates: U1 ", "catfu-1208 updates: U3 ")),
+     ("catfu-1208 updates: U1 ", "catfu-1208 updates: U3 ", "catfu-1208 updates: U4a ")),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

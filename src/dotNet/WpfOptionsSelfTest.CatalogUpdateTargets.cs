@@ -20,7 +20,7 @@ namespace DesktopAICompanion
 {
     internal static partial class WpfOptionsSelfTest
     {
-        private enum UpdateTargetRoute { ModuleUninstall, AlreadyAbsent, CancelledFirstInstall, RemovedInFlight }
+        private enum UpdateTargetRoute { ModuleUninstall, AlreadyAbsent, CancelledFirstInstall, RemovedInFlight, RemovedDuringConfirmation }
 
         // catfu-1208: an Update card outlives its companion. N-companions-module-uninstall-update-card-01: a module's granted
         // UninstallType removes a companion the pane shows an Update card for, and only the catalog's Forget reaches the pane.
@@ -43,7 +43,6 @@ namespace DesktopAICompanion
             try
             {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
-                CompanionsPaneControl.InformSeam = delegate { };
                 CompanionsPaneControl.RemoveFromScreenSeam = delegate { };
                 foreach (UpdateTargetRoute route in Enum.GetValues(typeof(UpdateTargetRoute)))
                 {
@@ -80,8 +79,8 @@ namespace DesktopAICompanion
             private const string AssetBase = "https://raw.githubusercontent.com/bigfnj/desktop-ai-companion/master/Companions/";
             private const int TimeoutMs = 12000;
             // The answer an Update of a companion that is not there gives, in words chosen here.
-            private const string Gone = "The app did not install or update any of the companion's files: “" + AlphaName +
-                "” is no longer in your companion library, so there is nothing to update.";
+            private const string GoneReason = "“" + AlphaName + "” is no longer in your companion library, so there is nothing to update.";
+            private const string Gone = "The app did not install or update any of the companion's files: " + GoneReason;
             private readonly UpdateTargetRoute route;
             private readonly string library, bundled;
             private readonly string catalogOwner = "catfu-" + Guid.NewGuid().ToString("N");
@@ -196,6 +195,7 @@ namespace DesktopAICompanion
                     packs = Array.Empty<object>(), modules = Array.Empty<object>()
                 });
                 CompanionsPaneControl.AskSeam = delegate (string title, string question) { return true; };
+                CompanionsPaneControl.InformSeam = delegate { };
                 RemoteCatalogClient.InvalidateShared();
                 RemoteCatalogClient.SharedTransportForSelfTest = delegate (bool proxySignIn, CancellationToken token)
                 {
@@ -221,6 +221,7 @@ namespace DesktopAICompanion
                             case UpdateTargetRoute.ModuleUninstall: return ModuleUninstall(sb, transport, assets[Beta]);
                             case UpdateTargetRoute.AlreadyAbsent: return AlreadyAbsent(sb, transport, assets[Gamma]);
                             case UpdateTargetRoute.CancelledFirstInstall: return CancelledFirstInstall(sb, transport);
+                            case UpdateTargetRoute.RemovedDuringConfirmation: return RemovedDuringConfirmation(sb, transport);
                             default: return RemovedInFlight(sb, transport);
                         }
                     }
@@ -310,6 +311,51 @@ namespace DesktopAICompanion
                     status.Text + "; " + transport.RequestsFor(AssetUrl(Alpha)) + " request(s); " + updates.Children.Count + " update card(s))",
                     settled && status.Text == Gone && transport.RequestsFor(AssetUrl(Alpha)) == 1 && AlphaAbsent() &&
                     !Directory.Exists(Path.Combine(library, Alpha)) && Card(updates, AlphaName) == null && Cards(updates, BetaName));
+            }
+
+            // Keep the first backup name occupied so the answer must identify the copy made by this Update.
+            private bool RemovedDuringConfirmation(StringBuilder sb, TargetAssets transport)
+            {
+                string record = InLibrary(Alpha, CatalogTickInstall.RecordFileName);
+                string stamp = InLibrary(Alpha, CompanionProvenance.StampFileName);
+                byte[] originalStamp = File.ReadAllBytes(stamp);
+                byte[] damagedRecord = Encoding.UTF8.GetBytes("{ damaged Alpha install record");
+                byte[] earlierBackup = Encoding.UTF8.GetBytes("Alpha's earlier backup");
+                File.WriteAllBytes(record, damagedRecord);
+                File.WriteAllBytes(record + ".damaged", earlierBackup);
+                string backupName = CatalogTickInstall.RecordFileName + ".damaged-2";
+                string backup = InLibrary(Alpha, backupName);
+
+                int questions = 0;
+                bool removed = false;
+                CompanionsPaneControl.AskSeam = delegate (string title, string question)
+                {
+                    questions++;
+                    if (title != "Update companion") return false;
+                    if (questions == 1)
+                        return question.Contains("Set the record aside") && question.Contains(CatalogTickInstall.RecordFileName + ".damaged");
+                    if (questions != 2 || !question.Contains("Updating “" + AlphaName + "” replaces your changes") ||
+                        !question.Contains(Alpha + "\\animations.xml") || !File.Exists(Main(Alpha))) return false;
+                    File.Delete(Main(Alpha));
+                    removed = true;
+                    return true;
+                };
+                string dialog = null;
+                CompanionsPaneControl.InformSeam = delegate (string title, string text) { if (title == "Update companion") dialog = text; };
+
+                bool settled = Press(ActionButton(Card(updates, AlphaName), "Update")) && Settled();
+                string answer = dialog ?? status.Text;
+                bool ok = Check(sb, "catfu-1208 updates: U4a losing only the main file during confirmation preserves the approved record backup, refuses the update and removes the stale card (" + answer + ")",
+                    settled && questions == 2 && removed && transport.RequestsFor(AssetUrl(Alpha)) == 1 &&
+                    File.Exists(backup) && File.ReadAllBytes(backup).SequenceEqual(damagedRecord) &&
+                    File.Exists(record + ".damaged") && File.ReadAllBytes(record + ".damaged").SequenceEqual(earlierBackup) &&
+                    !File.Exists(Main(Alpha)) && File.Exists(stamp) && File.ReadAllBytes(stamp).SequenceEqual(originalStamp) &&
+                    answer.EndsWith(GoneReason, StringComparison.Ordinal) && Cards(updates, BetaName));
+                string savedAs = "The damaged record of “" + AlphaName + "” was set aside as " + Alpha + "\\" + backupName + ".";
+                ok &= Check(sb, "catfu-1208 updates: U4b the missing-target refusal names the numbered backup the Update actually saved (" + answer + ")",
+                    status.Text.StartsWith(savedAs, StringComparison.Ordinal) &&
+                    answer == savedAs + " The app stopped before installing or updating any of the companion's files: " + GoneReason);
+                return ok;
             }
         }
 
