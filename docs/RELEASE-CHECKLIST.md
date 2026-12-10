@@ -306,6 +306,25 @@ list the entries whose bytes differ from the zip it replaces (`git show origin/m
 account for each before merging. ModuleKit or the module's own assembly differing by its stamp is expected; a
 third-party assembly or any other entry that changed is a real change to read.
 
+## Before landing a lane
+
+A lane is a branch of work landed onto `master` by someone other than its author. Before it lands:
+
+1. Run all five pattern checks, not only those of the harnesses the lane edited: `mutate-selftest-guards.py`,
+   `mutate-hardening-guards.py`, `mutate-offline-scripts.py`, `mutate-agentflow.py` and `mutate-diagnostics.py`,
+   each with `--check-patterns`. A product edit can stale an anchor in a harness the lane never opened (324d1e97
+   staled a `mutate-diagnostics.py` case through `StartUp.cs`). Record each one's exit code and its
+   `N cases, 0 not matching exactly once.` line, and the offline runner's `PASS: N offline script checks.` line,
+   in the hand-back, one harness per line, so a missing result is visible to a mechanical check
+   (N-lanes-all-harness-patterns-01).
+2. When the lane changes a fixture or check body in a window suite and that check can run without a window, run
+   the actual check body windowlessly: load the rebuilt assembly containing the check in PowerShell 7 and invoke
+   the check method, then require the expected PASS on the fixed build and the expected failure label on a
+   targeted mutant of the fixture. W's local release legs passed without running its transient checkpoint check
+   bodies, whose Duration was a literal that never ran; hosted CI first exposed the defect, and a windowless run of
+   the same check bodies then reproduced it, with its mutants, before the W3 push
+   (N-ci-window-check-windowless-repro-01). Checks that need a real window stay with hosted CI.
+
 > The former enterprise release process — reproducible double-builds, SBOM/SPDX, code signing, and
 > source-rights / pack-rights evidence gates — was retired in favor of this lean hobby-grade flow.
 > Provenance for bundled third-party content is documented in
