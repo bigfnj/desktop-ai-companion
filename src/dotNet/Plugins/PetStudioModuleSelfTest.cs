@@ -677,11 +677,15 @@ namespace DesktopAICompanion.Plugins
             sb.AppendLine("INFO: Studio response to a catalog.sha256 containing 'catalog stamp': " + error);
             // N-petstudio-legacy-stamp-refusal-01 (hostfu-1209): the write's refusal of a readable stamp with no record names
             // that file, never a catalog install, in words chosen here; the folder keeps its definition and stamp, and gains
-            // no kept copy.
+            // no kept copy. Preservation is read and printed before the message is graded, so a wrong-wording mutant still
+            // shows it (Codex K's review of 38858375).
+            bool legacyKept = File.ReadAllText(catalogXml) == "before catalog" && File.ReadAllText(legacyStamp) == "catalog stamp" &&
+                Directory.GetFileSystemEntries(catalogDir).Length == 2;
             ok &= Check(sb, "studio host install: hostfu-1209 a readable legacy catalog stamp is refused at the write by naming the stamp, " +
-                "never as a catalog install, and its files are kept (" + legacyRefusal + "; " + CatalogTickInstall.KindOf("catalog-fox", library) + ")",
-                nowCatalog && legacyRefusal == "Studio cannot use 'catalog-fox' because its folder contains a catalog stamp file named catalog.sha256. Choose another id." &&
-                File.ReadAllText(legacyStamp) == "catalog stamp" && Directory.GetFileSystemEntries(catalogDir).Length == 2);
+                "never as a catalog install, and its files are kept (" + legacyRefusal + "; " + CatalogTickInstall.KindOf("catalog-fox", library) +
+                "; kept " + legacyKept + ")",
+                nowCatalog && legacyKept &&
+                legacyRefusal == "Studio cannot use 'catalog-fox' because its folder contains a catalog stamp file named catalog.sha256. Choose another id.");
             // A valid catalog member, plain when inspected, then named by another entry's valid record: the write keeps the
             // ownership wording, and both files stay as they were.
             string memberDir = Directory.CreateDirectory(Path.Combine(library, "member-fox")).FullName;
@@ -697,11 +701,12 @@ namespace DesktopAICompanion.Plugins
             File.WriteAllBytes(memberRecordPath, memberRecordBytes);
             bool memberRefused = !Apply("member-fox", "would replace a catalog member", memberApproved);
             string memberRefusal = error;
+            bool memberKept = File.ReadAllText(memberXml) == "member definition" && Directory.GetFileSystemEntries(memberDir).Length == 1 &&
+                File.ReadAllBytes(memberRecordPath).AsSpan().SequenceEqual(memberRecordBytes);
             ok &= Check(sb, "studio host install: hostfu-1209 a valid catalog member is refused at the write as a catalog install, and its files are kept (" +
-                memberRefusal + "; " + CatalogTickInstall.KindOf("member-fox", library) + ")",
-                inspectedMember && memberApproved != null && memberRefused &&
-                memberRefusal == "'member-fox' belongs to a catalog install. Choose another id." && File.ReadAllText(memberXml) == "member definition" &&
-                Directory.GetFileSystemEntries(memberDir).Length == 1 && File.ReadAllBytes(memberRecordPath).AsSpan().SequenceEqual(memberRecordBytes));
+                memberRefusal + "; " + CatalogTickInstall.KindOf("member-fox", library) + "; kept " + memberKept + ")",
+                inspectedMember && memberApproved != null && memberRefused && memberKept &&
+                memberRefusal == "'member-fox' belongs to a catalog install. Choose another id.");
             // A record can reserve a helper that has no folder. Folder existence alone cannot authorize creating it.
             string owner = Path.Combine(library, "pack");
             Directory.CreateDirectory(owner);
