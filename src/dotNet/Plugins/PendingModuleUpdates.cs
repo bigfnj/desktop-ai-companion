@@ -673,7 +673,7 @@ namespace DesktopAICompanion.Plugins
                     // (N-modules-legacy-oversize-staged-update-01, hostfu-1209). The hold catches its own failures.
                     if (IsLegacyOversizeUpdate(id))
                     {
-                        if (HoldLegacyOversizeUpdate(modulesRoot, stagingRoot, id, log, reportFailure)) unfinished.Add(id);
+                        if (HoldLegacyOversizeUpdate(modulesRoot, stagingRoot, id, log, reportFailure, faultForSelfTest)) unfinished.Add(id);
                         continue;
                     }
                     using (var directories = new ModuleUpdateDirectories())
@@ -839,17 +839,21 @@ namespace DesktopAICompanion.Plugins
         /// <summary>
         /// The launch's answer for <see cref="IsLegacyOversizeUpdate"/> (N-modules-legacy-oversize-staged-update-01, hostfu-1209).
         /// The swap needs "&lt;folder&gt;.replaced", which cannot exist at this length, so it used to fail at every start with a
-        /// generic notice and the same retry queued again. Now nothing is moved: with both the installed copy and the staged
-        /// payload present, the folder stays marked (true), both are kept as they are, and the row is told why and what the
-        /// user can do; that holds at every start until the folder is renamed. With nothing staged, it leaves the marker; with
-        /// the install folder gone (renamed, or removed), the staged payload is discarded and it leaves the marker, as
-        /// ApplyUpdate does for a module that is no longer installed.
+        /// generic notice and the same retry queued again. Now nothing is moved. With both the installed copy and the staged
+        /// payload seen, the folder stays marked (true), both are kept as they are, and the row is told why and how to recover
+        /// (<see cref="LegacyOversizeNotice"/>); that holds at every start until the folder is renamed. With nothing staged, it
+        /// leaves the marker; with the install folder gone (renamed, or removed), the staged payload is discarded and it leaves
+        /// the marker, as ApplyUpdate does for a module that is no longer installed. A look that fails, or a discard that fails,
+        /// keeps the mark and says what failed (<see cref="LegacyOversizeFailureNotice"/>), never that the installed copy is
+        /// unchanged or to rename a folder the app did not see (Codex K's review of 38858375). <paramref name="fault"/>: the
+        /// self-test's fault at "legacy-inspect"; the app supplies none.
         /// </summary>
         private static bool HoldLegacyOversizeUpdate(string modulesRoot, string stagingRoot, string id, Action<string> log,
-            Action<string, string> reportFailure)
+            Action<string, string> reportFailure, Func<string, Exception> fault)
         {
             try
             {
+                Fault(fault, "legacy-inspect");
                 using (var directories = new ModuleUpdateDirectories())
                 {
                     string staged = StagedDirectory(id, stagingRoot);
@@ -860,18 +864,27 @@ namespace DesktopAICompanion.Plugins
                     }
                     if (!directories.Present(ModuleUpdateDirectories.Child(modulesRoot, id, "")))
                     {
-                        directories.DeleteIfPresent(staged);
+                        try { directories.DeleteIfPresent(staged); }
+                        catch (Exception ex)
+                        {
+                            log?.Invoke("module '" + id + "' is no longer installed and its staged update could not be removed: " + ex.Message +
+                                "; it stays marked");
+                            Report(reportFailure, id, LegacyOversizeFailureNotice(id, LegacyOrphanNotRemoved, ex.Message));
+                            return true;
+                        }
                         log?.Invoke("module '" + id + "' is no longer installed; discarded its update");
                         return false;
                     }
                 }
-                log?.Invoke("the update staged for '" + id + "' cannot be applied (its folder name is too long for an update); " +
-                    "kept the installed copy and the staged payload");
             }
             catch (Exception ex)
             {
-                log?.Invoke("could not inspect the update staged for '" + id + "': " + ex.Message + " -- nothing moved; it stays marked");
+                log?.Invoke("could not look at the update staged for '" + id + "': " + ex.Message + "; nothing moved, it stays marked");
+                Report(reportFailure, id, LegacyOversizeFailureNotice(id, LegacyNotInspected, ex.Message));
+                return true;
             }
+            log?.Invoke("the update staged for '" + id + "' cannot be applied (its folder name is too long for an update); " +
+                "kept the installed copy and the staged payload");
             Report(reportFailure, id, LegacyOversizeNotice(id));
             return true;
         }
@@ -883,6 +896,18 @@ namespace DesktopAICompanion.Plugins
             return "The update staged for " + id + " cannot be applied: its folder name is too long for an update (" + id.Length +
                 " characters, limit " + MaximumUpdateFolderLength + "). The installed copy is unchanged. Close the app, shorten the " +
                 "folder name, start it again, then update the module from the catalog.";
+        }
+
+        private const string LegacyNotInspected = "the app could not look at its folders";
+        private const string LegacyOrphanNotRemoved = "the module is no longer installed under that name, and its staged copy could not be removed";
+
+        /// <summary>What the row says when <see cref="HoldLegacyOversizeUpdate"/> could not finish its look or its discard: what
+        /// failed and why, that nothing was moved, and that the update stays marked. No claim about the installed copy, and no
+        /// rename advice, because the app did not see both copies.</summary>
+        internal static string LegacyOversizeFailureNotice(string id, string what, string reason)
+        {
+            return "The update staged for " + id + " was not applied: " + what + " (" + reason + "). Nothing was moved, and the " +
+                "update stays marked for the next start.";
         }
 
         /// <summary>Throw what <paramref name="fault"/> answers for <paramref name="step"/>: the self-test's fault, never the app's.</summary>

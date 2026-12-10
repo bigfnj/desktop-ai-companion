@@ -7355,6 +7355,7 @@ namespace DesktopAICompanion.Plugins
             Run("UPDATE_ALIAS_PUBLISH_LIMIT", () => LongAliasLimit(root, true));
             Run("UPDATE_ALIAS_PUBLISH_BEFORE_REMOVAL_LEASE", () => LongAliasLimitBeforeRemovalLease(scratch, root));
             ok &= LegacyOversizeStarts(sb, root, dll);
+            ok &= LegacyOversizeFailures(sb, root, dll);
             return ok;
         }
 
@@ -7364,7 +7365,8 @@ namespace DesktopAICompanion.Plugins
         /// between them. Two starts: each legacy install keeps its installed and staged bytes and its marker line, is never
         /// swapped, and each start reports the recovery notice once, in words chosen here; the sibling is updated at the first
         /// start and left as updated at the second. Then the user does what the notice says (the folder renamed shorter) and a
-        /// third start discards the orphaned payload and the marker line, says nothing, and leaves the renamed install alone.
+        /// third start discards the orphaned payload and each legacy id's marker line (asserted per id: Codex K's review of
+        /// 38858375), says nothing, and leaves the renamed install alone.
         /// </summary>
         private static bool LegacyOversizeStarts(StringBuilder sb, string root, string dll)
         {
@@ -7415,6 +7417,7 @@ namespace DesktopAICompanion.Plugins
                     Directory.Move(Path.Combine(modules, alias), Path.Combine(modules, "renamed-" + alias.Length));
                 var third = new List<(string Id, string Message)>();
                 PendingModuleUpdates.ProcessPending(modules, stage, marker, null, (id, message) => third.Add((id, message)));
+                var markedAfterRename = new List<string>(File.Exists(marker) ? File.ReadAllLines(marker) : new string[0]);
                 foreach (string alias in new[] { a247, a248 })
                 {
                     int w = alias.Length;
@@ -7428,11 +7431,12 @@ namespace DesktopAICompanion.Plugins
                     }
                     bool stillMarked = markedAfter[0] == "247|248" && markedAfter[1] == "247|248";
                     bool recovered = !Directory.Exists(Path.Combine(stage, alias + ".staged")) && !third.Exists(r => r.Id == alias) &&
-                        ReadOr(Path.Combine(modules, "renamed-" + w, "version.txt")) == "installed " + w;
+                        !markedAfterRename.Contains(alias) && ReadOr(Path.Combine(modules, "renamed-" + w, "version.txt")) == "installed " + w;
                     held[w] = noticed && stillMarked && keptAfter[w][0] && keptAfter[w][1] && recovered;
                     outcome[w] = "kept " + keptAfter[w][0] + "/" + keptAfter[w][1] + "; marked (lengths) " + markedAfter[0] + " then " + markedAfter[1] +
                         "; after the rename: staged " + (Directory.Exists(Path.Combine(stage, alias + ".staged")) ? "kept" : "gone") + ", reports " +
-                        third.FindAll(r => r.Id == alias).Count + ", marker " + Marked() + "; said: " + string.Join(" || ", said);
+                        third.FindAll(r => r.Id == alias).Count + ", still marked " + markedAfterRename.Contains(alias) + ", marker " + Marked() +
+                        "; said: " + string.Join(" || ", said);
                 }
                 siblingOk = siblingAfter[0] && siblingAfter[1] && !starts[0].Exists(r => r.Id == sibling) && !starts[1].Exists(r => r.Id == sibling);
                 siblingSaid = "updated " + siblingAfter[0] + "/" + siblingAfter[1] + ", reports " +
@@ -7449,6 +7453,78 @@ namespace DesktopAICompanion.Plugins
                 "stays marked and is never swapped, each start says why and what to do, and renaming the folder settles it (" + outcome[248] + ")", held[248]);
             ok &= Check(sb, "hostfu-1209 legacy: N1 the normal sibling marked between them is updated at the first start and left as updated at the second (" +
                 siblingSaid + ")", siblingOk);
+            return ok;
+        }
+
+        /// <summary>
+        /// Codex K's review of 38858375 (N-modules-legacy-oversize-staged-update-01, hostfu-1209): a legacy update whose look
+        /// or whose orphan discard fails says what failed, never that the installed copy is unchanged or to rename a folder.
+        /// F1: a 248-unit install with its staged payload, the look failed by the applier's own fault seam ("legacy-inspect"):
+        /// one notice in words chosen here, the mark kept, both copies' bytes kept. F2: a 247-unit folder already renamed away
+        /// (no install under the old name) whose staged payload holds a file open, so its discard fails for real: one notice
+        /// naming that failure, the mark and the payload kept; the file let go, the next start discards the payload and the
+        /// mark and says nothing.
+        /// </summary>
+        private static bool LegacyOversizeFailures(StringBuilder sb, string root, string dll)
+        {
+            const string tail = "). Nothing was moved, and the update stays marked for the next start.";
+            string f1 = new string('i', 248), f2 = new string('d', 247);
+            string f1Said = "not run", f2Said = "not run";
+            bool f1Ok = false, f2Ok = false;
+            try
+            {
+                string home = Path.Combine(root, "legacy-fault-inspect");
+                string modules = Path.Combine(home, "m"), stage = Path.Combine(home, "s"), marker = Path.Combine(home, "q");
+                WriteAliasPayload(Path.Combine(modules, f1), dll, "installed 248");
+                WriteAliasPayload(Path.Combine(stage, f1 + ".staged"), dll, "staged 248");
+                File.WriteAllLines(marker, new[] { f1 });
+                var reports = new List<(string Id, string Message)>();
+                PendingModuleUpdates.ProcessPending(modules, stage, marker, null, (id, message) => reports.Add((id, message)),
+                    step => step == "legacy-inspect" ? new IOException("injected inspection fault") : null);
+                string expected = "The update staged for " + f1 + " was not applied: the app could not look at its folders (injected inspection fault" + tail;
+                bool marked = File.Exists(marker) && string.Join("|", File.ReadAllLines(marker)) == f1;
+                bool kept = ReadOr(Path.Combine(modules, f1, "version.txt")) == "installed 248" &&
+                    ReadOr(Path.Combine(stage, f1 + ".staged", "version.txt")) == "staged 248" &&
+                    File.ReadAllBytes(Path.Combine(stage, f1 + ".staged", "TestModule.dll")).AsSpan().SequenceEqual(File.ReadAllBytes(dll));
+                f1Ok = reports.Count == 1 && reports[0].Id == f1 && reports[0].Message == expected && marked && kept;
+                f1Said = "marked " + marked + ", kept " + kept + "; " + reports.Count + " report(s): " +
+                    string.Join(" || ", reports.ConvertAll(r => r.Message));
+
+                home = Path.Combine(root, "legacy-fault-discard");
+                modules = Path.Combine(home, "m"); stage = Path.Combine(home, "s"); marker = Path.Combine(home, "q");
+                WriteAliasPayload(Path.Combine(modules, "renamed-d"), dll, "installed 247");
+                WriteAliasPayload(Path.Combine(stage, f2 + ".staged"), dll, "staged 247");
+                File.WriteAllLines(marker, new[] { f2 });
+                var first = new List<(string Id, string Message)>();
+                bool heldMarked, heldStaged;
+                using (new FileStream(Path.Combine(stage, f2 + ".staged", "TestModule.dll"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    PendingModuleUpdates.ProcessPending(modules, stage, marker, null, (id, message) => first.Add((id, message)));
+                    heldMarked = File.Exists(marker) && string.Join("|", File.ReadAllLines(marker)) == f2;
+                    heldStaged = Directory.Exists(Path.Combine(stage, f2 + ".staged"));
+                }
+                var second = new List<(string Id, string Message)>();
+                PendingModuleUpdates.ProcessPending(modules, stage, marker, null, (id, message) => second.Add((id, message)));
+                var markedAfter = new List<string>(File.Exists(marker) ? File.ReadAllLines(marker) : new string[0]);
+                string head = "The update staged for " + f2 + " was not applied: the module is no longer installed under that name, and its staged copy could not be removed (";
+                bool noticed = first.Count == 1 && first[0].Id == f2 && first[0].Message.StartsWith(head, StringComparison.Ordinal) &&
+                    first[0].Message.EndsWith(tail, StringComparison.Ordinal) && first[0].Message.Length > head.Length + tail.Length;
+                bool settled = second.Count == 0 && !markedAfter.Contains(f2) && !Directory.Exists(Path.Combine(stage, f2 + ".staged")) &&
+                    ReadOr(Path.Combine(modules, "renamed-d", "version.txt")) == "installed 247";
+                f2Ok = noticed && heldMarked && heldStaged && settled;
+                f2Said = "held: marked " + heldMarked + ", staged kept " + heldStaged + "; let go: " + second.Count + " report(s), still marked " +
+                    markedAfter.Contains(f2) + ", staged " + (Directory.Exists(Path.Combine(stage, f2 + ".staged")) ? "kept" : "gone") + "; said: " +
+                    string.Join(" || ", first.ConvertAll(r => r.Message));
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXC (hostfu-1209 legacy faults): " + ex.GetType().Name + ": " + ex.Message);
+                return false;
+            }
+            bool ok = Check(sb, "hostfu-1209 legacy: F1 a legacy update whose look fails stays marked with both copies kept, and says what failed, " +
+                "never that the installed copy is unchanged or to rename the folder (" + f1Said + ")", f1Ok);
+            ok &= Check(sb, "hostfu-1209 legacy: F2 a renamed legacy folder whose staged copy cannot be removed stays marked and says so, never to rename it, " +
+                "and once the copy can be removed the next start removes it and the mark (" + f2Said + ")", f2Ok);
             return ok;
         }
 

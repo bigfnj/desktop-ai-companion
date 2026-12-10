@@ -43766,13 +43766,15 @@ CASES += (
      b'            ModuleUpdateDirectories.IsValidName(folder) && folder.Length > MaximumUpdateFolderLength &&\n',
      b'            ModuleUpdateDirectories.IsValidName(folder) && folder.Length > MaximumUpdateFolderLength + 1 &&\n',
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     "hostfu-1209 legacy: L247 "),
+     # Measured by the lane runner (runs/r2-m1-247a): with F2's 247-unit folder, exactly these two.
+     ("hostfu-1209 legacy: L247 ", "hostfu-1209 legacy: F2 ")),
     ("hostfu-1209: a 248-unit legacy staged update takes the ordinary retry again",
      HOSTFU_1209_UPDATES,
      b'            folder.Length + StagedSuffix.Length <= ModuleUpdateDirectories.MaximumNameLength;\n',
      b'            folder.Length + StagedSuffix.Length < ModuleUpdateDirectories.MaximumNameLength;\n',
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
-     "hostfu-1209 legacy: L248 "),
+     # Measured by the lane runner (runs/r2-m1-248a): with F1's 248-unit folder, exactly these two.
+     ("hostfu-1209 legacy: L248 ", "hostfu-1209 legacy: F1 ")),
     # N-petstudio-legacy-stamp-refusal-01: a readable legacy catalog stamp is refused with the ownership claim again.
     # Graded by the lane through PetStudioModuleSelfTest.CheckStudioInstallFile loaded by reflection (rule 8).
     ("hostfu-1209: a legacy catalog stamp is refused as a catalog install again",
@@ -43796,6 +43798,31 @@ CASES += (
      b'            }\n',
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "catalog uninstall (pane): hostfu-1209 D1 "),
+    # Round 2 (Codex K's review of 38858375): a failed look at a legacy update, or a failed discard of its orphaned
+    # payload, says what failed; the rename notice is only for the branch that saw both copies. Measured by the lane
+    # runner (lanes/hostfu-claude/runs/r2-m1-f1a, r2-m1-f2a): exactly the one label each.
+    ("hostfu-1209 r2: a failed look at a legacy update gets the rename notice again",
+     HOSTFU_1209_UPDATES,
+     b'                Report(reportFailure, id, LegacyOversizeFailureNotice(id, LegacyNotInspected, ex.Message));\n',
+     b'                Report(reportFailure, id, LegacyOversizeNotice(id));\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "hostfu-1209 legacy: F1 "),
+    ("hostfu-1209 r2: a failed discard of an orphaned legacy payload gets the rename notice again",
+     HOSTFU_1209_UPDATES,
+     b'                            Report(reportFailure, id, LegacyOversizeFailureNotice(id, LegacyOrphanNotRemoved, ex.Message));\n',
+     b'                            Report(reportFailure, id, LegacyOversizeNotice(id));\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "hostfu-1209 legacy: F2 "),
+    # A legacy id stays marked after its orphaned payload was discarded. A documented three-label owner, measured by the
+    # lane runner (runs/r2-m1-orphana): both renamed legacy folders and F2's second start keep their mark.
+    ("hostfu-1209 r2: a legacy id stays marked after its orphaned payload was discarded",
+     HOSTFU_1209_UPDATES,
+     b'                        log?.Invoke("module \'" + id + "\' is no longer installed; discarded its update");\n'
+     b'                        return false;\n',
+     b'                        log?.Invoke("module \'" + id + "\' is no longer installed; discarded its update");\n'
+     b'                        return true;\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     ("hostfu-1209 legacy: L247 ", "hostfu-1209 legacy: L248 ", "hostfu-1209 legacy: F2 ")),
 )
 # ---- end hostfu-1209 ----
 
