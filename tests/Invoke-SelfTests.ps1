@@ -180,23 +180,23 @@ $SelfTestFlags = [ordered]@{
 # Pairs give wrapper and engine floors in that order. The OK line reports actual/minimum before marker cleanup.
 function Get-HostSelfTestFloorFailure([string]$Flag, [string]$MarkerPath, [ref]$Census) {
     $floors = @{
-        '--catalog-selftest' = 200                # Source lower bound from catalog and library checks.
-        '--fullscreen-selftest' = 33              # Source lower bound from FullscreenScan.Expect calls.
-        '--pet-roster-selftest' = 5
-        '--startup-exit-selftest' = 6
-        '--fatal-exit-selftest' = 16
-        '--pettyperegistry-selftest' = 59         # Source lower bound from CompanionTypeRegistrySelfTest.
-        '--hardening-selftest' = 300              # Source lower bound from RuntimeHardeningSelfTest.
-        '--audio-selftest' = 90                   # Source lower bound from AudioOutputSelfTest and its fixed input tables.
-        '--module-host-selftest' = 200            # Source lower bound from ModuleHostSelfTest and its required helpers.
-        '--fortunes-selftest' = 16                # Source lower bound from FortunesModuleSelfTest.
-        '--fortunes-engine-selftest' = 9, 70      # Source lower bounds from FortunesEngineSelfTest and FortuneEngineProbe.Run.
-        '--aibrain-selftest' = 8, 60              # Source lower bounds from AiBrainModuleSelfTest and AiEngineProbe.Run.
-        '--petstudio-selftest' = 40               # Source lower bound from PetStudioModuleSelfTest and its required helpers.
-        '--wpf-options-selftest' = 325            # Source lower bound from WpfOptionsSelfTest and its required helpers.
-        '--fortunes-smart-progress-selftest' = 9, 1 # Source lower bounds from FortunesEngineSelfTest and FortuneEngineProbe.RunProgressive.
-        '--trayquestions-selftest' = 48           # Source lower bound from TrayQuestionsSelfTest.Rules and Arbiter.
-        '--shimeji-window-selftest' = 300         # Source lower bound from the window and sound self-tests.
+        '--catalog-selftest' = 441  # Hosted build run 48526998880, attempt 1.
+        '--fullscreen-selftest' = 33  # Hosted build run 48526998880, attempt 1.
+        '--pet-roster-selftest' = 5  # Hosted build run 48526998880, attempt 1.
+        '--startup-exit-selftest' = 16  # Hosted build run 48526998880, attempt 1.
+        '--fatal-exit-selftest' = 16  # Hosted build run 48526998880, attempt 1.
+        '--pettyperegistry-selftest' = 60  # Hosted build run 48526998880, attempt 1.
+        '--hardening-selftest' = 386  # Hosted build run 48526998880, attempt 1.
+        '--audio-selftest' = 101  # Hosted build run 48526998880, attempt 1.
+        '--module-host-selftest' = 483  # Hosted build run 48526998880, attempt 1.
+        '--fortunes-selftest' = 63  # Hosted build run 48526998880, attempt 1.
+        '--fortunes-engine-selftest' = 9, 342  # Hosted build run 48526998880, attempt 1.
+        '--aibrain-selftest' = 34, 1245  # Hosted build run 48526998880, attempt 1.
+        '--petstudio-selftest' = 100  # Hosted build run 48526998880, attempt 1.
+        '--wpf-options-selftest' = 770  # Hosted run 48526998880 counted 771; a local run without symlink rights tests a junction only, 770.
+        '--fortunes-smart-progress-selftest' = 9, 1  # Hosted build run 48526998880, attempt 1.
+        '--trayquestions-selftest' = 80  # Hosted build run 48526998880, attempt 1.
+        '--shimeji-window-selftest' = 496  # Hosted build run 48526998880, attempt 1.
     }
     if (-not $floors.ContainsKey($Flag)) { return "$Flag (marker has no recorded assertion floor)" }
     $lines = [IO.File]::ReadAllLines($MarkerPath)

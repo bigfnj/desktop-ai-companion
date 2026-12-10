@@ -142,8 +142,16 @@ if ($Status -eq 'skipped') { $lines += '    SKIP: fixture missing dependency' }
     $SelfTestFlags = [ordered]@{ '--catalog-selftest' = $allFlags['--catalog-selftest'] }
     $markerPath = Join-Path $scratch $SelfTestFlags['--catalog-selftest']
     $case = [scriptblock]::Create($loop.Extent.Text + [Environment]::NewLine + $countCheck.Extent.Text + [Environment]::NewLine + $summary.Extent.Text)
+    # Read the floor table first: a passing catalog fixture writes exactly the catalog minimum, so the
+    # fixture follows the table instead of a hardcoded count.
+    $tables = @($function.FindAll({ param($n) $n -is [Management.Automation.Language.HashtableAst] }, $true))
+    if ($tables.Count -ne 1) { throw 'Expected one host assertion floor table.' }
+    $floors = $tables[0].SafeGetValue()
+    $catalogLimits = @($floors['--catalog-selftest'])
+    if ($catalogLimits.Count -ne 1 -or $catalogLimits[0] -isnot [int] -or $catalogLimits[0] -lt 1) { throw 'HOST_FLOOR_COVERAGE: --catalog-selftest' }
+    $catalogMinimum = $catalogLimits[0]
     foreach ($variant in @('empty', 'healthy', 'degraded', 'skipped')) {
-        $fixtureAssertions = if ($variant -eq 'empty') { 0 } else { 200 }
+        $fixtureAssertions = if ($variant -eq 'empty') { 0 } else { $catalogMinimum }
         $gradedCount = 0
         $anyFailure = $false
         $ranMarkers = [Collections.Generic.List[string]]::new()
@@ -165,17 +173,14 @@ if ($Status -eq 'skipped') { $lines += '    SKIP: fixture missing dependency' }
             throw 'HOST_VALID_MARKER_GRADED_ONCE'
         } else {
             $status = if ($variant -eq 'degraded') { ' -- DEGRADED (1 leg(s) not exercised here)' } else { '' }
-            $prefix = "  ok    --catalog-selftest$status -- PASS assertions total=200/"
-            if ($okLines.Count -ne 1 -or $okLines[0].ToString() -cnotmatch ('^' + [regex]::Escape($prefix) + '[1-9]\d*$')) {
+            $expectedOk = "  ok    --catalog-selftest$status -- PASS assertions total=$catalogMinimum/$catalogMinimum"
+            if ($okLines.Count -ne 1 -or $okLines[0].ToString() -cne $expectedOk) {
                 throw "HOST_OK_LINE_REPORTS_ASSERTIONS: $variant"
             }
         }
         $checks++
     }
     $SelfTestFlags = $allFlags
-    $tables = @($function.FindAll({ param($n) $n -is [Management.Automation.Language.HashtableAst] }, $true))
-    if ($tables.Count -ne 1) { throw 'Expected one host assertion floor table.' }
-    $floors = $tables[0].SafeGetValue()
     $markerFlags = @($SelfTestFlags.Keys | Where-Object { $SelfTestFlags[$_] })
     if ($floors.Count -ne $markerFlags.Count) { throw 'HOST_FLOOR_COVERAGE' }
     $progressRecords = @(
