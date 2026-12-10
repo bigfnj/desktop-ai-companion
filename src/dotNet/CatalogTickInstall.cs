@@ -2223,22 +2223,27 @@ namespace DesktopAICompanion
             // What a set-aside did is said on an error too, first, as on a refusal (Codex B's review of 087f2d88: a replace
             // that failed after a set-aside said nothing of the copy).
             string head = SetAsideSentence(display, installed) + "Couldn't finish " + (isUpdate ? "updating " : "downloading ") + display + ": ";
-            string tail = installed.RecordChangedBeforeWriting ? ". The next attempt checks the companion library again."
+            // N-catalog-retry-recheck-copy-01 (hostfu-1209): a Download retry fetches and validates its files before it looks at
+            // the library, and can stop at either, so its sentence says when the library is checked. An Update checks that its
+            // companion is in the library before it downloads anything.
+            string recheck = isUpdate ? " The next attempt checks the companion library again."
+                : " Download again to retry: the app checks the companion library again after the files download and pass validation.";
+            string tail = installed.RecordChangedBeforeWriting ? "." + recheck
                 : installed.UnrecordedWrite != null
-                ? ". The app wrote " + installed.UnrecordedWrite + " but could not record that it did. The next attempt checks the companion library again."
+                ? ". The app wrote " + installed.UnrecordedWrite + " but could not record that it did." + recheck
                 : installed.ChangedRecordWrite != null
                 ? ". The app wrote " + installed.ChangedRecordWrite + ", but found its record changed or unreadable when it stopped, so it cannot say what " +
-                    "the record shows for that file. The next attempt checks the companion library again."
+                    "the record shows for that file." + recheck
                 : installed.UnconfirmedWrite != null
                 ? ". The app wrote " + installed.UnconfirmedWrite + ", and could not confirm whether its record shows that."
                 : installed.RecordedWrite != null
                 ? ". The app wrote " + installed.RecordedWrite + ", and its record shows that."
                 : installed.ProvenWrite != null
-                ? ". The app wrote " + installed.ProvenWrite + " again, with the same bytes its record already shows for it. The next attempt checks the companion library again."
+                ? ". The app wrote " + installed.ProvenWrite + " again, with the same bytes its record already shows for it." + recheck
                 // catfu-1208 (Codex H's review of cf4f0274; DECISIONS 718): any other stop is said by its error alone, never
                 // with a promise that a retry finishes it (a member held by another program printed "Download again finishes
                 // it").
-                : ". The next attempt checks the companion library again.";
+                : "." + recheck;
             shown = head + Wpf.PaneText.Short(installed.Error) + tail;
             return head + installed.Error + tail;
         }

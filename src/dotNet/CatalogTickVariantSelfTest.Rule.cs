@@ -620,7 +620,7 @@ namespace DesktopAICompanion
             check("catalog install: catfix-1207 U1 a created main file whose row a fault kept out of the record is said as not recorded, with no claim of what " +
                   "the next attempt asks, and that attempt asks once, naming it (" +
                   uFaultSaid + ")", uLeft(uFault, uFaultSaid, "Couldn't finish downloading Tick pet: injected crash at record:after-write:dp-tickpet. " +
-                      "The app wrote dp-tickpet\\animations.xml but could not record that it did. The next attempt checks the companion library again."));
+                      "The app wrote dp-tickpet\\animations.xml but could not record that it did. Download again to retry: the app checks the companion library again after the files download and pass validation."));
             clear();
             uPrior = null;
             FileStream uHold = null;
@@ -645,7 +645,7 @@ namespace DesktopAICompanion
                   "of what the next attempt asks, and that attempt asks once, naming it (" +
                   uHeldSaid + ")", uHold != null && uSharingSeen && uLeft(uHeld, uHeldSaid, "Couldn't finish downloading Tick pet: the record could not be written: " +
                       "Unreadable: catalog.install.json could not be replaced: " + uSharing + ". " +
-                      "The app wrote dp-tickpet\\animations.xml but could not record that it did. The next attempt checks the companion library again."));
+                      "The app wrote dp-tickpet\\animations.xml but could not record that it did. Download again to retry: the app checks the companion library again after the files download and pass validation."));
 
             // U3: at that save another program writes the record; the replace displaces its bytes (kept as .kept-1) and the
             // record holds the row.
@@ -725,7 +725,7 @@ namespace DesktopAICompanion
             // (round 5) only that the next attempt checks the library again; and the next attempt asks nothing, keeps it and
             // finishes.
             string u5Tail = " The app wrote dp-tickpet\\animations.xml again, with the same bytes its record already shows for it. " +
-                "The next attempt checks the companion library again.";
+                "Download again to retry: the app checks the companion library again after the files download and pass validation.";
             Func<byte[], bool> u5Prior = delegate (byte[] prior)
             {
                 string u5Why;
@@ -827,7 +827,7 @@ namespace DesktopAICompanion
                 return "Couldn't finish downloading Tick pet: the record could not be written: Changed: catalog.install.json changed since it was " +
                     "looked at (sha256 " + shaOf(uFrom).Substring(0, 12) + "..., now sha256 " + shaOf(uTo).Substring(0, 12) + "...). The app wrote " +
                     "dp-tickpet\\animations.xml, but found its record changed or unreadable when it stopped, so it cannot say what the record shows " +
-                    "for that file. The next attempt checks the companion library again.";
+                    "for that file. Download again to retry: the app checks the companion library again after the files download and pass validation.";
             };
             Func<byte[], CatalogInstallRecord> uParse = delegate (byte[] uRaw)
             {
@@ -942,7 +942,7 @@ namespace DesktopAICompanion
                   u9Said == "Couldn't finish downloading Tick pet: the record could not be written: Unreadable: catalog.install.json could not be replaced: " +
                       "the record's replace intent could not be written: Changed: catalog.install.json.replacing changed since it was looked at (absent, " +
                       "now not a file (a folder or a link, not a file the app wrote)). The app wrote dp-tickpet\\animations.xml but could not record that it did. " +
-                      "The next attempt checks the companion library again." &&
+                      "Download again to retry: the app checks the companion library again after the files download and pass validation." &&
                   u9First.StartsWith(u9Opening, StringComparison.Ordinal) &&
                   u9First.IndexOf("\n\nSet the record aside (it is kept beside the files as catalog.install.json.damaged", StringComparison.Ordinal) > 0 &&
                   u9First.IndexOf("- dp-tickpet\\animations.xml (", StringComparison.Ordinal) < 0);
@@ -1529,7 +1529,7 @@ namespace DesktopAICompanion
                     errText == subject + " was set aside as " + keptAs + ". Couldn't finish downloading Tick pet: the record of what the app installed " +
                         "changed while this was under way (sha256 " + errBefore.Substring(0, 12).ToLowerInvariant() + "..., now sha256 " +
                         errAfter.Substring(0, 12).ToLowerInvariant() + "...), so the app stopped before writing any of the companion's files. " +
-                        "The next attempt checks the companion library again.";
+                        "Download again to retry: the app checks the companion library again after the files download and pass validation.";
             }
             check("catalog install: catfix-1207 SA1 with no install record, a yes to setting a readable stand-in aside and a no to the replace end with an answer naming that file and its kept copy, never a damaged record (" +
                   string.Join(" | ", saOneSaid.ToArray()) + ")", saOne);
@@ -2537,7 +2537,7 @@ namespace DesktopAICompanion
 
         // catfu-1208 (Codex H's review of cf4f0274, 0ba4c076; DECISIONS 718): an update stopped by an error that none of the
         // written-file statements covers (a member another program holds at its replace, nothing set aside) is answered with
-        // the error and then only "The next attempt checks the companion library again.", for an update and for a download,
+        // the error and then only "The next attempt checks the companion library again." for an update, and for a download when the library is checked (hostfu-1209),
         // through the formatter the pane shows (UnfinishedText); never that what was done is recorded or that a retry
         // finishes it. Each answer is compared whole, the status line too, with words chosen here.
         private static void StoppedAnswerFallback(Action<string, bool> check, RuleFixture f, Func<CatalogTickVariant, TickInstallPlan> plan, Action reset)
@@ -2557,6 +2557,9 @@ namespace DesktopAICompanion
                 held.Questions.Count == 0 && CompanionProvenance.HashFile(helperFile) == helperBefore;
             string error = stopped == null || stopped.Error == null ? "no error" : stopped.Error;
             const string tail = ". The next attempt checks the companion library again.";
+            // N-catalog-retry-recheck-copy-01 (hostfu-1209): a download's retry can stop at its fetch or validation, before it
+            // looks at the library, so its sentence says when the library is checked.
+            const string downloadTail = ". Download again to retry: the app checks the companion library again after the files download and pass validation.";
             string updateShown = "no error", downloadShown = "no error", update = "no error", download = "no error";
             if (stopped != null && stopped.Error != null)
             {
@@ -2567,10 +2570,10 @@ namespace DesktopAICompanion
                   update + ")",
                   fallback && update == "Couldn't finish updating Tick pet: " + error + tail &&
                   updateShown == "Couldn't finish updating Tick pet: " + Wpf.PaneText.Short(error) + tail);
-            check("catalog install: catfu-1208 W2 the same stop said of a download says the error and then only that the next attempt checks the companion library again (" +
+            check("catalog install: catfu-1208 W2 the same stop said of a download says the error and then only that a new download checks the companion library again after its files download and pass validation (" +
                   download + ")",
-                  fallback && download == "Couldn't finish downloading Tick pet: " + error + tail &&
-                  downloadShown == "Couldn't finish downloading Tick pet: " + Wpf.PaneText.Short(error) + tail);
+                  fallback && download == "Couldn't finish downloading Tick pet: " + error + downloadTail &&
+                  downloadShown == "Couldn't finish downloading Tick pet: " + Wpf.PaneText.Short(error) + downloadTail);
             reset();
         }
 
@@ -4998,7 +5001,7 @@ namespace DesktopAICompanion
                 string eWhole = eBefore == null || eAfter == null ? "no change was made" :
                     "The damaged record of “Tick pet” was set aside as " + EntryId + "\\catalog.install.json.damaged. Couldn't finish downloading " +
                     "Tick pet: the record of what the app installed changed while this was under way (sha256 " + eBefore.Substring(0, 12) + "..., now sha256 " +
-                    eAfter.Substring(0, 12) + "...), so the app stopped before writing any of the companion's files. The next attempt checks the companion library again.";
+                    eAfter.Substring(0, 12) + "...), so the app stopped before writing any of the companion's files. Download again to retry: the app checks the companion library again after the files download and pass validation.";
                 check("catalog install: R10 an error after a set-aside says only that the app stopped before writing the companion's files, never that nothing was written (" +
                       eShown + " | prefix: " + ePrefix + ")",
                       eRun != null && !eRun.Complete && eBefore != null && eAfter != null &&

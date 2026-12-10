@@ -43583,7 +43583,7 @@ CASES += (
     # DECISIONS 718: the generic stopped answer promises again what a retry does (printed on a held member).
     ("catfu-1208: the generic stopped answer promises again that Download or Update again finishes it",
      W2_CATALOG_INSTALL,
-     b'                : ". The next attempt checks the companion library again.";\n',
+     b'                : "." + recheck;\n',
      b'                : ". What was done is recorded; " + (isUpdate ? "Update" : "Download") + " again finishes it.";\n',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      ("catalog install: catfu-1208 W1 ", "catalog install: catfu-1208 W2 ")),
@@ -43737,6 +43737,24 @@ CASES += (
      b'Update again finishes the update, and Uninstall removes it";',
      HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
      "catalog install: F-C36 a cancel of an update left pending removes nothing and names Update again"),
+    # N-catalog-retry-recheck-copy-01: a stopped Download says again, with no condition, that the next attempt checks the
+    # library. The pane's own answer (R1), and every catalog answer that carries the sentence, graded on its own flag.
+    ("hostfu-1209: a stopped Download says again that the next attempt checks the library (pane)",
+     HOSTFU_1209_TICK,
+     b'            string recheck = isUpdate ? " The next attempt checks the companion library again."\n'
+     b'                : " Download again to retry: the app checks the companion library again after the files download and pass validation.";\n',
+     b'            string recheck = " The next attempt checks the companion library again.";\n',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "hostfu-1209 retry: R1 "),
+    ("hostfu-1209: a stopped Download says again that the next attempt checks the library (catalog answers)",
+     HOSTFU_1209_TICK,
+     b'            string recheck = isUpdate ? " The next attempt checks the companion library again."\n'
+     b'                : " Download again to retry: the app checks the companion library again after the files download and pass validation.";\n',
+     b'            string recheck = " The next attempt checks the companion library again.";\n',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     ("catalog install: catfix-1207 U1 ", "catalog install: catfix-1207 U2 ", "catalog install: catfix-1207 U5 ",
+      "catalog install: catfix-1207 U7 ", "catalog install: catfix-1207 U8 ", "catalog install: catfix-1207 U9 ",
+      "catalog install: catfix-1207 SA2 ", "catalog install: catfu-1208 W2 ", "catalog install: R10 an error after a set-aside")),
 )
 # ---- end hostfu-1209 ----
 

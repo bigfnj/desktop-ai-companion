@@ -20,7 +20,7 @@ namespace DesktopAICompanion
 {
     internal static partial class WpfOptionsSelfTest
     {
-        private enum UpdateTargetRoute { ModuleUninstall, AlreadyAbsent, CancelledFirstInstall, RemovedInFlight, RemovedDuringConfirmation }
+        private enum UpdateTargetRoute { ModuleUninstall, AlreadyAbsent, CancelledFirstInstall, RemovedInFlight, RemovedDuringConfirmation, InvalidRetry }
 
         // catfu-1208: an Update card outlives its companion. N-companions-module-uninstall-update-card-01: a module's granted
         // UninstallType removes a companion the pane shows an Update card for, and only the catalog's Forget reaches the pane.
@@ -167,6 +167,9 @@ namespace DesktopAICompanion
                 AppPaths.BundledOverrideForSelfTest = Directory.CreateDirectory(bundled).FullName;
                 var names = new Dictionary<string, string> { { Alpha, AlphaName }, { Beta, BetaName }, { Gamma, GammaName } };
                 var assets = names.ToDictionary(item => item.Key, item => Definition(item.Value, "catalog"));
+                // N-catalog-retry-recheck-copy-01 (hostfu-1209): the catalog serves Gamma as a file that verifies against its
+                // listed SHA-256 but is not a companion definition, so a Download of it stops at validation.
+                if (route == UpdateTargetRoute.InvalidRetry) assets[Gamma] = Encoding.UTF8.GetBytes("this is not a companion definition");
                 // Alpha as the route needs it: a plain companion a module may uninstall (no stamp, no record, other bytes than
                 // the catalog's), or a catalog install, or a first install stopped at its commit with its main file written.
                 string setup = null;
@@ -222,6 +225,7 @@ namespace DesktopAICompanion
                             case UpdateTargetRoute.AlreadyAbsent: return AlreadyAbsent(sb, transport, assets[Gamma]);
                             case UpdateTargetRoute.CancelledFirstInstall: return CancelledFirstInstall(sb, transport);
                             case UpdateTargetRoute.RemovedDuringConfirmation: return RemovedDuringConfirmation(sb, transport);
+                            case UpdateTargetRoute.InvalidRetry: return InvalidRetry(sb, transport);
                             default: return RemovedInFlight(sb, transport);
                         }
                     }
@@ -356,6 +360,64 @@ namespace DesktopAICompanion
                     status.Text.StartsWith(savedAs, StringComparison.Ordinal) &&
                     answer == savedAs + " The app stopped before installing or updating any of the companion's files: " + GoneReason);
                 return ok;
+            }
+
+            // N-catalog-retry-recheck-copy-01 (hostfu-1209). A first Download of Gamma stops at its main file's write, through
+            // the real Execute with a fault, and the pane's own ReportUnfinished says it: the full answer (its result dialog)
+            // and the status line. Then the user downloads again, and the asset the catalog serves verifies but is not a
+            // companion definition, so the retry stops at validation, before any plan reads the library. R1: both earlier
+            // texts say that a new download checks the library only after its files download and pass validation, in words
+            // chosen here. R2 WITNESS: the retry stopped before planning: nothing asked, the stopped install's files as they
+            // were, one request.
+            private bool InvalidRetry(StringBuilder sb, TargetAssets transport)
+            {
+                byte[] valid = Definition(GammaName, "first attempt");
+                var entry = new CatalogCompanion { Id = Gamma, Name = GammaName, Sha256 = CompanionProvenance.HashBytes(valid) };
+                string injected = "injected stop at the main file's write (" + new string('w', 220) + ")";
+                TickInstallPlan plan = CatalogTickInstall.PlanInstall(entry, null, library, bundled, true);
+                TickInstallOutcome stopped = CatalogTickInstall.Execute(plan, new Dictionary<string, byte[]> { { "", valid } },
+                    CatalogConsent.To(plan), library, bundled, new CatalogSeams
+                    {
+                        Fault = delegate (string step) { if (step == "write:" + Gamma) throw new IOException(injected); },
+                    });
+                var informed = new List<string>();
+                var previousInform = CompanionsPaneControl.InformSeam;
+                CompanionsPaneControl.InformSeam = delegate (string title, string text) { informed.Add(title + ": " + text); };
+                string firstStatus;
+                try
+                {
+                    typeof(CompanionsPaneControl).GetMethod("ReportUnfinished", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .Invoke(pane, new object[] { stopped, GammaName, false });
+                    firstStatus = status.Text;
+                }
+                finally { CompanionsPaneControl.InformSeam = previousInform; }
+                const string recheck = ". Download again to retry: the app checks the companion library again after the files download and pass validation.";
+                string head = "Couldn't finish downloading " + GammaName + ": ";
+                string full = informed.Count == 1 ? informed[0] : informed.Count + " result dialog(s)";
+                bool worded = !stopped.Complete && stopped.Error == injected &&
+                    full == "Download companion: " + head + injected + recheck && firstStatus == head + PaneText.Short(injected) + recheck;
+                bool ok = Check(sb, "hostfu-1209 retry: R1 a Download stopped at its write says, in its full answer and on the status line, that a new download checks the companion library again only after its files download and pass validation (" +
+                    full + " | " + firstStatus + ")", worded);
+
+                string record = InLibrary(Gamma, CatalogTickInstall.RecordFileName);
+                string recordBefore = File.Exists(record) ? CompanionProvenance.HashFile(record) : "absent";
+                int asked = 0;
+                var previousAsk = CompanionsPaneControl.AskSeam;
+                CompanionsPaneControl.AskSeam = delegate (string title, string question) { asked++; return true; };
+                bool pressed, settled;
+                try
+                {
+                    pressed = Press(ActionButton(Card(available, GammaName), "Download"));
+                    settled = pressed && Settled();
+                }
+                finally { CompanionsPaneControl.AskSeam = previousAsk; }
+                string retried = status.Text;
+                bool beforePlanning = settled && retried.StartsWith(GammaName + " failed validation: ", StringComparison.Ordinal) && asked == 0 &&
+                    recordBefore != "absent" && CompanionProvenance.HashFile(record) == recordBefore && !File.Exists(Main(Gamma)) &&
+                    transport.RequestsFor(AssetUrl(Gamma)) == 1 && CatalogTickInstall.HasPending(Gamma, library);
+                return ok & Check(sb, "hostfu-1209 retry: R2 WITNESS the Download retried with an asset that is not a companion definition stops at validation, before the library is checked: nothing asked or written (" +
+                    retried + "; asked " + asked + "; record " + (recordBefore == "absent" ? "absent" : "kept " + (CompanionProvenance.HashFile(record) == recordBefore)) +
+                    "; " + transport.RequestsFor(AssetUrl(Gamma)) + " request(s))", beforePlanning);
             }
         }
 
