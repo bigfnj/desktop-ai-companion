@@ -44,6 +44,7 @@ Restore is byte-exact from a copy read into memory first, never from git.
 """
 
 import argparse
+from contextlib import nullcontext
 from functools import partial
 import ast
 from mutation_caseplan import add_selection_arguments, plan_arguments
@@ -60,6 +61,7 @@ import struct
 import subprocess
 import tempfile
 import mutation_process
+import mutation_registry_scratch
 from mutation_process import read_utf8_marker, utf8_stdio
 from mutation_journal import JournalError, RestoreJournal, journal_path, repaired_loaded_module
 import sys
@@ -43655,6 +43657,19 @@ CASES += (
      "catfu-1208 updates: U4b the missing-target refusal names the numbered backup"),
 )
 
+CASES += (
+    ("harnfu: disable the mutation case's owned empty registry-key sweep",
+     os.path.join(REPO, "tests", "mutation_registry_scratch.py"),
+     b'                disposition = transactions.sweep_one(software, name, token)\n',
+     b'                disposition = "sweep disabled"\n',
+     None, None, MUTATION_UNITTESTS, None, "test_sweep_removes_only_the_owned_empty_key"),
+    ("harnfu: a successful startup deletion omits its mutation receipt",
+     os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.OptionsUi.cs"),
+     b'                RecordMutationRegistryEvent(token, "released", claimed);\n', b"",
+     HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
+     "startup guard control: a successful deletion retires its mutation receipt before independent readback"),
+)
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this
@@ -44144,7 +44159,8 @@ def run_isolated_child(launch, command, *, env=None, attended=False, **options):
     # The exception reaches only an authorized direct invocation. Nested runners, builds and arbitrary
     # explicit environments receive the same pins as ordinary calls, including on case-insensitive Windows.
     base_env = input_environment(base_env, attended and command == [EXE, BLINKING_LED_FLAG])
-    base_env = {key: value for key, value in base_env.items() if key.upper() not in ("TEMP", "TMP", "DESKTOP_AI_COMPANION_DATA_ROOT")}
+    base_env = {key: value for key, value in base_env.items() if key.upper() not in
+                ("TEMP", "TMP", "DESKTOP_AI_COMPANION_DATA_ROOT", mutation_registry_scratch.TOKEN_VARIABLE)}
     if command == [CORETESTS_EXE]:
         child_env = dict(base_env)
         data_root = tempfile.mkdtemp(prefix="c-", dir=RUN_TEMP)
@@ -44164,7 +44180,9 @@ def run_isolated_child(launch, command, *, env=None, attended=False, **options):
             child_env.update(TEMP=child_temp, TMP=child_temp)
     # Script routes such as TEMPLATE invoke dotnet with the environment they inherit.
     mutation_process.set_isolated_build_environment(child_env)
-    result = launch(command, env=child_env, **options)
+    uses_startup_guard = command in ([EXE, "--wpf-options-selftest"], [EXE, "--preferences-selection-selftest"])
+    with mutation_registry_scratch.watch_registry_scratch(child_env) if uses_startup_guard else nullcontext():
+        result = launch(command, env=child_env, **options)
     if result.returncode == 0:
         finish_run_directory(data_root, False, "child scratch")
     return result

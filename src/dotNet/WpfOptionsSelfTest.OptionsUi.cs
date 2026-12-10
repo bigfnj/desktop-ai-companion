@@ -105,6 +105,45 @@ namespace DesktopAICompanion
         private static extern int RegCloseKey(IntPtr hKey);
         private const int RegCreatedNewKey = 1, KeyWrite = 0x20006;
 
+        // The mutation driver lends this child a journal beside its private marker. Windows sets a
+        // registry class only on creation. Deleting the key retires that class even if its name is reused.
+        private static string MutationRegistryToken()
+        {
+            string token = Environment.GetEnvironmentVariable("DESKTOP_AI_COMPANION_MUTATION_REGISTRY_TOKEN");
+            return Guid.TryParseExact(token, "N", out _) ? token : null;
+        }
+
+        private static void RecordMutationRegistryEvent(string token, string action, string parent)
+        {
+            if (token == null) return;
+            string journal = MutationRegistryJournal(token);
+            byte[] line = Encoding.ASCII.GetBytes(action + " " + parent + "\n");
+            using (var stream = new FileStream(journal, FileMode.Open, FileAccess.Write, FileShare.Read))
+            {
+                stream.Seek(0, SeekOrigin.End);
+                stream.Write(line, 0, line.Length);
+            }
+        }
+
+        private static string MutationRegistryJournal(string token) =>
+            Path.Combine(Path.GetTempPath(), "mutation-registry-" + token + ".txt");
+
+        private static int CreateStartupParent(string parent, bool caseOwner, out int disposition)
+        {
+            string token = MutationRegistryToken();
+            RecordMutationRegistryEvent(token, "attempt", parent);
+            int status = RegCreateKeyEx(Microsoft.Win32.Registry.CurrentUser.Handle, parent, 0, caseOwner ? token : null,
+                0, KeyWrite, IntPtr.Zero, out IntPtr key, out disposition);
+            if (status == 0)
+            {
+                RegCloseKey(key);
+                string action = disposition == RegCreatedNewKey ? (caseOwner ? "created" : "foreign") : "existing";
+                RecordMutationRegistryEvent(token, action, parent);
+            }
+            else RecordMutationRegistryEvent(token, "refused", parent);
+            return status;
+        }
+
         /// <summary>Claims a branded parent (the self-test's prefix and a 32-digit GUID, nothing else) in one step: the
         /// key is created and Windows says whether this call created it. A key that was already there is left intact and
         /// nothing is returned, so no case runs and nothing is deleted.</summary>
@@ -116,16 +155,13 @@ namespace DesktopAICompanion
                 Check(sb, StartupClaimLabel + " (refused '" + parent + "', which is not the self-test's branded name)", false);
                 return null;
             }
-            IntPtr key;
             int disposition;
-            int status = RegCreateKeyEx(Microsoft.Win32.Registry.CurrentUser.Handle, parent, 0, null, 0, KeyWrite, IntPtr.Zero,
-                out key, out disposition);
+            int status = CreateStartupParent(parent, true, out disposition);
             if (status != 0)
             {
                 Check(sb, StartupClaimLabel + " (HKCU\\" + parent + " could not be created, error " + status + ")", false);
                 return null;
             }
-            RegCloseKey(key);
             if (disposition != RegCreatedNewKey)
             {
                 Check(sb, StartupClaimLabel + " (HKCU\\" + parent + " already existed and is left intact)", false);
@@ -156,11 +192,19 @@ namespace DesktopAICompanion
         private static bool ReleaseStartupParent(StringBuilder sb, string claimed)
         {
             if (claimed == null) return true;
+            return DeleteStartupParentAndCheck(sb, claimed, MutationRegistryToken(),
+                parent => Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false),
+                parent => { using (var left = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) return left == null; });
+        }
+
+        private static bool DeleteStartupParentAndCheck(StringBuilder sb, string claimed, string token,
+            Action<string> delete, Func<string, bool> isAbsent)
+        {
             try
             {
-                Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(claimed, false);
-                using (var left = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(claimed, false))
-                    return left == null || Check(sb, StartupReleaseLabel + " (HKCU\\" + claimed + " was left behind)", false);
+                delete(claimed);
+                RecordMutationRegistryEvent(token, "released", claimed);
+                return isAbsent(claimed) || Check(sb, StartupReleaseLabel + " (HKCU\\" + claimed + " was left behind)", false);
             }
             catch (Exception ex)
             {
@@ -179,6 +223,54 @@ namespace DesktopAICompanion
         internal const string StartupCaseExactControlLabel =
             "startup guard control: an identity case under a redirect that is not this run's key does not run";
 
+        private const string StartupMutationReceiptLabel =
+            "startup guard control: a successful deletion retires its mutation receipt before independent readback";
+
+        private static bool StartupMutationReceiptControl(StringBuilder sb)
+        {
+            string token = Guid.NewGuid().ToString("N"), journal = MutationRegistryJournal(token);
+            string parent = SelfTestRegistryParentPrefix + Guid.NewGuid().ToString("N");
+            string claim = "attempt " + parent + "\ncreated " + parent + "\n";
+            string released = "released " + parent + "\n";
+            void Claim()
+            {
+                RecordMutationRegistryEvent(token, "attempt", parent);
+                RecordMutationRegistryEvent(token, "created", parent);
+            }
+            var detail = new StringBuilder();
+            try
+            {
+                using (new FileStream(journal, FileMode.CreateNew, FileAccess.Write)) { }
+                try
+                {
+                    Claim();
+                    bool readAfterRefusal = false;
+                    bool refused = DeleteStartupParentAndCheck(detail, parent, token,
+                        _ => { throw new IOException("fixture delete refused"); },
+                        _ => { readAfterRefusal = true; return true; });
+                    bool outstanding = File.ReadAllText(journal) == claim;
+                    bool replacementPresent = false, spentBeforeRead = false;
+                    bool replaced = DeleteStartupParentAndCheck(detail, parent, token,
+                        _ => { replacementPresent = true; },
+                        _ => { spentBeforeRead = File.ReadAllText(journal) == claim + released; return !replacementPresent; });
+                    Claim();
+                    bool spentBeforeThrow = false;
+                    bool readFailed = DeleteStartupParentAndCheck(detail, parent, token, _ => { }, _ =>
+                    {
+                        spentBeforeThrow = File.ReadAllText(journal) == claim + released + claim + released;
+                        throw new IOException("fixture read refused");
+                    });
+                    string text = detail.ToString();
+                    return Check(sb, StartupMutationReceiptLabel,
+                        !refused && !readAfterRefusal && outstanding && text.Contains("fixture delete refused") &&
+                        !replaced && replacementPresent && spentBeforeRead && text.Contains("was left behind") &&
+                        !readFailed && spentBeforeThrow && text.Contains("fixture read refused"));
+                }
+                finally { File.Delete(journal); }
+            }
+            catch (Exception ex) { return Check(sb, StartupMutationReceiptLabel + " (" + ex.Message + ")", false); }
+        }
+
         /// <summary>
         /// Controls for the startup guard itself (setref-1207 round 7, codexh's round-6 read), each in a private report. Every
         /// key involved is the self-test's own: a branded parent with a fresh GUID that each control finds absent first,
@@ -190,6 +282,7 @@ namespace DesktopAICompanion
             // Every control runs through GuardControlCase (setstart-1208 A9), which reads the control's exact parent path itself
             // once the control returns and, where the control's sentinel parent must exist first, is that parent's owner.
             bool ok = GuardControlCase(sb, StartupInheritedControlLabel, runKey, false, inherited: never, omitSet: true);
+            ok &= StartupMutationReceiptControl(sb);
             ok &= GuardControlCase(sb, StartupReadbackFaultControlLabel, runKey, false, fault: "readback");
             ok &= GuardControlCase(sb, StartupRestoreFaultControlLabel, runKey, false, fault: "restore");
             ok &= GuardControlCase(sb, StartupOwnershipControlLabel, runKey, true);
@@ -271,7 +364,7 @@ namespace DesktopAICompanion
             {
                 try
                 {
-                    if (ownParent && !(receipt.Outstanding = ClaimControlParent(parent)))
+                    if (ownParent && !(receipt.Outstanding = ClaimControlParent(parent, true)))
                         return Check(sb, label + " (not run: HKCU\\" + parent + " could not be claimed as a new key)", false);
                     try
                     {
@@ -290,7 +383,12 @@ namespace DesktopAICompanion
                 {
                     // The fallback, only for a claim the control's own cleanup did not discharge (a cleanup it skipped).
                     if (receipt.Outstanding)
-                        try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false); receipt.Outstanding = false; }
+                        try
+                        {
+                            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);
+                            receipt.Outstanding = false;
+                            RecordMutationRegistryEvent(MutationRegistryToken(), "released", parent);
+                        }
                         catch (Exception ex) { releaseFailure = ex.GetType().Name + ": " + ex.Message; }
                 }
             }
@@ -326,14 +424,10 @@ namespace DesktopAICompanion
 
         // A claim made the way ClaimStartupParent makes the guard's: one RegCreateKeyEx, kept only when Windows says this
         // call created the key. That disposition is the receipt its owner deletes by (setstart-1208, A7).
-        private static bool ClaimControlParent(string parent)
+        private static bool ClaimControlParent(string parent, bool caseOwner = false)
         {
             if (!IsSelfTestParentName(parent)) return false;
-            IntPtr key;
-            int disposition;
-            if (RegCreateKeyEx(Microsoft.Win32.Registry.CurrentUser.Handle, parent, 0, null, 0, KeyWrite, IntPtr.Zero,
-                    out key, out disposition) != 0) return false;
-            RegCloseKey(key);
+            if (CreateStartupParent(parent, caseOwner, out int disposition) != 0) return false;
             return disposition == RegCreatedNewKey;
         }
 
@@ -421,6 +515,7 @@ namespace DesktopAICompanion
                         {
                             Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(parent, false);
                             receipt.Outstanding = false;   // spent (A14): the owner's fallback must not delete this name again
+                            RecordMutationRegistryEvent(MutationRegistryToken(), "released", parent);
                             using (var gone = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(parent, false)) cleaned = gone == null;
                         }
                         else
