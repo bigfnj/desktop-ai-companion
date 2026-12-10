@@ -582,6 +582,16 @@ class GuardsModuleGrade(ScratchCase):
         self.assertTrue(outcome.startswith("COLLATERAL (1 other"), outcome)
         self.assertEqual(labels, ["[other] FAIL: UNRELATED", "[agentbroker] FAIL: EXPECTED"])
 
+    def test_GUARDS_COLLATERAL_REQUIRES_FAILING_CHILD_EXIT(self):
+        report = "  [other] FAIL: UNRELATED\n  [agentbroker] FAIL: EXPECTED\nRESULT=FAIL\n"
+        outcome, _ = self.grade(report, 0)
+        self.assertTrue(outcome.startswith("WRONG (expected FAIL line but exit 0"), outcome)
+
+    def test_GUARDS_COLLATERAL_REQUIRES_COLUMN_ZERO_FAILURE_VERDICT(self):
+        report = "  [other] FAIL: UNRELATED\n  [agentbroker] FAIL: EXPECTED\n  RESULT=FAIL\n"
+        outcome, _ = self.grade(report, 17)
+        self.assertEqual(outcome, "BROKEN (expected FAIL line but no column-0 RESULT=FAIL)")
+
     # ---- lane bl/e ----
     # N-fulltier-1123-05, both sides of the one rule: extras in the expected label's own group grade FIRED-IN-GROUP and are
     # listed in the outcome; any extra outside it keeps the case COLLATERAL; an ambiguous fragment stays COLLATERAL.

@@ -51,6 +51,7 @@ from mutation_desktop_lock import DESKTOP_RESOURCES, session_mutex
 from mutation_artefacts import ArtefactWatch, artifact_sha256, os_error_text
 import hashlib
 import io
+import json
 import os
 import re
 import shutil
@@ -32051,8 +32052,7 @@ CASES = (
      b"    in_group = bool(extra) and all(label_group(label) in groups for label in extra)\n",
      b"    in_group = False\n",
      None, None, MUTATION_UNITTESTS, None,
-     ("test_GUARDS_GRADE_IN_GROUP_EXTRA_FIRED_IN_GROUP_AND_LISTED", "test_GUARDS_GRADE_HOST_PREFIX_GROUP",
-      "test_GUARDS_GRADE_IN_GROUP_STILL_NEEDS_EVERY_CHANNEL")),
+     ("test_GUARDS_GRADE_IN_GROUP_EXTRA_FIRED_IN_GROUP_AND_LISTED", "test_GUARDS_GRADE_HOST_PREFIX_GROUP")),
     ("lane-e-grader: every extra label counts as in-group (N-fulltier-1123-05)",
      os.path.join(REPO, "tests", "mutate-selftest-guards.py"),
      b"    in_group = bool(extra) and all(label_group(label) in groups for label in extra)\n",
@@ -44757,14 +44757,14 @@ def grade(report, code, expect):
     # (FIRED-IN-GROUP below); one extra outside them, an ungrouped one, or an ambiguous fragment keeps the case COLLATERAL.
     groups = set(label_group(label) for fragment in fragments for label in owners[fragment]) - {None}
     in_group = bool(extra) and all(label_group(label) in groups for label in extra)
-    if ambiguous or (extra and not in_group):
-        return "COLLATERAL (%d other failing label(s), %d ambiguous fragment(s))" % (len(extra), len(ambiguous)), labels
-    if aborted:
-        return "COLLATERAL (EXC/SKIP beside the expected failure: %s)" % aborted[0][:80], labels
     if code == 0:
         return "WRONG (expected FAIL line but exit 0: the gate would stay green)", labels
     if not any(line.startswith("RESULT=FAIL") for line in report.splitlines()):
         return "BROKEN (expected FAIL line but no column-0 RESULT=FAIL)", labels
+    if ambiguous or (extra and not in_group):
+        return "COLLATERAL (%d other failing label(s), %d ambiguous fragment(s))" % (len(extra), len(ambiguous)), labels
+    if aborted:
+        return "COLLATERAL (EXC/SKIP beside the expected failure: %s)" % aborted[0][:80], labels
     if extra:
         return ("FIRED-IN-GROUP (%d extra label(s) in the expected label's own group %s: %s)"
                 % (len(extra), ", ".join(sorted(groups)), " | ".join(extra))), labels
@@ -45190,6 +45190,10 @@ def score(plan, *, allow_real_input=False):
             if outcome == "FIRED" or outcome.startswith("FIRED-IN-GROUP ("):
                 fired += 1
             print("  %-52s %s" % (name, outcome))
+            print("        child exit:", code)
+            with io.open(os.path.join(RUN_TEMP, "case-grades.jsonl"), "a", encoding="utf-8") as receipts:
+                receipt = {"index": index, "case": name, "grade": outcome, "child_exit": code}
+                receipts.write(json.dumps(receipt) + "\n")
             if proof is not None:
                 print("        rebuilt %s" % proof)
             print("        failing labels (%d): %s" % (len(labels), " | ".join(labels) if labels else "none"))

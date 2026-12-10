@@ -16,6 +16,7 @@ worktree_head(), which starts git, so every score() call here patches it.
 import contextlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -65,7 +66,7 @@ class StaleArtefactTests(unittest.TestCase):
         def selftest(flag, marker):
             a_mutated = Path(artefact["A"]).read_bytes() == b"mutant A"
             if flag == "--a-selftest" and a_mutated:
-                return "FAIL: a's assertion\nRESULT=FAIL\n", 1
+                return "FAIL: a's assertion\nRESULT=FAIL\n", 17
             if flag == "--b-selftest" and a_mutated:
                 return "FAIL: b's assertion\nRESULT=FAIL\n", 1
             return "PASS: everything\nRESULT=PASS\n", 0
@@ -103,6 +104,18 @@ class StaleArtefactTests(unittest.TestCase):
         # WITNESS: case one still fires from its own mutant, so the synthetic self-tests do grade.
         self.assertRegex(console, r"case one\s+FIRED")
         self.assertEqual(code, 1)
+
+    def test_GUARDS_GRADE_RECEIPT_RETAINS_ACTUAL_CHILD_EXIT(self):
+        with tempfile.TemporaryDirectory() as folder:
+            status, output, _ = self.run_two_cases(folder)
+            lines = (Path(folder) / "case-grades.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(status, 1, output)
+        self.assertEqual([json.loads(line) for line in lines], [
+            {"index": 1, "case": "case one", "grade": "FIRED", "child_exit": 17},
+            {"index": 2, "case": "case two", "grade": "SURVIVED", "child_exit": 0},
+        ])
+        self.assertRegex(output, r"case one +FIRED\n +child exit: 17\n")
+        self.assertRegex(output, r"case two +SURVIVED\n +child exit: 0\n")
 
     # RETIRED 2026-11-20 at the step 11 master merge (HAR-1): test_a_clean_rebuild_that_leaves_the_mutant_stops_the_run
     # asserted rebuild_restored's STOPPED line and its mtime-only proof; master's switch restore proves a restore by
