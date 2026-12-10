@@ -668,6 +668,14 @@ namespace DesktopAICompanion.Plugins
             {
                 try
                 {
+                    // A folder of 247 or 248 units marked before the length limit (5e2122f5) can never form its ".replaced"
+                    // backup, so its swap is never tried: it stays marked, both copies kept, and says why and what to do
+                    // (N-modules-legacy-oversize-staged-update-01, hostfu-1209). The hold catches its own failures.
+                    if (IsLegacyOversizeUpdate(id))
+                    {
+                        if (HoldLegacyOversizeUpdate(modulesRoot, stagingRoot, id, log, reportFailure)) unfinished.Add(id);
+                        continue;
+                    }
                     using (var directories = new ModuleUpdateDirectories())
                         ApplyUpdate(directories, modulesRoot, stagingRoot, id, log, reportFailure, faultForSelfTest);
                 }
@@ -819,6 +827,62 @@ namespace DesktopAICompanion.Plugins
                 return;
             }
             log?.Invoke("updated module '" + id + "'");
+        }
+
+        /// <summary>A marked folder too long for an update (over <see cref="MaximumUpdateFolderLength"/>) whose ".staged" sibling
+        /// still fits a name: 247 or 248 UTF-16 units. Only an install from before the length limit (5e2122f5) can have staged
+        /// one; a new publication of such a folder is refused (<see cref="RequireUpdateFolder"/>).</summary>
+        internal static bool IsLegacyOversizeUpdate(string folder) =>
+            ModuleUpdateDirectories.IsValidName(folder) && folder.Length > MaximumUpdateFolderLength &&
+            folder.Length + StagedSuffix.Length <= ModuleUpdateDirectories.MaximumNameLength;
+
+        /// <summary>
+        /// The launch's answer for <see cref="IsLegacyOversizeUpdate"/> (N-modules-legacy-oversize-staged-update-01, hostfu-1209).
+        /// The swap needs "&lt;folder&gt;.replaced", which cannot exist at this length, so it used to fail at every start with a
+        /// generic notice and the same retry queued again. Now nothing is moved: with both the installed copy and the staged
+        /// payload present, the folder stays marked (true), both are kept as they are, and the row is told why and what the
+        /// user can do; that holds at every start until the folder is renamed. With nothing staged, it leaves the marker; with
+        /// the install folder gone (renamed, or removed), the staged payload is discarded and it leaves the marker, as
+        /// ApplyUpdate does for a module that is no longer installed.
+        /// </summary>
+        private static bool HoldLegacyOversizeUpdate(string modulesRoot, string stagingRoot, string id, Action<string> log,
+            Action<string, string> reportFailure)
+        {
+            try
+            {
+                using (var directories = new ModuleUpdateDirectories())
+                {
+                    string staged = StagedDirectory(id, stagingRoot);
+                    if (!directories.Present(staged))
+                    {
+                        log?.Invoke("update for '" + id + "' had no staged payload; skipped");
+                        return false;
+                    }
+                    if (!directories.Present(ModuleUpdateDirectories.Child(modulesRoot, id, "")))
+                    {
+                        directories.DeleteIfPresent(staged);
+                        log?.Invoke("module '" + id + "' is no longer installed; discarded its update");
+                        return false;
+                    }
+                }
+                log?.Invoke("the update staged for '" + id + "' cannot be applied (its folder name is too long for an update); " +
+                    "kept the installed copy and the staged payload");
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke("could not inspect the update staged for '" + id + "': " + ex.Message + " -- nothing moved; it stays marked");
+            }
+            Report(reportFailure, id, LegacyOversizeNotice(id));
+            return true;
+        }
+
+        /// <summary>What the row says of an update <see cref="HoldLegacyOversizeUpdate"/> keeps: why it cannot be applied, that
+        /// the installed copy is unchanged, and what the user can do.</summary>
+        internal static string LegacyOversizeNotice(string id)
+        {
+            return "The update staged for " + id + " cannot be applied: its folder name is too long for an update (" + id.Length +
+                " characters, limit " + MaximumUpdateFolderLength + "). The installed copy is unchanged. Close the app, shorten the " +
+                "folder name, start it again, then update the module from the catalog.";
         }
 
         /// <summary>Throw what <paramref name="fault"/> answers for <paramref name="step"/>: the self-test's fault, never the app's.</summary>

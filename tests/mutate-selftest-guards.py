@@ -43755,6 +43755,20 @@ CASES += (
      ("catalog install: catfix-1207 U1 ", "catalog install: catfix-1207 U2 ", "catalog install: catfix-1207 U5 ",
       "catalog install: catfix-1207 U7 ", "catalog install: catfix-1207 U8 ", "catalog install: catfix-1207 U9 ",
       "catalog install: catfix-1207 SA2 ", "catalog install: catfu-1208 W2 ", "catalog install: R10 an error after a set-aside")),
+    # N-modules-legacy-oversize-staged-update-01: a legacy 247- or 248-unit folder (room for .staged, none for .replaced)
+    # takes the ordinary swap again, which cannot form its .replaced name, so every start retries it with a generic notice.
+    ("hostfu-1209: a 247-unit legacy staged update takes the ordinary retry again",
+     HOSTFU_1209_UPDATES,
+     b'            ModuleUpdateDirectories.IsValidName(folder) && folder.Length > MaximumUpdateFolderLength &&\n',
+     b'            ModuleUpdateDirectories.IsValidName(folder) && folder.Length > MaximumUpdateFolderLength + 1 &&\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "hostfu-1209 legacy: L247 "),
+    ("hostfu-1209: a 248-unit legacy staged update takes the ordinary retry again",
+     HOSTFU_1209_UPDATES,
+     b'            folder.Length + StagedSuffix.Length <= ModuleUpdateDirectories.MaximumNameLength;\n',
+     b'            folder.Length + StagedSuffix.Length < ModuleUpdateDirectories.MaximumNameLength;\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
+     "hostfu-1209 legacy: L248 "),
 )
 # ---- end hostfu-1209 ----
 

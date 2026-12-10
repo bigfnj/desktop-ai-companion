@@ -7354,6 +7354,101 @@ namespace DesktopAICompanion.Plugins
             Run("UPDATE_ALIAS_PREPARE_LIMIT", () => LongAliasLimit(root, false));
             Run("UPDATE_ALIAS_PUBLISH_LIMIT", () => LongAliasLimit(root, true));
             Run("UPDATE_ALIAS_PUBLISH_BEFORE_REMOVAL_LEASE", () => LongAliasLimitBeforeRemovalLease(scratch, root));
+            ok &= LegacyOversizeStarts(sb, root, dll);
+            return ok;
+        }
+
+        /// <summary>
+        /// N-modules-legacy-oversize-staged-update-01 (hostfu-1209). A private module home holds two installs from before the
+        /// length limit, 247 and 248 units, each with "&lt;folder&gt;.staged" and its marker line, and a normal sibling marked
+        /// between them. Two starts: each legacy install keeps its installed and staged bytes and its marker line, is never
+        /// swapped, and each start reports the recovery notice once, in words chosen here; the sibling is updated at the first
+        /// start and left as updated at the second. Then the user does what the notice says (the folder renamed shorter) and a
+        /// third start discards the orphaned payload and the marker line, says nothing, and leaves the renamed install alone.
+        /// </summary>
+        private static bool LegacyOversizeStarts(StringBuilder sb, string root, string dll)
+        {
+            string home = Path.Combine(root, "legacy-oversize");
+            string modules = Path.Combine(home, "m"), stage = Path.Combine(home, "s"), marker = Path.Combine(home, "q");
+            const string sibling = "legacy-sibling";
+            string a247 = new string('o', 247), a248 = new string('o', 248);
+            var outcome = new Dictionary<int, string>();
+            var held = new Dictionary<int, bool>();
+            string siblingSaid = "not run";
+            bool siblingOk = false;
+            try
+            {
+                foreach (string alias in new[] { a247, a248 })
+                {
+                    WriteAliasPayload(Path.Combine(modules, alias), dll, "installed " + alias.Length);
+                    WriteAliasPayload(Path.Combine(stage, alias + ".staged"), dll, "staged " + alias.Length);
+                }
+                WriteAliasPayload(Path.Combine(modules, sibling), dll, "old");
+                WriteAliasPayload(Path.Combine(stage, sibling + ".staged"), dll, "new");
+                File.WriteAllLines(marker, new[] { a247, sibling, a248 });
+                string Notice(string alias) => "The update staged for " + alias + " cannot be applied: its folder name is too long for an update (" +
+                    alias.Length + " characters, limit 246). The installed copy is unchanged. Close the app, shorten the folder name, start it again, " +
+                    "then update the module from the catalog.";
+                string Marked() => File.Exists(marker) ? string.Join("|", Array.ConvertAll(File.ReadAllLines(marker), l => l.Length.ToString())) : "no marker";
+                bool Kept(string alias) => ReadOr(Path.Combine(modules, alias, "version.txt")) == "installed " + alias.Length &&
+                    File.ReadAllBytes(Path.Combine(modules, alias, "TestModule.dll")).AsSpan().SequenceEqual(File.ReadAllBytes(dll)) &&
+                    ReadOr(Path.Combine(stage, alias + ".staged", "version.txt")) == "staged " + alias.Length &&
+                    File.ReadAllBytes(Path.Combine(stage, alias + ".staged", "TestModule.dll")).AsSpan().SequenceEqual(File.ReadAllBytes(dll));
+                bool SiblingUpdated() => ReadOr(Path.Combine(modules, sibling, "version.txt")) == "new" &&
+                    !Directory.Exists(Path.Combine(stage, sibling + ".staged")) && !Directory.Exists(Path.Combine(stage, sibling + ".replaced"));
+                var starts = new List<List<(string Id, string Message)>>();
+                var siblingAfter = new List<bool>();
+                var markedAfter = new List<string>();
+                var keptAfter = new Dictionary<int, List<bool>> { { 247, new List<bool>() }, { 248, new List<bool>() } };
+                for (int start = 0; start < 2; start++)
+                {
+                    var reports = new List<(string, string)>();
+                    PendingModuleUpdates.ProcessPending(modules, stage, marker, null, (id, message) => reports.Add((id, message)));
+                    starts.Add(reports);
+                    siblingAfter.Add(SiblingUpdated());
+                    markedAfter.Add(Marked());
+                    keptAfter[247].Add(Kept(a247));
+                    keptAfter[248].Add(Kept(a248));
+                }
+                // The user's recovery: each legacy folder renamed shorter, then a third start.
+                foreach (string alias in new[] { a247, a248 })
+                    Directory.Move(Path.Combine(modules, alias), Path.Combine(modules, "renamed-" + alias.Length));
+                var third = new List<(string Id, string Message)>();
+                PendingModuleUpdates.ProcessPending(modules, stage, marker, null, (id, message) => third.Add((id, message)));
+                foreach (string alias in new[] { a247, a248 })
+                {
+                    int w = alias.Length;
+                    var said = new List<string>();
+                    bool noticed = true;
+                    for (int start = 0; start < 2; start++)
+                    {
+                        List<(string Id, string Message)> mine = starts[start].FindAll(r => r.Id == alias);
+                        said.Add(mine.Count == 1 ? mine[0].Message : mine.Count + " report(s)");
+                        noticed &= mine.Count == 1 && mine[0].Message == Notice(alias);
+                    }
+                    bool stillMarked = markedAfter[0] == "247|248" && markedAfter[1] == "247|248";
+                    bool recovered = !Directory.Exists(Path.Combine(stage, alias + ".staged")) && !third.Exists(r => r.Id == alias) &&
+                        ReadOr(Path.Combine(modules, "renamed-" + w, "version.txt")) == "installed " + w;
+                    held[w] = noticed && stillMarked && keptAfter[w][0] && keptAfter[w][1] && recovered;
+                    outcome[w] = "kept " + keptAfter[w][0] + "/" + keptAfter[w][1] + "; marked (lengths) " + markedAfter[0] + " then " + markedAfter[1] +
+                        "; after the rename: staged " + (Directory.Exists(Path.Combine(stage, alias + ".staged")) ? "kept" : "gone") + ", reports " +
+                        third.FindAll(r => r.Id == alias).Count + ", marker " + Marked() + "; said: " + string.Join(" || ", said);
+                }
+                siblingOk = siblingAfter[0] && siblingAfter[1] && !starts[0].Exists(r => r.Id == sibling) && !starts[1].Exists(r => r.Id == sibling);
+                siblingSaid = "updated " + siblingAfter[0] + "/" + siblingAfter[1] + ", reports " +
+                    (starts[0].FindAll(r => r.Id == sibling).Count + starts[1].FindAll(r => r.Id == sibling).Count);
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXC (hostfu-1209 legacy): " + ex.GetType().Name + ": " + ex.Message);
+                return false;
+            }
+            bool ok = Check(sb, "hostfu-1209 legacy: L247 a 247-unit folder's update staged before the length limit keeps its installed and staged copies, " +
+                "stays marked and is never swapped, each start says why and what to do, and renaming the folder settles it (" + outcome[247] + ")", held[247]);
+            ok &= Check(sb, "hostfu-1209 legacy: L248 a 248-unit folder's update staged before the length limit keeps its installed and staged copies, " +
+                "stays marked and is never swapped, each start says why and what to do, and renaming the folder settles it (" + outcome[248] + ")", held[248]);
+            ok &= Check(sb, "hostfu-1209 legacy: N1 the normal sibling marked between them is updated at the first start and left as updated at the second (" +
+                siblingSaid + ")", siblingOk);
             return ok;
         }
 
