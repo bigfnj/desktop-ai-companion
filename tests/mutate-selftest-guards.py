@@ -6102,7 +6102,11 @@ CASES = (
       "update-report: a swap whose new copy is in place and only the old copy's delete fails is applied, not reported failed",
       "modfix-requeue: WITNESS the fault fired inside the launch's requeue write",
       "modfix-requeue: a requeue write cut off leaves the marker whole",
-      "modfix-requeue: CONTROL one of two swaps failing leaves a marker naming exactly that one")),
+      "modfix-requeue: CONTROL one of two swaps failing leaves a marker naming exactly that one",
+      # Measured by marathon-1201 lane hostfu round 2 (runs\hist-6084): COLLATERAL with these three and no other.
+      # LegacyOversizeStarts marks its 247-unit id, a normal sibling and its 248-unit id, so applying only the first
+      # leaves the other two unapplied and unmarked.
+      "hostfu-1209 legacy: L247 ", "hostfu-1209 legacy: L248 ", "hostfu-1209 legacy: N1 ")),
     # One swap of several fails and the marker is deleted anyway, so the locked id's update is forgotten.
     ("feature/modules-update-all: a failed swap among several loses its marker line",
      PENDING_UPDATES,
@@ -6126,7 +6130,10 @@ CASES = (
       "update-report: WITNESS the next start puts the set-aside update back and applies it, as the notice says",
       "modfix-requeue: WITNESS the fault fired inside the launch's requeue write",
       "modfix-requeue: a requeue write cut off leaves the marker whole",
-      "modfix-requeue: CONTROL one of two swaps failing leaves a marker naming exactly that one")),
+      "modfix-requeue: CONTROL one of two swaps failing leaves a marker naming exactly that one",
+      # Measured by marathon-1201 lane hostfu round 2 (runs\hist-6105): COLLATERAL with these four and no other. Each
+      # keeps a legacy id marked, which needs the unfinished lines written back.
+      "hostfu-1209 legacy: L247 ", "hostfu-1209 legacy: L248 ", "hostfu-1209 legacy: F1 ", "hostfu-1209 legacy: F2 ")),
     # IsStaged, the pane's "staged, applies at the next restart" row: both halves of its rule.
     ("feature/modules-update-all: IsStaged answers true for a marked id with no payload",
      PENDING_UPDATES,
@@ -35302,8 +35309,12 @@ CASES += (
      b'',
      HOST_CSPROJ, HOST_DLL,
      "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     # Measured per lane in marathon-1201: lane stfu's clipped-pane probe found R4, U4a and U4b on its tree;
+     # lane hostfu round 2 (runs\hist-35296, its tree only) found R4 and R1, where R1 requires the result
+     # dialog for an error the status line clips. The union is declared here and re-measured with --only on
+     # the combined landing tree.
      ("catalog uninstall (pane): R4 a download's answer the status line clips is offered in full",
-      "catfu-1208 updates: U4a ", "catfu-1208 updates: U4b ")),
+      "catfu-1208 updates: U4a ", "catfu-1208 updates: U4b ", "hostfu-1209 retry: R1 ")),
     ('bl/c r12 pane: the pane takes the companions off the screen before the delete is admitted',
      os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
      b'                    notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, library, RemoveFromScreen, confirmed.Identity);\n',
@@ -40796,7 +40807,10 @@ CASES += (
       "longpath-staging: under a staging root itself past 260 characters both folders are made and Present answers true",
       "UPDATE_ALIAS_214_LEGACY_ATTEMPT", "UPDATE_ALIAS_215_LIFECYCLE", "UPDATE_ALIAS_244_SUPERSEDED",
       "UPDATE_ALIAS_245_PUBLICATION", "UPDATE_ALIAS_246_LIFECYCLE", "UPDATE_ALIAS_246_RESTART",
-      "UPDATE_ALIAS_PRIOR_SWEEP")),
+      "UPDATE_ALIAS_PRIOR_SWEEP",
+      # Measured by marathon-1201 lane hostfu round 2 (runs\hist-40785): COLLATERAL with these three and no other. Their
+      # .staged paths pass 260 characters; F1 fails its look by fault before any open, so it does not fail here.
+      "hostfu-1209 legacy: L247 ", "hostfu-1209 legacy: L248 ", "hostfu-1209 legacy: F2 ")),
     ("longpath: the uninstall opens its folders by their plain path again",
      LONGPATH_REMOVAL_TARGET,
      b"            SafeFileHandle handle = CreateFileW(DesktopAICompanion.Shimeji.ParityTracePaths.LongPathForm(path), access,\n",
@@ -41972,7 +41986,10 @@ CASES += (
      # The call stays, emptied, so the helper is still used and the mutant builds under warnings-as-errors.
      b"                    if (SelectedFolderGone(library, id)) { }\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "catalog uninstall (pane): a stale card whose folder is gone leaves the grid when its Uninstall is refused on a sibling check"),
+     # Measured by marathon-1201 lane hostfu round 2 (runs\hist-41964): COLLATERAL with D2 and no other; D2 is the absent
+     # folder that must list again.
+     ("catalog uninstall (pane): a stale card whose folder is gone leaves the grid when its Uninstall is refused on a sibling check",
+      "catalog uninstall (pane): hostfu-1209 D2 WITNESS ")),
 )
 
 # marathon-1201 lane hostlife (2026-12-07): host start-up and lifetime findings. Named "hostlife-1207: ..." so one
