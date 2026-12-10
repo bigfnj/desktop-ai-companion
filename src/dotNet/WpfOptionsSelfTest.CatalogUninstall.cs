@@ -445,7 +445,7 @@ namespace DesktopAICompanion
                     (installedGone ?? "installed") + "; taken off: " + string.Join(", ", offScreen.ToArray()) + ")",
                     installedGone == null && offScreen.Contains(goneFromScreen + ":present") && !Directory.Exists(goneDir));
 
-                // N-audit-1201-F-C36: the card of an update that did not finish says Update again finishes it and offers the
+                // N-audit-1201-F-C36: the card of an update that did not finish says Update tries it again and offers the
                 // uninstall, which asks, never "Remove what it left": a no keeps the installed companion as it was committed.
                 string updatingDir = Path.Combine(library, updating);
                 string installedUpdating = install(updating);
@@ -465,8 +465,10 @@ namespace DesktopAICompanion
                 foreach (UIElement child in updatingGrid.Children)
                     if (TextOf(child).Exists(t => t.IndexOf("update of “" + updating + "”", StringComparison.Ordinal) >= 0))
                         updatingCard = child as FrameworkElement;
+                // N-catalog-pending-update-completion-copy-01 (hostfu-1209): the whole sentence, in words chosen here: Update tries
+                // again and Uninstall removes the companion, never a promise that Update finishes it.
                 bool updatingWorded = updatingCard != null && TextOf(updatingCard).Exists(t =>
-                    t.IndexOf("An update of “" + updating + "” did not finish. Update again finishes it", StringComparison.Ordinal) >= 0);
+                    t == "An update of “" + updating + "” did not finish. Update tries it again; Uninstall removes the companion.");
                 List<string> updatingButtons = ButtonsIn(updatingCard);
                 Button updatingAction = FirstButton(updatingCard);
                 var updatingAsked = new List<string>();

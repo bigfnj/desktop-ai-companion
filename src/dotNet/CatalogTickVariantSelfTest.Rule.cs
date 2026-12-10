@@ -2844,11 +2844,14 @@ namespace DesktopAICompanion
             List<CatalogUnfinished> c36Listed = CatalogTickInstall.UnfinishedInstalls(library);
             TickInstallOutcome c36Cancel = cancelNow(null);
             string c36Text = CatalogTickInstall.CancelText(EntryId, c36Cancel, library);
+            // N-catalog-pending-update-completion-copy-01 (hostfu-1209): Update tries again, never "finishes the update".
+            string c36Refusal = "an update of " + (char)0x201C + EntryId + (char)0x201D + " did not finish and a cancel never uninstalls a " +
+                "companion; Update tries the update again, and Uninstall removes the companion";
             check("catalog install: F-C36 a cancel of an update left pending removes nothing and names Update again (" +
                   string.Join(", ", c36Listed.ConvertAll(u => u.Id + " " + u.State + " " + u.Reason).ToArray()) + "; " + c36Text.Split('\n')[0] + ")",
                   !c36Stop.Complete && c36Listed.Exists(u => u.Id == EntryId && u.State == CatalogUnfinishedState.Pending && u.Reason == "update") &&
                   !c36Cancel.Complete && c36Cancel.Removed.Count == 0 && c36Cancel.Error == null && c36Cancel.Refusal != null &&
-                  c36Cancel.Refusal.IndexOf("Update again", StringComparison.Ordinal) >= 0 && c36Text.IndexOf("Update again", StringComparison.Ordinal) >= 0 &&
+                  c36Cancel.Refusal == c36Refusal && c36Text.IndexOf(c36Refusal, StringComparison.Ordinal) >= 0 &&
                   sha(mainFile) == c36Committed && File.Exists(helperFile) && File.Exists(stampFile) &&
                   CatalogTickInstall.HasPending(EntryId, library));
             // WITNESS: the uninstall the refusal names, which asks, still removes a companion an update left pending.

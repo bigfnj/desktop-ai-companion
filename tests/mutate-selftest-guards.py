@@ -43716,6 +43716,30 @@ CASES += (
      None, None, MUTATION_UNITTESTS, None, "test_startup_guard_reads_the_mutation_driver_registry_token"),
 )
 
+# ---- hostfu-1209 (2026-12-09, Claude; marathon-1201 wave 3: five host follow-ups for 1.16.3) ----
+# "hostfu-1209: " for one --only. One row per behaviour; each puts its defect back. Each mutation's bytes are the ones
+# the lane's runner applied (lanes/hostfu-claude/specs), where each was graded EXACT on a rebuilt DLL.
+HOSTFU_1209_TICK = os.path.join(REPO, "src", "dotNet", "CatalogTickInstall.cs")
+HOSTFU_1209_PANE = os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs")
+HOSTFU_1209_UPDATES = os.path.join(REPO, "src", "dotNet", "Plugins", "PendingModuleUpdates.cs")
+CASES += (
+    # N-catalog-pending-update-completion-copy-01: the unfinished update card promises again that Update finishes it.
+    ("hostfu-1209: the unfinished update card promises again that Update finishes it",
+     HOSTFU_1209_PANE,
+     '"” did not finish. Update tries it again; Uninstall removes the companion.";'.encode("utf-8"),
+     '"” did not finish. Update again finishes it; Uninstall removes it.";'.encode("utf-8"),
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): F-C36 an update that did not finish offers the uninstall, which asks, and a no keeps the companion"),
+    # The same promise in a Cancel's refusal of an update left pending.
+    ("hostfu-1209: a Cancel of an unfinished update promises again that Update finishes it",
+     HOSTFU_1209_TICK,
+     b'Update tries the update again, and Uninstall removes the companion";',
+     b'Update again finishes the update, and Uninstall removes it";',
+     HOST_CSPROJ, HOST_DLL, "--catalog-selftest", "dp-catalog-selftest.txt",
+     "catalog install: F-C36 a cancel of an update left pending removes nothing and names Update again"),
+)
+# ---- end hostfu-1209 ----
+
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,
 # before anything is scored, so a self-test that is already red is REFUSED instead of scoring every
 # case on that flag FIRED against the failure that was already there. The hand-kept tuple this

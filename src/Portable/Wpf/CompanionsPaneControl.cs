@@ -328,13 +328,13 @@ namespace DesktopAICompanion.Wpf
                     break;
             }
             // An update that did not finish left the companion installed, with every row of its committed install in the
-            // record, so a removal here would uninstall it unasked (N-audit-1201-F-C36). Its card says that Update again
-            // finishes it and offers the installed card's own Uninstall, which looks at the folder again and asks first;
-            // CatalogTickInstall.Cancel refuses it as well.
+            // record, so a removal here would uninstall it unasked (N-audit-1201-F-C36). Its card says that Update tries it
+            // again (never that it finishes it: N-catalog-pending-update-completion-copy-01) and offers the installed card's own
+            // Uninstall, which looks at the folder again and asks first; CatalogTickInstall.Cancel refuses it as well.
             bool updatePending = unfinished.State == CatalogUnfinishedState.Pending && string.Equals(unfinished.Reason, "update", StringComparison.Ordinal);
             if (updatePending)
             {
-                text = "An update of “" + entryId + "” did not finish. Update again finishes it; Uninstall removes it.";
+                text = "An update of “" + entryId + "” did not finish. Update tries it again; Uninstall removes the companion.";
                 action = "Uninstall";
             }
             sp.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold });

@@ -3505,7 +3505,9 @@ namespace DesktopAICompanion
         /// <summary>Why a cancel removes nothing for an update that did not finish (N-audit-1201-F-C36).</summary>
         internal static string UpdatePendingText(string entry)
         {
-            return "an update of “" + entry + "” did not finish and a cancel never uninstalls a companion; Update again finishes the update, and Uninstall removes it";
+            // N-catalog-pending-update-completion-copy-01 (hostfu-1209): what each action does, with no promise that the next
+            // Update finishes (it can stop again).
+            return "an update of “" + entry + "” did not finish and a cancel never uninstalls a companion; Update tries the update again, and Uninstall removes the companion";
         }
 
         /// <summary>Why a cancel removes nothing for an entry with nothing unfinished (N-audit-1201-F-C36, round 2).</summary>
