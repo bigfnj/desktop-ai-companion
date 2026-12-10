@@ -369,11 +369,11 @@ namespace DesktopAICompanion
             // texts say that a new download checks the library only after its files download and pass validation, in words
             // chosen here. R2: the retry stopped before planning, seen by the plan canary (CatalogTickInstall.PlanSeamForSelfTest,
             // which is told every PlanInstall, reconciling or read-only): one plan for Gamma around the first attempt's own
-            // PlanInstall (the canary's positive control), and at the retry no plan of either mode for Gamma while the status line
-            // does not yet hold the validation answer. The window opens at the retry click and closes when a change handler on
-            // the status line sees that answer; the canary reads only that flag, on whatever thread the plan runs. A plan after
-            // the answer is a rendering or freshness read: printed, not counted (round 3, Codex K's delta review of 86b0aab7).
-            // And nothing asked, the stopped install's files as they were, one request.
+            // PlanInstall (the canary's positive control), and no plan of either mode for Gamma from just before the retry click
+            // until the pane has settled (Settled: no download in flight, the dispatcher drained). The failed Download makes
+            // none before its validation answer or after it, up to its return; the pane draws nothing on that path (round 4,
+            // Codex K's delta review of 84034885). The validation answer on the status line is its own condition. And nothing
+            // asked, the stopped install's files as they were, one request.
             private bool InvalidRetry(StringBuilder sb, TargetAssets transport)
             {
                 byte[] valid = Definition(GammaName, "first attempt");
@@ -414,24 +414,11 @@ namespace DesktopAICompanion
                 int asked = 0;
                 var previousAsk = CompanionsPaneControl.AskSeam;
                 CompanionsPaneControl.AskSeam = delegate (string title, string question) { asked++; return true; };
-                string answered = GammaName + " failed validation: ";
                 var retryPlans = new List<string>();
-                bool answerShown = false;
-                EventHandler onStatus = delegate
-                {
-                    if (status.Text.StartsWith(answered, StringComparison.Ordinal)) lock (retryPlans) answerShown = true;
-                };
-                var statusText = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
                 CatalogTickInstall.PlanSeamForSelfTest = delegate (string planned, bool reconciles)
                 {
-                    if (planned != Gamma) return;
-                    lock (retryPlans)
-                    {
-                        if (!answerShown) plansRetry++;
-                        retryPlans.Add((reconciles ? "reconciling" : "read-only") + (answerShown ? " after" : " before") + " the validation answer");
-                    }
+                    if (planned == Gamma) lock (retryPlans) retryPlans.Add(reconciles ? "reconciling" : "read-only");
                 };
-                statusText.AddValueChanged(status, onStatus);
                 bool pressed, settled;
                 try
                 {
@@ -440,20 +427,23 @@ namespace DesktopAICompanion
                 }
                 finally
                 {
-                    statusText.RemoveValueChanged(status, onStatus);
                     CompanionsPaneControl.AskSeam = previousAsk;
                     CatalogTickInstall.PlanSeamForSelfTest = previousPlanSeam;
                 }
+                string[] plannedAtRetry;
+                lock (retryPlans) plannedAtRetry = retryPlans.ToArray();
+                plansRetry = plannedAtRetry.Length;
                 string retried = status.Text;
-                bool beforePlanning = settled && retried.StartsWith(answered, StringComparison.Ordinal) && asked == 0 &&
+                bool validationAnswered = settled && retried.StartsWith(GammaName + " failed validation: ", StringComparison.Ordinal);
+                bool beforePlanning = validationAnswered && asked == 0 &&
                     recordBefore != "absent" && CompanionProvenance.HashFile(record) == recordBefore && !File.Exists(Main(Gamma)) &&
                     transport.RequestsFor(AssetUrl(Gamma)) == 1 && CatalogTickInstall.HasPending(Gamma, library) && plansFirst == 1 &&
-                    answerShown && plansRetry == 0;
+                    plansRetry == 0;
                 return ok & Check(sb, "hostfu-1209 retry: R2 the Download retried with an asset that is not a companion definition stops at validation and makes no plan: nothing asked or written (" +
                     retried + "; asked " + asked + "; record " + (recordBefore == "absent" ? "absent" : "kept " + (CompanionProvenance.HashFile(record) == recordBefore)) +
                     "; " + transport.RequestsFor(AssetUrl(Gamma)) + " request(s); plans " + plansFirst + " at the first attempt, " + plansRetry +
-                    " before the validation answer at the retry (answer seen " + answerShown + "); retry plans: " +
-                    (retryPlans.Count == 0 ? "none" : string.Join(", ", retryPlans)) + ")", beforePlanning);
+                    " from the retry click until the pane settled: " + (plansRetry == 0 ? "none" : string.Join(", ", plannedAtRetry)) + ")",
+                    beforePlanning);
             }
         }
 

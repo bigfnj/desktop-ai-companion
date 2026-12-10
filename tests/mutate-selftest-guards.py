@@ -43855,8 +43855,8 @@ CASES += (
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "hostfu-1209 retry: R2 "),
     # Round 3 (Codex K's delta review of 86b0aab7): a READ-ONLY plan at the same place, which the round 2 canary did not
-    # count. The canary now hears both modes and counts every plan made before the validation answer. Measured by the
-    # lane runner (runs/r3-m5-readonlya): exactly R2.
+    # count. The canary hears both modes; since round 4 R2 counts every Gamma plan from the retry click until the pane
+    # settled. Measured by the lane runner (runs/r3-m5-readonlya), and at round 4 by the harness (runs/row-r4): exactly R2.
     ("hostfu-1209 r2: the pane makes a read-only plan before it validates the files",
      HOSTFU_1209_PANE,
      b'                if (variant != null)\n'
@@ -43866,6 +43866,18 @@ CASES += (
      b'                if (variant != null)\n'
      b'                {\n'
      b"                    // Every member validated, held to the catalog's pack id, keys and main, and checked as one pack,\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "hostfu-1209 retry: R2 "),
+    # Round 4 (Codex K's delta review of 84034885): a read-only plan inside the failed Download AFTER its validation
+    # answer is on the status line and before it returns. It reads the record and the family like any plan, so R2 counts
+    # it. Measured by the lane runner (runs/r4-m5-afteranswera): exactly R2.
+    ("hostfu-1209 r2: the pane makes a read-only plan after it says the files failed validation",
+     HOSTFU_1209_PANE,
+     b'                        _status.Text = display + " failed validation: " + PaneText.Short(validationError);\n'
+     b'                        return;\n',
+     b'                        _status.Text = display + " failed validation: " + PaneText.Short(validationError);\n'
+     b'                        CatalogTickInstall.PlanInstall(pet, variant, libraryRoot, bundledRoot, false);\n'
+     b'                        return;\n',
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      "hostfu-1209 retry: R2 "),
 )
