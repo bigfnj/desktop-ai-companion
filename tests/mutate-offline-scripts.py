@@ -577,52 +577,54 @@ CASES += tuple(
 )
 
 
+HOST_DETAIL_VERDICT = rb"'^\s*(\[[^\]]*\]\s*)?(?-i:[A-Z][A-Z ]* )?(FAIL|EXC|SKIP):'"
+
 CASES += (
     ("guards-1207: failure details include quoted diagnostic labels (desktop)",
      os.path.join(TESTS, "Invoke-SelfTests.ps1"),
-     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(?-i:[A-Z][A-Z ]* )?(FAIL|EXC|SKIP):')",
-     b'$bad = @($lines | Select-String -Pattern "(FAIL|EXC|SKIP):" -SimpleMatch:$false)',
+     HOST_DETAIL_VERDICT,
+     rb"'(FAIL|EXC|SKIP):'",
      os.path.join(TESTS, "Test-HostSelfTestAssertionFloors.ps1"), "desktop", "HOST_FAILURE_DETAILS_VERDICTS_ONLY"),
     ("guards-1207: failure details include quoted diagnostic labels (pwsh)",
      os.path.join(TESTS, "Invoke-SelfTests.ps1"),
-     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(?-i:[A-Z][A-Z ]* )?(FAIL|EXC|SKIP):')",
-     b'$bad = @($lines | Select-String -Pattern "(FAIL|EXC|SKIP):" -SimpleMatch:$false)',
+     HOST_DETAIL_VERDICT,
+     rb"'(FAIL|EXC|SKIP):'",
      os.path.join(TESTS, "Test-HostSelfTestAssertionFloors.ps1"), "pwsh", "HOST_FAILURE_DETAILS_VERDICTS_ONLY"),
     # Round 2 (cold review F1): without the prefix group, "CACHE EXC:" records drop out of the details.
     ("guards-1207: failure details drop suite-prefixed records (desktop)",
      os.path.join(TESTS, "Invoke-SelfTests.ps1"),
-     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(?-i:[A-Z][A-Z ]* )?(FAIL|EXC|SKIP):')",
-     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(FAIL|EXC|SKIP):')",
+     HOST_DETAIL_VERDICT,
+     rb"'^\s*(\[[^\]]*\]\s*)?(FAIL|EXC|SKIP):'",
      os.path.join(TESTS, "Test-HostSelfTestAssertionFloors.ps1"), "desktop", "HOST_FAILURE_DETAILS_VERDICTS_ONLY"),
     # Round 2: a prefix of any case lets a sentence that quotes FAIL: in as a record.
     ("guards-1207: failure details take a lower-case sentence quoting FAIL: (desktop)",
      os.path.join(TESTS, "Invoke-SelfTests.ps1"),
-     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(?-i:[A-Z][A-Z ]* )?(FAIL|EXC|SKIP):')",
-     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?([A-Z][A-Z ]* )?(FAIL|EXC|SKIP):')",
+     HOST_DETAIL_VERDICT,
+     rb"'^\s*(\[[^\]]*\]\s*)?([A-Z][A-Z ]* )?(FAIL|EXC|SKIP):'",
      os.path.join(TESTS, "Test-HostSelfTestAssertionFloors.ps1"), "desktop", "HOST_FAILURE_DETAILS_VERDICTS_ONLY"),
     # Round 2 (cold review F1): without the prefix group, "CACHE EXC:" records drop out of the details.
     ("guards-1207: failure details drop suite-prefixed records (pwsh)",
      os.path.join(TESTS, "Invoke-SelfTests.ps1"),
-     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(?-i:[A-Z][A-Z ]* )?(FAIL|EXC|SKIP):')",
-     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(FAIL|EXC|SKIP):')",
+     HOST_DETAIL_VERDICT,
+     rb"'^\s*(\[[^\]]*\]\s*)?(FAIL|EXC|SKIP):'",
      os.path.join(TESTS, "Test-HostSelfTestAssertionFloors.ps1"), "pwsh", "HOST_FAILURE_DETAILS_VERDICTS_ONLY"),
     # Round 2: a prefix of any case lets a sentence that quotes FAIL: in as a record.
     ("guards-1207: failure details take a lower-case sentence quoting FAIL: (pwsh)",
      os.path.join(TESTS, "Invoke-SelfTests.ps1"),
-     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(?-i:[A-Z][A-Z ]* )?(FAIL|EXC|SKIP):')",
-     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?([A-Z][A-Z ]* )?(FAIL|EXC|SKIP):')",
+     HOST_DETAIL_VERDICT,
+     rb"'^\s*(\[[^\]]*\]\s*)?([A-Z][A-Z ]* )?(FAIL|EXC|SKIP):'",
      os.path.join(TESTS, "Test-HostSelfTestAssertionFloors.ps1"), "pwsh", "HOST_FAILURE_DETAILS_VERDICTS_ONLY"),
     # Round 3 (Codex G, sealed read of 703dd692): a prefix list naming only two suites drops the other five.
     ("guards-1207: failure details know only two suite prefixes (desktop)",
      os.path.join(TESTS, "Invoke-SelfTests.ps1"),
-     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(?-i:[A-Z][A-Z ]* )?(FAIL|EXC|SKIP):')",
-     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(?-i:(?:CACHE|IMPORT CLEANUP) )?(FAIL|EXC|SKIP):')",
+     HOST_DETAIL_VERDICT,
+     rb"'^\s*(\[[^\]]*\]\s*)?(?-i:(?:CACHE|IMPORT CLEANUP) )?(FAIL|EXC|SKIP):'",
      os.path.join(TESTS, "Test-HostSelfTestAssertionFloors.ps1"), "desktop", "HOST_FAILURE_DETAILS_VERDICTS_ONLY"),
     # Round 3 (Codex G, sealed read of 703dd692): a prefix list naming only two suites drops the other five.
     ("guards-1207: failure details know only two suite prefixes (pwsh)",
      os.path.join(TESTS, "Invoke-SelfTests.ps1"),
-     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(?-i:[A-Z][A-Z ]* )?(FAIL|EXC|SKIP):')",
-     rb"$bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(?-i:(?:CACHE|IMPORT CLEANUP) )?(FAIL|EXC|SKIP):')",
+     HOST_DETAIL_VERDICT,
+     rb"'^\s*(\[[^\]]*\]\s*)?(?-i:(?:CACHE|IMPORT CLEANUP) )?(FAIL|EXC|SKIP):'",
      os.path.join(TESTS, "Test-HostSelfTestAssertionFloors.ps1"), "pwsh", "HOST_FAILURE_DETAILS_VERDICTS_ONLY"),
 )
 
@@ -671,6 +673,18 @@ CASES += (
      b"$resolvedWixToolRoot = if ($WixToolRoot -eq '') {\n",
      os.path.join(TESTS, "Test-InstallerPathSafety.ps1"), "pwsh",
      "WIX_BLANK_ROOT_DEFAULTS:"),
+)
+
+
+CASES += tuple(
+    ("harnfu: failure details omit %s (%s)" % (description, edition),
+     os.path.join(TESTS, "Invoke-SelfTests.ps1"), rule, b"",
+     os.path.join(TESTS, "Test-HostSelfTestAssertionFloors.ps1"), edition, expected)
+    for description, rule, expected in (
+        ("the parenthesized exception", rb"'^\s*(?-i:EXC) \([^()]+\):'", "HOST_FAILURE_DETAILS_SECTION_EXCEPTION"),
+        ("the bracketed failure", rb"'^\s*(?-i:\[FAIL\])\s+\S'", "HOST_FAILURE_DETAILS_BRACKETED_FAIL"),
+    )
+    for edition in ("desktop", "pwsh")
 )
 
 

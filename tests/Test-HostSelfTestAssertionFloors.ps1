@@ -50,13 +50,21 @@ $genuine = @(foreach ($prefix in '', '    ', '  [sample] ') {
     # Every suite prefix the sources print (FortuneProvider, FortuneFileImporter, SmartFortunes, RemoteCatalog).
     'CUSTOM EXC: IOException: boom', 'CUSTOM CLEANUP EXC: in use', 'IMPORT EXC: IOException: boom',
     'CLEANUP EXC: in use', 'ONLINE EXC: WebException: timed out')
+$sectionException = 'EXC (module settings safety): IOException: fixture failure'
+$securityFailure = '[FAIL] security fixture'
+$genuine += $sectionException, $securityFailure
 $lines = @('NOTE: an earlier run said FAIL: example', '  [sample] NOTE: quoting EXC: sample',
-    'the log said FAIL: quoted') +
+    'the log said FAIL: quoted', 'NOTE: EXC (module settings safety): example',
+    '[PASS] a message quoting [FAIL] security fixture', 'the log said [FAIL] security fixture',
+    'exc (module settings safety): lower-case example', '[fail] lower-case example',
+    'EXC (missing colon) is text', '[FAIL]') +
     $genuine + @('PASS: a literal SKIP: is data')
 . ([scriptblock]::Create($selection.Extent.Text))
 $detailLines = @($bad | ForEach-Object { $_.Line })
+if ($detailLines -cnotcontains $sectionException) { throw 'HOST_FAILURE_DETAILS_SECTION_EXCEPTION' }
+if ($detailLines -cnotcontains $securityFailure) { throw 'HOST_FAILURE_DETAILS_BRACKETED_FAIL' }
 if (($detailLines -join '|') -cne ($genuine -join '|')) { throw 'HOST_FAILURE_DETAILS_VERDICTS_ONLY' }
-$checks++
+$checks += 3
 
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('host-marker-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($scratch)

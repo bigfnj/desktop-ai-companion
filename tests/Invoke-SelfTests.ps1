@@ -418,7 +418,12 @@ try {
                 # A record starts the line, after an optional [suite] tag and an optional upper-case
                 # suite prefix ("CACHE EXC:", "IMPORT CLEANUP EXC:"; FortuneEngineProbe.IsSubReportFailure
                 # counts those as failures). A NOTE or a sentence that quotes FAIL: is not a record.
-                $bad = @($lines | Select-String -Pattern '^\s*(\[[^\]]*\]\s*)?(?-i:[A-Z][A-Z ]* )?(FAIL|EXC|SKIP):')
+                # ModuleHost also writes "EXC (section): ...", and SecuritySelfTest writes "[FAIL] name".
+                $bad = @($lines | Select-String -Pattern @(
+                    '^\s*(\[[^\]]*\]\s*)?(?-i:[A-Z][A-Z ]* )?(FAIL|EXC|SKIP):'
+                    '^\s*(?-i:EXC) \([^()]+\):'
+                    '^\s*(?-i:\[FAIL\])\s+\S'
+                ))
                 if ($bad.Count -gt 0) {
                     Write-Host ("        ---- {0} failing line(s) ----" -f $bad.Count)
                     foreach ($line in ($bad | Select-Object -First 25)) {
