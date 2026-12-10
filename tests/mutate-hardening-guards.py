@@ -9508,6 +9508,11 @@ CASES += (
     ("soak-1209: the driver asks the churn process for two settled samples",
      RESOURCE_SOAK, b"[string]$minimumSettledSamples\n", b"[string]2\n",
      "the driver sends its own four-sample floor to the churn process it starts"),
+    ("soak-1209: the driver resets its own floor to two immediately before it sends it",
+     RESOURCE_SOAK, b"    $startInfo.EnvironmentVariables['DESKTOPPET_RESOURCE_CHURN_MIN_SETTLED_SAMPLES'] =",
+     b"    $minimumSettledSamples = 2\n"
+     b"    $startInfo.EnvironmentVariables['DESKTOPPET_RESOURCE_CHURN_MIN_SETTLED_SAMPLES'] =",
+     "the driver sends its own four-sample floor to the churn process it starts"),
     ("soak-1209: the host reads a different sample-floor variable and uses its fallback",
      PROGRAM, b'"DESKTOPPET_RESOURCE_CHURN_MIN_SETTLED_SAMPLES",', b'"DESKTOPPET_UNUSED_MIN_SETTLED_SAMPLES",',
      "the host reads the requested sample floor and reports the configured value"),
@@ -9519,13 +9524,13 @@ CASES += (
      PROGRAM, b"if (elapsedMilliseconds >= configuration.MaximumDurationMilliseconds)",
      b"if (settledSeries.Count >= configuration.MinimumSettledSamples && elapsedMilliseconds >= configuration.MaximumDurationMilliseconds)",
      "the child fails at its duration ceiling before scheduling another cycle"),
-    ("soak-1209: the driver grades its sample count against the child's echoed floor",
+    ("soak-1209: the driver accepts two measured samples even when it requested four",
      RESOURCE_SOAK, b"if ($settled.Count -lt $minimumSettledSamples) {",
-     b"if ($settled.Count -lt [int]$churn.minimumSettledSamples) {",
+     b"if ($settled.Count -lt 2) {",
      "the driver rejects a short actual sample series against its own floor before grading growth"),
-    ("soak-1209: the driver assumes one interval per adjacent pair without counting the interval series",
-     RESOURCE_SOAK, b"$observedIntervals = $intervalSeries.Count", b"$observedIntervals = $settled.Count - 1",
-     "the driver counts actual adjacent intervals and rejects a short series before taking its median"),
+    ("soak-1209: the driver grants one interval of growth for every settled sample",
+     RESOURCE_SOAK, b"$bound = $perInterval * $observedIntervals", b"$bound = $perInterval * $settled.Count",
+     "the driver bounds each counter by its rate times the measured adjacent intervals before reporting their medians"),
 )
 
 

@@ -84,10 +84,10 @@ To cut a release:
    matters is **`SettledGrowth`**, not `Growth`: `Handles`/`GdiObjects`/`UserObjects` measured after a
    forced `GC` → `WaitForPendingFinalizers` → `GC`, compared between the first post-warm-up sample
    and the last. The bound is 16 each PER SETTLED INTERVAL (the cycles between two settled samples, 40 by
-   default), multiplied by the number of intervals the run observed (`runtime-resource-soak.ps1` lines
-   434-454), so the 1.15.0 run's cycles 40 to 120 were held to 32 each, not 16; quote the bound the run
-   applied, not the default. `PrivateBytes` is still judged on the raw samples: `Growth.PrivateBytes` over the
-   whole sampling window, at most 64 MiB (67,108,864 bytes; the check fails only above it, `runtime-resource-soak.ps1` line 505).
+   default), multiplied by the number of intervals the run observed (`Get-SettledResourceResult` in
+   `runtime-resource-soak.ps1`, lines 232 and 252-266), so the 1.15.0 run's cycles 40 to 120 were held to 32 each, not 16;
+   quote the bound the run applied, not the default. `PrivateBytes` is still judged on the raw samples: `Growth.PrivateBytes` over the
+   whole sampling window, at most 64 MiB (67,108,864 bytes; the check fails only above it, `runtime-resource-soak.ps1` line 499).
 
    Record `SettledGrowth` for handles, GDI and USER objects, and `Growth.PrivateBytes` for the sampling window,
    in the release notes; never the raw `Growth` of the three counters. The raw `Growth` numbers are a

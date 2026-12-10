@@ -1276,7 +1276,7 @@ namespace DesktopAICompanion
                         $"The resource churn reached its {configuration.MaximumDurationMilliseconds} ms ceiling at " +
                         $"{elapsedMilliseconds} ms (minimum {configuration.MinimumDurationMilliseconds} ms), with " +
                         $"{cycles} cycles (minimum {configuration.Cycles}) and {settledSeries.Count} settled samples " +
-                        $"(minimum {configuration.MinimumSettledSamples})."));
+                        $"(minimum {configuration.MinimumSettledSamples}). Increase -CompletionGraceSeconds when running runtime-resource-soak.ps1."));
                     return;
                 }
                 // Keep the same 40-cycle interval after warm-up when the driver asks for more samples.

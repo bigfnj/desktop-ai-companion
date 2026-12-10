@@ -7476,11 +7476,26 @@ $soakAst = [Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $repoRoot 'tests\runtime-resource-soak.ps1'), [ref]$null, [ref]$soakParseErrors)
 $soakDriverTry = @($soakAst.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] })
 $soakMain = @($soakDriverTry | ForEach-Object { $_.Body.Statements } | ForEach-Object { $_.Extent.Text -replace '\s+', ' ' })
-$soakFloor = @($soakAst.EndBlock.Statements | Where-Object { ($_.Extent.Text -replace '\s+', ' ') -ceq '$minimumSettledSamples = 4' })
+# Count assignments inside the launch try as well as at the script's top level. A function's
+# local floor is independent, but an explicitly script-scoped assignment changes the driver floor.
+$soakFloor = @($soakAst.FindAll({
+    param($node)
+    if ($node -isnot [Management.Automation.Language.AssignmentStatementAst]) { return $false }
+    $target = $node.Left
+    while ($target -is [Management.Automation.Language.ConvertExpressionAst]) { $target = $target.Child }
+    if ($target -isnot [Management.Automation.Language.VariableExpressionAst]) { return $false }
+    if ($target.VariablePath.UserPath -eq 'script:minimumSettledSamples') { return $true }
+    if ($target.VariablePath.UserPath -notin 'minimumSettledSamples', 'local:minimumSettledSamples', 'private:minimumSettledSamples') { return $false }
+    for ($owner = $node.Parent; $null -ne $owner; $owner = $owner.Parent) {
+        if ($owner -is [Management.Automation.Language.FunctionDefinitionAst]) { return $false }
+    }
+    return $true
+}, $true))
 $soakArgsAt = [Array]::IndexOf($soakMain, '$startInfo.Arguments = ''--resource-churn-selftest''')
 $soakSendAt = [Array]::IndexOf($soakMain, '$startInfo.EnvironmentVariables[''DESKTOPPET_RESOURCE_CHURN_MIN_SETTLED_SAMPLES''] = [string]$minimumSettledSamples')
 $soakInstallAt = [Array]::IndexOf($soakMain, '$process.StartInfo = $startInfo')
 Assert-True ($soakParseErrors.Count -eq 0 -and $soakDriverTry.Count -eq 1 -and $soakFloor.Count -eq 1 -and
+    $soakAst.EndBlock.Statements -contains $soakFloor[0] -and ($soakFloor[0].Extent.Text -replace '\s+', ' ') -ceq '$minimumSettledSamples = 4' -and
     $soakFloor[0].Extent.EndOffset -lt $soakDriverTry[0].Extent.StartOffset -and
     $soakArgsAt -ge 0 -and $soakSendAt -gt $soakArgsAt -and $soakInstallAt -gt $soakSendAt -and
     $soakInstallAt + 1 -lt $soakMain.Count -and $soakMain[$soakInstallAt + 1] -cmatch '^if \(-not \$process\.Start\(\)\) \{') (
@@ -7516,13 +7531,16 @@ Assert-True ($soakReducerCall.Count -eq 1 -and $soakSamplesAt -ge 0 -and $soakFi
 $soakIntervalsAt = [Array]::IndexOf($soakReducer, '$observedIntervals = $intervalSeries.Count')
 $soakMeasurePairs = '^\$intervalSeries = @\(for \(\$i = 1; \$i -lt \$settled\.Count; \$i\+\+\) \{ ' +
     '\$previous = \$settled\[\$i - 1\] \$current = \$settled\[\$i\]'
-$soakIntervalGuard = '^if \(\$observedIntervals -lt \(\$minimumSettledSamples - 1\) -or ' +
-    '\$observedIntervals -ne \(\$settled\.Count - 1\)\) \{ throw\b'
-$soakMedian = @($soakReducer -cmatch '^\$medianOf = \{')
-Assert-True ($soakIntervalsAt -gt 0 -and $soakIntervalsAt + 1 -lt $soakReducer.Count -and
-    $soakReducer[$soakIntervalsAt - 1] -cmatch $soakMeasurePairs -and $soakReducer[$soakIntervalsAt + 1] -cmatch $soakIntervalGuard -and
-    $soakMedian.Count -eq 1 -and [Array]::IndexOf($soakReducer, $soakMedian[0]) -gt $soakIntervalsAt + 1) (
-    'resource soak: the driver counts actual adjacent intervals and rejects a short series before taking its median')
+$soakRateGuard = '^foreach \(\$counter in @\(''GdiObjects'', ''UserObjects'', ''Handles''\)\) \{ ' +
+    '\$perInterval = switch \(\$counter\) \{ ''GdiObjects'' \{ \$MaximumGdiGrowth \} ''UserObjects'' \{ \$MaximumUserGrowth \} ''Handles'' \{ \$MaximumHandleGrowth \} \} ' +
+    '\$bound = \$perInterval \* \$observedIntervals \$value = \$settledGrowth\.\$counter if \(\$value -gt \$bound\) \{ throw\b'
+$soakMedianFields = @('GdiObjects', 'UserObjects', 'Handles' | Where-Object {
+    $soakReducer.Count -gt 0 -and $soakReducer[-1].Contains(('Median{0} = (& $medianOf @($intervalSeries | ForEach-Object {{ $_.{0} }}))' -f $_))
+})
+Assert-True ($soakIntervalsAt -gt 0 -and $soakIntervalsAt + 2 -lt $soakReducer.Count -and
+    $soakReducer[$soakIntervalsAt - 1] -cmatch $soakMeasurePairs -and $soakReducer[$soakIntervalsAt + 1] -cmatch $soakRateGuard -and
+    $soakReducer[$soakIntervalsAt + 2] -cmatch '^\$medianOf = \{' -and $soakMedianFields.Count -eq 3) (
+    'resource soak: the driver bounds each counter by its rate times the measured adjacent intervals before reporting their medians')
 
 # N-bd-codex-converter-1-03: the ShimejiConvert suite floor EQUALS the suites the selftest runs: RunAll's registrations
 # plus each suite Program.SelfTest calls and counts after them (the CLI round-trip suite, the only permanent killer of

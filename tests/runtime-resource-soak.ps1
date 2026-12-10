@@ -44,11 +44,10 @@ param(
     [string]$ExecutablePath,
     [ValidateRange(1, 30)][int]$EnabledStartupDeadlineSeconds = 10,
     [ValidateRange(1, 120)][int]$StabilizationSeconds = 10,
-    # Any value here is valid: the growth bounds below scale with the number of settled intervals a
-    # run produces, so a longer run is a longer OBSERVATION rather than a stricter test. That was not
-    # true before 2026-09-27 and is the reason this comment exists.
+    # Growth allowances scale with measured intervals. A short duration and grace can leave
+    # too little time for four settled samples; raise -CompletionGraceSeconds in that case.
     [ValidateRange(10, 600)][int]$DurationSeconds = 30,
-    [ValidateRange(10, 300)][int]$CompletionGraceSeconds = 60,
+    [ValidateRange(10, 300)][int]$CompletionGraceSeconds = 105,
     [ValidateRange(250, 10000)][int]$SampleIntervalMilliseconds = 1000,
     [ValidateRange(0, 1000)][int]$MaximumHandleGrowth = 16,
     [ValidateRange(0, 1000)][int]$MaximumGdiGrowth = 16,
@@ -76,7 +75,8 @@ $churnCycles = [Math]::Max(
     12,
     [Math]::Min(100, [Math]::Ceiling($DurationSeconds / 2)))
 $churnMinimumDurationMilliseconds = $churnTargetSeconds * 1000
-# The ceiling on the child's self-extension. The churn keeps cycling past its minimum duration until
+# Defaults give the child a 120 s ceiling and the driver a 135 s deadline after stabilization.
+# The churn keeps cycling past its minimum duration until
 # it has published the requested settled samples (RuntimeResourceChurn.CycleTimer_Tick), so this has
 # to sit INSIDE the completion deadline below -- otherwise a slow box would trade a specific failure
 # for the generic "did not publish its completion marker", which is the less useful of the two.
@@ -230,10 +230,25 @@ function Get-SettledResourceResult {
         }
     })
     $observedIntervals = $intervalSeries.Count
-    if ($observedIntervals -lt ($minimumSettledSamples - 1) -or $observedIntervals -ne ($settled.Count - 1)) {
-        throw "The driver measured $observedIntervals settled intervals from $($settled.Count) samples."
-    }
 
+    # THE BOUND IS A RATE, NOT A TOTAL, AND THAT IS A CORRECTION.
+    #
+    # These bounds used to be compared, as absolute counts, against growth measured from the first
+    # settled sample to the last. Growth accumulates with cycle count, so the pass mark was set by
+    # -DurationSeconds rather than by the code: a long enough run failed ANY build. Measured
+    # 2026-09-25 -- v1.2.4, the SHIPPED release, passes a 180-second run once and fails the next at
+    # +95, while the same build passes the documented 30-second default every time. That cost most of
+    # an afternoon: a phantom regression was bisected across single samples and a good fix was
+    # briefly reverted before the released build disproved it.
+    #
+    # The defaults are calibrated for ONE 40-cycle settled interval. The driver requires at least
+    # three intervals (four samples). Scaling by the number of intervals actually observed keeps exactly
+    # that tolerance -- the same permitted growth per interval -- while making every duration
+    # comparable instead of quietly stricter. A leak faster than the calibrated rate still fails at
+    # any length, which is the property worth having.
+    #
+    # Its sibling tests\module-window-soak.ps1 avoids this by comparing the LAST segment against the
+    # previous one rather than against a cold start. Same idea, arrived at independently.
     foreach ($counter in @('GdiObjects', 'UserObjects', 'Handles')) {
         $perInterval = switch ($counter) {
             'GdiObjects'  { $MaximumGdiGrowth }
@@ -250,6 +265,20 @@ function Get-SettledResourceResult {
         }
     }
 
+    # n>1, PUBLISHED BESIDE THE NUMBER.
+    #
+    # A single settled delta from this harness is weak evidence in BOTH directions. Across identical
+    # configurations on one unchanged build the handle figure came out +82, -39, -19, +95, -18, -32
+    # and +1, while GDI and USER over those same runs sat at 0, 0, -6 and 2. Handles do not settle
+    # the way the other two do, even after the forced GC + WaitForPendingFinalizers + GC that BUG-004
+    # documents as the answer to exactly this. That asymmetry is how an afternoon went into bisecting
+    # a handle regression that did not exist -- and it equally means a slow real leak can hide inside
+    # the noise for several runs.
+    #
+    # The BOUND is deliberately left alone. Changing a pass criterion on a metric this noisy, without
+    # data to set the new one, is the shape of the mistake this text exists to describe. What changes
+    # is that the headline delta is no longer reported alone: the per-interval series ships with it,
+    # so a reader can see the spread the single number came out of.
     $medianOf = {
         param([int[]]$values)
         $sorted = @($values | Sort-Object)
@@ -461,7 +490,7 @@ try {
     if ($churn.extendedForSettledSamples) {
         Write-Host ("  note: the churn extended past its $churnMinimumDurationMilliseconds ms minimum " +
                     "to reach $(@($churn.settledSeries).Count) settled sample(s), finishing at " +
-                    "$([long]$churn.elapsedMilliseconds) ms.")
+                    "$([long]$churn.elapsedMilliseconds) ms against a $([long]$churn.maximumDurationMilliseconds) ms ceiling.")
     }
     $settledResult = Get-SettledResourceResult -churn $churn -minimumSettledSamples $minimumSettledSamples `
         -MaximumGdiGrowth $MaximumGdiGrowth -MaximumUserGrowth $MaximumUserGrowth -MaximumHandleGrowth $MaximumHandleGrowth
