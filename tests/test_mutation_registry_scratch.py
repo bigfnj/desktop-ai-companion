@@ -142,7 +142,7 @@ class MutationRegistryScratchTests(unittest.TestCase):
         except FileNotFoundError:
             pass
 
-    def test_sweep_removes_only_the_owned_empty_key(self):
+    def private_fixture(self):
         import winreg
 
         software = winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Software", 0, winreg.KEY_READ | winreg.KEY_CREATE_SUB_KEY)
@@ -151,6 +151,23 @@ class MutationRegistryScratchTests(unittest.TestCase):
         self.assertEqual(self.create(software, fixture_name), 1)
         fixture = winreg.OpenKey(software, fixture_name, 0, winreg.KEY_ALL_ACCESS)
         self.addCleanup(fixture.Close)
+        return fixture
+
+    def recreate_after_commit(self, transaction, fixture, name, key_class=None):
+        commit = transaction.commit
+
+        def commit_then_replace(handle):
+            committed = commit(handle)
+            if committed:
+                self.assertEqual(self.create(fixture, name, key_class), 1)
+            return committed
+
+        return patch.object(transaction, "commit", side_effect=commit_then_replace)
+
+    def test_sweep_removes_only_the_owned_empty_key(self):
+        import winreg
+
+        fixture = self.private_fixture()
         token = uuid.uuid4().hex
         records = []
 
@@ -218,17 +235,9 @@ class MutationRegistryScratchTests(unittest.TestCase):
         reused = name()
         self.assertEqual(self.create(fixture, reused, token), 1)
         transaction = scratch.RegistryTransactions()
-        commit = transaction.commit
-
-        def commit_then_replace(handle):
-            committed = commit(handle)
-            if committed:
-                self.assertEqual(self.create(fixture, reused), 1)
-            return committed
-
-        with patch.object(transaction, "commit", side_effect=commit_then_replace):
+        with self.recreate_after_commit(transaction, fixture, reused):
             result = transaction.sweep_one(fixture, reused, token)
-        self.assertEqual(result, "owned deletion committed, name present at readback; occupant left untouched")
+        self.assertEqual(result, "owned deletion committed, different key class at readback; occupant left untouched")
         with winreg.OpenKey(fixture, reused) as new_owner:
             self.assertEqual(winreg.QueryInfoKey(new_owner)[:2], (0, 0))
 
@@ -237,3 +246,19 @@ class MutationRegistryScratchTests(unittest.TestCase):
         with patch.object(winreg, "OpenKey", side_effect=PermissionError("fixture access refused")):
             with self.assertRaisesRegex(OSError, "deletion committed, could not verify absence at readback"):
                 transaction.sweep_one(fixture, unreadable, token)
+
+    def test_same_token_at_readback_fails_cleanup_and_keeps_the_replacement(self):
+        import winreg
+
+        fixture = self.private_fixture()
+        token = uuid.uuid4().hex
+        name = "DesktopAICompanion-SelfTest-" + uuid.uuid4().hex
+        self.assertEqual(self.create(fixture, name, token), 1)
+        transaction = scratch.RegistryTransactions()
+        with self.recreate_after_commit(transaction, fixture, name, token), self.assertRaises(OSError) as caught:
+            transaction.sweep_one(fixture, name, token)
+        reason = ("deletion committed, a key with the child's token is present at readback; "
+                  "removal could not be confirmed, occupant left untouched")
+        self.assertEqual(str(caught.exception), reason)
+        with winreg.OpenKey(fixture, name) as replacement:
+            self.assertEqual(winreg.QueryInfoKey(replacement)[:2], (0, 0))

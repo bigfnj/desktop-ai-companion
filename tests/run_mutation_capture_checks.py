@@ -1,9 +1,11 @@
 r"""Run mutation-infrastructure checks with checkout-local TEMP.
 
 python -X utf8 tests/run_mutation_capture_checks.py
-Most inputs are synthetic. On Windows the registry fixture creates and removes its own fresh
-HKCU\Software\DesktopAICompanion-MutationFixture-<guid> tree. The account needs permission to
-create scratch keys there. No product build, mutation run, or live client input is performed.
+Most inputs are synthetic. On Windows the registry cleanup test creates its own
+HKCU\Software\DesktopAICompanion-MutationFixture-<guid> tree. It requires permission to
+create that tree and to read and delete its keys. It also requires working Windows registry
+transactions to open and delete a key and commit the deletion. No product build, mutation
+run, or live client input is performed.
 """
 
 import argparse

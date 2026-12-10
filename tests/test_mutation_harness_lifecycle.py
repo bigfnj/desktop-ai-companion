@@ -665,6 +665,25 @@ class GuardHarnessLifecycleTests(unittest.TestCase):
                     self.assertIn(str(journal), str(caught.exception))
                     self.assertEqual(journal.read_bytes(), b"")
 
+    def test_guarded_child_without_registry_attempt_stops_main_with_exit_two(self):
+        harness = self.harness
+        flag = "--preferences-selection-selftest"
+        child = subprocess.CompletedProcess([harness.EXE, flag], 17)
+
+        def score(_):
+            harness.selftest(flag, "dp-preferences-selection.txt")
+            self.fail("a guarded child without a registry attempt was scored")
+
+        with tempfile.TemporaryDirectory(dir=TESTS) as folder, self.synthetic_main(folder, score) as output, \
+                patch.object(harness.mutation_process, "run_bytes", return_value=child) as launch:
+            self.assertEqual(harness.main(), 2)
+            env = launch.call_args.kwargs["env"]
+            token = env[harness.mutation_registry_scratch.TOKEN_VARIABLE]
+            journal = Path(env["TEMP"]) / ("mutation-registry-" + token + ".txt")
+            self.assertEqual(journal.read_bytes(), b"")
+            self.assertIn(f"STOPPED: MUTATION_REGISTRY_NO_ATTEMPT: child exit 17; "
+                          f"no registry creation attempt recorded in {journal}", output.getvalue().splitlines())
+
     def test_guards_coretests_uses_private_temp_and_data(self):
         harness = self.harness
         with tempfile.TemporaryDirectory(prefix="guard-core-", dir=TESTS) as folder:

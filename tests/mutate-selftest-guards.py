@@ -45556,6 +45556,9 @@ def main():
         code = score(plan, allow_real_input=True) if args.allow_real_input else score(plan)
         keep = code != 0
         return code
+    except mutation_registry_scratch.RegistryScratchError as error:
+        print("STOPPED: " + str(error))
+        return 2
     finally:
         finish_run_directory(RUN_TEMP, keep, "markers")
         if RUN_DATA is not None:

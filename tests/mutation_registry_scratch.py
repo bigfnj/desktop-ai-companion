@@ -14,6 +14,10 @@ TOKEN_VARIABLE = "DESKTOP_AI_COMPANION_MUTATION_REGISTRY_TOKEN"
 _PARENT = re.compile(r"Software\\(DesktopAICompanion-SelfTest-[a-f0-9]{32})", re.IGNORECASE | re.ASCII)
 
 
+class RegistryScratchError(RuntimeError):
+    """The mutation harness could not verify the guarded child's registry activity."""
+
+
 def _receipts(lines):
     states = {}
     spellings = {}
@@ -68,6 +72,16 @@ class RegistryTransactions:
                                     word, word, handle, pointer)
         self.close_key = _win_function(registry, "RegCloseKey", wintypes.LONG, handle)
 
+    def _key_info(self, key):
+        key_class = ctypes.create_unicode_buffer(256)
+        length = wintypes.DWORD(len(key_class))
+        children, values = wintypes.DWORD(), wintypes.DWORD()
+        status = self.query(key, key_class, ctypes.byref(length), None, ctypes.byref(children),
+                            None, None, ctypes.byref(values), None, None, None, None)
+        if status:
+            raise ctypes.WinError(status)
+        return key_class.value, children.value, values.value
+
     def sweep_one(self, software, name, token):
         import winreg
 
@@ -83,17 +97,11 @@ class RegistryTransactions:
             if status:
                 raise ctypes.WinError(status)
             try:
-                key_class = ctypes.create_unicode_buffer(256)
-                length = wintypes.DWORD(len(key_class))
-                children, values = wintypes.DWORD(), wintypes.DWORD()
-                status = self.query(key, key_class, ctypes.byref(length), None, ctypes.byref(children),
-                                    None, None, ctypes.byref(values), None, None, None, None)
-                if status:
-                    raise ctypes.WinError(status)
-                if key_class.value != token:
+                key_class, children, values = self._key_info(key)
+                if key_class != token:
                     return "retained, different owner"
-                if children.value or values.value:
-                    return "retained, nonempty (%d subkeys, %d values)" % (children.value, values.value)
+                if children or values:
+                    return "retained, nonempty (%d subkeys, %d values)" % (children, values)
                 status = self.delete(int(software), name, 0, 0, transaction, None)
                 if status:
                     raise ctypes.WinError(status)
@@ -102,12 +110,18 @@ class RegistryTransactions:
             if not self.commit(transaction):
                 raise ctypes.WinError(ctypes.get_last_error())
             try:
-                with winreg.OpenKey(software, name, 0, winreg.KEY_QUERY_VALUE):
-                    return "owned deletion committed, name present at readback; occupant left untouched"
-            except FileNotFoundError:
-                return "removed owned empty key"
+                try:
+                    readback = winreg.OpenKey(software, name, 0, winreg.KEY_QUERY_VALUE)
+                except FileNotFoundError:
+                    return "removed owned empty key"
+                with readback:
+                    readback_class, _, _ = self._key_info(int(readback))
             except OSError as error:
                 raise OSError("owned deletion committed, could not verify absence at readback: " + str(error)) from error
+            if readback_class == token:
+                raise OSError("deletion committed, a key with the child's token is present at readback; "
+                              "removal could not be confirmed, occupant left untouched")
+            return "owned deletion committed, different key class at readback; occupant left untouched"
         finally:
             # Closing the last handle rolls back any uncommitted transaction.
             self.close(transaction)
@@ -140,7 +154,7 @@ def _sweep_receipts(software, token, receipts, pending):
                 failures.append(name + ": " + str(error))
         print("registry scratch %s: %s" % (name, disposition), flush=True)
     if failures:
-        raise RuntimeError("mutation registry scratch cleanup incomplete: " + "; ".join(failures))
+        raise RegistryScratchError("mutation registry scratch cleanup incomplete: " + "; ".join(failures))
 
 
 def run_with_registry_scratch(launch, command, *, env, **options):
@@ -170,7 +184,7 @@ def run_with_registry_scratch(launch, command, *, env, **options):
         raise
     lines = journal.read_text(encoding="ascii").splitlines()
     if not any(line.startswith("attempt ") for line in lines):
-        raise RuntimeError(f"MUTATION_REGISTRY_NO_ATTEMPT: child exit {result.returncode}; "
-                           f"no registry creation attempt recorded in {journal}")
+        raise RegistryScratchError(f"MUTATION_REGISTRY_NO_ATTEMPT: child exit {result.returncode}; "
+                                   f"no registry creation attempt recorded in {journal}")
     sweep_registry_scratch(None, token, lines)
     return result
