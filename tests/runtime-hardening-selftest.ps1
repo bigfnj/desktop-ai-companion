@@ -10593,9 +10593,31 @@ $preferencesProgram = Remove-LineComments $programSource
 $preferencesDispatch = [regex]::Match($preferencesProgram,
     'if\s*\(args\s*!=\s*null\s*&&\s*Array\.IndexOf\(args,\s*WpfOptionsSelfTest\.PreferencesSelectionFlag\)\s*>=\s*0\)\s*\{\s*Environment\.Exit\(WpfOptionsSelfTest\.RunPreferencesSelection\(\)\s*\?\s*0\s*:\s*1\);\s*return;\s*\}')
 $firstUi = $preferencesProgram.IndexOf('Application.SetHighDpiMode(')
-$fullOptionsTest = Remove-LineComments (Get-Content -LiteralPath (Join-Path $repoRoot 'src\dotNet\WpfOptionsSelfTest.cs') -Raw)
+$stockCases = Get-MethodBody $wpfRunCode 'private static bool RunCases(StringBuilder sb, string startupRunKey)'
+$stockPreferencesCalls = [regex]::Matches($stockCases,
+    '(?m)^[ \t]*ok\s*&=\s*PreferencesSelectionChecks\(sb,\s*startupRunKey\);')
+$stockGradesPreferences = $false
+if ($stockPreferencesCalls.Count -eq 1) {
+    $call = $stockPreferencesCalls[0]
+    $beforeCall = $stockCases.Substring(0, $call.Index)
+    $afterCall = $stockCases.Substring($call.Index + $call.Length)
+    # As for the other nested selectors, the call must be a direct statement in the stock try block.
+    $depth = [regex]::Matches($beforeCall, '\{').Count - [regex]::Matches($beforeCall, '\}').Count
+    # A return from a fixture callback or local function cannot exit RunCases. Skip its full body,
+    # balancing nested braces in the already tokenized code. Keep ordinary control blocks visible.
+    $nestedCallable = '(?x)
+        (?: \bdelegate\s*(?:\([^(){};]*\))? | =>
+          | \b[\w.<>?,\[\]]+\s+(?!(?:if|for|foreach|while|switch|using|lock|fixed|catch|when)\b)\w+\s*\([^(){};]*\)
+        ) \s* \{ (?> [^{}]+ | (?<brace>\{) | (?<-brace>\}) )* (?(brace)(?!)) \}'
+    $beforeOnStockPath = $beforeCall.Substring($beforeCall.IndexOf('{') + 1) -creplace $nestedCallable, ' '
+    # Later cases may accumulate failures, and the catch may force failure. Return that same verdict.
+    $stockGradesPreferences = $depth -eq 2 -and $beforeCall -cmatch '(?:;|\btry\s*\{)\s*$' -and
+        $beforeOnStockPath -cnotmatch '\breturn\b(?!\s+false\s*;)' -and
+        $afterCall -cnotmatch '\bok\s*(?:[|^]=|=(?!=)(?!\s*false\s*;))|\breturn\b(?!\s+ok\s*;)' -and
+        $afterCall -cmatch '\breturn\s+ok\s*;\s*\}\s*\z'
+}
 Assert-True ($preferencesDispatch.Success -and $firstUi -ge $preferencesDispatch.Index + $preferencesDispatch.Length -and
-    $fullOptionsTest -cmatch '(?m)^\s*ok\s*&=\s*PreferencesSelectionChecks\(sb,\s*startupRunKey\);') (
+    $stockGradesPreferences) (
     'the headless preferences selector exits before UI startup and the stock WPF suite grades the same checks')
 
 # ---- marathon-1201 lane w2-hostmods ----
