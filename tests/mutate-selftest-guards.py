@@ -43657,6 +43657,48 @@ CASES += (
      "catfu-1208 updates: U4b the missing-target refusal names the numbered backup"),
 )
 
+# Keep the three adjacent grade() guards as whole blocks so each reorder changes only their precedence.
+HARNFU_GRADER = os.path.join(REPO, "tests", "mutate-selftest-guards.py")
+HARNFU_EXIT_GUARD = (
+    b'    if code == 0:\n'
+    b'        return "WRONG (expected FAIL line but exit 0: the gate would stay green)", labels\n'
+)
+HARNFU_MARKER_GUARD = (
+    b'    if not any(line.startswith("RESULT=FAIL") for line in report.splitlines()):\n'
+    b'        return "BROKEN (expected FAIL line but no column-0 RESULT=FAIL)", labels\n'
+)
+HARNFU_COLLATERAL_GUARD = (
+    b'    if ambiguous or (extra and not in_group):\n'
+    b'        return "COLLATERAL (%d other failing label(s), %d ambiguous fragment(s))"'
+    b' % (len(extra), len(ambiguous)), labels\n'
+)
+
+CASES += (
+    ("harnfu: unrelated failures grade collateral before either child verdict check", HARNFU_GRADER,
+     HARNFU_EXIT_GUARD + HARNFU_MARKER_GUARD + HARNFU_COLLATERAL_GUARD,
+     HARNFU_COLLATERAL_GUARD + HARNFU_EXIT_GUARD + HARNFU_MARKER_GUARD,
+     None, None, MUTATION_UNITTESTS, None,
+     ("test_GUARDS_COLLATERAL_REQUIRES_FAILING_CHILD_EXIT", "test_GUARDS_COLLATERAL_REQUIRES_COLUMN_ZERO_FAILURE_VERDICT")),
+    ("harnfu: unrelated failures grade collateral before the column-zero verdict", HARNFU_GRADER,
+     HARNFU_MARKER_GUARD + HARNFU_COLLATERAL_GUARD, HARNFU_COLLATERAL_GUARD + HARNFU_MARKER_GUARD,
+     None, None, MUTATION_UNITTESTS, None, "test_GUARDS_COLLATERAL_REQUIRES_COLUMN_ZERO_FAILURE_VERDICT"),
+    ("harnfu: extras in the expected group can fire even when the child exits zero", HARNFU_GRADER,
+     HARNFU_EXIT_GUARD, HARNFU_EXIT_GUARD.replace(b"if code == 0:", b"if code == 0 and not in_group:"),
+     None, None, MUTATION_UNITTESTS, None, "test_GUARDS_GRADE_IN_GROUP_STILL_NEEDS_EVERY_CHANNEL"),
+    ("harnfu: the per-case JSON receipt drops the actual child exit", HARNFU_GRADER,
+     b'                receipt = {"index": index, "case": name, '
+     b'"grade": outcome, "child_exit": code}\n',
+     b'                receipt = {"index": index, "case": name, '
+     b'"grade": outcome}\n',
+     None, None, MUTATION_UNITTESTS, None, "test_GUARDS_GRADE_RECEIPT_RETAINS_ACTUAL_CHILD_EXIT"),
+    ("harnfu: the absent audio device row declares only the enumerated-device failure", HARNFU_GRADER,
+     b'     ("absent choice: the default device chosen over an absent saved audio device is saved",\n'
+     b'      "absent choice: with no devices enumerated, the system default is offered '
+     b'beside an absent saved device and saves an empty id")),\n',
+     b'     "absent choice: the default device chosen over an absent saved audio device is saved"),\n',
+     None, None, MUTATION_UNITTESTS, None, "test_setpane_absent_audio_declares_both_failures_in_report_order"),
+)
+
 CASES += (
     ("harnfu: disable the mutation case's owned empty registry-key sweep",
      os.path.join(REPO, "tests", "mutation_registry_scratch.py"),
