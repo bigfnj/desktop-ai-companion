@@ -87,7 +87,15 @@ namespace DesktopAICompanion.RemembranceModule
         {
             Id = Id,
             Name = "Remembrance",
-            Version = "2.13.1",  // 2.13.1: Remembrance confirms an unreadable-captions gap after three consecutive
+            Version = "2.13.2",  // 2.13.2: Remembrance works as before. This version changes only its self-test. The
+                                 //        self-test checks that verification removes its temporary folder after
+                                 //        stopping a stalled transcription tool. The two-second timeout in that check
+                                 //        now starts after the stand-in transcription process confirms it has the
+                                 //        sample audio file open. Previously the timer could start before the file was
+                                 //        open. If the stand-in exits before confirming, the self-test reports its
+                                 //        exit code and includes the end of its error output when available (the
+                                 //        backlog marathon of 2026-12-01).
+                                 // 2.13.1: Remembrance confirms an unreadable-captions gap after three consecutive
                                  //        reads in Teams report that problem. If the reason changes during those reads
                                  //        or later in the same gap, each stretch now starts at the first read that
                                  //        reported its reason. Previously the whole gap carried one reason. A change
