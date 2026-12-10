@@ -41934,7 +41934,8 @@ CASES += (
      b"BuildDeviceOptions(deviceList, savedGuid, out deviceNames, out nameToGuid, out guidToName);",
      b"BuildDeviceOptions(deviceList, null, out deviceNames, out nameToGuid, out guidToName);",
      HOST_CSPROJ, HOST_DLL, "--preferences-selection-selftest", "dp-preferences-selection.txt",
-     "absent choice: the default device chosen over an absent saved audio device is saved"),
+     ("absent choice: the default device chosen over an absent saved audio device is saved",
+      "absent choice: with no devices enumerated, the system default is offered beside an absent saved device and saves an empty id")),
     ("setpane-1207: a loaded module without a responder loses its loaded check and reads not loaded", PREFERENCES_SHELL,
      b"                string missing = loadedName != null\n"
      b"                    ? loadedName + TriggerSpeechSilentSuffix\n"

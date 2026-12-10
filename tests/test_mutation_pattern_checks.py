@@ -680,6 +680,18 @@ class GuardsModuleGrade(ScratchCase):
         outcome, _ = self.grade("  [m] FAIL: ALPHA\n  [m] FAIL: BETA\nRESULT=FAIL\n", 1, ("ALPHA", "BETA"))
         self.assertEqual(outcome, "FIRED")
 
+    def test_setpane_absent_audio_declares_both_failures_in_report_order(self):
+        name = "setpane-1207: an absent saved audio device is shown as the default device again"
+        declared = next(case[-1] for case in self.guards.CASES if case[0] == name)
+        # Stable labels from the Preferences fixture, first with devices and then with an empty list.
+        report = ("FAIL: absent choice: the default device chosen over an absent saved audio device is saved\n"
+                  "FAIL: absent choice: with no devices enumerated, the system default is offered beside "
+                  "an absent saved device and saves an empty id\n"
+                  "RESULT=FAIL\n")
+        outcome, observed = self.grade(report, 1, declared)
+        self.assertEqual(outcome, "FIRED")
+        self.assertEqual(["FAIL: " + label for label in declared], observed)
+
     def test_GUARDS_GRADE_MULTI_OWNER_MISSING_NOT_FIRED(self):
         outcome, _ = self.grade("  [m] FAIL: ALPHA\nRESULT=FAIL\n", 1, ("ALPHA", "BETA"))
         self.assertEqual(outcome, "WRONG -- expected label(s) absent: BETA")
