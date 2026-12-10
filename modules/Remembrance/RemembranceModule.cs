@@ -6595,6 +6595,7 @@ namespace DesktopAICompanion.RemembranceModule
         /// through Transcriber.KillChild, as a real one may: the check must wait the child out, so its scratch folder is
         /// gone when it returns (N-audit-1106-290). The overrun's two-second timer starts after the stand-in acknowledges
         /// opening the clip. Opening and waiting for that acknowledgement are bounded, and the child holds it for at most 15 seconds.
+        /// The optional observer gives the windowless evidence host both actual stand-in PIDs so it can verify their exit.
         /// </summary>
         private static void SelfCheckVerifyChild(Action<string, bool> check, string wav, Action<int> observeChildPid = null)
         {
@@ -6668,10 +6669,14 @@ namespace DesktopAICompanion.RemembranceModule
                     psi.Environment["REMEMBRANCE_VERIFY_WAV"] = clip;
                     psi.Environment["REMEMBRANCE_VERIFY_READY"] = readyName;
                     psi.ArgumentList.Clear();
+                    // A short-lived reader can block the exclusive open. Retry that sharing violation only,
+                    // and acknowledge while the resulting stream is still held.
                     foreach (string arg in new[] { "-NoProfile", "-NonInteractive", "-Command",
                         "$ErrorActionPreference = 'Stop'; $clock = [Diagnostics.Stopwatch]::StartNew(); " +
                         "while ($true) { try { $held = [IO.File]::Open($env:REMEMBRANCE_VERIFY_WAV, 'Open', 'Read', 'None'); break } " +
-                        "catch [IO.IOException] { if ($clock.Elapsed.TotalSeconds -ge 10) { throw }; Start-Sleep -Milliseconds 50 } }; " +
+                        "catch [IO.IOException] { $cause = $_.Exception.GetBaseException(); if ($cause.HResult -ne -2147024864) { throw }; " +
+                        "if ($clock.Elapsed.TotalSeconds -ge 10) { [Console]::Error.WriteLine($cause.Message + ' -- check.wav exclusive open timed out after 10 seconds'); exit 1 }; " +
+                        "Start-Sleep -Milliseconds 50 } }; " +
                         "$signal = [Threading.EventWaitHandle]::OpenExisting($env:REMEMBRANCE_VERIFY_READY); " +
                         "try { [void]$signal.Set(); Start-Sleep -Seconds 15 } finally { $signal.Dispose(); $held.Dispose() }" })
                         psi.ArgumentList.Add(arg);
@@ -6683,8 +6688,8 @@ namespace DesktopAICompanion.RemembranceModule
                         overran = Process.GetProcessById(child.Id);
                         _ = overran.SafeHandle;
                         observeChildPid?.Invoke(child.Id);
-                        acknowledged = ready.WaitOne(TimeSpan.FromSeconds(20));
-                        if (!acknowledged) throw new TimeoutException("the stand-in did not acknowledge opening check.wav within 20 seconds");
+                        WaitForReady(child, ready);
+                        acknowledged = true;
                         return child;
                     }
                     catch { Reap(child); throw; }
@@ -6720,6 +6725,44 @@ namespace DesktopAICompanion.RemembranceModule
                 Reap(refused);
                 Reap(overran);
                 try { if (folder != null && System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder, true); } catch { }
+            }
+        }
+
+        private static void WaitForReady(Process child, EventWaitHandle ready)
+        {
+            var clock = Stopwatch.StartNew();
+            while (!child.HasExited)
+            {
+                long remaining = 20000 - clock.ElapsedMilliseconds;
+                if (remaining <= 0) break;
+                if (ready.WaitOne((int)Math.Min(100L, remaining))) return;
+            }
+
+            long elapsed = clock.ElapsedMilliseconds;
+            bool exited = child.HasExited;
+            string state = exited ? "exited with code " + child.ExitCode.ToString(CultureInfo.InvariantCulture) : "still running";
+            // The success path leaves both redirected streams for TryVerify. On failure, record the state
+            // before stopping the child so an actual exit is distinguishable from the readiness deadline.
+            if (!exited) { try { child.Kill(true); } catch { } }
+            string tail;
+            try
+            {
+                // A descendant could keep the write end open. Bound our wait for EOF as well as the read.
+                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                var read = ReadError(child.StandardError, limit.Token);
+                tail = read.WaitAsync(limit.Token).GetAwaiter().GetResult().Trim();
+            }
+            catch (OperationCanceledException) { tail = "(stderr did not close within 1 second)"; }
+            catch (Exception ex) { tail = "(stderr unavailable: " + ex.Message + ")"; }
+            tail = tail.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ');
+            if (tail.Length > 256) tail = "..." + tail.Substring(tail.Length - 253);
+            if (tail.Length == 0) tail = "(empty)";
+            throw new InvalidOperationException("the stand-in did not acknowledge opening check.wav after " +
+                elapsed.ToString(CultureInfo.InvariantCulture) + " ms (" + state + "). stderr: " + tail);
+
+            static async Task<string> ReadError(System.IO.StreamReader reader, CancellationToken token)
+            {
+                using (reader) return await reader.ReadToEndAsync(token).ConfigureAwait(false);
             }
         }
 
