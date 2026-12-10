@@ -367,14 +367,20 @@ namespace DesktopAICompanion
             // and the status line. Then the user downloads again, and the asset the catalog serves verifies but is not a
             // companion definition, so the retry stops at validation, before any plan reads the library. R1: both earlier
             // texts say that a new download checks the library only after its files download and pass validation, in words
-            // chosen here. R2 WITNESS: the retry stopped before planning: nothing asked, the stopped install's files as they
-            // were, one request.
+            // chosen here. R2: the retry stopped before planning, seen by the plan canary (CatalogTickInstall.PlanSeamForSelfTest:
+            // one reconciling plan for Gamma around the first attempt's own PlanInstall, none during the retry), and nothing
+            // asked, the stopped install's files as they were, one request.
             private bool InvalidRetry(StringBuilder sb, TargetAssets transport)
             {
                 byte[] valid = Definition(GammaName, "first attempt");
                 var entry = new CatalogCompanion { Id = Gamma, Name = GammaName, Sha256 = CompanionProvenance.HashBytes(valid) };
                 string injected = "injected stop at the main file's write (" + new string('w', 220) + ")";
-                TickInstallPlan plan = CatalogTickInstall.PlanInstall(entry, null, library, bundled, true);
+                int plansFirst = 0, plansRetry = 0;
+                var previousPlanSeam = CatalogTickInstall.PlanSeamForSelfTest;
+                CatalogTickInstall.PlanSeamForSelfTest = delegate (string planned, bool reconciles) { if (planned == Gamma && reconciles) plansFirst++; };
+                TickInstallPlan plan;
+                try { plan = CatalogTickInstall.PlanInstall(entry, null, library, bundled, true); }
+                finally { CatalogTickInstall.PlanSeamForSelfTest = previousPlanSeam; }
                 TickInstallOutcome stopped = CatalogTickInstall.Execute(plan, new Dictionary<string, byte[]> { { "", valid } },
                     CatalogConsent.To(plan), library, bundled, new CatalogSeams
                     {
@@ -404,20 +410,21 @@ namespace DesktopAICompanion
                 int asked = 0;
                 var previousAsk = CompanionsPaneControl.AskSeam;
                 CompanionsPaneControl.AskSeam = delegate (string title, string question) { asked++; return true; };
+                CatalogTickInstall.PlanSeamForSelfTest = delegate (string planned, bool reconciles) { if (planned == Gamma && reconciles) plansRetry++; };
                 bool pressed, settled;
                 try
                 {
                     pressed = Press(ActionButton(Card(available, GammaName), "Download"));
                     settled = pressed && Settled();
                 }
-                finally { CompanionsPaneControl.AskSeam = previousAsk; }
+                finally { CompanionsPaneControl.AskSeam = previousAsk; CatalogTickInstall.PlanSeamForSelfTest = previousPlanSeam; }
                 string retried = status.Text;
                 bool beforePlanning = settled && retried.StartsWith(GammaName + " failed validation: ", StringComparison.Ordinal) && asked == 0 &&
                     recordBefore != "absent" && CompanionProvenance.HashFile(record) == recordBefore && !File.Exists(Main(Gamma)) &&
-                    transport.RequestsFor(AssetUrl(Gamma)) == 1 && CatalogTickInstall.HasPending(Gamma, library);
-                return ok & Check(sb, "hostfu-1209 retry: R2 WITNESS the Download retried with an asset that is not a companion definition stops at validation, before the library is checked: nothing asked or written (" +
+                    transport.RequestsFor(AssetUrl(Gamma)) == 1 && CatalogTickInstall.HasPending(Gamma, library) && plansFirst == 1 && plansRetry == 0;
+                return ok & Check(sb, "hostfu-1209 retry: R2 the Download retried with an asset that is not a companion definition stops at validation and makes no plan: nothing asked or written (" +
                     retried + "; asked " + asked + "; record " + (recordBefore == "absent" ? "absent" : "kept " + (CompanionProvenance.HashFile(record) == recordBefore)) +
-                    "; " + transport.RequestsFor(AssetUrl(Gamma)) + " request(s))", beforePlanning);
+                    "; " + transport.RequestsFor(AssetUrl(Gamma)) + " request(s); plans " + plansFirst + " at the first attempt, " + plansRetry + " at the retry)", beforePlanning);
             }
         }
 

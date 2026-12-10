@@ -43823,6 +43823,20 @@ CASES += (
      b'                        return true;\n',
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      ("hostfu-1209 legacy: L247 ", "hostfu-1209 legacy: L248 ", "hostfu-1209 legacy: F2 ")),
+    # N-catalog-retry-recheck-copy-01, round 2: the pane plans a Download before it validates the files, which the plan
+    # canary (CatalogTickInstall.PlanSeamForSelfTest) sees during the invalid-asset retry. Measured by the lane runner
+    # (runs/r2-m5-planfirsta): exactly R2.
+    ("hostfu-1209 r2: the pane plans a Download before it validates the files",
+     HOSTFU_1209_PANE,
+     b'                if (variant != null)\n'
+     b'                {\n'
+     b"                    // Every member validated, held to the catalog's pack id, keys and main, and checked as one pack,\n",
+     b'                CatalogTickInstall.PlanInstall(pet, variant, libraryRoot, bundledRoot, true);\n'
+     b'                if (variant != null)\n'
+     b'                {\n'
+     b"                    // Every member validated, held to the catalog's pack id, keys and main, and checked as one pack,\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "hostfu-1209 retry: R2 "),
 )
 # ---- end hostfu-1209 ----
 

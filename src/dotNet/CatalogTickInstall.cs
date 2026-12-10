@@ -2415,6 +2415,11 @@ namespace DesktopAICompanion
             return PlanInstall(pet, null, libraryRoot, bundledRoot, false);
         }
 
+        /// <summary>The self-test's plan canary (hostfu-1209, Codex K's review of 38858375): told the entry id and whether the
+        /// plan reconciles at every <see cref="PlanInstall"/>, so a retry that stops at validation can show it made no plan.
+        /// Null in the app.</summary>
+        internal static Action<string, bool> PlanSeamForSelfTest;
+
         /// <summary>
         /// Plan writing <paramref name="variant"/>'s members (or, with none, <paramref name="pet"/>'s classic file) for the
         /// catalog entry (design 2.3 step 3). With <paramref name="reconcile"/> (an install about to run, never freshness)
@@ -2426,6 +2431,7 @@ namespace DesktopAICompanion
         /// </summary>
         internal static TickInstallPlan PlanInstall(CatalogCompanion pet, CatalogTickVariant variant, string libraryRoot, string bundledRoot, bool reconcile)
         {
+            PlanSeamForSelfTest?.Invoke(pet?.Id, reconcile);
             var members = new List<CatalogPackFile>();
             if (variant != null)
             {
