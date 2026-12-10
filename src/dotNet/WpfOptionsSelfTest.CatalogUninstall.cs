@@ -1092,6 +1092,7 @@ namespace DesktopAICompanion
                 ok &= PersonalDirectoryLinkLegs(sb, pane, status, uninstall, library, bytes);
                 ok &= RemovalRefusalLegs(sb, pane, status, uninstall, library, bytes);
                 ok &= StaleCardRefusalLeg(sb, pane, status, library, bytes);
+                ok &= DeniedFolderRefusalLegs(sb, pane, status, library, bytes);
                 ok &= Check(sb, "catalog uninstall (pane): a readable catalog record in an unlistable folder still shows its conflict details",
                     KnownRecordWithoutListing(pane, uninstall, library, install, informed));
             }

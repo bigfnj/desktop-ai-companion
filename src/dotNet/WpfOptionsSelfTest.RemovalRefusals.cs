@@ -237,6 +237,97 @@ namespace DesktopAICompanion
             return ok;
         }
 
+        internal const string DeniedFolderLabel =
+            "catalog uninstall (pane): hostfu-1209 D1 a refused Uninstall whose folder the look is denied keeps its card and the refusal, and lists nothing again";
+        internal const string AbsentFolderLabel =
+            "catalog uninstall (pane): hostfu-1209 D2 WITNESS a refused Uninstall whose folder the look finds absent lists again: the card goes, the refusal stays";
+
+        /// <summary>
+        /// N-companions-denied-folder-refresh-01 (hostfu-1209). As the stale-card leg above: a plain companion painted with an
+        /// Uninstall button, its folder then removed behind the pane, and a sibling record held unshared so the Uninstall is
+        /// refused. Whether the folder is gone is answered by the pane's private look (PathLookSeam), deterministically: D1
+        /// throws what a look denied by Windows throws (UnauthorizedAccessException), D2 what a look at nothing throws
+        /// (FileNotFoundException). Directory.Exists and File.Exists answer false for both, which is why the folder is removed
+        /// on disk in both legs: put back, those probes list the denied case again. Required: D1 keeps the same card object
+        /// (no relisting) and the refusal on the status line, and the look was asked about the selected folder; D2 lists again,
+        /// the card goes, and the refusal stays. In both, nothing is asked or taken off the screen and the sibling's record
+        /// keeps its bytes. D2 does not require the look (it is printed), so the two old probes fail D1 alone.
+        /// </summary>
+        private static bool DeniedFolderRefusalLegs(StringBuilder sb, CompanionsPaneControl pane, TextBlock status, string previousLibrary,
+            byte[] bytes)
+        {
+            bool ok = true;
+            foreach (bool denied in new[] { true, false })
+            {
+                string label = denied ? DeniedFolderLabel : AbsentFolderLabel;
+                string stale = denied ? "denied-companion" : "absent-companion", sibling = denied ? "denied-neighbor" : "absent-neighbor";
+                string library = Path.Combine(Path.GetDirectoryName(previousLibrary), denied ? "denied-library" : "absent-library");
+                var oldAsk = CompanionsPaneControl.AskSeam;
+                var oldRemove = CompanionsPaneControl.RemoveFromScreenSeam;
+                var oldLook = CompanionsPaneControl.PathLookSeam;
+                Type paneType = typeof(CompanionsPaneControl);
+                try
+                {
+                    string selected = Directory.CreateDirectory(Path.Combine(library, stale)).FullName;
+                    string neighbor = Directory.CreateDirectory(Path.Combine(library, sibling)).FullName;
+                    File.WriteAllBytes(Path.Combine(selected, "animations.xml"), bytes);
+                    var record = new CatalogInstallRecord { Entry = sibling };
+                    record.Released.Add("another-companion");
+                    string recordPath = Path.Combine(neighbor, CatalogTickInstall.RecordFileName);
+                    byte[] recordBytes = CatalogTickInstall.Serialize(record);
+                    File.WriteAllBytes(recordPath, recordBytes);
+                    AppPaths.LibraryOverrideForSelfTest = library;
+                    int questions = 0, removals = 0, looks = 0;
+                    CompanionsPaneControl.AskSeam = delegate { questions++; return false; };
+                    CompanionsPaneControl.RemoveFromScreenSeam = delegate { removals++; };
+                    CompanionsPaneControl.PathLookSeam = delegate (string path)
+                    {
+                        if (!string.Equals(Path.GetFullPath(path), selected, StringComparison.OrdinalIgnoreCase)) { File.GetAttributes(path); return; }
+                        looks++;
+                        if (denied) throw new UnauthorizedAccessException("Access to the path '" + path + "' is denied.");
+                        throw new FileNotFoundException("Could not find file '" + path + "'.", path);
+                    };
+                    var grid = (Panel)paneType.GetField("_grid", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(pane);
+                    paneType.GetMethod("Reload", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(pane, null);
+                    List<Button> painted = UninstallButtonsIn(grid);
+                    Directory.Delete(selected, true);
+                    string said;
+                    using (File.Open(recordPath, FileMode.Open, FileAccess.Read, FileShare.None))
+                    {
+                        status.Text = "";
+                        if (painted.Count == 1)
+                            painted[0].RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                        said = status.Text;
+                    }
+                    List<Button> after = UninstallButtonsIn(grid);
+                    bool sameCard = painted.Count == 1 && after.Count == 1 && ReferenceEquals(painted[0], after[0]);
+                    bool refused = said.StartsWith("Nothing was removed: ", StringComparison.Ordinal) && said.Contains(sibling, StringComparison.Ordinal) &&
+                        said.Contains("could not be read", StringComparison.Ordinal);
+                    bool rows = denied ? sameCard : painted.Count == 1 && after.Count == 0;
+                    ok &= Check(sb, label + " (" + painted.Count + " Uninstall card(s) painted, " + after.Count + " after the click, same card " + sameCard +
+                        "; looked " + looks + "; asked " + questions + ", taken off screen " + removals + "; said '" + said + "')",
+                        rows && refused && (!denied || looks == 1) && questions == 0 && removals == 0 &&
+                        File.ReadAllBytes(recordPath).AsSpan().SequenceEqual(recordBytes));
+                }
+                catch (Exception ex)
+                {
+                    sb.AppendLine("EXC: " + label + ": " + (ex.InnerException ?? ex).GetType().Name + ": " + (ex.InnerException ?? ex).Message);
+                    ok = false;
+                }
+                finally
+                {
+                    CompanionsPaneControl.AskSeam = oldAsk;
+                    CompanionsPaneControl.RemoveFromScreenSeam = oldRemove;
+                    CompanionsPaneControl.PathLookSeam = oldLook;
+                    AppPaths.LibraryOverrideForSelfTest = previousLibrary;
+                    try { if (Directory.Exists(library)) Directory.Delete(library, true); }
+                    catch (IOException ex) { sb.AppendLine("EXC: " + label + " cleanup: " + ex.Message); ok = false; }
+                    catch (UnauthorizedAccessException ex) { sb.AppendLine("EXC: " + label + " cleanup: " + ex.Message); ok = false; }
+                }
+            }
+            return ok;
+        }
+
         /// <summary>Every Button reading "Uninstall" under <paramref name="root"/>, by the logical tree.</summary>
         private static List<Button> UninstallButtonsIn(DependencyObject root)
         {

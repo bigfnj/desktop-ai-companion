@@ -43783,6 +43783,19 @@ CASES += (
      b'',
      HOST_CSPROJ, HOST_DLL, "--petstudio-files-selftest", "dp-petstudio-files-selftest.txt",
      "studio host install: hostfu-1209 a readable legacy catalog stamp"),
+    # N-companions-denied-folder-refresh-01: the two boolean existence probes decide again whether a refused card's
+    # folder is gone, so a folder the look is denied lists again (D1); the absent witness (D2) still passes.
+    ("hostfu-1209: a refused Uninstall on a denied folder lists again",
+     HOSTFU_1209_PANE,
+     b'                (PathLookSeam ?? LookAtPath)(path);\n'
+     b'                return false;\n'
+     b'            }\n'
+     b'            catch (FileNotFoundException) { return true; }\n'
+     b'            catch (DirectoryNotFoundException) { return true; }\n',
+     b'                return !Directory.Exists(path) && !File.Exists(path);\n'
+     b'            }\n',
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catalog uninstall (pane): hostfu-1209 D1 "),
 )
 # ---- end hostfu-1209 ----
 

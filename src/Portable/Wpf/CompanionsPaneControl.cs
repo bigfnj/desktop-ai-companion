@@ -2018,16 +2018,32 @@ namespace DesktopAICompanion.Wpf
         }
 
         /// <summary>Nothing, not even a link, is at the library name <paramref name="id"/> any more. False when that cannot
-        /// be told, so a doubt never relists through a link.</summary>
+        /// be told, so a doubt never relists through a link.
+        /// ABSENT IS WHAT THE LOOK SAYS IS ABSENT (N-companions-denied-folder-refresh-01, hostfu-1209): Directory.Exists and
+        /// File.Exists both answer false for a folder this account may not look at, so a refusal on an inaccessible folder
+        /// listed again, and the listing could clear the grid and put its own error over the refusal. Now only a look that
+        /// fails with FileNotFound or DirectoryNotFound is gone; access denied, any other failure, or an answer at all keeps
+        /// the refusal and the rows.</summary>
         private static bool SelectedFolderGone(string library, string id)
         {
             try
             {
                 string path = Path.Combine(library, id);
-                return !Directory.Exists(path) && !File.Exists(path);
+                (PathLookSeam ?? LookAtPath)(path);
+                return false;
             }
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException) { return true; }
             catch (Exception) { return false; }
         }
+
+        /// <summary>The look at a library name: its attributes, read without following a link (File.GetAttributes). Throws
+        /// FileNotFound or DirectoryNotFound when nothing is there.</summary>
+        private static void LookAtPath(string path) { File.GetAttributes(path); }
+
+        /// <summary>The self-test's look (N-companions-denied-folder-refresh-01): a deterministic answer for the denied and the
+        /// absent case, by throwing what a real look would. Null in the app.</summary>
+        internal static Action<string> PathLookSeam;
 
         /// <summary>Uninstall a catalog-installed companion: exactly ONE call, CatalogTickInstall.Uninstall, which asks once,
         /// removes only the files the app can show it wrote, and lists the rest. When removing an existing animations.xml,
