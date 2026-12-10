@@ -6593,16 +6593,24 @@ namespace DesktopAICompanion.RemembranceModule
         /// own reason and leave no child behind (N-bd-remembrance-1-01). Then the job holds nothing, the stand-in holds
         /// check.wav open past a bound shortened through WhisperInstaller.VerifyBound, and the kill is made to land late
         /// through Transcriber.KillChild, as a real one may: the check must wait the child out, so its scratch folder is
-        /// gone when it returns (N-audit-1106-290). Every stand-in ends by itself in 15 seconds if its subject regresses.
+        /// gone when it returns (N-audit-1106-290). The overrun's two-second timer starts after the stand-in acknowledges
+        /// opening the clip. Opening and waiting for that acknowledgement are bounded, and the child holds it for at most 15 seconds.
         /// </summary>
-        private static void SelfCheckVerifyChild(Action<string, bool> check, string wav)
+        private static void SelfCheckVerifyChild(Action<string, bool> check, string wav, Action<int> observeChildPid = null)
         {
             Func<ProcessStartInfo, Process> savedStart = Transcriber.StartChild;
             Func<Process, IDisposable> savedAttach = Transcriber.AttachJob;
             Action<Process> savedKill = Transcriber.KillChild;
             TimeSpan savedBound = WhisperInstaller.VerifyBound;
             Process refused = null, overran = null;
+            Task delayedKill = null;
             string folder = null;
+            static void Reap(Process child)
+            {
+                if (child == null) return;
+                try { if (!child.HasExited) child.Kill(true); child.WaitForExit(5000); } catch { }
+                child.Dispose();
+            }
             try
             {
                 string powershell = System.IO.Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -6621,7 +6629,11 @@ namespace DesktopAICompanion.RemembranceModule
                     psi.ArgumentList.Clear();
                     foreach (string arg in new[] { "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 15" })
                         psi.ArgumentList.Add(arg);
-                    return Process.Start(psi);
+                    Process child = Process.Start(psi);
+                    if (child == null) return null;
+                    try { observeChildPid?.Invoke(child.Id); }
+                    catch { Reap(child); throw; }
+                    return child;
                 };
                 Transcriber.AttachJob = delegate(Process child)
                 {
@@ -6643,38 +6655,54 @@ namespace DesktopAICompanion.RemembranceModule
                     refused != null && refused.HasExited);
 
                 // ---- the overrun: the child is waited out before the scratch folder goes (N-audit-1106-290) ----
-                bool heldAtKill = false;
+                bool acknowledged = false, heldAtKill = false;
+                string readyName = @"Local\RemembranceVerify-" + Guid.NewGuid().ToString("N");
+                using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, readyName, out bool created);
+                if (!created) throw new InvalidOperationException("the private verify readiness event already exists");
                 Transcriber.AttachJob = delegate { return new CancellationTokenSource(); };
                 Transcriber.StartChild = delegate(ProcessStartInfo psi)
                 {
                     int at = psi.ArgumentList.IndexOf("-f");
                     string clip = at >= 0 && at + 1 < psi.ArgumentList.Count ? psi.ArgumentList[at + 1] : "";
                     folder = System.IO.Path.GetDirectoryName(clip);
+                    psi.Environment["REMEMBRANCE_VERIFY_WAV"] = clip;
+                    psi.Environment["REMEMBRANCE_VERIFY_READY"] = readyName;
                     psi.ArgumentList.Clear();
-                    // Opened with no sharing, retried until it is: the probe's own look at the file below can hold it for
-                    // an instant, and a stand-in that lost that race would hold nothing.
                     foreach (string arg in new[] { "-NoProfile", "-NonInteractive", "-Command",
-                        "$held = $null; while ($held -eq $null) { try { $held = [System.IO.File]::Open('" + clip.Replace("'", "''") +
-                        "', 'Open', 'Read', 'None') } catch { Start-Sleep -Milliseconds 50 } }; Start-Sleep -Seconds 15" })
+                        "$ErrorActionPreference = 'Stop'; $clock = [Diagnostics.Stopwatch]::StartNew(); " +
+                        "while ($true) { try { $held = [IO.File]::Open($env:REMEMBRANCE_VERIFY_WAV, 'Open', 'Read', 'None'); break } " +
+                        "catch [IO.IOException] { if ($clock.Elapsed.TotalSeconds -ge 10) { throw }; Start-Sleep -Milliseconds 50 } }; " +
+                        "$signal = [Threading.EventWaitHandle]::OpenExisting($env:REMEMBRANCE_VERIFY_READY); " +
+                        "try { [void]$signal.Set(); Start-Sleep -Seconds 15 } finally { $signal.Dispose(); $held.Dispose() }" })
                         psi.ArgumentList.Add(arg);
                     Process child = Process.Start(psi);
-                    if (child != null) overran = Process.GetProcessById(child.Id);
-                    return child;
+                    if (child == null) return null;
+                    try
+                    {
+                        // TryVerify owns child. Keep a separate, open process handle for the delayed kill and final cleanup.
+                        overran = Process.GetProcessById(child.Id);
+                        _ = overran.SafeHandle;
+                        observeChildPid?.Invoke(child.Id);
+                        acknowledged = ready.WaitOne(TimeSpan.FromSeconds(20));
+                        if (!acknowledged) throw new TimeoutException("the stand-in did not acknowledge opening check.wav within 20 seconds");
+                        return child;
+                    }
+                    catch { Reap(child); throw; }
                 };
                 Transcriber.KillChild = delegate(Process child)
                 {
                     string clip = System.IO.Path.Combine(folder ?? "", "check.wav");
-                    heldAtKill = SpinWait.SpinUntil(delegate { return HeldOpen(clip); }, TimeSpan.FromSeconds(20));
-                    int id = child.Id;
+                    heldAtKill = !child.HasExited && HeldOpen(clip);
                     // The kill lands late, as TerminateProcess may: it only starts the end, and the call returns at once.
-                    Task.Run(delegate
+                    delayedKill = Task.Run(delegate
                     {
                         Thread.Sleep(1500);
-                        try { using (Process late = Process.GetProcessById(id)) late.Kill(true); } catch { }
+                        try { if (!overran.HasExited) overran.Kill(true); } catch { }
                     });
                 };
                 string overrunDetail;
                 bool overrunPassed = WhisperInstaller.TryVerify(powershell, wav, out overrunDetail, 16000);
+                if (!acknowledged) throw new InvalidOperationException(overrunDetail ?? "the stand-in did not acknowledge opening check.wav");
                 bool folderGone = folder != null && !System.IO.Directory.Exists(folder);
                 check("WITNESS verify probe: the stand-in held check.wav open when the overrun's kill was asked for", heldAtKill);
                 check("verify probe: a whisper-cli that overran is waited out, so its scratch folder is gone when the check returns (N-audit-1106-290): " +
@@ -6688,12 +6716,9 @@ namespace DesktopAICompanion.RemembranceModule
                 Transcriber.AttachJob = savedAttach;
                 Transcriber.KillChild = savedKill;
                 WhisperInstaller.VerifyBound = savedBound;
-                foreach (Process stand in new[] { refused, overran })
-                {
-                    if (stand == null) continue;
-                    try { if (!stand.HasExited) stand.Kill(true); stand.WaitForExit(5000); } catch { }
-                    stand.Dispose();
-                }
+                if (delayedKill != null) delayedKill.Wait(5000);
+                Reap(refused);
+                Reap(overran);
                 try { if (folder != null && System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder, true); } catch { }
             }
         }
@@ -6709,7 +6734,7 @@ namespace DesktopAICompanion.RemembranceModule
                            System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete)) { }
                 return false;
             }
-            catch (System.IO.IOException) { return true; }
+            catch (System.IO.IOException ex) { return ex.HResult == unchecked((int)0x80070020); } // ERROR_SHARING_VIOLATION
         }
 
         /// <summary>
