@@ -10610,15 +10610,33 @@ if ($stockPreferencesCalls.Count -eq 1) {
           | \b[\w.<>?,\[\]]+\s+(?!(?:if|for|foreach|while|switch|using|lock|fixed|catch|when)\b)\w+\s*\([^(){};]*\)
         ) \s* \{ (?> [^{}]+ | (?<brace>\{) | (?<-brace>\}) )* (?(brace)(?!)) \}'
     $beforeOnStockPath = $beforeCall.Substring($beforeCall.IndexOf('{') + 1) -creplace $nestedCallable, ' '
+    # The statement must be compiled regardless of build symbols. Completed conditional regions
+    # elsewhere in RunCases do not affect it, including regions with an #else or #elif branch.
+    $openConditionals = [regex]::Matches($beforeCall, '(?m)^[ \t]*#[ \t]*if\b').Count -
+        [regex]::Matches($beforeCall, '(?m)^[ \t]*#[ \t]*endif\b').Count
+    # A goto can skip the fixture if its target is past the call in this method. Labels and jumps
+    # inside callbacks are local to those callbacks, and a jump within the prefix is harmless here.
+    $afterOnStockPath = $afterCall -creplace $nestedCallable, ' '
+    $jumpPastCall = $false
+    foreach ($jump in [regex]::Matches($beforeOnStockPath, '\bgoto\s+(?!default\b)@?(\w+)\s*;')) {
+        $target = [regex]::Escape($jump.Groups[1].Value)
+        if ($afterOnStockPath -cmatch ('(?m)(?:^|[;{}:])[ \t\r\n]*@?' + $target + '\s*:(?!:)')) {
+            $jumpPastCall = $true
+            break
+        }
+    }
     # Later cases may accumulate failures, and the catch may force failure. Return that same verdict.
-    $stockGradesPreferences = $depth -eq 2 -and $beforeCall -cmatch '(?:;|\btry\s*\{)\s*$' -and
+    $stockGradesPreferences = $openConditionals -eq 0 -and !$jumpPastCall -and
+        $depth -eq 2 -and $beforeCall -cmatch '(?:;|\btry\s*\{)\s*$' -and
         $beforeOnStockPath -cnotmatch '\breturn\b(?!\s+false\s*;)' -and
         $afterCall -cnotmatch '\bok\s*(?:[|^]=|=(?!=)(?!\s*false\s*;))|\breturn\b(?!\s+ok\s*;)' -and
         $afterCall -cmatch '\breturn\s+ok\s*;\s*\}\s*\z'
 }
-Assert-True ($preferencesDispatch.Success -and $firstUi -ge $preferencesDispatch.Index + $preferencesDispatch.Length -and
-    $stockGradesPreferences) (
-    'the headless preferences selector exits before UI startup and the stock WPF suite grades the same checks')
+$headlessDispatches = $preferencesDispatch.Success -and $firstUi -ge $preferencesDispatch.Index + $preferencesDispatch.Length
+$preferencesLabel = 'the headless preferences selector exits before UI startup and the stock WPF suite grades the same checks'
+if (!$headlessDispatches) { $preferencesLabel = "[headless dispatch] $preferencesLabel" }
+if (!$stockGradesPreferences) { $preferencesLabel = "[stock RunCases] $preferencesLabel" }
+Assert-True ($headlessDispatches -and $stockGradesPreferences) $preferencesLabel
 
 # ---- marathon-1201 lane w2-hostmods ----
 # F-C11 and N-docs-double-summary-01. Include tracked sources and new, nonignored sources

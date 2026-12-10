@@ -7315,11 +7315,11 @@ namespace DesktopAICompanion.Plugins
                 string leaf = SyntheticCompactAttempt(owner);
                 RequireAliasResult(PendingModuleUpdates.IsAttemptFor(owner.ToUpperInvariant(), leaf), "case-variant owner refused");
                 RequireAliasResult(!PendingModuleUpdates.IsAttemptFor(other, leaf), "different owner accepted");
-                RequireAliasResult(PendingModuleUpdates.IsAttemptFor(owner, SyntheticCompactAttempt(owner, policyNonce)),
-                    "compact attempt with a 32-digit nonce refused");
             });
             Run("UPDATE_ALIAS_COMPACT_NONCE_LENGTH", () =>
             {
+                RequireAliasResult(PendingModuleUpdates.IsAttemptFor(owner, SyntheticCompactAttempt(owner, policyNonce)),
+                    "compact attempt with a 32-digit nonce refused");
                 string leaf = SyntheticCompactAttempt(owner, policyNonce + "0");
                 RequireAliasResult(!PendingModuleUpdates.IsAttemptFor(owner, leaf), "compact attempt with a 33-digit nonce accepted");
             });

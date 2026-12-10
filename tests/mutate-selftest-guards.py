@@ -35293,13 +35293,16 @@ CASES += (
      HOST_CSPROJ, HOST_DLL,
      "--catalog-selftest", "dp-catalog-selftest.txt",
      'catalog install: R4 the plain delete takes companions off the screen only once it is admitted, before the folder goes'),
+    # The U4 saved-backup refusal also exceeds the pane's status limit. With the full answer
+    # suppressed, the stfu clipped-pane probe measured exactly R4, U4a and U4b.
     ('bl/c r12 pane: a clipped answer is not offered in full',
      os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
      b'            if (!string.Equals(shown, full, StringComparison.Ordinal)) Inform(isUpdate ? "Update companion" : "Download companion", full);\n',
      b'',
      HOST_CSPROJ, HOST_DLL,
      "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
-     "catalog uninstall (pane): R4 a download's answer the status line clips is offered in full"),
+     ("catalog uninstall (pane): R4 a download's answer the status line clips is offered in full",
+      "catfu-1208 updates: U4a ", "catfu-1208 updates: U4b ")),
     ('bl/c r12 pane: the pane takes the companions off the screen before the delete is admitted',
      os.path.join(REPO, "src", "Portable", "Wpf", "CompanionsPaneControl.cs"),
      b'                    notDeleted = DesktopAICompanion.Plugins.CompanionManagerBridge.DeletePlainFolder(id, library, RemoveFromScreen, confirmed.Identity);\n',
@@ -42566,13 +42569,15 @@ CASES += (
      b"            PendingModuleRemovals.PublishUnlessRemovedSince(folder, reviewedRemoval, removalMarkerPath, beforeReRead,\n"
      b"                delegate { RequireUpdateFolder(folder); PublishStaged(folder, attempt, stagingRoot, markerPath, beforeReRead); });",
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_PUBLISH_BEFORE_REMOVAL_LEASE"),
+    # The stfu compact-ownership probe measured all six labels below. The nonce-length
+    # pair now checks its accepted 32-digit leaf before the overlong rejection.
     ("mlong-1208 R2: the ownership predicate refuses valid compact attempts",
      PENDING_UPDATES,
      b"            return attemptLeaf.Length == nonceStart + AttemptNonceLength + AttemptSuffix.Length &&",
      b'            return separator == "." && attemptLeaf.Length == nonceStart + AttemptNonceLength + AttemptSuffix.Length &&',
      HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt",
      ("UPDATE_ALIAS_215_LIFECYCLE", "UPDATE_ALIAS_246_LIFECYCLE", "UPDATE_ALIAS_245_PUBLICATION",
-      "UPDATE_ALIAS_COMPACT_OWNER", "UPDATE_ALIAS_DISTINCT_ATTEMPTS")),
+      "UPDATE_ALIAS_COMPACT_OWNER", "UPDATE_ALIAS_COMPACT_NONCE_LENGTH", "UPDATE_ALIAS_DISTINCT_ATTEMPTS")),
     ("mlong-1208 R2: the set-aside predicate refuses the selected prior suffix",
      PENDING_UPDATES,
      b"            return ModuleUpdateDirectories.IsValidName(owner) && owner.Length <= MaximumUpdateFolderLength &&",
@@ -43626,6 +43631,27 @@ CASES += (
      b"        /// <summary>The reason an Update of a companion that is not in the writable library refuses (catfu-1208): what was\n",
      HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
      ("catfu-1208 updates: U1 ", "catfu-1208 updates: U3 ", "catfu-1208 updates: U4a ")),
+)
+
+# Stock host self-test fixtures cover two one-field attempt corrections and the backup named after a refused Update.
+CASES += (
+    ("stfu: the compact nonce rejection fixture supplies a valid 32-digit nonce",
+     MODULE_HOST_SELFTEST,
+     b'                string leaf = SyntheticCompactAttempt(owner, policyNonce + "0");\n',
+     b'                string leaf = SyntheticCompactAttempt(owner, policyNonce);\n',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_COMPACT_NONCE_LENGTH"),
+    ("stfu: the legacy ownership rejection fixture supplies the requested owner",
+     MODULE_HOST_SELFTEST,
+     b'IsAttemptFor("demo", "demx" + suffix)',
+     b'IsAttemptFor("demo", "demo" + suffix)',
+     HOST_CSPROJ, HOST_DLL, "--module-host-selftest", "dp-module-host-selftest.txt", "UPDATE_ALIAS_LEGACY_OWNER"),
+    ("stfu: a missing-target Update discards the name of its saved backup",
+     W2_CATALOG_PANE,
+     b"                    installed.Refusal = UpdateTargetGone(display);\n",
+     b"                    installed.Refusal = UpdateTargetGone(display);\n"
+     b"                    installed.SetAsideAs = null;\n",
+     HOST_CSPROJ, HOST_DLL, "--wpf-options-selftest", "dp-wpf-options-selftest.txt",
+     "catfu-1208 updates: U4b the missing-target refusal names the numbered backup"),
 )
 
 # DERIVED from the cases, never typed. Every (flag, marker) a case will grade runs once, unmutated,

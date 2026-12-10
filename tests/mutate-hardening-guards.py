@@ -9472,6 +9472,37 @@ CASES += (
      "the stock WPF suite runs its cases through the startup guard and reports their verdict"),
 )
 
+# Reproduce probe-r2-preferences by moving the original statement ahead of Check, keeping the
+# intervening methods and the source file's line endings. The remaining rows change one call site.
+STFU_WPF_CASES = os.path.join(REPO, "src", "dotNet", "WpfOptionsSelfTest.cs")
+STFU_PREF_CALL = b"                ok &= PreferencesSelectionChecks(sb, startupRunKey);\n"
+STFU_PRECEDING_CASE = b"                ok &= PreferencesKeepsAnOffGridVolume(sb);\n"
+STFU_STOCK_FAILURE = "[stock RunCases] the headless preferences selector exits before UI startup"
+CASES += (
+    ("stfu-1208: preferences stock call moves to an uncalled method",
+     STFU_WPF_CASES,
+     re.compile(rb"(?ms)^(?P<call>" + re.escape(STFU_PREF_CALL.rstrip(b"\n")) + rb")(?P<eol>\r?\n)"
+                rb"(?P<rest>.*?)(?=\r?\n        private static bool Check\(StringBuilder sb, string name, bool cond\))"),
+     rb"\g<rest>\g<eol>        private static bool UncalledPreferencesForStfuProbe(StringBuilder sb, string startupRunKey)\g<eol>"
+     rb"        {\g<eol>            bool ok = true;\g<eol>\g<call>\g<eol>            return ok;\g<eol>        }\g<eol>",
+     STFU_STOCK_FAILURE),
+    ("stfu-1208: preferences stock suite returns early on success",
+     STFU_WPF_CASES,
+     STFU_PREF_CALL,
+     b"                if (ok) return ok;\n" + STFU_PREF_CALL,
+     STFU_STOCK_FAILURE),
+    ("stfu-1208: preferences stock suite jumps past the fixture",
+     STFU_WPF_CASES,
+     STFU_PREF_CALL,
+     b"                if (ok) goto stfuAfterPreferences;\n" + STFU_PREF_CALL + b"                stfuAfterPreferences:\n",
+     STFU_STOCK_FAILURE),
+    ("stfu-1208: preferences stock fixture is compiled out",
+     STFU_WPF_CASES,
+     STFU_PRECEDING_CASE + STFU_PREF_CALL,
+     b"#if false\n" + STFU_PRECEDING_CASE + STFU_PREF_CALL + b"#endif\n",
+     STFU_STOCK_FAILURE),
+)
+
 def repair_stranded_mutant():
     """Put back a mutant a hard-killed run left (N-bd-w6-tests-harness-1-01). Returns None to go on, or the exit code to
     stop with: 2 when the record cannot be acted on, or when the file it put back is one this process already imported,
