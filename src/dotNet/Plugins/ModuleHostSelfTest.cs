@@ -7484,14 +7484,16 @@ namespace DesktopAICompanion.Plugins
                 RequireAliasResult(directories.Present(stage) && directories.HoldRoot(stage), "could not hold the private staging folder");
                 File.WriteAllText(marker, queued);
                 // The stage stays empty. The call receives a leaf spelling only; neither owner has a payload to publish.
-                bool Untouched() => Directory.GetFileSystemEntries(stage).Length == 0 && BytesAre(marker, queued) &&
-                    !File.Exists(marker + ".lock") && Directory.GetFileSystemEntries(home).Length == 2;
-                RequireAliasResult(Untouched(), "wrong-owner fixture setup differs");
+                bool StageAndMarkerIntact() => Directory.GetFileSystemEntries(stage).Length == 0 && BytesAre(marker, queued);
+                RequireAliasResult(StageAndMarkerIntact() && !File.Exists(marker + ".lock") &&
+                    Directory.GetFileSystemEntries(home).Length == 2, "wrong-owner fixture setup differs");
                 string message = null;
                 try { PendingModuleUpdates.PublishStaged(target, attempt, stage, marker, null); }
                 catch (InvalidDataException ex) { message = ex.Message; }
                 RequireAliasResult(message == "The downloaded copy is not one this attempt staged.", message ?? "no ownership refusal");
-                RequireAliasResult(Untouched(), "wrong-owner refusal changed staging or the update marker, or took its lease");
+                RequireAliasResult(StageAndMarkerIntact(), "wrong-owner refusal changed staging or the queued marker bytes");
+                RequireAliasResult(!File.Exists(marker + ".lock"), "wrong-owner refusal left the update marker's .lock file");
+                RequireAliasResult(Directory.GetFileSystemEntries(home).Length == 2, "wrong-owner refusal changed the private directory entries");
             }
         }
 
