@@ -4,6 +4,7 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -73,9 +74,10 @@ public class StandIn {
             ? "dp-module-" + args[0].Substring("--module-selftest=".Length) + "-selftest.txt"
             : "dp-aibrain-selftest.txt";
         var lines = new System.Collections.Generic.List<string>();
-        for (int i = 0; i < 8; i++) lines.Add("PASS: stand-in " + i);
+        int wrapper = args[0] == "--aibrain-selftest" ? AIBRAIN_WRAPPER_FLOOR : 8;
+        for (int i = 0; i < wrapper; i++) lines.Add("PASS: stand-in " + i);
         if (args[0] == "--aibrain-selftest") {
-            for (int i = 0; i < 60; i++) lines.Add("    PASS: stand-in engine " + i);
+            for (int i = 0; i < AIBRAIN_ENGINE_FLOOR; i++) lines.Add("    PASS: stand-in engine " + i);
         }
         lines.Add("RESULT=PASS");
         File.WriteAllLines(Path.Combine(temp, marker), lines);
@@ -83,6 +85,22 @@ public class StandIn {
     }
 }
 """
+
+
+def aibrain_floors():
+    """The wrapper and engine minima the launcher's own grader applies to --aibrain-selftest."""
+    rows = re.findall(r"(?m)^[ ]+'--aibrain-selftest'\s*=\s*([1-9][0-9]*), ([1-9][0-9]*)(?:\s*#.*)?$",
+                      (TESTS / "Invoke-SelfTests.ps1").read_text(encoding="utf-8"))
+    if len(rows) != 1:
+        raise AssertionError(f"Expected one --aibrain-selftest floor row in Invoke-SelfTests.ps1, found {len(rows)}")
+    return int(rows[0][0]), int(rows[0][1])
+
+
+def stand_in_source():
+    # The stand-in's marker must pass the launcher's real grader, so its PASS counts follow the floor
+    # table instead of copying it: a copy went red when 5b8fa4a9 raised the floors to the hosted counts.
+    wrapper, engine = aibrain_floors()
+    return STAND_IN.replace("AIBRAIN_WRAPPER_FLOOR", str(wrapper)).replace("AIBRAIN_ENGINE_FLOOR", str(engine))
 
 # Exercise the launcher's own control flow against a console stand-in. Only the flag loop or
 # module function is projected. The top-level setup and TEMP sweep never run.
@@ -321,7 +339,7 @@ class PowerShellDesktopResourceTests(unittest.TestCase):
                 return name
 
             (root / "probe.ps1").write_text(PROBE, encoding="utf-8")
-            (root / "stand-in.cs").write_text(STAND_IN, encoding="utf-8")
+            (root / "stand-in.cs").write_text(stand_in_source(), encoding="utf-8")
             build = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
                                     "Add-Type -Path ./stand-in.cs -OutputAssembly ./stand-in.exe -OutputType ConsoleApplication -ErrorAction Stop"],
                                    cwd=root, env=env, capture_output=True, text=True, timeout=45,

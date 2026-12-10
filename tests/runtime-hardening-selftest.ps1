@@ -2092,7 +2092,7 @@ $floorTable = @($floorAssignment[0].Right.FindAll({param($n) $n -is [Management.
 if ($floorTable.Count -ne 1) { throw 'Expected one host assertion-floor table.' }
 $hostFloorValues = @{}
 foreach ($pair in $floorTable[0].KeyValuePairs) { $hostFloorValues[$pair.Item1.Value] = $pair.Item2.Extent.Text }
-$requiredHostFloors = @{ '--pet-roster-selftest' = 5; '--startup-exit-selftest' = 6; '--fatal-exit-selftest' = 16 }
+$requiredHostFloors = @{ '--pet-roster-selftest' = 5; '--startup-exit-selftest' = 16; '--fatal-exit-selftest' = 16 }
 foreach ($selector in $requiredHostFloors.Keys) {
     $marker = 'dp-' + $selector.Substring(2) + '.txt'
     $floor = $requiredHostFloors[$selector]

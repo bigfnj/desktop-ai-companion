@@ -9063,8 +9063,10 @@ CASES += (
     (
         "w2-hostrt-b F2: lower the pet roster marker assertion floor",
         SELFTESTS,
-        b"        '--pet-roster-selftest' = 5\n",
-        b"        '--pet-roster-selftest' = 4\n",
+        # A regex, not the row's bytes: the floor rows carry a trailing comment naming the hosted run, and the
+        # literal row went NO-OP when 5b8fa4a9 added it. Only the number is changed; the comment is kept.
+        re.compile(rb"(?m)^(        '--pet-roster-selftest' = )5(?=[ \t]*(?:#[^\r\n]*)?\r?$)"),
+        rb"\g<1>4",
         "Invoke-SelfTests.ps1 grades --pet-roster-selftest using dp-pet-roster-selftest.txt and a floor of 5",
     ),
     (
@@ -9301,8 +9303,8 @@ CASES += (
      "w2-hostrt-b H4: the presence timer stops on the fatal mark before it probes, flushes or repairs"),
     ("w2-hostrt-b H4: the gate grades the fatal selector against its old floor",
      os.path.join(REPO, "tests", "Invoke-SelfTests.ps1"),
-     b"        '--fatal-exit-selftest' = 16\n",
-     b"        '--fatal-exit-selftest' = 5\n",
+     re.compile(rb"(?m)^(        '--fatal-exit-selftest' = )16(?=[ \t]*(?:#[^\r\n]*)?\r?$)"),
+     rb"\g<1>5",
      "Invoke-SelfTests.ps1 grades --fatal-exit-selftest using dp-fatal-exit-selftest.txt and a floor of 16"),
 )
 
