@@ -7306,14 +7306,28 @@ namespace DesktopAICompanion.Plugins
                     leaf.StartsWith(alias + ".", StringComparison.Ordinal) && leaf.EndsWith(".attempt", StringComparison.Ordinal) &&
                     Guid.TryParseExact(leaf.Substring(215, 32), "N", out _), "expected the original folder, separator and 32-hex nonce");
             });
+            // These ownership and nonce checks pass only strings to the publication predicate.
+            const string policyNonce = "0123456789abcdef0123456789abcdef";
+            string owner = new string('x', 214) + "a";
             Run("UPDATE_ALIAS_COMPACT_OWNER", () =>
             {
-                // Only strings go to the predicate publication uses. No directory belongs to either synthetic owner.
-                string owner = new string('x', 214) + "a";
                 string other = new string('x', 214) + "b";
                 string leaf = SyntheticCompactAttempt(owner);
                 RequireAliasResult(PendingModuleUpdates.IsAttemptFor(owner.ToUpperInvariant(), leaf), "case-variant owner refused");
                 RequireAliasResult(!PendingModuleUpdates.IsAttemptFor(other, leaf), "different owner accepted");
+                RequireAliasResult(PendingModuleUpdates.IsAttemptFor(owner, SyntheticCompactAttempt(owner, policyNonce)),
+                    "compact attempt with a 32-digit nonce refused");
+            });
+            Run("UPDATE_ALIAS_COMPACT_NONCE_LENGTH", () =>
+            {
+                string leaf = SyntheticCompactAttempt(owner, policyNonce + "0");
+                RequireAliasResult(!PendingModuleUpdates.IsAttemptFor(owner, leaf), "compact attempt with a 33-digit nonce accepted");
+            });
+            Run("UPDATE_ALIAS_LEGACY_OWNER", () =>
+            {
+                string suffix = "." + policyNonce + ".attempt";
+                RequireAliasResult(PendingModuleUpdates.IsAttemptFor("demo", "demo" + suffix), "legacy attempt for demo refused");
+                RequireAliasResult(!PendingModuleUpdates.IsAttemptFor("demo", "demx" + suffix), "legacy attempt for demx accepted for demo");
             });
             Run("UPDATE_ALIAS_WRONG_OWNER_PUBLICATION", () => LongAliasWrongOwnerPublication(scratch, root));
             Run("UPDATE_ALIAS_DISTINCT_ATTEMPTS", () =>
