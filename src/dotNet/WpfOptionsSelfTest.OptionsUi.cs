@@ -1431,12 +1431,14 @@ namespace DesktopAICompanion
             detail = "second recovery on a store that recovered before: (not run)";
             try
             {
-                string donor = Path.Combine(Path.GetTempPath(), "dp-pref-donor2-" + Guid.NewGuid().ToString("N"), "settings.json");
+                // The donor lives inside the case's own scratch folder, so the finally below removes it whatever fails
+                // first (Codex K's review). The corrupt-copy listings read the top folder only, never the donor's.
+                Directory.CreateDirectory(scratch);
+                string donor = Path.Combine(scratch, "donor", "settings.json");
                 if (!new LocalData(new AppSettingsStore(donor, new string[0])).SetVolume(0.5))
                     throw new IOException("Could not write the donor settings.");
                 byte[] good = File.ReadAllBytes(donor);
                 Directory.Delete(Path.GetDirectoryName(donor), true);
-                Directory.CreateDirectory(scratch);
                 File.WriteAllBytes(path, firstDamaged);
                 File.WriteAllBytes(path + ".bak", good);
 
