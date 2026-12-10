@@ -191,7 +191,7 @@ namespace DesktopAICompanion
         private static bool EarlySessionEndBalloon(bool sessionEnd, StringBuilder report)
         {
             var state = BalloonAvailability.WaitingForIcon;
-            int sends = 0, deliveries = 0, initializes = 0, preparations = 0, loops = 0;
+            int sends = 0, acknowledgments = 0, deliveries = 0, initializes = 0, preparations = 0, loops = 0;
             string sent = null;
             bool queued = false, latched = false;
             using (var icon = new ProcessIcon(() => state, (title, text, action) => { sends++; sent = title + "|" + text; return true; }))
@@ -201,7 +201,8 @@ namespace DesktopAICompanion
                 Program.RunHostStartup(icon, delegate
                 {
                     initializes++;
-                    icon.ShowStartupBalloon("queued at startup", null);
+                    // testres-1209: the acknowledgment the startup notice records once it was sent is counted, not dropped.
+                    icon.ShowStartupBalloon("queued at startup", delegate { acknowledgments++; });
                     queued = sends == 0;
                     if (sessionEnd)
                     {
@@ -214,12 +215,15 @@ namespace DesktopAICompanion
                 }, delegate { preparations++; }, delegate { loops++; });
             }
             report.AppendLine("INFO: " + (sessionEnd ? "session end inside" : "healthy") + " construction: " + deliveries +
-                " session end(s) delivered, " + sends + " startup notice(s) sent, exit latched: " + latched);
+                " session end(s) delivered, " + sends + " startup notice(s) sent, " + acknowledgments +
+                " acknowledgment(s), exit latched: " + latched);
             if (initializes != 1 || !queued) return false;
-            // Only the delivery and the sends: that the latch skips the startup actions and loop is C31's own case above.
+            // Only the delivery, the sends and the acknowledgments: that the latch skips the startup actions and loop is C31's
+            // own case above.
             return sessionEnd
-                ? deliveries == 1 && sends == 0
-                : deliveries == 0 && sends == 1 && sent == "Companion at startup|queued at startup" && preparations == 1 && loops == 1;
+                ? deliveries == 1 && sends == 0 && acknowledgments == 0
+                : deliveries == 0 && sends == 1 && acknowledgments == 1 && sent == "Companion at startup|queued at startup" &&
+                    preparations == 1 && loops == 1;
         }
 
         // N-startup-early-close-balloon-01. As EarlySessionEndBalloon, but the message is WM_CLOSE (an installer), which takes
@@ -229,7 +233,7 @@ namespace DesktopAICompanion
         private static bool EarlyCloseBalloon(StringBuilder report)
         {
             var state = BalloonAvailability.WaitingForIcon;
-            int sends = 0, closes = 0, initializes = 0, preparations = 0, loops = 0;
+            int sends = 0, acknowledgments = 0, closes = 0, initializes = 0, preparations = 0, loops = 0;
             bool queued = false, latched = false, disposedByClose = false, noticeDropped = false, settingsClosed = false, closedByClose = false;
             FieldInfo slot = typeof(Wpf.OptionsShell).GetField("_openWindow", BindingFlags.NonPublic | BindingFlags.Static);
             if (slot == null || slot.GetValue(null) != null) throw new InvalidOperationException("Settings already open");
@@ -244,7 +248,8 @@ namespace DesktopAICompanion
                     Program.RunHostStartup(icon, delegate
                     {
                         initializes++;
-                        icon.ShowStartupBalloon("queued at startup", null);
+                        // testres-1209: counted, so the case sees an acknowledgment as well as a send (N-startup-early-close-balloon-01).
+                        icon.ShowStartupBalloon("queued at startup", delegate { acknowledgments++; });
                         queued = sends == 0 && icon.pendingBalloon != null;
                         slot.SetValue(null, window);
                         new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
@@ -268,10 +273,12 @@ namespace DesktopAICompanion
             // own ("C31 delivered orderly exit skips startup actions and loop"), and asserting them here too made that case's
             // row fail this one beside it (setstart-1208 A10). This case owns the notice, the icon and Settings.
             report.AppendLine("INFO: WM_CLOSE inside construction: " + closes + " close(s) delivered, " + sends +
-                " startup notice(s) sent, icon disposed by the close: " + disposedByClose + ", queued notice dropped: " + noticeDropped +
+                " startup notice(s) sent, " + acknowledgments + " acknowledgment(s), icon disposed by the close: " + disposedByClose +
+                ", queued notice dropped: " + noticeDropped +
                 ", Settings closed by the close: " + closedByClose + "; recorded only: exit latched " + latched + ", " + preparations +
                 " startup action(s), " + loops + " loop(s)");
-            return initializes == 1 && queued && closes == 1 && disposedByClose && noticeDropped && closedByClose && sends == 0;
+            return initializes == 1 && queued && closes == 1 && disposedByClose && noticeDropped && closedByClose && sends == 0 &&
+                acknowledgments == 0;
         }
 
         // F11(c): TaskbarWatcher (WM_QUERYENDSESSION, posted to the UI thread) and AppLifetime (SystemEvents' SessionEnding,

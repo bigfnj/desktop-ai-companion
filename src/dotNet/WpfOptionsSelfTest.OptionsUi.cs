@@ -629,6 +629,12 @@ namespace DesktopAICompanion
                     }
                     if (kind == StartupApplyKind.Untick || faulted) post["runAtStartup"] = "false";
                     if (kind == StartupApplyKind.Tick || kind == StartupApplyKind.FailedSave) post["runAtStartup"] = "true";
+                    // N-settings-run-at-startup-redirect-01 (testres-1209): a volume-only Apply must POST the unchanged box, as
+                    // the real Collect does, or the Save below never reaches the Run-key branch and the case passes on the
+                    // pre-fix code. Read from what is posted, not from what Load showed.
+                    bool volumeOnly = kind == StartupApplyKind.KeepsOther || kind == StartupApplyKind.NoRestore ||
+                        kind == StartupApplyKind.KeepsAdded;
+                    string postedStartup = post.TryGetValue("runAtStartup", out string posted) ? posted : "(absent)";
                     bool applied, firstApplied = true, firstValueHeld = true;
                     if (kind == StartupApplyKind.FailedSave)
                     {
@@ -679,7 +685,8 @@ namespace DesktopAICompanion
                         : kind == StartupApplyKind.DeniedUntickSaved ? firstApplied && firstValueHeld
                         : unconfirmed ? firstApplied && !firstValueHeld : true;
                     string Shown(List<string> said) { return "[" + string.Join(" | ", said.Select(r => r.Replace("\r", " ").Replace("\n", " "))) + "]"; }
-                    detail = "(Load showed '" + shownStartup + "', Apply " + applied +
+                    detail = "(Load showed '" + shownStartup + "'" + (volumeOnly ? ", posted '" + postedStartup + "'" : "") +
+                        ", Apply " + applied +
                         (kind == StartupApplyKind.FailedSave || faulted ? ", first Apply " + firstApplied +
                             " with the registry value " + (firstValueHeld ? "present" : "absent") : "") +
                         (faulted ? ", the first Apply's refusals " + firstRefusals.Count + " " + Shown(firstRefusals) : "") +
@@ -687,7 +694,8 @@ namespace DesktopAICompanion
                         ", the Apply's refusals " + refusals.Count +
                         ", the case's key now holds " + (value ?? "no value") + ")";
                     passed = applied && expectedValue && shownStartup == (seeded ? "true" : "false") && firstHeld &&
-                        (!noOp || valuesBeforeSave == "none");
+                        (!noOp || valuesBeforeSave == "none") &&
+                        (!volumeOnly || postedStartup == (seeded ? "true" : "false"));
                     if (faulted)
                     {
                         // A12.5: the first Apply says its refusal once, in the words for what the registry did (refused the
@@ -1376,10 +1384,16 @@ namespace DesktopAICompanion
                     originalKept && (copyFails ? copies.Length == 0 : copyKept) && noticeTrue && !savedUnreadable && stillUnreadable &&
                     savedAfter && Math.Abs(reread - 0.7) < 0.001);
                 // N-settings-recovery-file-unset-01 (setstart-1208): the copy that was made is named even though the delete failed.
+                // testres-1209: on a fresh store the old order left the property null, which told nothing about a store that
+                // had recovered before; the second leg below makes the old order show the stale first path instead.
                 if (!copyFails)
-                    ok &= Check(sb, CorruptDeleteNamesCopyLabel + " (recovery copies " + copies.Length + "; LastRecoveryFile " +
-                        (store.LastRecoveryFile ?? "null") + ")",
-                        copies.Length == 1 && string.Equals(store.LastRecoveryFile, copies[0], StringComparison.Ordinal));
+                {
+                    bool freshNamed = copies.Length == 1 && string.Equals(store.LastRecoveryFile, copies[0], StringComparison.Ordinal);
+                    bool secondNamed = SecondRecoveryNamesNewCopy(out string secondDetail);
+                    ok &= Check(sb, CorruptDeleteNamesCopyLabel + " (fresh store: recovery copies " + copies.Length + "; LastRecoveryFile " +
+                        (store.LastRecoveryFile ?? "null") + "; named " + freshNamed + ") (" + secondDetail + "; named " + secondNamed + ")",
+                        freshNamed && secondNamed);
+                }
             }
             catch (Exception ex)
             {
@@ -1396,6 +1410,73 @@ namespace DesktopAICompanion
                 catch (UnauthorizedAccessException ex) { sb.AppendLine("EXC: " + label + " cleanup: " + ex.Message); ok = false; }
             }
             return ok;
+        }
+
+        /// <summary>
+        /// N-settings-recovery-file-unset-01 (testres-1209). One store on a private folder with a good backup recovers twice:
+        /// first from one damaged primary, whose copy and delete both succeed, then, after the primary is damaged again with
+        /// different bytes and held open without delete sharing, from that one, whose delete fails. The second copy is found
+        /// by set difference, its bytes are checked, the first copy must still hold the first bytes, and LastRecoveryFile must
+        /// name the second copy. Named only after the delete, the property keeps the first copy's path, which the detail shows.
+        /// </summary>
+        private static bool SecondRecoveryNamesNewCopy(out string detail)
+        {
+            var scratch = Path.Combine(Path.GetTempPath(), "dp-pref-corrupt2-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Combine(scratch, "settings.json");
+            var utf8 = new UTF8Encoding(false);
+            byte[] firstDamaged = utf8.GetBytes("{ \"schemaVersion\": 2, \"volume\": ");
+            byte[] secondDamaged = utf8.GetBytes("{ \"schemaVersion\": 2, \"speechBubbles\": [ second damage");
+            FileStream holder = null;
+            bool named = false;
+            detail = "second recovery on a store that recovered before: (not run)";
+            try
+            {
+                string donor = Path.Combine(Path.GetTempPath(), "dp-pref-donor2-" + Guid.NewGuid().ToString("N"), "settings.json");
+                if (!new LocalData(new AppSettingsStore(donor, new string[0])).SetVolume(0.5))
+                    throw new IOException("Could not write the donor settings.");
+                byte[] good = File.ReadAllBytes(donor);
+                Directory.Delete(Path.GetDirectoryName(donor), true);
+                Directory.CreateDirectory(scratch);
+                File.WriteAllBytes(path, firstDamaged);
+                File.WriteAllBytes(path + ".bak", good);
+
+                var store = new AppSettingsStore(path, new string[0]);
+                store.Load();
+                string[] afterFirst = Directory.GetFiles(scratch, "settings.corrupt-*.json");
+                string firstCopy = afterFirst.Length == 1 ? afterFirst[0] : null;
+                bool firstRecovered = firstCopy != null && File.ReadAllBytes(firstCopy).AsSpan().SequenceEqual(firstDamaged) &&
+                    string.Equals(store.LastRecoveryFile, firstCopy, StringComparison.Ordinal);
+
+                File.WriteAllBytes(path, secondDamaged);
+                holder = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                store.Load();
+                string[] fresh = Directory.GetFiles(scratch, "settings.corrupt-*.json").Except(afterFirst, StringComparer.Ordinal).ToArray();
+                string secondCopy = fresh.Length == 1 ? fresh[0] : null;
+                bool secondBytes = secondCopy != null && File.ReadAllBytes(secondCopy).AsSpan().SequenceEqual(secondDamaged);
+                bool deleteFailed = File.Exists(path) && File.ReadAllBytes(path).AsSpan().SequenceEqual(secondDamaged);
+                bool firstKept = firstCopy != null && File.Exists(firstCopy) && File.ReadAllBytes(firstCopy).AsSpan().SequenceEqual(firstDamaged);
+                string property = store.LastRecoveryFile;
+                named = firstRecovered && secondBytes && deleteFailed && firstKept && secondCopy != null &&
+                    !string.Equals(secondCopy, firstCopy, StringComparison.Ordinal) &&
+                    string.Equals(property, secondCopy, StringComparison.Ordinal);
+                detail = "second recovery on a store that recovered before: first copy " + (firstCopy ?? "none") +
+                    ", first recovery named it " + firstRecovered + "; new copies " + fresh.Length + ", new copy " + (secondCopy ?? "none") +
+                    " holds the second bytes " + secondBytes + "; delete failed, primary kept " + deleteFailed +
+                    "; first copy kept " + firstKept + "; LastRecoveryFile " + (property ?? "null") +
+                    (property != null && string.Equals(property, firstCopy, StringComparison.Ordinal) ? " (the stale first path)" : "");
+            }
+            catch (Exception ex)
+            {
+                detail = "second recovery on a store that recovered before: threw " + ex.GetType().Name + ": " + ex.Message;
+                named = false;
+            }
+            finally
+            {
+                holder?.Dispose();
+                try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
+                catch (Exception ex) { detail += " (cleanup: " + ex.GetType().Name + ": " + ex.Message + ")"; named = false; }
+            }
+            return named;
         }
 
         internal const string SilentModuleLabel =
