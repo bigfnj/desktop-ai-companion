@@ -6737,6 +6737,7 @@ namespace DesktopAICompanion.RemembranceModule
                 if (remaining <= 0) break;
                 if (ready.WaitOne((int)Math.Min(100L, remaining))) return;
             }
+            if (ready.WaitOne(0)) return;
 
             long elapsed = clock.ElapsedMilliseconds;
             bool exited = child.HasExited;
