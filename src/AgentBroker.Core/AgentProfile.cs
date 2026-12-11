@@ -84,7 +84,7 @@ public static class AgentProfile
         foreach (var preference in Preferences)
         {
             if (!switches.Contains(preference.Id, StringComparer.Ordinal)) continue;
-            if (preference.Id == "extraInstructions") parts.Add("Extra instructions from the user:\n" + profile.Extra);
+            if (preference.Id == "extraInstructions") parts.Add("## Extra instructions from the user\n\n" + profile.Extra);
             else if (preference.Id == "heartbeat")
                 parts.Add(preference.Text.Replace("{minutes}", profile.HeartbeatMinutes.ToString(System.Globalization.CultureInfo.InvariantCulture))
                     .Replace("{days}", profile.HeartbeatExpiryDays.ToString(System.Globalization.CultureInfo.InvariantCulture)));

@@ -56,7 +56,7 @@ public sealed partial class AgentBrokerModule
                 string text = preference.Id switch
                 {
                     "heartbeat" => preference.Text.Replace("{minutes}", "7").Replace("{days}", "11"),
-                    "extraInstructions" => "Extra instructions from the user:\n" + marker,
+                    "extraInstructions" => "## Extra instructions from the user\n\n" + marker,
                     _ => preference.Text
                 };
                 labelled &= view.Status == "active" && view.Markdown == AgentProfile.Frame + "\n\n" + text &&
@@ -77,7 +77,7 @@ public sealed partial class AgentBrokerModule
                 File.WriteAllText(draft, content, AgentProfile.Utf8);
                 string reply = Publish(extra);
                 labelled &= reply.StartsWith("Published profile ", StringComparison.Ordinal) &&
-                    Read().Markdown.EndsWith("Extra instructions from the user:\n" + content, StringComparison.Ordinal);
+                    Read().Markdown.EndsWith("## Extra instructions from the user\n\n" + content, StringComparison.Ordinal);
             }
             string? validDigest = Read().Sha256;
             foreach (byte[] invalid in new[] { new byte[8193], new byte[] { 0xff }, new byte[] { 0xef, 0xbb, 0xbf, 65 } })
