@@ -51,6 +51,58 @@ internal static class PairingStoreChecks
                 "PAIRINGS_LAST_ISSUED_DURABLE: after a reopen with nothing saved, the next witness is still above every one issued before");
         }
 
+        // r5c (Codex L, gh372): the writer and the reader accept the same witness range. The highest instant's local time is
+        // exactly DateTimeOffset.MaxValue (checked by arithmetic). A file at the accepted boundary below it is read, an ordinary
+        // pairing then gets the highest instant, a reopen reads its pair id, and the next pairing, whether its bound comes from
+        // LastIssued or (with the pairing file lost) from a saved trust, is refused before anything is written.
+        long highest = BrokerStore.HighestWitnessUtcTicks;
+        bool arithmetic = highest == 3155378975399999999L && DateTimeOffset.MaxValue.UtcTicks == 3155378975999999999L &&
+            BrokerStore.WitnessOffset.Ticks == 600000000L && highest + BrokerStore.WitnessOffset.Ticks == DateTime.MaxValue.Ticks;
+        string edge = Dir("witness-edge"), edgeLost = Dir("witness-edge-lost");
+        Guid r1 = Guid.NewGuid(), r2 = Guid.NewGuid(), r3 = Guid.NewGuid();
+        using (var store = new BrokerStore(edge, clock: clock)) store.AuthorizePeer(Peer(idB, 'B'), r1);
+        var edgeFile = (JsonObject)JsonNode.Parse(FileText(edge))!;
+        edgeFile["LastIssuedUtcTicks"] = highest - 1;
+        File.WriteAllText(Path.Combine(edge, PairingFile), edgeFile.ToJsonString());
+        string Refusal(BrokerStore store, PeerTrust peer, Guid pairingId)
+        {
+            try { store.AuthorizePeer(peer, pairingId); return "paired"; }
+            catch (BrokerException error) { return error.Code; }
+            catch (Exception error) when (error is not OutOfMemoryException) { return error.GetType().Name; }
+        }
+        bool boundaryRead = false, atHighest = false, reopenRead = false, refused = false, edgeKept = false, savedTrustRefused = false;
+        string refusedCode = "", savedTrustCode = "";
+        using (var store = new BrokerStore(edge, clock: clock))
+        {
+            boundaryRead = store.PairingId(idB) == r1;
+            PeerTrust last = store.AuthorizePeer(Peer(idC, 'C'), r2);
+            atHighest = last.PairedAt.UtcTicks == highest && last.PairedAt.Offset == BrokerStore.WitnessOffset &&
+                last.PairedAt.DateTime.Ticks == DateTime.MaxValue.Ticks && store.PairingId(idC) == r2;
+        }
+        byte[] edgeBytes = File.ReadAllBytes(Path.Combine(edge, PairingFile));
+        using (var store = new BrokerStore(edge, clock: clock))
+        {
+            reopenRead = store.PairingId(idB) == r1 && store.PairingId(idC) == r2 && Unreadable(edge) == 0;
+            PeerTrust[] peersBefore = store.Peers().ToArray();
+            refusedCode = Refusal(store, Peer(idB, 'B'), r3);
+            refused = refusedCode == "pairing_witness_exhausted";
+            edgeKept = store.Peers().SequenceEqual(peersBefore) && store.PairingId(idB) == r1 && store.PairingId(idC) == r2 &&
+                File.ReadAllBytes(Path.Combine(edge, PairingFile)).AsSpan().SequenceEqual(edgeBytes);
+        }
+        Directory.CreateDirectory(edgeLost);
+        foreach (string file in Directory.GetFiles(edge).Where(file => Path.GetFileName(file) != PairingFile))
+            File.Copy(file, Path.Combine(edgeLost, Path.GetFileName(file)));
+        using (var store = new BrokerStore(edgeLost, clock: clock))
+        {
+            PeerTrust[] peersBefore = store.Peers().ToArray();
+            savedTrustCode = Refusal(store, Peer(Guid.NewGuid(), 'D'), Guid.NewGuid());
+            savedTrustRefused = savedTrustCode == "pairing_witness_exhausted" && store.Peers().SequenceEqual(peersBefore) &&
+                !File.Exists(Path.Combine(edgeLost, PairingFile));
+        }
+        Check(arithmetic && boundaryRead && atHighest && reopenRead && refused && edgeKept && savedTrustRefused,
+            "PAIRINGS_WITNESS_RANGE_ROUND_TRIP: a file at the accepted boundary is read, the next pairing gets the highest witness (local time DateTimeOffset.MaxValue), a reopen reads its pair id, and the next pairing is refused as pairing_witness_exhausted with the trust, rows and file unchanged, also when a saved trust sets the bound (" +
+            arithmetic + " " + boundaryRead + " " + atHighest + " " + reopenRead + " " + refused + " " + edgeKept + " " + savedTrustRefused + ", " + refusedCode + ", " + savedTrustCode + ")");
+
         // Design r4 (J's finding 2 on r3): the local control token is the pairing's generation, never its witness. A re-pair
         // and a replacement each get a new one, an endpoint refresh keeps it, a record no longer saved has none, and the
         // pairings read reports exactly these.
@@ -267,7 +319,8 @@ internal static class PairingStoreChecks
                     rows.Add(extra);
                 }
             }).ToJsonString()),
-            ("LAST_ISSUED_RANGE", Edited(file => file["LastIssuedUtcTicks"] = DateTimeOffset.MaxValue.UtcTicks).ToJsonString()),
+            // r5c: the inclusive endpoint. The highest witness instant itself is read (PAIRINGS_WITNESS_RANGE_ROUND_TRIP); one tick above it is not.
+            ("LAST_ISSUED_RANGE", Edited(file => file["LastIssuedUtcTicks"] = BrokerStore.HighestWitnessUtcTicks + 1).ToJsonString()),
             ("ROW_ABOVE_LAST_ISSUED", Edited(file =>
                 file["LastIssuedUtcTicks"] = DateTimeOffset.Parse(Row(file)["PairedAt"]!.GetValue<string>()).UtcTicks - 1).ToJsonString()),
             ("EMPTY_BROKER", Edited(file => Row(file)["BrokerId"] = Guid.Empty.ToString()).ToJsonString()),

@@ -229,6 +229,34 @@ public sealed partial class AgentBrokerModule
                 card.LoadItems().Single(row => row.Group == PairedGroup).Detail.EndsWith(", refused this PC", StringComparison.Ordinal),
                 "REVOKE_REFRESH_ORDERED: a pairings answer that arrives after a newer status was applied does not replace that status's answer");
 
+            // r5c (Codex L, gh372): Refresh brokers' own status loses to a newer poll that shows a refusal (the poll is applied
+            // while the status reply is still on its way). That status is dropped, so its press reads no pairings: neither a
+            // failed nor an empty answer can change the newer poll's row, and the module keeps the newer poll's snapshot.
+            var droppedView = listed with { Discovered = [] };
+            var keptNewer = new List<string>();
+            foreach (ControlResponse lateAnswer in new[] { new ControlResponse(false, "unknown_control_operation"), Answer(listed.BrokerId, [Token(b, tokenB)]) })
+            {
+                control.Respond = request =>
+                {
+                    if (request.Operation == "status")
+                    {
+                        module.ApplyStatus(new(true, false, "standby", listed), module.NextObservation(), null, Answer(listed.BrokerId, [Token(b, tokenB)], refusedB));
+                        return new(true, "ok", droppedView);
+                    }
+                    return request.Operation == ControlProtocol.PairingsOperation ? lateAnswer : new(true, "ok");
+                };
+                before = control.Requests.Count;
+                string refreshedDropped = Invoke(card, RefreshBrokersLabel);
+                string[] sentOperations = control.Requests.Skip(before).Select(request => request.Operation).ToArray();
+                bool rowKept = card.LoadItems().Single(row => row.Group == PairedGroup).Detail.EndsWith(", refused this PC", StringComparison.Ordinal);
+                if (refreshedDropped == "Broker list refreshed." && sentOperations.SequenceEqual(["status"]) && module.snapshot == listed && rowKept)
+                    keptNewer.Add(lateAnswer.Code);
+            }
+            control.Respond = null;
+            check(keptNewer.Count == 2,
+                "REVOKE_REFRESH_REJECTED_STATUS_KEEPS_NEWER: a Refresh brokers status that lost to a newer poll reads no pairings, so a failed or empty answer never changes the newer poll's refusal or snapshot (" +
+                string.Join(", ", keptNewer) + ")");
+
             // A current refusal is shown even behind a full list of past revokes (r5, Codex L's finding 2).
             var history = Enumerable.Range(0, 32).Select(i => new PairingNoticeView(Guid.NewGuid(), "Past " + i, cert('A'),
                 PairingNoticeView.RevokedByPeer, now.AddMinutes(10 + i))).ToArray();

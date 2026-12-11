@@ -751,7 +751,11 @@ public sealed partial class AgentBrokerModule : IModule
         return items;
     }
 
-    private async Task<ControlResponse?> SendAsync(ControlRequest request)
+    private Task<ControlResponse?> SendAsync(ControlRequest request) => SendAsync(request, null);
+
+    // observation: the id this request's status is applied under, allocated by a caller that must know whether its own status
+    // was the one applied (Refresh brokers); null allocates one here, as before.
+    private async Task<ControlResponse?> SendAsync(ControlRequest request, long? observation)
     {
         string? directory = dataDirectory;
         if (shutDown || !settings.Enabled || directory is null || run is null) return null;
@@ -765,7 +769,7 @@ public sealed partial class AgentBrokerModule : IModule
         if (request.Operation == "pair-reject" && offerNotes.Remove(request.Id)) RefreshPairingStatus();
         if (approving) SetOfferNote(request.Id, approvedOffer, "Sending this workstation's confirmation. Sharing requires both approvals.", false, false);
         else if (pairing) SetPairingStatus("Contacting the other broker. Pairing can take up to 25 seconds.", false, pairingPeer);
-        long requestedObservation = NextObservation();
+        long requestedObservation = observation ?? NextObservation();
         try
         {
             ControlResponse response = await control.SendAsync(directory, request, token);

@@ -28,8 +28,12 @@ public sealed partial class BrokerStore
     internal static readonly TimeSpan WitnessOffset = TimeSpan.FromMinutes(1);
     private const string PairingFile = "broker-pairings-v1.json";
     private const int MaximumPairingFileBytes = 64 * 1024;
-    // r5 (Codex L): the highest LastIssued that still leaves room for the next witness at the marker offset.
-    private static readonly long MaximumLastIssuedUtcTicks = DateTimeOffset.MaxValue.UtcTicks - WitnessOffset.Ticks - 1;
+    // r5c (Codex L, gh372): the highest witness instant this writer issues and this reader accepts, one set for both. At the
+    // marker offset its local time is exactly DateTimeOffset.MaxValue (3155378975999999999 - 600000000 = 3155378975399999999 UTC
+    // ticks), the last instant a witness can be written and read back. LastIssued and every row are at most this; a pairing whose
+    // next witness would pass it is refused before anything is written (pairing_witness_exhausted), so nothing this writer
+    // commits is ever rejected when the file is read again.
+    internal static readonly long HighestWitnessUtcTicks = DateTimeOffset.MaxValue.UtcTicks - WitnessOffset.Ticks;
     private sealed record PairingRow(Guid BrokerId, string CertificateSha256, DateTimeOffset PairedAt, Guid PairingId);
     private sealed record PairingRows(int Version, Guid BrokerId, long LastIssuedUtcTicks, List<PairingRow> Entries);
     // The rows as last read (those naming a saved trust) or written. A replaced or revoked pairing's row names nothing and
@@ -112,11 +116,11 @@ public sealed partial class BrokerStore
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         { PairingRowsUnreadable(error is JsonException ? "malformed" : "unreadable"); return; }
         // A null Entries never gets here: the journal options respect nullable annotations, so it is a JsonException above.
-        // r5 (Codex L): LastIssued must leave room for the next witness, and (below) be at least every row's instant. No
-        // separate lower bound: with rows the row rule rejects a negative value, and with none it is harmless (the next
-        // witness is above the clock).
+        // r5c (Codex L, gh372): LastIssued is at most the highest witness instant, inclusive, and (below) at least every row's
+        // instant, so rows are in range too. No separate lower bound: with rows the row rule rejects a negative value, and with
+        // none it is harmless (the next witness is above the clock).
         if (saved is not { Version: 1 } || saved.BrokerId != state.BrokerId ||
-            saved.Entries.Count > 2 * limits.MaximumPeers || saved.LastIssuedUtcTicks > MaximumLastIssuedUtcTicks)
+            saved.Entries.Count > 2 * limits.MaximumPeers || saved.LastIssuedUtcTicks > HighestWitnessUtcTicks)
         { PairingRowsUnreadable("invalid"); return; }
         var witnesses = new HashSet<(Guid, long)>();
         var ids = new HashSet<Guid>();
@@ -160,10 +164,13 @@ public sealed partial class BrokerStore
         }
     }
 
+    // Under the store lock, before anything is written. Past the highest witness instant (from LastIssued or from a saved trust)
+    // the pairing is refused, and the saved trust, the rows and the file stay exactly as they were.
     private DateTimeOffset IssueWitness()
     {
         long ticks = Math.Max(Now.UtcTicks, lastIssuedUtcTicks + 1);
         foreach (var saved in state.Peers) ticks = Math.Max(ticks, saved.PairedAt.UtcTicks + 1);
+        if (ticks > HighestWitnessUtcTicks) Fail("pairing_witness_exhausted");
         return new DateTimeOffset(ticks, TimeSpan.Zero).ToOffset(WitnessOffset);
     }
 

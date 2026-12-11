@@ -267,16 +267,18 @@ public sealed partial class AgentBrokerModule
     {
         if (shutDown || !settings.Enabled) return "Enable AgentBroker to list brokers.";
         int current = generation;
-        ControlResponse? response = await SendAsync(new("status"));
-        long observed = lastAppliedObservation;
+        // r5c (Codex L, gh372): the observation id of this press's own status, allocated here. SendAsync answers success even
+        // when that status lost to a newer poll, so only this id says whether it was applied.
+        long own = NextObservation();
+        ControlResponse? response = await SendAsync(new("status"), own);
         // Lane 1211-revoke: the pairing tokens and notices too, before the pane rebuilds, used only with a status from the same
         // broker (UsablePairings). r5 (Codex L's finding 1): the answer belongs to this status observation, so a failed read
-        // clears the previous one (no notices, no tokens), and an answer that arrives after a newer status was applied is
-        // dropped rather than written over that status's own answer.
-        if (response is { Success: true, Snapshot: not null } && !shutDown && generation == current)
+        // clears the previous one (no notices, no tokens). r5c: it is read only when this press's own status was the one
+        // applied, and kept only if no newer status was applied during the read, so it never replaces a newer poll's answer.
+        if (response is { Success: true, Snapshot: not null } && !shutDown && generation == current && lastAppliedObservation == own)
         {
             ControlResponse? pairings = await SendAsync(new(ControlProtocol.PairingsOperation));
-            if (!shutDown && generation == current && lastAppliedObservation == observed)
+            if (!shutDown && generation == current && lastAppliedObservation == own)
                 pairingsAnswer = pairings is { Success: true } ? pairings : null;
         }
         pressed.ReloadPaneAfter = true;
