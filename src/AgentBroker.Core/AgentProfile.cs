@@ -21,6 +21,9 @@ internal sealed record AppliedAgentProfile(int Schema, string[] Switches, int He
     internal static AppliedAgentProfile Default => new(1, [], 3, 30, "");
 }
 
+// The envelope was opened, but its contents cannot be used. Storage and sharing failures stay distinct.
+internal sealed class AgentProfileContentException(string message, Exception? inner = null) : IOException(message, inner);
+
 // The module links this source. Its pane and the worker interpret the same bounded, versioned publication.
 public static class AgentProfile
 {
@@ -63,14 +66,15 @@ public static class AgentProfile
     {
         var bytes = ReadOptional(dataDirectory, FileName, MaximumEnvelopeBytes);
         if (bytes is null) return AppliedAgentProfile.Default;
-        var profile = JsonSerializer.Deserialize<AppliedAgentProfile>(bytes, Json)
-            ?? throw new InvalidDataException("Missing profile object.");
-        if (profile.Schema != 1 || profile.Switches is null || profile.Extra is null ||
+        AppliedAgentProfile? profile;
+        try { profile = JsonSerializer.Deserialize<AppliedAgentProfile>(bytes, Json); }
+        catch (JsonException e) { throw new AgentProfileContentException("Invalid published profile JSON.", e); }
+        if (profile is null || profile.Schema != 1 || profile.Switches is null || profile.Extra is null ||
             profile.HeartbeatMinutes is < 1 or > 60 || profile.HeartbeatExpiryDays is < 1 or > 30 ||
             !Preferences.Select(p => p.Id).Where(profile.Switches.Contains).SequenceEqual(profile.Switches, StringComparer.Ordinal) ||
             Utf8.GetByteCount(profile.Extra) > MaximumExtraBytes ||
             (profile.Extra.Length != 0 && !profile.Switches.Contains("extraInstructions", StringComparer.Ordinal)))
-            throw new InvalidDataException("Unsupported or invalid profile.");
+            throw new AgentProfileContentException("Unsupported or invalid published profile.");
         return profile;
     }
 
@@ -105,7 +109,11 @@ public static class AgentProfile
         {
             using var file = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             long length = file.Length;
-            if (length > limit) throw new InvalidDataException("Profile file exceeds its byte limit.");
+            if (length > limit)
+            {
+                if (relativePath == FileName) throw new AgentProfileContentException("Published profile exceeds its byte limit.");
+                throw new InvalidDataException("Profile file exceeds its byte limit.");
+            }
             var bytes = new byte[(int)length];
             file.ReadExactly(bytes);
             if (file.ReadByte() != -1) throw new InvalidDataException("Profile file changed while reading.");

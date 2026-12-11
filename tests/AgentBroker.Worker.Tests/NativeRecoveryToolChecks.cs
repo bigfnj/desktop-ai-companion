@@ -60,11 +60,13 @@ internal static class NativeRecoveryToolChecks
                     "RECOVERY_OUTPUT_SCHEMA_COVERAGE_" + transport + ": every published outputSchema has exactly one named contract fixture");
                 var uncovered = JsonSerializer.SerializeToElement(new { name = "uncovered_query", outputSchema = new { type = "object" } });
                 check(!HasSchemaFixtureCoverage(tools.Append(uncovered)),
-                    "RECOVERY_SCHEMA_UNCOVERED_CONTROL_" + transport + ": a third tool publishing an outputSchema cannot escape contract coverage");
-                check(tools.Length == 19 && new[] { "read_inbox_page", "read_native_recovery" }.All(name => tools.Any(tool =>
+                    "RECOVERY_SCHEMA_UNCOVERED_CONTROL_" + transport + ": an additional tool publishing an outputSchema cannot escape contract coverage");
+                check(BrokerToolInventory.Matches(tools) && new[] { "get_agent_guide", "read_inbox_page", "read_native_recovery" }.All(name => tools.Any(tool =>
                         tool.GetProperty("name").GetString() == name && tool.TryGetProperty("outputSchema", out var schema) && schema.ValueKind == JsonValueKind.Object)) &&
                     tools.All(tool => tool.GetProperty("name").GetString() is not ("acknowledge_recovered_message" or "reply_to_recovered_message")),
                     "RECOVERY_READ_ONLY_TOOLS_" + transport + ": structured query tools exist without successor mutation operations");
+                var guideSchema = tools.Single(tool => tool.GetProperty("name").GetString() == "get_agent_guide").GetProperty("outputSchema");
+                await CheckGuideSchemaAsync(scratch, transport, guideSchema, () => Call("get_agent_guide", new { }), check);
                 var ordinary = await Call("read_inbox_page", new { session = seed.Current });
                 check(Body(ordinary).GetProperty("pendingCount").GetInt32() == 0 && StructuredMatches(ordinary) && RecoveryHint(ordinary, seed.Current, 2),
                     "RECOVERY_NO_RETARGET_" + transport + ": prior mail stays outside current inbox and is separately reported");
@@ -136,7 +138,48 @@ internal static class NativeRecoveryToolChecks
     private static bool HasSchemaFixtureCoverage(IEnumerable<JsonElement> tools) => tools
         .Where(tool => tool.TryGetProperty("outputSchema", out _))
         .Select(tool => tool.GetProperty("name").GetString() ?? "")
-        .Order(StringComparer.Ordinal).SequenceEqual(new[] { "read_inbox_page", "read_native_recovery" });
+        .Order(StringComparer.Ordinal).SequenceEqual(new[] { "get_agent_guide", "read_inbox_page", "read_native_recovery" });
+
+    private static async Task CheckGuideSchemaAsync(string scratch, string transport, JsonElement schema,
+        Func<Task<JsonElement>> getGuide, Action<bool, string> check)
+    {
+        string publication = Path.Combine(scratch, "agent-profile.json");
+        async Task<JsonElement> Read(string status, int? minutes, int? days, string? reason)
+        {
+            var guide = await getGuide();
+            var body = Body(guide);
+            string failure = "missing structuredContent";
+            check(guide.GetProperty("result").TryGetProperty("structuredContent", out var structured) &&
+                PublishedOutputSchema.Matches(schema, structured, out failure) &&
+                PublishedOutputSchema.Matches(schema, body, out failure) && StructuredMatches(guide),
+                $"GUIDE_OUTPUT_SCHEMA_{transport}: {status} structured and text results match the published schema; {failure}");
+
+            var profile = body.GetProperty("profile");
+            bool hasDigest = profile.GetProperty("sha256").ValueKind == JsonValueKind.String;
+            check(profile.GetProperty("status").GetString() == status && hasDigest == (status == "active") &&
+                JsonElement.DeepEquals(profile.GetProperty("heartbeatMinutes"), JsonSerializer.SerializeToElement(minutes)) &&
+                JsonElement.DeepEquals(profile.GetProperty("heartbeatExpiryDays"), JsonSerializer.SerializeToElement(days)) &&
+                profile.GetProperty("reason").GetString() == reason,
+                $"GUIDE_PROFILE_CONTRACT_{transport}: {status} carries its digest, heartbeat values and reason");
+            return body;
+        }
+
+        var off = await Read("off", null, null, null);
+        var missingProfile = JsonNode.Parse(off.GetRawText())!.AsObject();
+        missingProfile.Remove("profile");
+        check(!PublishedOutputSchema.Matches(schema, JsonSerializer.SerializeToElement(missingProfile), out string missing) &&
+            missing.Contains("profile: required", StringComparison.Ordinal),
+            "GUIDE_SCHEMA_MISSING_CONTROL_" + transport + ": the published guide schema requires its profile");
+        try
+        {
+            var active = new { schema = 1, switches = new[] { "heartbeat" }, heartbeatMinutes = 7, heartbeatExpiryDays = 19, extra = "" };
+            await File.WriteAllTextAsync(publication, JsonSerializer.Serialize(active));
+            await Read("active", 7, 19, null);
+            await File.WriteAllTextAsync(publication, "{}");
+            await Read("unavailable", null, null, "profile_unreadable");
+        }
+        finally { File.Delete(publication); }
+    }
 
     private sealed record RecoverySeed(SessionAddress Current, SessionAddress Old, SessionAddress Peer,
         MessageReceipt Incoming, MessageReceipt Outgoing, MessageReceipt Reply);

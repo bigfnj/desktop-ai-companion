@@ -51,7 +51,7 @@ internal static class PaginationChecks
             check(initialized.GetProperty("result").TryGetProperty("protocolVersion", out _),
                 "pagination regression negotiates through the real authenticated HTTP-to-stdio bridge");
             var tools = await bridge.RpcAsync("tools/list", new { });
-            check(tools.GetProperty("result").GetProperty("tools").GetArrayLength() == 19,
+            check(BrokerToolInventory.Matches(tools.GetProperty("result").GetProperty("tools").EnumerateArray()),
                 "bounded collection tools publish the legacy operations plus the pending inbox page");
 
             var first = await bridge.ArrayAsync("read_inbox", new { session = recipient });

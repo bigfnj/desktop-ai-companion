@@ -433,7 +433,7 @@ public sealed partial class AgentBrokerModule : IModule
                 Group = "Reopen a Codex desktop chat", EnabledWhen = "desktopChatOrigin=" + DesktopChatOrigin }
         ],
         Lists = [brokerCard!],
-        Load = LoadOptions, Save = SaveOptions,
+        Load = () => LoadOptions(), LoadPending = pendingValues => LoadOptions(pendingValues), Save = SaveOptions,
         Actions = [new PaneAction { Label = "Refresh status", Group = "AgentBroker", ReloadPaneAfter = true,
             InvokeAsync = RefreshStatusAsync },
             new PaneAction { Label = GuideActionLabel, Group = "AgentBroker", InvokeAsync = OpenGuideAsync },
@@ -447,7 +447,7 @@ public sealed partial class AgentBrokerModule : IModule
             .. AttachmentActions(), .. CodexWakeActions(), .. ProfileActions()]
     };
 
-    private IReadOnlyDictionary<string, string> LoadOptions()
+    private IReadOnlyDictionary<string, string> LoadOptions(IReadOnlyDictionary<string, string>? pendingValues = null)
     {
         // The host loads values before reading the schema on each open; Init has no client observations yet.
         if (clientsBand is not null) clientsBand.StartCollapsed = ClientsAreHealthy();
@@ -471,8 +471,11 @@ public sealed partial class AgentBrokerModule : IModule
         values["desktopChatOrigin"] = DesktopChatOriginPrompt;
         values["desktopChatThreadId"] = "";
         LoadAttachmentValues(values);
-        LoadProfileFields(values);
+        LoadProfileFields(values, formLoad: pendingValues is null || pendingValues.Count == 0);
         LoadCodexWakeValues(values);
+        // The host requests stored values with an empty form. Pending values keep the user's edits across a rebuild.
+        if (pendingValues is not null)
+            foreach (var field in pendingValues) values[field.Key] = field.Value;
         return values;
     }
 

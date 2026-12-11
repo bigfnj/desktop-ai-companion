@@ -82,7 +82,8 @@ internal static class McpActivityChecks
             using (var other = NewClient(connection.McpEndpoint, connection.BearerToken!))
             {
                 var tools = await Rpc(other, "tools/list", new { });
-                check(tools.GetProperty("result").GetProperty("tools").GetArrayLength() == 19, "passive MCP observation preserves all current tool schemas");
+                check(BrokerToolInventory.Matches(tools.GetProperty("result").GetProperty("tools").EnumerateArray()),
+                    "passive MCP observation preserves all current tools");
                 await Until(() => worker.McpStatus.LastToolsListUtc is not null,
                     "MCP_ACTIVITY_WAIT_TOOLS_LIST: the tools list request was not recorded");
                 check(Row(worker.McpStatus, McpClientFamily.Other).LastToolsListUtc is not null &&
@@ -105,7 +106,7 @@ internal static class McpActivityChecks
             using (var fresh = NewClient(connection.McpEndpoint, connection.BearerToken!))
             {
                 var perRequest = await Rpc(fresh, "tools/list", Metadata("codex-mcp-client"), modern: true);
-                check(perRequest.GetProperty("result").GetProperty("tools").GetArrayLength() == 19,
+                check(BrokerToolInventory.Matches(perRequest.GetProperty("result").GetProperty("tools").EnumerateArray()),
                     "2026 per-request MCP client metadata works without adding a session or initialize handshake");
                 await Until(() => Row(worker.McpStatus, McpClientFamily.Codex).LastToolsListUtc is not null,
                     "MCP_ACTIVITY_WAIT_CODEX_TOOLS_LIST: the Codex tools list request was not recorded");

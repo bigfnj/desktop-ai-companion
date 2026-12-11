@@ -14,6 +14,9 @@ public sealed partial class AgentBrokerModule
     private const string ProfileGroup = "Agent profile", PublishProfileLabel = "Publish profile", EditDraftLabel = "Edit extra instructions";
     private const string MinutesKey = "profileHeartbeatMinutes", DaysKey = "profileHeartbeatExpiryDays";
     private const string DraftName = "agent-profile/extra-instructions.md";
+    private const string InvalidPublicationNotice = "Published profile unavailable. The module's agent-profile.json is invalid or uses an unsupported format. Choose the profile settings you want, then press Publish profile to replace it.";
+    private bool showingUnavailableProfileDefaults;
+    private AppliedAgentProfile? displayedProfile;
     private string profileSaveNotice = "";
     private Action<string> profileDraftEditor = OpenProfileEditor;
     private static string SwitchKey(string id) => "profile" + char.ToUpperInvariant(id[0]) + id[1..];
@@ -40,23 +43,37 @@ public sealed partial class AgentBrokerModule
         } }
     ];
 
-    private void LoadProfileFields(Dictionary<string, string> values)
+    private void LoadProfileFields(Dictionary<string, string> values, bool formLoad)
     {
         var applied = AppliedAgentProfile.Default;
         string summary;
+        bool unavailable = false;
         try
         {
             if (dataDirectory is null) throw new IOException();
             applied = AgentProfile.ReadApplied(dataDirectory);
             summary = PublishedSummary(AgentProfile.Render(applied));
         }
-        catch (Exception e) when (AgentProfile.IsProfileError(e)) { summary = "Published profile unavailable."; }
+        catch (Exception e) when (AgentProfile.IsProfileError(e))
+        {
+            unavailable = true;
+            summary = e is AgentProfileContentException ? InvalidPublicationNotice :
+                "Published profile unavailable. Check access to agent-profile.json in this module's data folder.";
+        }
+        // Pending reads refresh Info, while editor values start from the same stored read that built this form.
+        if (formLoad || displayedProfile is null)
+        {
+            displayedProfile = applied with { Extra = "" };
+            showingUnavailableProfileDefaults = unavailable;
+        }
+        else applied = displayedProfile;
         foreach (var preference in AgentProfile.Preferences)
             values[SwitchKey(preference.Id)] = applied.Switches.Contains(preference.Id, StringComparer.Ordinal) ? "true" : "false";
         values[MinutesKey] = applied.HeartbeatMinutes.ToString(CultureInfo.InvariantCulture);
         values[DaysKey] = applied.HeartbeatExpiryDays.ToString(CultureInfo.InvariantCulture);
         values["profileAudience"] = "Local clients admitted by this PC's MCP setting can read enabled preferences, including extra instructions. Save the draft in your editor, then press Publish profile to publish its text.";
-        values["publishedProfile"] = profileSaveNotice.Length == 0 ? summary : profileSaveNotice + " " + summary;
+        values["publishedProfile"] = profileSaveNotice.Length == 0 ? summary :
+            profileSaveNotice.Contains(summary, StringComparison.Ordinal) ? profileSaveNotice : profileSaveNotice + " " + summary;
     }
 
     private static string PublishedSummary(AgentProfileView view) =>
@@ -94,6 +111,15 @@ public sealed partial class AgentBrokerModule
         result = "";
         if (!publishDraft && !values.ContainsKey(MinutesKey) && !values.ContainsKey(DaysKey) &&
             !AgentProfile.Preferences.Any(p => values.ContainsKey(SwitchKey(p.Id)))) return true;
+        // An unrelated save must preserve even a profile repaired by another publisher since this form was built.
+        if (!publishDraft && showingUnavailableProfileDefaults &&
+            values.GetValueOrDefault(MinutesKey) == AppliedAgentProfile.Default.HeartbeatMinutes.ToString(CultureInfo.InvariantCulture) &&
+            values.GetValueOrDefault(DaysKey) == AppliedAgentProfile.Default.HeartbeatExpiryDays.ToString(CultureInfo.InvariantCulture) &&
+            AgentProfile.Preferences.All(p => values.GetValueOrDefault(SwitchKey(p.Id)) == "false"))
+        {
+            profileSaveNotice = "";
+            return true;
+        }
         bool previousNotice = profileSaveNotice.Length != 0;
         try
         {
@@ -101,10 +127,17 @@ public sealed partial class AgentBrokerModule
             var applied = PublishProfile(dataDirectory, values, publishDraft);
             result = PublishedSummary(AgentProfile.Render(applied));
             profileSaveNotice = "";
+            displayedProfile = applied with { Extra = "" };
+            showingUnavailableProfileDefaults = false;
         }
         catch (Exception e) when (AgentProfile.IsProfileError(e) || e is WaitHandleCannotBeOpenedException)
         {
-            profileSaveNotice = e is ProfileInputException ? e.Message : "Could not publish the profile. Check module storage and save the draft as UTF-8 without a BOM, up to 8,192 bytes.";
+            profileSaveNotice = e switch
+            {
+                AgentProfileContentException => InvalidPublicationNotice,
+                ProfileInputException => e.Message,
+                _ => "Could not publish the profile. Check access to the module's data folder. An enabled draft must be UTF-8 without a BOM and at most 8,192 bytes."
+            };
             result = profileSaveNotice;
             optionsPane?.NotifyInfoChanged();
             return false;
@@ -124,7 +157,16 @@ public sealed partial class AgentBrokerModule
         catch (AbandonedMutexException) { /* This process now owns the mutex. */ }
         try
         {
-            var previous = AgentProfile.ReadApplied(directory);
+            AppliedAgentProfile previous;
+            bool replacingInvalid = false;
+            try { previous = AgentProfile.ReadApplied(directory); }
+            catch (AgentProfileContentException) when (publishDraft && values.ContainsKey(MinutesKey) &&
+                values.ContainsKey(DaysKey) && AgentProfile.Preferences.All(p => values.ContainsKey(SwitchKey(p.Id))))
+            {
+                // Only an explicit, complete owner form can replace bytes we could open but couldn't interpret.
+                previous = AppliedAgentProfile.Default;
+                replacingInvalid = true;
+            }
             var enabled = new List<string>();
             foreach (var preference in AgentProfile.Preferences)
             {
@@ -147,7 +189,7 @@ public sealed partial class AgentBrokerModule
                 catch (DecoderFallbackException) { throw new ProfileInputException("Save the draft as UTF-8 without a BOM before publishing."); }
                 if (extra.StartsWith('\uFEFF')) throw new ProfileInputException("Save the draft as UTF-8 without a BOM before publishing.");
             }
-            if (sameForm && string.Equals(previous.Extra, extra, StringComparison.Ordinal)) return previous;
+            if (!replacingInvalid && sameForm && string.Equals(previous.Extra, extra, StringComparison.Ordinal)) return previous;
             var next = new AppliedAgentProfile(1, enabled.ToArray(), minutes, days, extra);
             string json = JsonSerializer.Serialize(next, AgentProfile.Json);
             if (AgentProfile.Utf8.GetByteCount(json) > AgentProfile.MaximumEnvelopeBytes) throw new ProfileInputException("The published profile is too large.");

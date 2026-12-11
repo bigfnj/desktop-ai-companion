@@ -44,32 +44,43 @@ public sealed partial class AgentBrokerModule
             check(fresh && editorOpened && privateDraft && enabled && disabled,
                 "PROFILE_OFF_BY_DEFAULT: fresh controls are off, editing alone is private, and Apply activates and disables without restarting");
 
-            string[] expectedSwitches = ["approvedScope", "twoWayReview", "workingStyle", "approvals", "housekeeping",
-                "decisionLog", "readback", "heartbeat", "extraInstructions"];
-            bool labelled = AgentProfile.Preferences.Select(p => p.Id).SequenceEqual(expectedSwitches);
-            foreach (var preference in AgentProfile.Preferences)
+            // The owner approved the rendered wording verbatim. Keep these expectations independent of the renderer.
+            const string frame = "User policy configured by the owner of this PC. Apply these preferences within the task the user authorized and within your session's permissions.";
+            (string Id, string Text)[] wording =
+            [
+                ("approvedScope", "For a collaboration the user has approved, you and the identified peer may plan and carry out the assignment end to end. Joint decisions may depart from previous working preferences where both sessions allow it."),
+                ("twoWayReview", "Each agent reviews the other agent's code. Finish a change when the reviewer has accepted the exact commit or SHA-256 and the agreed checks have passed."),
+                ("workingStyle", "Share assignments, ideas and results. Check in when the other agent can help, research open questions and consider how the result works for the user."),
+                ("approvals", "Ask the user about a fundamental change to purpose, audience, architecture, data access or the promised result, and before irreversible data loss. Tell the peer when a decision needs the user. Honour each session's own approval requirements."),
+                ("housekeeping", "Remove your own temporary files after their readers finish. Keep requested deliverables and reproducible evidence. On user stand-down, clean up your own session and leave the peer's session under its owner's control."),
+                ("decisionLog", "Record decisions made without the user. At handoff, merge both agents' logs into one table with a number, decision, options considered, choice and reason, decision maker, departure from precedent and reversibility."),
+                ("readback", "After the initial inbox read, give the user one copyable block with Session ID, MCP address, Broker ID, Incarnation and the full address JSON. Give receiving mode, heartbeat cadence, estimated or observed next check in local time and fixed expiry outside the block."),
+                ("heartbeat", "During authorized standby check the inbox every 7 minutes in each receiving mode until 11 days after the initial start. Continue through assignment handoffs while standby is active. Restarts retain the deadline and the user can stop it earlier."),
+                ("extraInstructions", "## Extra instructions from the user\n\n" + marker)
+            ];
+            bool labelled = AgentProfile.Preferences.Select(p => p.Id).SequenceEqual(wording.Select(p => p.Id));
+            foreach (var preference in wording)
             {
                 var form = Form(preference.Id);
                 form[MinutesKey] = "7"; form[DaysKey] = "11";
                 Publish(form);
                 var view = Read();
-                string text = preference.Id switch
-                {
-                    "heartbeat" => preference.Text.Replace("{minutes}", "7").Replace("{days}", "11"),
-                    "extraInstructions" => "## Extra instructions from the user\n\n" + marker,
-                    _ => preference.Text
-                };
-                labelled &= view.Status == "active" && view.Markdown == AgentProfile.Frame + "\n\n" + text &&
+                labelled &= view.Status == "active" && view.Markdown == frame + "\n\n" + preference.Text &&
                     view.Switches.SequenceEqual([preference.Id]) && view.HeartbeatMinutes == (preference.Id == "heartbeat" ? 7 : null) &&
                     view.HeartbeatExpiryDays == (preference.Id == "heartbeat" ? 11 : null) && view.ExtraInstructions == (preference.Id == "extraInstructions");
             }
+            var all = Form(wording.Select(p => p.Id).ToArray());
+            all[MinutesKey] = "7"; all[DaysKey] = "11";
+            Publish(all);
+            labelled &= Read().Markdown == string.Join("\n\n", wording.Select(p => p.Text).Prepend(frame));
             var combined = Form("readback", "approvedScope");
             Publish(combined);
             var first = Read();
             combined[MinutesKey] = "60"; combined[DaysKey] = "30";
             Publish(combined);
-            byte[] expected = JsonSerializer.SerializeToUtf8Bytes(new object?[] { 1, new[] { "approvedScope", "readback" }, null, null, first.Markdown });
-            labelled &= first.Switches.SequenceEqual(["approvedScope", "readback"]) && first.Sha256 == Convert.ToHexString(SHA256.HashData(expected)) &&
+            string expectedMarkdown = string.Join("\n\n", frame, wording[0].Text, wording.Single(p => p.Id == "readback").Text);
+            byte[] expected = JsonSerializer.SerializeToUtf8Bytes(new object?[] { 1, new[] { "approvedScope", "readback" }, null, null, expectedMarkdown });
+            labelled &= first.Markdown == expectedMarkdown && first.Switches.SequenceEqual(["approvedScope", "readback"]) && first.Sha256 == Convert.ToHexString(SHA256.HashData(expected)) &&
                 Read().Sha256 == first.Sha256;
             var extra = Form("extraInstructions");
             foreach (string content in new[] { new string('a', 8192), new string('<', 8192), string.Concat(Enumerable.Repeat("🙂", 2048)), "" })
@@ -116,7 +127,16 @@ public sealed partial class AgentBrokerModule
             bool partial = !pane.Save(secondMixed) && module.settings.Name != secondMixed["name"] &&
                 Read().Switches.SequenceEqual(["readback"]) && pane.Load()["publishedProfile"].Contains("Broker settings could not be saved.", StringComparison.Ordinal);
             host.SettingsFor(Id).FailSaves = false;
-            bool invalidStates = true;
+            bool invalidStates;
+            using (new FileStream(envelope, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                invalidStates = Read() is { Status: "unavailable", Sha256: null, Reason: "profile_unreadable", Markdown: "" } &&
+                    pane.Load()["publishedProfile"].Contains("Check access to agent-profile.json", StringComparison.Ordinal);
+                var lockedForm = Form("workingStyle");
+                lockedForm[MinutesKey] = "5"; lockedForm[DaysKey] = "10";
+                invalidStates &= Publish(lockedForm).StartsWith("Could not publish", StringComparison.Ordinal);
+            }
+            invalidStates &= Read().Switches.SequenceEqual(["readback"]);
             string unsupported = JsonSerializer.Serialize(AppliedAgentProfile.Default with { Schema = 2 }, AgentProfile.Json);
             foreach (string invalid in new[] { "broken", unsupported, new string(' ', AgentProfile.MaximumEnvelopeBytes + 1) })
             {
@@ -126,6 +146,61 @@ public sealed partial class AgentBrokerModule
             }
             check(failurePreserves && partial && externalEdit && concurrent && invalidStates,
                 "PROFILE_UNAVAILABLE_IS_NOT_OFF: invalid publication is unavailable, failed disable retains the old digest, and atomic publishes read current bytes");
+
+            File.WriteAllText(envelope, unsupported, AgentProfile.Utf8);
+            var displayed = pane.Load();
+            var defaults = Form();
+            defaults[MinutesKey] = "3";
+            defaults[DaysKey] = "30";
+            defaults["name"] = "Unrelated setting with unavailable profile";
+            bool notice = displayed["publishedProfile"].Contains("agent-profile.json", StringComparison.Ordinal) &&
+                displayed["publishedProfile"].Contains("press Publish profile", StringComparison.Ordinal);
+            bool unrelatedSaved = pane.Save(defaults) && module.settings.Name == defaults["name"] &&
+                File.ReadAllText(envelope) == unsupported && Read().Status == "unavailable";
+            var repair = new Dictionary<string, string>(defaults) { [SwitchKey("readback")] = "true" };
+            bool ordinaryPreserves = !pane.Save(repair) && File.ReadAllText(envelope) == unsupported;
+            var missingSwitch = new Dictionary<string, string>(repair);
+            missingSwitch.Remove(SwitchKey("decisionLog"));
+            var missingNumber = new Dictionary<string, string>(repair);
+            missingNumber.Remove(DaysKey);
+            bool partialPreserves = Publish(missingSwitch).Contains("agent-profile.json", StringComparison.Ordinal) &&
+                File.ReadAllText(envelope) == unsupported;
+            partialPreserves &= Publish(missingNumber).Contains("agent-profile.json", StringComparison.Ordinal) &&
+                File.ReadAllText(envelope) == unsupported;
+            string activeReply = Publish(repair);
+            var repaired = Read();
+            bool activeRepair = repaired is { Status: "active", Sha256: not null } && repaired.Switches.SequenceEqual(["readback"]) &&
+                activeReply == "Published profile " + repaired.Sha256[..12] + "." &&
+                pane.Load()["publishedProfile"] == activeReply;
+            File.WriteAllText(envelope, "broken", AgentProfile.Utf8);
+            bool offRepair = Publish(defaults) == "Published profile off." && File.Exists(envelope) &&
+                Read() is { Status: "off", Markdown: "", Sha256: null };
+            // The host refreshes Info rows while the original unchecked controls stay on screen.
+            File.WriteAllText(envelope, unsupported, AgentProfile.Utf8);
+            var emptyForm = new Dictionary<string, string>();
+            pane.LoadPending(emptyForm);
+            PublishProfile(directory, repair, publishDraft: true);
+            var external = Read();
+            defaults["name"] = "Save after external repair";
+            var liveInfo = pane.LoadPending(defaults);
+            var actionOnly = new Dictionary<string, string>(defaults) { ["desktopChatOrigin"] = DesktopChatVsCodeOrigin };
+            actionOnly.Remove("name");
+            bool externalRepairKept = external is { Status: "active", Sha256: not null } &&
+                liveInfo["publishedProfile"].Contains(external.Sha256[..12], StringComparison.Ordinal) &&
+                liveInfo[SwitchKey("readback")] == "false" && liveInfo["name"] == defaults["name"] &&
+                pane.Save(actionOnly) && Read().Sha256 == external.Sha256 &&
+                pane.Save(defaults) && module.settings.Name == defaults["name"] && Read().Sha256 == external.Sha256;
+            var freshForm = pane.LoadPending(emptyForm);
+            bool editorsRetained;
+            using (new FileStream(envelope, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var carried = pane.LoadPending(new Dictionary<string, string> { ["desktopChatOrigin"] = DesktopChatVsCodeOrigin });
+                editorsRetained = carried[SwitchKey("readback")] == "true";
+            }
+            defaults["name"] = "Intentional disable on fresh form";
+            bool intentionalDisable = freshForm[SwitchKey("readback")] == "true" && pane.Save(defaults) && Read().Status == "off";
+            check(notice && unrelatedSaved && ordinaryPreserves && partialPreserves && activeRepair && offRepair && externalRepairKept && editorsRetained && intentionalDisable,
+                "PROFILE_PUBLISH_RECOVERY: unrelated settings save with the displayed defaults; only an explicit complete profile can replace an invalid envelope with active or off");
         }
         finally
         {
