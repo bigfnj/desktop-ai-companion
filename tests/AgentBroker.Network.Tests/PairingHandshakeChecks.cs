@@ -15,7 +15,9 @@ internal static class PairingHandshakeChecks
     internal static async Task RunAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
     {
         Console.WriteLine("WITNESS: PAIRING_HANDSHAKE_EXECUTED");
+        await EndedOfferAsync(scratch, identity, check);
         await ApproveOutcomeAsync(scratch, identity, check);
+        await SaveFailureAsync(scratch, identity, check);
         await RetryBoundAsync(scratch, identity, check);
         await OfferWindowAsync(scratch, identity, check);
     }
@@ -95,12 +97,108 @@ internal static class PairingHandshakeChecks
         // certificate is saved, but under another request. Pressing the old request earns none of the success outcomes.
         ControlResponse stale = await controlA.Approve(first);
         seen.Add("a-stale=" + (stale.Success ? "" : "!") + stale.Code);
-        bool staleNone = !stale.Success && stale.Code == PairApproveOutcome.OfferExpired && a.Store.PairingId(idB) == recheck;
+        bool staleNone = !stale.Success && stale.Code == PairApproveOutcome.OfferEnded && a.Store.PairingId(idB) == recheck;
 
         check(waiting && bilateral && pressedAgain && lostWaiting && noAnswer && afterInbound && retried && bTogether && aInbound &&
             bRecheck && aRechecked && staleNone,
             "PAIRING_CONTROL_APPROVE_OUTCOME: paired only with this call's own same-request positive answer and its own commit; a second press, an inbound completion and the recheck after a lost answer are paired_local; approved_waiting only while pending; a stale trust of the same identity earns none (" +
             string.Join(", ", seen) + ")");
+    }
+
+    // r5d (Codex L's review of c66f783f, finding 1 and the bilateral conjunct): a save that fails here after both approvals arrived
+    // is its own class, here and on the other broker, and a retry completes; an answer prepared before the other broker approved
+    // never reads bilateral, even when a recovered local save completes the pairing from approvals observed earlier.
+    private static async Task SaveFailureAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
+    {
+        var clock = new TestClock();
+        await using var a = await Node.Create(Path.Combine(scratch, "handshake-save-a"), clock, identity);
+        await using var b = await Node.Create(Path.Combine(scratch, "handshake-save-b"), clock, identity);
+        await using var controlA = new Control(a);
+        await using var controlB = new Control(b);
+        Guid idA = a.Store.BrokerId, idB = b.Store.BrokerId;
+        string Next(Node node) => Path.Combine(node.Directory, "broker-pairings-v1.json.next");
+        // The pairing file's temporary is held open, so this broker's own save fails with an IOException and nothing is written.
+        FileStream HoldSave(Node node) => new(Next(node), FileMode.Create, FileAccess.Write, FileShare.None);
+        void RevokeBoth() { a.Federation.RevokePeer(idB); b.Federation.RevokePeer(idA); }
+        async Task<Guid> Offer() { await a.Federation.RequestPairAsync(b.Advertisement, default); return a.Federation.PairingOffers.Single().RequestId; }
+        string Seen(ControlResponse answer) => (answer.Success ? "" : "!") + answer.Code;
+
+        // Local: B approves first; A receives B's positive answer for this request, and A's own save fails.
+        Guid local = await Offer();
+        ControlResponse waiting = await controlB.Approve(local);
+        ControlResponse saveFailed;
+        using (HoldSave(a)) saveFailed = await controlA.Approve(local);
+        bool localState = a.Store.Peers().Count == 0 && b.Store.PairingId(idA) == local;
+        ControlResponse localRetry = await controlA.Approve(local);
+        check(waiting.Code == PairApproveOutcome.ApprovedWaiting && saveFailed is { Success: false, Code: PairApproveOutcome.SaveFailed } && localState &&
+            localRetry is { Success: true, Code: PairApproveOutcome.Paired } && a.Store.PairingId(idB) == local && b.Store.PairingId(idA) == local,
+            "PAIRING_APPROVE_SAVE_FAILED: when the other broker's positive answer for this request arrived but this PC's own save failed, the answer is approval_save_failed, and a retry pairs both (" +
+            Seen(waiting) + ", " + Seen(saveFailed) + ", " + localState + ", " + Seen(localRetry) + ")");
+
+        // Inbound: A approved first; B's approval reaches A, whose own save is denied (a directory stands where its temporary
+        // goes). A answers 409 pairing_save_failed, never a refusal, and B reports the other broker's save failure; a retry pairs.
+        RevokeBoth();
+        Guid inbound = await Offer();
+        ControlResponse aFirst = await controlA.Approve(inbound);
+        Directory.CreateDirectory(Next(a));
+        ControlResponse peerFailed = await controlB.Approve(inbound);
+        bool inboundState = a.Store.Peers().Count == 0 && b.Store.Peers().Count == 0;
+        Directory.Delete(Next(a));
+        ControlResponse inboundRetry = await controlB.Approve(inbound);
+        check(aFirst.Code == PairApproveOutcome.ApprovedWaiting && peerFailed is { Success: false, Code: PairApproveOutcome.PeerSaveFailed } && inboundState &&
+            inboundRetry is { Success: true, Code: PairApproveOutcome.Paired } && a.Store.PairingId(idB) == inbound && b.Store.PairingId(idA) == inbound,
+            "PAIRING_APPROVE_PEER_SAVE_FAILED: a save the receiving broker could not make answers pairing_save_failed, reported there as approval_peer_save_failed and never as a refusal, and a retry pairs both (" +
+            Seen(aFirst) + ", " + Seen(peerFailed) + ", " + inboundState + ", " + Seen(inboundRetry) + ")");
+
+        // The crossing order: A approves and B computes a negative answer (B has not approved), held before it is sent. B then
+        // approves; A records B's approval but its save fails, so B learns only that. A's storage recovers, B's old negative answer
+        // arrives, and A saves from the approvals it observed: saved here, but this call's own answer was negative, so paired_local.
+        RevokeBoth();
+        Guid crossing = await Offer();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        b.Pairing.HoldNextApprovalResponse = async () => { held.TrySetResult(); await release.Task; };
+        Task<ControlResponse> aCrossing = controlA.Approve(crossing);
+        await held.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        ControlResponse bCrossing;
+        using (HoldSave(a)) bCrossing = await controlB.Approve(crossing);
+        release.TrySetResult();
+        ControlResponse aRecovered = await aCrossing.WaitAsync(TimeSpan.FromSeconds(15));
+        check(bCrossing is { Success: false, Code: PairApproveOutcome.PeerSaveFailed } && aRecovered is { Success: true, Code: PairApproveOutcome.PairedLocal } &&
+            a.Store.PairingId(idB) == crossing && b.Store.Peers().Count == 0,
+            "PAIRING_BILATERAL_NEEDS_OWN_ANSWER: a pairing saved here from approvals observed earlier, while this call's own answer was negative, reads paired_local, never paired (" +
+            Seen(bCrossing) + ", " + Seen(aRecovered) + ")");
+    }
+
+    // r5d (Codex L, finding 3): offer_expired only for an expiry this broker observed. An offer cancelled here, before or while an
+    // approval of it is in flight, is offer_ended; one that passed its own deadline is offer_expired.
+    private static async Task EndedOfferAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
+    {
+        var clock = new TestClock();
+        await using var a = await Node.Create(Path.Combine(scratch, "handshake-ended-a"), clock, identity);
+        await using var b = await Node.Create(Path.Combine(scratch, "handshake-ended-b"), clock, identity);
+        await using var controlA = new Control(a);
+        async Task<Guid> Offer() { await a.Federation.RequestPairAsync(b.Advertisement, default); return a.Federation.PairingOffers.Single().RequestId; }
+        Guid cancelled = await Offer();
+        a.Federation.RejectPair(cancelled);
+        ControlResponse afterCancel = await controlA.Approve(cancelled);
+        Guid racing = await Offer();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        b.Pairing.BeforeApprove = async () => { held.TrySetResult(); await release.Task; };
+        Task<ControlResponse> raced = controlA.Approve(racing);
+        await held.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        a.Federation.RejectPair(racing);
+        release.TrySetResult();
+        ControlResponse duringCancel = await raced.WaitAsync(TimeSpan.FromSeconds(15));
+        b.Pairing.BeforeApprove = null;
+        Guid expiring = await Offer();
+        clock.Advance(TimeSpan.FromMinutes(5));
+        ControlResponse afterExpiry = await controlA.Approve(expiring);
+        check(afterCancel is { Success: false, Code: PairApproveOutcome.OfferEnded } && duringCancel is { Success: false, Code: PairApproveOutcome.OfferEnded } &&
+            afterExpiry is { Success: false, Code: PairApproveOutcome.OfferExpired } && a.Store.Peers().Count == 0,
+            "PAIRING_APPROVE_ENDED_NOT_EXPIRED: an approval of an offer cancelled before or during it is offer_ended; only an offer that passed its own deadline here is offer_expired (" +
+            afterCancel.Code + ", " + duringCancel.Code + ", " + afterExpiry.Code + ")");
     }
 
     // The inbound retry path answers a completed request only while the saved pairing is that request.

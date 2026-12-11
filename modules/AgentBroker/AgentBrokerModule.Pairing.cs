@@ -113,19 +113,25 @@ public sealed partial class AgentBrokerModule
     }
 
     // r5b (design H3): what the last approval said about one offer, bound to that offer's request ID (and its peer and deadline
-    // as the snapshot showed them when it was pressed, unknown when it was not listed). Expires: a retry or no-answer note that
-    // becomes the expiry guidance once its deadline passes.
-    private sealed record OfferNote(Guid RequestId, PairingPeerIdentity? Peer, DateTimeOffset? ExpiresAt, string Text, bool Failed, bool Expires);
+    // as the snapshot showed them when it was pressed, unknown when it was not listed). Expires: a retry note that no longer
+    // applies once its deadline passes. Saved: the note says the pairing was saved (paired, paired_local), so it is also bound to
+    // that pairing still being saved (r5d).
+    private sealed record OfferNote(Guid RequestId, PairingPeerIdentity? Peer, DateTimeOffset? ExpiresAt, string Text, bool Failed, bool Expires,
+        bool Saved = false);
     private readonly Dictionary<Guid, OfferNote> offerNotes = [];
 
-    private void SetOfferNote(Guid requestId, PairingView? offer, string text, bool failed, bool expires)
+    private void SetOfferNote(Guid requestId, PairingView? offer, string text, bool failed, bool expires, bool saved = false)
     {
-        offerNotes[requestId] = new(requestId, PairingIdentity(offer?.Peer), offer?.ExpiresAt, text, failed, expires);
+        offerNotes[requestId] = new(requestId, PairingIdentity(offer?.Peer), offer?.ExpiresAt, text, failed, expires, saved);
         RefreshPairingStatus();
     }
 
-    // Each note is dropped once its offer is replaced (another offer for the same identity is listed), completes or is cancelled
-    // (it left the list before its deadline). Past the deadline a retry note becomes the expiry guidance and stays until replaced.
+    // Each note goes once its offer is replaced (another offer for the same identity is listed). r5d (Codex L's review of
+    // c66f783f): a note that says the pairing was saved lives only while the snapshot still lists that pairing, so a revoke or a
+    // pairing removed elsewhere retires it, whatever the offer's deadline. A note about an offer never listed (a stale tray
+    // press) goes at the next snapshot. Otherwise a note whose offer left the list before its deadline goes (completed or
+    // cancelled); a retry note whose offer is first seen gone after its deadline says only that the offer ended, because the
+    // snapshot does not show why it went.
     private void ReconcileOfferNotes()
     {
         if (snapshot is not { } view) return;
@@ -135,13 +141,21 @@ public sealed partial class AgentBrokerModule
             bool listed = view.PairingOffers.Any(offer => offer.RequestId == note.RequestId);
             if (note.Peer is { } peer && view.PairingOffers.Any(offer => offer.RequestId != note.RequestId && PairingIdentity(offer.Peer) == peer))
                 offerNotes.Remove(note.RequestId);
-            else if (note.ExpiresAt is { } deadline && now >= deadline)
-            { if (note.Expires) offerNotes[note.RequestId] = note with { Text = OfferExpiredText, Failed = true, Expires = false }; }
-            else if (note.ExpiresAt is not null && !listed) offerNotes.Remove(note.RequestId);
+            else if (note.Saved)
+            { if (note.Peer is not { } savedPeer || view.Paired.All(paired => PairingIdentity(paired) != savedPeer)) offerNotes.Remove(note.RequestId); }
+            else if (note.ExpiresAt is not { } deadline)
+            { if (!listed) offerNotes.Remove(note.RequestId); }
+            else if (listed) { }
+            else if (now >= deadline)
+            { if (note.Expires) offerNotes[note.RequestId] = note with { Text = OfferEndedText, Failed = true, Expires = false }; }
+            else offerNotes.Remove(note.RequestId);
         }
     }
 
+    // OfferExpiredText only for an observed expiry: a press on a row whose offer is still listed past its deadline, or the
+    // worker's offer_expired. OfferEndedText names no cause (r5d).
     internal const string OfferExpiredText = "This offer expired here before pairing was confirmed. Check Paired on both PCs.";
+    internal const string OfferEndedText = "This offer is no longer waiting here, so this approval saved nothing. Press Refresh brokers and check Awaiting approval and Paired on both PCs.";
     internal const string LocalNoAnswerText = "This PC's broker did not answer. Press Refresh brokers to see whether the approval was sent.";
 
     private static string OfferPeerName(PairingView? offer) => offer is null ? "the other PC" : BrokerRowName(offer.Peer);
@@ -166,6 +180,11 @@ public sealed partial class AgentBrokerModule
             PairApproveOutcome.NoAnswer => who + " did not answer. If the offer is still under Awaiting approval, press " + ApprovePairingLabel +
                 " again before " + OfferDeadline(offer) + "; a retry can complete it if " + who + " still holds it.",
             PairApproveOutcome.OfferExpired => OfferExpiredText,
+            PairApproveOutcome.OfferEnded => OfferEndedText,
+            PairApproveOutcome.SaveFailed => "Both approvals were received, but this PC could not save the pairing. Press " + ApprovePairingLabel +
+                " again before " + OfferDeadline(offer) + " to retry saving.",
+            PairApproveOutcome.PeerSaveFailed => who + " received both approvals but could not save the pairing there. Press " + ApprovePairingLabel +
+                " again before " + OfferDeadline(offer) + " to retry.",
             PairApproveOutcome.Refused => who + " refused this approval. Compare the pending code on both PCs; the offer may have ended there.",
             PairApproveOutcome.IdentityChanged => "The identity of " + who + " differs from this offer's, so nothing was saved here. Copy a current invitation and compare the complete code again.",
             PairApproveOutcome.TlsFailed => "The secure connection to " + who + " failed, so the approval was not sent. Copy a current invitation and verify the complete code. Never bypass the certificate check.",
@@ -188,7 +207,9 @@ public sealed partial class AgentBrokerModule
             if (pairingActivityPeer == identity) { pairingActivity = ""; pairingActivityPeer = null; }
         }
         SetOfferNote(requestId, offer, ApproveOutcomeText(response, offer), failed: response is not { Success: true },
-            expires: response is null || code is PairApproveOutcome.NoAnswer or PairApproveOutcome.Cancelled);
+            expires: response is null || code is PairApproveOutcome.NoAnswer or PairApproveOutcome.Cancelled or PairApproveOutcome.SaveFailed or
+                PairApproveOutcome.PeerSaveFailed,
+            saved: saved);
     }
 
     // The passive waiting-mail suffix precedes pairing errors and dropped notices. Incoming offers appear in Pairing and

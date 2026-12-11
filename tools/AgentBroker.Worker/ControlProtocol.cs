@@ -94,6 +94,10 @@ public static class PairApproveOutcome
     public const string Paired = "paired", PairedLocal = "paired_local", ApprovedWaiting = "approved_waiting";
     public const string Refused = "approval_refused", IdentityChanged = "pairing_identity_changed", TlsFailed = "approval_tls_failed",
         Cancelled = "approval_cancelled", OfferExpired = "offer_expired", NoAnswer = "approval_no_answer";
+    // r5d (Codex L's review of c66f783f): OfferEnded, the offer is no longer pending here for a cause this broker did not observe
+    // as expiry (cancelled, replaced, revoked, or no longer remembered). SaveFailed, both approvals reached this broker but its
+    // own save failed; PeerSaveFailed, the other broker reported the same about its own save. Both can be retried.
+    public const string OfferEnded = "offer_ended", SaveFailed = "approval_save_failed", PeerSaveFailed = "approval_peer_save_failed";
 }
 // File attachments (lane F, 1.10.5): the master switch, the paired brokers that may send files, what the quarantine holds
 // (counts only), and the README the pane reveals. Local control pipe only; never sent to a peer.

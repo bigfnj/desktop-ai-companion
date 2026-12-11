@@ -766,7 +766,8 @@ public sealed partial class AgentBrokerModule : IModule
         PairingPeerIdentity? pairingPeer = pairing ? PairingSubject(request, snapshot) : null;
         // r5b (design H3): an approval's texts are bound to the exact offer it named, as the snapshot showed it at the press.
         PairingView? approvedOffer = approving ? snapshot?.PairingOffers.FirstOrDefault(offer => offer.RequestId == request.Id) : null;
-        if (request.Operation == "pair-reject" && offerNotes.Remove(request.Id)) RefreshPairingStatus();
+        // r5d (Codex L, finding 3): a cancel never removes an offer's note itself. A cancel that worked returns a snapshot without
+        // the offer, which retires the note; a failed cancel leaves the offer and its advice in place.
         if (approving) SetOfferNote(request.Id, approvedOffer, "Sending this workstation's confirmation. Sharing requires both approvals.", false, false);
         else if (pairing) SetPairingStatus("Contacting the other broker. Pairing can take up to 25 seconds.", false, pairingPeer);
         long requestedObservation = observation ?? NextObservation();

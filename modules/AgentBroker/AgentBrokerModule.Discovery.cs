@@ -52,6 +52,11 @@ public sealed partial class AgentBrokerModule
         foreach (var offer in remoteApproved.Take(4))
             parts.Add(BrokerRowName(offer.Peer) + " approved. Compare the full code under Awaiting approval on both PCs, then press " +
                 ApprovePairingLabel + " here before " + NoticeTime(offer.ExpiresAt) + ".");
+        // r5d (Codex L, finding 4): no silent cap. Beyond four lines the rest are named together, each with its deadline (and
+        // OfferNames says how many more beyond its own four).
+        if (remoteApproved.Length > 4)
+            parts.Add(OfferNames(remoteApproved.Skip(4).ToArray()) + " also approved. Compare each full code under Awaiting approval on both PCs, then press " +
+                ApprovePairingLabel + " here before each one's time.");
         if (incoming.Length != 0)
             parts.Add((incoming.Length == 1 ? "Pairing request waiting from " : incoming.Length + " pairing requests waiting, from ") + OfferNames(incoming) + ".");
         if (outgoing.Length != 0) parts.Add("Your pairing request to " + OfferNames(outgoing) + " also needs approval here.");

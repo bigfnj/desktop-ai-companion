@@ -211,12 +211,16 @@ public sealed partial class PeerFederation
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
+    // r5d (independent review): idempotent. The source and the loop are taken and cleared before the cancel, so a second stop
+    // (a second dispose of the federation) finds nothing to stop, never a disposed source to cancel.
     private async Task StopPairingChecksAsync()
     {
-        if (pairingCheckStop is null) return;
-        pairingCheckStop.Cancel();
-        try { if (pairingChecks is not null) await pairingChecks; }
-        finally { pairingCheckStop.Dispose(); }
+        CancellationTokenSource? stopping = Interlocked.Exchange(ref pairingCheckStop, null);
+        Task? running = Interlocked.Exchange(ref pairingChecks, null);
+        if (stopping is null) return;
+        stopping.Cancel();
+        try { if (running is not null) await running; }
+        finally { stopping.Dispose(); }
     }
 
     internal async Task CheckPairingsAsync(CancellationToken token)

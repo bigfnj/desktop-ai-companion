@@ -33,14 +33,30 @@ public sealed partial class PeerFederation : IPeerFederation
         public string Nonce { get; } = nonce;
         public BrokerAdvertisement Local { get; } = local;
     }
+    // Expired: this record was made when the offer passed its own deadline here (Trim), the only observed expiry.
     private sealed record Finished(BrokerAdvertisement Peer, BrokerAdvertisement Local, string Nonce,
-        string VerificationCode, DateTimeOffset Until, bool Authorized);
-    // Lane 1211-revoke r5b (design H2): the offer an approval names is no longer pending here (expired, cancelled, or replaced).
-    // An InvalidDataException as before, so callers that classify those still do; the outcome answer reports offer_expired.
-    // (InvalidDataException is sealed, so the mark is in its Data.)
+        string VerificationCode, DateTimeOffset Until, bool Authorized, bool Expired = false);
+    // Lane 1211-revoke r5b (design H2): the offer an approval names is no longer pending here. An InvalidDataException as
+    // before, so callers that classify those still do; the outcome answer carries the code in its Data (InvalidDataException is
+    // sealed). r5d (Codex L, finding 3): offer_expired only when this broker saw the offer pass its deadline; a cancelled,
+    // replaced or revoked offer, or one no longer remembered, is offer_ended, which names no cause.
     private const string OfferEndedKey = "agentbroker.offer_ended";
-    private static InvalidDataException OfferEnded(string message)
-    { var error = new InvalidDataException(message); error.Data[OfferEndedKey] = true; return error; }
+    private InvalidDataException OfferEnded(Guid requestId, string message)
+    {
+        var error = new InvalidDataException(message);
+        error.Data[OfferEndedKey] = consumed.TryGetValue(requestId, out var ended) && ended.Expired
+            ? PairApproveOutcome.OfferExpired : PairApproveOutcome.OfferEnded;
+        return error;
+    }
+    // r5d (Codex L, finding 1): this broker's own save of a pairing both approvals reached (the pairing file or the state) failed.
+    // Its own class at the commit boundary, never a missing answer, an identity change or a refusal by the other broker.
+    internal const string PairingSaveFailedError = "pairing_save_failed";
+    private void FinalizeOrSaveFailed(Pending item)
+    {
+        try { FinalizePair(item); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        { throw new BrokerException(PairingSaveFailedError, "This broker could not save the pairing."); }
+    }
     // Design H5 (owner decision): each broker's own offer lasts five minutes on its own clock, the requester's and the receiver's.
     internal static readonly TimeSpan OfferWindow = TimeSpan.FromMinutes(5);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) {
@@ -176,7 +192,7 @@ public sealed partial class PeerFederation : IPeerFederation
                 item.Offer = item.Offer with { RemoteApproved = true };
                 var answer = new ApprovalAnswer(approval.RequestId, item.Nonce, item.Local,
                     item.Offer.VerificationCode, item.Offer.LocalApproved);
-                if (item.Offer.LocalApproved) FinalizePair(item);
+                if (item.Offer.LocalApproved) FinalizeOrSaveFailed(item);
                 return Results.Json(answer, Json);
             }
         })));
@@ -276,7 +292,8 @@ public sealed partial class PeerFederation : IPeerFederation
 
     internal static string ApprovalFailureCode(Exception error, CancellationToken token) => error switch
     {
-        InvalidDataException ended when ended.Data.Contains(OfferEndedKey) => PairApproveOutcome.OfferExpired,
+        InvalidDataException ended when ended.Data[OfferEndedKey] is string code => code,
+        BrokerException { Code: PairingSaveFailedError } => PairApproveOutcome.SaveFailed,
         OperationCanceledException when token.IsCancellationRequested => PairApproveOutcome.Cancelled,
         OperationCanceledException => PairApproveOutcome.NoAnswer,
         HttpRequestException { StatusCode: HttpStatusCode.Forbidden } => PairApproveOutcome.Refused,
@@ -298,14 +315,14 @@ public sealed partial class PeerFederation : IPeerFederation
             // r5b (H2): a consumed record proves only that this request is saved here, never that the other PC saved it, so a
             // second press never adds certainty; and only a trust saved under this request counts, never a stale one.
             if (consumed.TryGetValue(requestId, out var done) && IsAuthorized(done) && SavedUnder(requestId)) return PairApproveOutcome.PairedLocal;
-            item = pending.GetValueOrDefault(requestId) ?? throw OfferEnded("No current pairing offer.");
+            item = pending.GetValueOrDefault(requestId) ?? throw OfferEnded(requestId, "No current pairing offer.");
             item.Offer = item.Offer with { LocalApproved = true };
         }
         // Never perform a callback while holding our inbound state lock: both users can
         // approve together, and each broker must remain able to receive the other's proof.
         using var client = Client(item.Offer.Peer);
         var answer = await Exchange<ApprovalAnswer>(client, HttpMethod.Post, "pair/approve",
-            new Approval(requestId, item.Nonce, item.Local, item.Offer.VerificationCode), token);
+            new Approval(requestId, item.Nonce, item.Local, item.Offer.VerificationCode), token, approval: true);
         if (answer.RequestId != requestId || answer.Nonce != item.Nonce ||
             answer.VerificationCode != item.Offer.VerificationCode || !SameIdentity(answer.Peer, item.Offer.Peer))
             throw new UnauthorizedAccessException("Pairing approval acknowledgement differs.");
@@ -315,10 +332,10 @@ public sealed partial class PeerFederation : IPeerFederation
             // The inbound handler completed this request while this call waited: saved here, but not by this call.
             if (consumed.TryGetValue(requestId, out var done) && IsAuthorized(done) && SavedUnder(requestId)) return PairApproveOutcome.PairedLocal;
             if (!pending.TryGetValue(requestId, out var current) || !ReferenceEquals(current, item))
-                throw OfferEnded("Pairing offer expired or was rejected.");
+                throw OfferEnded(requestId, "Pairing offer expired or was rejected.");
             item.Offer = item.Offer with { RemoteApproved = item.Offer.RemoteApproved || answer.LocalApproved };
             if (!item.Offer.LocalApproved || !item.Offer.RemoteApproved) return PairApproveOutcome.ApprovedWaiting;
-            FinalizePair(item);
+            FinalizeOrSaveFailed(item);
             // Bilateral only with this call's own same-request positive answer (the other broker sends LocalApproved after its
             // own commit) and this call's own commit of this request.
             return answer.LocalApproved && SavedUnder(requestId) ? PairApproveOutcome.Paired : PairApproveOutcome.PairedLocal;
@@ -407,12 +424,12 @@ public sealed partial class PeerFederation : IPeerFederation
         ForgetPairingNotices(item.Offer.Peer.BrokerId);
         Remember(item, authorized: true); pending.Remove(item.Offer.RequestId);
     }
-    private void Remember(Pending p, bool authorized = false)
+    private void Remember(Pending p, bool authorized = false, bool expired = false)
     {
-        consumed[p.Offer.RequestId] = new(p.Offer.Peer, p.Local, p.Nonce, p.Offer.VerificationCode, Now.AddMinutes(10), authorized);
+        consumed[p.Offer.RequestId] = new(p.Offer.Peer, p.Local, p.Nonce, p.Offer.VerificationCode, Now.AddMinutes(10), authorized, expired);
         if (consumed.Count > 256) consumed.Remove(consumed.MinBy(p => p.Value.Until).Key);
     }
-    private void Trim() { foreach (var p in pending.Where(p => p.Value.Offer.ExpiresAt <= Now).ToArray()) { Remember(p.Value); pending.Remove(p.Key); } foreach (var p in consumed.Where(p => p.Value.Until <= Now).ToArray()) consumed.Remove(p.Key); }
+    private void Trim() { foreach (var p in pending.Where(p => p.Value.Offer.ExpiresAt <= Now).ToArray()) { Remember(p.Value, expired: true); pending.Remove(p.Key); } foreach (var p in consumed.Where(p => p.Value.Until <= Now).ToArray()) consumed.Remove(p.Key); }
     private HttpClient Client(BrokerAdvertisement peer, Action<IPAddress>? local = null, ConnectionAttempt? attempt = null,
         Func<HttpMessageHandler, HttpMessageHandler>? wrap = null)
     {
@@ -439,7 +456,7 @@ public sealed partial class PeerFederation : IPeerFederation
         return new HttpClient(wrap is null ? handler : wrap(handler)) { BaseAddress = endpoint, Timeout = TimeSpan.FromSeconds(10) };
     }
     private async Task<T> Exchange<T>(HttpClient client, HttpMethod method, string path, object? payload, CancellationToken token,
-        int maximum = 32768, bool pairingRequest = false, BrokerStore.PeerAuthorization? authorization = null,
+        int maximum = 32768, bool pairingRequest = false, BrokerStore.PeerAuthorization? authorization = null, bool approval = false,
         Guid peerBrokerId = default, bool submission = false, int maximumRequest = 32768, ConnectionAttempt? attempt = null)
     {
         using var request = new HttpRequestMessage(method, path);
@@ -476,15 +493,19 @@ public sealed partial class PeerFederation : IPeerFederation
             byte[] refused = await Bounded(await response.Content.ReadAsStreamAsync(timeout.Token), 1024, timeout.Token);
             if (PeerAdmissionRefusal.TryRead(refused, peerBrokerId, out var refusal)) throw refusal!;
         }
-        if (pairingRequest && response.StatusCode == HttpStatusCode.Conflict)
+        if ((pairingRequest || approval) && response.StatusCode == HttpStatusCode.Conflict)
         {
             // Only the pinned peer's exact, bounded collision response has this meaning.
             // A generic conflict still follows the normal unsuccessful-HTTP path.
             byte[] conflict = await Bounded(await response.Content.ReadAsStreamAsync(timeout.Token), 1024, timeout.Token);
             try
             {
-                if (JsonSerializer.Deserialize<PairingConflict>(conflict, Json)?.Error == "pairing_in_progress")
+                string? error = JsonSerializer.Deserialize<PairingConflict>(conflict, Json)?.Error;
+                if (pairingRequest && error == "pairing_in_progress")
                     throw new BrokerException("pairing_in_progress", "Compare the current pairing offer.");
+                // r5d: the other broker received both approvals but could not save the pairing; nothing was refused.
+                if (approval && error == PairingSaveFailedError)
+                    throw new BrokerException(PairApproveOutcome.PeerSaveFailed, "The other broker could not save the pairing.");
             }
             catch (JsonException) { }
         }

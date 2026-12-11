@@ -45,12 +45,19 @@ public sealed partial class AgentBrokerModule
             string xLine = BrokerRowName(x) + " approved. Compare the full code under Awaiting approval on both PCs, then press " +
                 ApprovePairingLabel + " here before " + NoticeTime(offerX.ExpiresAt) + ".";
             IReadOnlyList<ListItem> rows = card.LoadItems();
-            check(offers.Contains(xLine, StringComparison.Ordinal) && !offers.Contains(BrokerRowName(y) + " approved", StringComparison.Ordinal) &&
+            // r5d (Codex L, finding 4): six offers the other brokers approved; every one is named with its deadline, none dropped.
+            PeerView[] six = Enumerable.Range(0, 6).Select(i => new PeerView(Guid.NewGuid(), "Remote" + i, "https://192.0.2." + (60 + i) + ":7433/",
+                new string((char)('A' + i), 64))).ToArray();
+            Apply(empty with { PairingOffers = six.Select((peer, i) => new PairingView(Guid.NewGuid(), peer, codeY, now.AddMinutes(1 + i), false, RemoteApproved: true)).ToArray() });
+            string sixText = module.PendingOfferText();
+            bool allSix = six.Select((peer, i) => peer.Name + " (" + ShortBrokerId(peer.BrokerId)).All(name => sixText.Contains(name, StringComparison.Ordinal)) &&
+                six.Select((peer, i) => NoticeTime(now.AddMinutes(1 + i))).All(time => sixText.Contains(time, StringComparison.Ordinal));
+            check(allSix && offers.Contains(xLine, StringComparison.Ordinal) && !offers.Contains(BrokerRowName(y) + " approved", StringComparison.Ordinal) &&
                 offers.Contains("Pairing request waiting from Yankee (", StringComparison.Ordinal) &&
                 !offers.Contains("Xray (" + ShortBrokerId(x.BrokerId) + ", until", StringComparison.Ordinal) &&
                 !offers.Contains(codeX, StringComparison.Ordinal) &&
                 rows.Single(row => row.Id.Contains(offerX.RequestId.ToString("N"), StringComparison.Ordinal)).Detail == codeX,
-                "PAIRING_REMOTE_APPROVAL_SHOWN: the offer the other broker approved gets its own line with its peer and local deadline, no code prefix, and is not counted again; the other offer stays in the generic sentence: " + offers);
+                "PAIRING_REMOTE_APPROVAL_SHOWN: the offer the other broker approved gets its own line with its peer and local deadline, no code prefix, and is not counted again; the other offer stays in the generic sentence; a fifth and sixth are named too: " + offers + " / " + sixText);
 
             // H2: each approve result says what its own answer established. A snapshot that lists the broker as paired (a stale
             // trust the other side may never have learned was revoked) never earns "sharing has started".
@@ -99,8 +106,16 @@ public sealed partial class AgentBrokerModule
             bool droppedOnComplete = !Status().Contains("did not answer", StringComparison.Ordinal);
             Apply(empty with { PairingOffers = [offerY] });
             Approve(offerY, new(false, PairApproveOutcome.NoAnswer));
+            // r5d (Codex L, finding 3): a failed cancel leaves the offer, so its advice stays; a cancel that worked retires it.
+            control.Respond = null; control.Response = new(false, "control_request_failed");
+            int rejectsBefore = control.Requests.Count(request => request.Operation == "pair-reject");
             PressBrokerAction(pane, CancelPairingLabel, row => row.Group == AwaitingGroup);
-            bool droppedOnCancel = !Status().Contains("did not answer", StringComparison.Ordinal);
+            bool keptOnFailedCancel = control.Requests.Count(request => request.Operation == "pair-reject") == rejectsBefore + 1 &&
+                Status().Contains("did not answer", StringComparison.Ordinal);
+            control.Response = new(true, "ok", empty);
+            PressBrokerAction(pane, CancelPairingLabel, row => row.Group == AwaitingGroup);
+            bool droppedOnCancel = keptOnFailedCancel && control.Requests.Count(request => request.Operation == "pair-reject") == rejectsBefore + 2 &&
+                !Status().Contains("did not answer", StringComparison.Ordinal);
 
             // H3: expiry. A press on a row whose offer expired, the worker's offer_expired, and a retry text whose offer passed its
             // deadline all give the expiry guidance.
@@ -118,7 +133,8 @@ public sealed partial class AgentBrokerModule
             Apply(empty);
             string afterDeadline = Status();
             // The expiry text stays with its offer, past its deadline, until a new offer for that broker replaces it.
-            bool OldOfferText() => Status().Contains(OfferExpiredText, StringComparison.Ordinal) || Status().Contains("did not answer", StringComparison.Ordinal);
+            bool OldOfferText() => Status().Contains(OfferEndedText, StringComparison.Ordinal) || Status().Contains(OfferExpiredText, StringComparison.Ordinal) ||
+                Status().Contains("did not answer", StringComparison.Ordinal);
             Apply(empty);
             bool expiredKept = OldOfferText();
             Apply(empty with { PairingOffers = [offerY with { RequestId = Guid.NewGuid(), ExpiresAt = offerY.ExpiresAt.AddMinutes(5) }] });
@@ -126,9 +142,45 @@ public sealed partial class AgentBrokerModule
             module.McpNow = () => now;
             check(noAnswer == retryY && keptBesideOther && droppedOnReplace && shownAgain && droppedOnComplete && droppedOnCancel && expiredDroppedOnReplace,
                 "PAIRING_RETRY_TEXT_BOUND_TO_OFFER: the retry text names its offer's peer and deadline and is dropped once that offer is replaced, completes or is cancelled, never by another broker's offer; the expiry text goes when a new offer replaces it");
-            check(rowRefused && expiredRow == OfferExpiredText && expiredAnswer == OfferExpiredText &&
-                afterDeadline.Contains(OfferExpiredText, StringComparison.Ordinal) && !afterDeadline.Contains("did not answer", StringComparison.Ordinal),
-                "PAIRING_OFFER_EXPIRED_GUIDANCE: an expired row, the worker's offer_expired and a retry text past its offer's deadline all say the offer expired here before pairing was confirmed");
+            Apply(empty with { PairingOffers = [offerY] });
+            string endedAnswer = Approve(offerY, new(false, PairApproveOutcome.OfferEnded));
+            check(rowRefused && expiredRow == OfferExpiredText && expiredAnswer == OfferExpiredText && endedAnswer == OfferEndedText &&
+                afterDeadline.Contains(OfferEndedText, StringComparison.Ordinal) && !afterDeadline.Contains(OfferExpiredText, StringComparison.Ordinal) &&
+                !afterDeadline.Contains("did not answer", StringComparison.Ordinal),
+                "PAIRING_OFFER_EXPIRED_GUIDANCE: an expired row and the worker's offer_expired say the offer expired here; offer_ended, and a retry text whose offer is first seen gone after its deadline, say only that it ended (r5d)");
+
+            // r5d (Codex L, finding 1): this PC's save failure and the other broker's are their own texts, each to retry, never
+            // a missing answer or a claim that sharing started.
+            Apply(empty with { PairingOffers = [offerY] });
+            string saveFailed = Approve(offerY, new(false, PairApproveOutcome.SaveFailed));
+            Apply(empty with { PairingOffers = [offerY] });
+            string peerSaveFailed = Approve(offerY, new(false, PairApproveOutcome.PeerSaveFailed));
+            check(saveFailed == "Both approvals were received, but this PC could not save the pairing. Press " + ApprovePairingLabel + " again before " +
+                    NoticeTime(offerY.ExpiresAt) + " to retry saving." &&
+                peerSaveFailed == BrokerRowName(y) + " received both approvals but could not save the pairing there. Press " + ApprovePairingLabel +
+                    " again before " + NoticeTime(offerY.ExpiresAt) + " to retry.",
+                "PAIRING_SAVE_FAILED_GUIDANCE: a save failure here or on the other broker says both approvals arrived, which PC could not save, and to approve again before the deadline");
+
+            // r5d (Codex L, finding 2): a text that says the pairing was saved lives only while that pairing is saved. Paired one
+            // second before the deadline, the first poll after the deadline still lists the pairing; after a revoke the next
+            // snapshot has none, and the text goes. A stale tray approval of an offer never listed leaves no text behind either.
+            var lastSecond = offerX with { RequestId = Guid.NewGuid(), ExpiresAt = now.AddSeconds(1), RemoteApproved = false };
+            Apply(empty with { PairingOffers = [lastSecond] });
+            Approve(lastSecond, new(true, PairApproveOutcome.Paired, empty with { Paired = [x] }));
+            module.McpNow = () => now.AddSeconds(2);
+            Apply(empty with { Paired = [x] });
+            bool keptWhileSaved = Status().Contains(PairingCompleteSentence, StringComparison.Ordinal);
+            Apply(empty);
+            bool goneAfterRevoke = !Status().Contains(PairingCompleteSentence, StringComparison.Ordinal);
+            module.McpNow = () => now;
+            control.Respond = null; control.Response = new(false, PairApproveOutcome.NoAnswer);
+            module.SendAsync(new("pair-approve", Guid.NewGuid())).GetAwaiter().GetResult();
+            bool staleShown = Status().Contains("did not answer", StringComparison.Ordinal);
+            Apply(empty);
+            bool staleGone = !Status().Contains("did not answer", StringComparison.Ordinal);
+            check(keptWhileSaved && goneAfterRevoke && staleShown && staleGone,
+                "PAIRING_TEXT_RETIRED: a text that the pairing was saved goes once the snapshot no longer lists that pairing, whatever the deadline, and a text about an offer never listed goes at the next snapshot (" +
+                keptWhileSaved + " " + goneAfterRevoke + " " + staleShown + " " + staleGone + ")");
 
             // H4: the invitation refusal for an identity paired here names the route to revoke here, and first how to get the
             // Paired row back while an offer for the same identity is current (and hides it).
@@ -149,11 +201,20 @@ public sealed partial class AgentBrokerModule
             module.McpNow = () => now.AddSeconds(130);
             string noTick = Invoke(card, RequestPairingLabel);
             module.McpNow = () => now;
-            string counts = "(list shown 2 minutes ago; renders: " + module.brokerListRenders + "; ticks received since: 1; unticks received since: 1; restarts since: 0)";
+            // r5d (Codex L): the render count is read from two refusals with two renders between them, never from the module field.
+            static int Renders(string refusal) => System.Text.RegularExpressions.Regex.Match(refusal, @"; renders: (\d+);") is { Success: true } m
+                ? int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : -1;
+            card.LoadItems(); card.LoadItems();
+            string afterTwoRenders = Invoke(card, RequestPairingLabel);
+            bool renderDelta = Renders(noTick) >= 1 && Renders(afterTwoRenders) == Renders(noTick) + 2 &&
+                afterTwoRenders.EndsWith("; ticks received since: 0; unticks received since: 0; restarts since: 0)", StringComparison.Ordinal);
             module.Restart();
             Pump(() => module.snapshot is not null, dispatcher);
+            card.SetChecked(shown.Single().Id, true);
+            card.SetChecked(shown.Single().Id, false);
             string afterReset = Invoke(card, RequestPairingLabel);
-            check(noTick == "Tick one broker under " + DiscoveredGroup + " first. " + counts &&
+            check(renderDelta && System.Text.RegularExpressions.Regex.IsMatch(noTick, "^Tick one broker under " + DiscoveredGroup +
+                    @" first\. \(list shown 2 minutes ago; renders: \d+; ticks received since: 1; unticks received since: 1; restarts since: 0\)$") &&
                 afterReset.StartsWith(BrokerListResetText + " (", StringComparison.Ordinal) &&
                 afterReset.EndsWith("; ticks received since: 1; unticks received since: 1; restarts since: 1)", StringComparison.Ordinal),
                 "BROKER_TICK_REFUSAL_COUNTS: a press with no ticked row quotes the list's age and the counts of renders, ticks, unticks and restarts since it was shown: " + noTick);

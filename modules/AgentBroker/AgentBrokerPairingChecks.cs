@@ -375,9 +375,11 @@ public sealed partial class AgentBrokerModule
             check(!pane.Load()["pairingStatus"].Contains("Paired with", StringComparison.Ordinal) &&
                 module.pairingStatus.Contains("could not reach", StringComparison.Ordinal),
                 "pairing: a missing snapshot does not clear failures or assert stale live trust");
+            // r5d: a note about an offer never listed goes at the next snapshot, so the lost answer names a listed offer.
+            Apply(view with { PairingOffers = [offer] });
             control.Failure = new OperationCanceledException("SYNTHETIC_PRIVATE_PAIRING_DIAGNOSTIC");
-            module.SendAsync(new("pair-approve", Guid.NewGuid())).GetAwaiter().GetResult();
-            control.Failure = null; control.Response = new(true, "ok", view);
+            module.SendAsync(new("pair-approve", offer.RequestId)).GetAwaiter().GetResult();
+            control.Failure = null; control.Response = new(true, "ok", view with { PairingOffers = [offer] });
             module.SendAsync(new("pair-approve", Guid.NewGuid())).GetAwaiter().GetResult();
             check(module.pairingFailed && pane.Load()["pairingStatus"].Contains(LocalNoAnswerText, StringComparison.Ordinal) &&
                 pane.Load()["pairingStatus"].Contains("could not reach", StringComparison.Ordinal) &&

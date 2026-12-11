@@ -274,8 +274,9 @@ async Task RunChecksAsync(string scratch)
     await Refuses(() => b.Federation.ApprovePairAsync(rejectedId, default), "explicitly rejected pairing cannot become trust");
     await c.Federation.RequestPairAsync(b.Advertisement, default);
     var expiredId = b.Federation.PairingOffers.Single().RequestId;
-    clock.Advance(TimeSpan.FromMinutes(3));
-    Check(b.Federation.PairingOffers.Count == 0, "pairing offers expire after two minutes");
+    // Design H5 (r5b): five minutes on the receiver's own clock (the boundary itself is PAIRING_OFFER_WINDOW's).
+    clock.Advance(TimeSpan.FromMinutes(6));
+    Check(b.Federation.PairingOffers.Count == 0, "pairing offers expire after five minutes");
     await Refuses(() => b.Federation.ApprovePairAsync(expiredId, default), "expired pairing cannot become trust");
     Check(!b.Store.Peers().Any(p => p.BrokerId == c.Store.BrokerId), "expired or rejected offers create no transitive trust");
     using (var offers = b.Client(c.Identity))
@@ -484,6 +485,20 @@ sealed class Node : IAsyncDisposable
             // Lane 1211-revoke r5b: holds an inbound approval before the handler sees it, so a check can let the other
             // direction complete first (simultaneous approval).
             if (probe.BeforeApprove is { } beforeApprove) await beforeApprove();
+            // r5d: holds the next answer after the handler computed it and before it is sent, so an answer prepared before a
+            // later change can arrive after it.
+            if (Interlocked.Exchange(ref probe.HoldNextApprovalResponse, null) is { } hold)
+            {
+                Stream sending = context.Response.Body;
+                await using var computed = new MemoryStream();
+                context.Response.Body = computed;
+                try { await next(context); }
+                finally { context.Response.Body = sending; }
+                await hold();
+                computed.Position = 0;
+                await computed.CopyToAsync(sending);
+                return;
+            }
             if (!probe.DropNextApprovalResponse) { await next(context); return; }
             probe.DropNextApprovalResponse = false;
             Stream original = context.Response.Body;
@@ -566,6 +581,7 @@ sealed class PairingProbe
     public bool DropNextApprovalResponse;
     public string? LastApproval;
     public Func<Task>? BeforeApprove;
+    public Func<Task>? HoldNextApprovalResponse;
     // Lane F: every /federation/attachments request this node served or intercepted, and an optional interception.
     public int AttachmentRequests;
     public Func<HttpContext, Task<bool>>? BeforeAttachment;

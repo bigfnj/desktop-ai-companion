@@ -154,6 +154,25 @@ internal static class PeerRevocationChecks
         NoticeSelection(check);
         // Lane 1211-revoke r5b: the handshake's outcome codes, retry binding and offer window, in the same lane run.
         await PairingHandshakeChecks.RunAsync(scratch, identity, check);
+        await StopTwiceAsync(scratch, identity, check, clock);
+    }
+
+    // r5d (independent review): the pairing check loop stops once; disposing a started federation twice, and then the node
+    // (a third time), is quiet.
+    private static async Task StopTwiceAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check, TestClock clock)
+    {
+        // No await using: a failing cleanup while the check's own exception unwinds would replace it. The node's own dispose
+        // (the federation's third stop) is made and recorded here instead.
+        var a = await Node.Create(Path.Combine(scratch, "revoke-stop-twice"), clock, identity);
+        var failures = new List<string>();
+        for (int stop = 1; stop <= 2; stop++)
+        {
+            try { await a.Federation.DisposeAsync(); }
+            catch (Exception error) when (error is not OutOfMemoryException) { failures.Add(stop + ": " + error.GetType().Name); }
+        }
+        try { await a.DisposeAsync(); }
+        catch (Exception error) when (error is not OutOfMemoryException) { failures.Add("node: " + error.GetType().Name); }
+        check(failures.Count == 0, "REVOKE_STOP_TWICE_QUIET: disposing a started federation twice, then its node, is quiet (" + string.Join(", ", failures) + ")");
     }
 
     // Design r3 (J's finding 4): only a 403 or a valid directory from the pinned broker changes what is shown. A 500 and an
