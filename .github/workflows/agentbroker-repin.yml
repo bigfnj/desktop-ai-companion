@@ -1,6 +1,9 @@
 name: agentbroker-repin
 
-# Daily check for vendor builds newer than AgentBroker's exact pins (owner decision 2026-10-27). It fetches the newest
+# Manual check for vendor builds newer than AgentBroker's exact pins. It ran daily from the owner's decision of 2026-10-27
+# until the owner's decision of 2026-12-11 froze the strict pin list: updated Claude and Codex builds are delivered to
+# through publisher verification (claudeUpdateTolerantDelivery, codexUpdateTolerantDelivery, both on by default), so the
+# schedule is gone and a run happens only when someone dispatches it for a deliberate re-pin. It fetches the newest
 # Claude Code CLI native package from npm (verifying npm's published integrity) and the newest win32-x64 VSIX of the
 # Claude Code and Codex VS Code extensions, checks each OFFLINE with tools/agentbroker/Test-AgentBrokerRepin.ps1
 # (signatures, markers and hashes are read; nothing downloaded is executed), and opens one DRAFT pull request per
@@ -12,8 +15,6 @@ name: agentbroker-repin
 # tools/agentbroker/Invoke-AgentBrokerRepinCheck.ps1. Only this workflow closes older drafts.
 # See docs/agentbroker-client-compatibility.md.
 on:
-  schedule:
-    - cron: '23 6 * * *'
   workflow_dispatch:
 
 permissions:

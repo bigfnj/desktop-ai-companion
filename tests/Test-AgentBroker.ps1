@@ -240,15 +240,15 @@ $treeDegraded = ''
 if ($treeSkipped['Windows PowerShell'] + $treeSkipped['PowerShell 7'] -gt 0) {
     $treeDegraded = " DEGRADED: tree compare skipped $($treeSkipped['Windows PowerShell']) fixture(s) (PowerShell 7: $($treeSkipped['PowerShell 7'])); see the DEGRADED lines above."
 }
-# The scheduled re-pin check's local runner (lane broker-pins): its selection, binding and de-duplication rules, and the
+# The re-pin check's local runner (lane broker-pins): its selection, binding and de-duplication rules, and the
 # workflow file's contract (two permissions, SHA-pinned actions, never a merge). PowerShell 7 only; offline.
-Write-Host '=== AgentBroker scheduled re-pin check self-test'
+Write-Host '=== AgentBroker re-pin check self-test'
 $repinCheckOutput = @(& pwsh -NoProfile -File (Join-Path $repoRoot 'tools\agentbroker\Invoke-AgentBrokerRepinCheck.ps1') -SelfTest)
 $repinCheckExit = $LASTEXITCODE
 foreach ($line in $repinCheckOutput) { Write-Host $line }
 $repinCheckSummary = @($repinCheckOutput | Where-Object { "$_" -match '^PASS: ([1-9][0-9]*) re-pin check fixture checks$' })
 if ($repinCheckExit -ne 0 -or $repinCheckSummary.Count -ne 1 -or @($repinCheckOutput | Where-Object { "$_" -match '^(FAIL:|RESULT=FAIL)' }).Count -gt 0) {
-    throw "AgentBroker scheduled re-pin check self-test failed: tools/agentbroker/Invoke-AgentBrokerRepinCheck.ps1 -SelfTest (exit $repinCheckExit)."
+    throw "AgentBroker re-pin check self-test failed: tools/agentbroker/Invoke-AgentBrokerRepinCheck.ps1 -SelfTest (exit $repinCheckExit)."
 }
 $repinCheckChecks = [int]([regex]::Match([string]$repinCheckSummary[0], '^PASS: ([0-9]+)').Groups[1].Value)
 # The coordination launcher runs under either PowerShell edition.

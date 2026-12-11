@@ -211,10 +211,19 @@ up online: a reviewed re-pin reaches users only inside a published AgentBroker
 module. A Codex VS Code refusal names the version that the running engine's
 extension folder declares, read from the path for this text and never trusted.
 
-## Scheduled re-pin check, 2026-10-27
+## Scheduled re-pin check, 2026-10-27 (schedule retired 2026-12-11)
 
-`.github/workflows/agentbroker-repin.yml` runs daily and on manual dispatch, on
-`windows-latest`. The workflow uses `tools/agentbroker/Invoke-AgentBrokerRepinCheck.ps1`
+**The strict pin list is frozen (owner decision 2026-12-11).** Updated Claude and
+Codex builds are delivered to through publisher verification
+(`claudeUpdateTolerantDelivery` and `codexUpdateTolerantDelivery`, both on by
+default; see above), so the workflow no longer runs on a schedule and no longer
+opens re-pin drafts by itself. With either setting turned off, strict mode accepts
+only the builds pinned by 2026-12-11. A deliberate re-pin is still possible: the
+workflow keeps manual dispatch, and the script runs locally. The rest of this
+section describes one run.
+
+`.github/workflows/agentbroker-repin.yml` runs on manual dispatch only (daily until
+2026-12-11), on `windows-latest`. The workflow uses `tools/agentbroker/Invoke-AgentBrokerRepinCheck.ps1`
 to check vendor builds and manage draft pull requests. Running the script locally
 supports the same downloads, checks and draft creation.
 

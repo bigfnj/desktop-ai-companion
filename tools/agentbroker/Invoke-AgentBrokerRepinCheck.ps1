@@ -2,7 +2,7 @@
 
 <#
 .SYNOPSIS
-    The scheduled re-pin check's steps, runnable here: fetch the newest vendor builds, check them offline, and draft
+    The re-pin check's steps (the workflow runs them on manual dispatch), runnable here: fetch the newest vendor builds, check them offline, and draft
     one pull request per build that passes every check. It never merges and never applies a pin.
 .DESCRIPTION
     Check phase (default): downloads the newest Claude Code CLI native package from npm (verifying the registry's
@@ -141,7 +141,7 @@ function Group-Drafts($Results) {
 function New-PullRequestBody([string]$Id, $Group, [string]$List, $Entry, [string[]]$Evidence) {
     $first = $Group[0]
     $lines = New-Object 'Collections.Generic.List[string]'
-    $lines.Add('Drafted by the scheduled AgentBroker re-pin check (`.github/workflows/agentbroker-repin.yml`). It never merges and never applies a pin: merging this pull request IS the review, and a merged re-pin reaches users only with the next AgentBroker module publish.')
+    $lines.Add('Drafted by the AgentBroker re-pin check (`.github/workflows/agentbroker-repin.yml`). It never merges and never applies a pin: merging this pull request IS the review, and a merged re-pin reaches users only with the next AgentBroker module publish.')
     $lines.Add('')
     $lines.Add('**Build**: ' + (($Group | ForEach-Object { $_.Name + ' ' + $_.Version + ' (' + $_.Package + ')' }) -join '; '))
     $lines.Add('')
@@ -192,7 +192,9 @@ function Test-WorkflowContract([string]$Text) {
     foreach ($match in [regex]::Matches($joined, '(?m)^[ \t]*-?[ \t]*uses:[ \t]*(\S+)')) {
         if ($match.Groups[1].Value -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$') { $failures.Add('an action is not pinned by commit SHA: ' + $match.Groups[1].Value) }
     }
-    if ($joined -notmatch '(?m)^[ \t]+schedule:' -or $joined -notmatch '(?m)^[ \t]+workflow_dispatch:') { $failures.Add('the workflow is not scheduled with a manual dispatch') }
+    # Owner decision 2026-12-11: the strict pin list is frozen, so the workflow runs only when someone dispatches it.
+    if ($joined -match '(?m)^[ \t]+schedule:') { $failures.Add('the workflow runs on a schedule; since 2026-12-11 it runs only on manual dispatch') }
+    if ($joined -notmatch '(?m)^[ \t]+workflow_dispatch:') { $failures.Add('the workflow has no manual dispatch') }
     if ($joined -match 'pull_request_target') { $failures.Add('the workflow uses pull_request_target') }
     if ($joined -match '(?i)gh\s+pr\s+(merge|review)|--admin|auto-merge|enablePullRequestAutoMerge') { $failures.Add('the workflow can merge, approve or enable auto-merge') }
     if ($joined -notmatch '(?m)^[ \t]+runs-on:[ \t]*windows-latest[ \t]*$') { $failures.Add('the job does not run on windows-latest') }
@@ -541,7 +543,7 @@ function New-RepinDraft([string]$out, $pr, [string]$repository, [string]$base) {
         else { Copy-Item -LiteralPath (Join-Path $merge 'agentbroker-pins.json') -Destination $target -Force }
         Invoke-Native 'git' @('-C', $script:RepoRoot, 'add', '--', $script:PinDocumentRelative) | Out-Null
         Invoke-Native 'git' @('-C', $script:RepoRoot, '-c', "user.name=$($script:BotName)", '-c', "user.email=$($script:BotEmail)", 'commit', '--quiet',
-            '-m', [string]$pr.Title, '-m', 'Drafted by the scheduled AgentBroker re-pin check; see the pull request for the evidence and the review checklist.') | Out-Null
+            '-m', [string]$pr.Title, '-m', 'Drafted by the AgentBroker re-pin check; see the pull request for the evidence and the review checklist.') | Out-Null
         Invoke-Native 'git' @('-C', $script:RepoRoot, 'push', '--force', 'origin', ('HEAD:refs/heads/' + [string]$pr.Branch)) | Out-Null
         $bodyFile = Join-Path $merge 'pull-request.md'
         if (-not $DryRun) {
@@ -712,7 +714,9 @@ function Invoke-SelfTest {
             @{ Label = 'an action pinned by tag'; Text = [regex]::Replace($workflow, '@[0-9a-f]{40}', '@v7', 1) },
             # The refused texts are assembled from parts, so this file's own contract check does not match them.
             @{ Label = 'a merge step'; Text = $workflow + "      - run: gh pr " + "merge --squash`n" },
-            @{ Label = 'a job-level permission'; Text = $workflow.Replace("    runs-on: windows-latest`n", "    runs-on: windows-latest`n    permissions:`n      contents: write`n") })) {
+            @{ Label = 'a job-level permission'; Text = $workflow.Replace("    runs-on: windows-latest`n", "    runs-on: windows-latest`n    permissions:`n      contents: write`n") },
+            @{ Label = 'a schedule put back'; Text = $workflow.Replace("on:`n  workflow_dispatch:`n", "on:`n  schedule:`n    - cron: '23 6 * * *'`n  workflow_dispatch:`n") },
+            @{ Label = 'no manual dispatch'; Text = $workflow.Replace("on:`n  workflow_dispatch:`n", "on:`n  push:`n") })) {
         Assert ((Test-WorkflowContract $mutant.Text).Count -gt 0) ('the workflow contract refuses ' + $mutant.Label)
     }
     $self = Get-Content -LiteralPath $PSCommandPath -Raw -Encoding utf8
