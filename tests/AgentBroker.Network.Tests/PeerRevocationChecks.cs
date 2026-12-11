@@ -151,6 +151,7 @@ internal static class PeerRevocationChecks
         await ClassificationAsync(scratch, identity, check, clock);
         await SilentFairnessAsync(scratch, identity, check, clock);
         await SelectedStaleAsync(scratch, identity, check, clock);
+        NoticeSelection(check);
     }
 
     // Design r3 (J's finding 4): only a 403 or a valid directory from the pinned broker changes what is shown. A 500 and an
@@ -247,6 +248,19 @@ internal static class PeerRevocationChecks
             "REVOKE_SELECTED_STALE_NO_SIDE_EFFECTS: a revoke selected under an earlier pairing of the same brokers removes nothing and keeps the offer; the current one revokes and cancels it");
     }
 
+    // r5 (Codex L's finding 2): the federation keeps current refusals ahead of past revokes at its cap, shown oldest first.
+    private static void NoticeSelection(Action<bool, string> check)
+    {
+        var at = new DateTimeOffset(2026, 12, 11, 18, 0, 0, TimeSpan.Zero);
+        var refusal = new PeerPairingNotice(Guid.NewGuid(), "Current", new string('B', 64), PairingNoticeView.RefusedByPeer, at);
+        var past = Enumerable.Range(0, 40).Select(i => new PeerPairingNotice(Guid.NewGuid(), "Past " + i, new string('A', 64),
+            PairingNoticeView.RevokedByPeer, at.AddMinutes(1 + i))).ToArray();
+        PeerPairingNotice[] kept = AgentBroker.Worker.Federation.PeerFederation.SelectPairingNotices([refusal], past, 32);
+        check(kept.Length == 32 && kept.Contains(refusal) && kept.Where(n => n != refusal).All(n => n.AtUtc >= at.AddMinutes(10)) &&
+            kept.Select(n => n.AtUtc).SequenceEqual(kept.Select(n => n.AtUtc).Order()),
+            "REVOKE_NOTICES_REFUSALS_FIRST: at the cap a current refusal is kept and the newest past revokes fill the rest, oldest first");
+    }
+
     // An older read's late 200 never clears a newer read's 403, and a read whose pairing ended here meanwhile is discarded.
     private static async Task SequencingAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check, TestClock clock)
     {
@@ -327,23 +341,31 @@ internal static class PeerRevocationChecks
             int[] afterSecond = Counts();
             await a.Federation.CheckPairingsAsync(default);
             int[] afterThird = Counts();
-            // Saved order is P0..P5. P0 and P1 are then read on demand, so they become the most recently checked although they
-            // come first in saved order; once all six are due again, the four oldest (P2..P5) must be the ones read.
+            // Saved order is P0..P5. At 50 s, inside every broker's interval, P0, P1 and P2 are read on demand: each read runs
+            // and restarts that broker's interval (r5, Codex L). At 65 s P3..P5 are due and P0..P2 are not, so a pass with room
+            // for four reads exactly those three. At 135 s all six are due and the four longest unchecked (P0..P2, then one of
+            // P3..P5) go first.
             clock.Advance(TimeSpan.FromSeconds(50));
             var saved = a.Store.Peers();
-            foreach (var peer in peers.Take(2))
+            foreach (var peer in peers.Take(3))
                 await a.Federation.GetDirectoryAsync(saved.Single(trust => trust.BrokerId == peer.Store.BrokerId), default);
             int[] afterDemand = Counts();
-            clock.Advance(TimeSpan.FromSeconds(70));
+            clock.Advance(TimeSpan.FromSeconds(15));
             await a.Federation.CheckPairingsAsync(default);
             int[] afterInterval = Counts();
+            clock.Advance(TimeSpan.FromSeconds(70));
+            await a.Federation.CheckPairingsAsync(default);
+            int[] afterAll = Counts();
             int Delta(int[] later, int[] earlier, int i) => later[i] - earlier[i];
             check(Enumerable.Range(0, 6).Sum(i => Delta(afterFirst, start, i)) == 4 &&
                 Enumerable.Range(0, 6).Sum(i => Delta(afterSecond, afterFirst, i)) == 2 &&
                 Enumerable.Range(0, 6).Sum(i => Delta(afterThird, afterSecond, i)) == 0 &&
                 Enumerable.Range(0, 6).All(i => afterSecond[i] - start[i] == 1) &&
-                Enumerable.Range(0, 6).All(i => Delta(afterInterval, afterDemand, i) == (i < 2 ? 0 : 1)),
-                "REVOKE_LOOP_FAIR: six saved brokers are read four then two, none again inside the interval, and an on-demand read counts, so the longest-unchecked four go first");
+                Enumerable.Range(0, 6).All(i => Delta(afterDemand, afterThird, i) == (i < 3 ? 1 : 0)) &&
+                Enumerable.Range(0, 6).All(i => Delta(afterInterval, afterDemand, i) == (i < 3 ? 0 : 1)) &&
+                Enumerable.Range(0, 3).All(i => Delta(afterAll, afterInterval, i) == 1) &&
+                Enumerable.Range(3, 3).Sum(i => Delta(afterAll, afterInterval, i)) == 1,
+                "REVOKE_LOOP_FAIR: six saved brokers are read four then two and none again inside the interval; an on-demand read always runs and restarts that broker's interval, so a pass with room skips it, and the longest unchecked go first");
         }
         finally { foreach (var peer in peers) await peer.DisposeAsync(); }
     }

@@ -563,12 +563,15 @@ public sealed partial class AgentBrokerModule
                 control.Requests.Single(request => request.Operation == "pair-approve").Id == freshOffer.RequestId,
                 "pairing: only an explicit press on the freshly rendered row sends its exact replacement request ID");
             module.Restart();
+            module.Restart(); // a tray off and on is two restarts before the next render
             Pump(() => module.snapshot is not null, dispatcher);
             module.ApplyStatus(new(true, true, "running", view with { PairingOffers = [freshOffer] }));
             string afterRestart = Invoke(card, ApprovePairingLabel);
+            card.LoadItems();
+            string afterRender = Invoke(card, ApprovePairingLabel);
             check(control.Requests.Count(request => request.Operation == "pair-approve") == 1 &&
-                afterRestart.StartsWith("Tick one broker", StringComparison.Ordinal),
-                "pairing: restart clears ticks and rendered rows, so no approval or rejection is sent for stale state");
+                afterRestart == BrokerListResetText && afterRender.StartsWith("Tick one broker", StringComparison.Ordinal),
+                "BROKER_RESTART_CLEARS_TICKS: restart clears ticks and rendered rows, so no approval or rejection is sent for stale state; until the next render a press says so");
         }
         finally { module.Shutdown(); Pump(() => module.pending.IsCompleted, dispatcher); }
     }

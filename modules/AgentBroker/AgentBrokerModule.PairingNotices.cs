@@ -22,7 +22,10 @@ public sealed partial class AgentBrokerModule
     internal static PairingNoticeView[] UsablePairingNotices(BrokerSnapshot? status, ControlResponse? answer) =>
         UsablePairings(status, answer) is { } view
             ? view.Notices.Where(notice => notice is not null && notice.Kind is PairingNoticeView.RevokedByPeer or PairingNoticeView.RefusedByPeer &&
-                PairingIdentity(NoticePeer(notice)) is not null).Take(BrokerGroupLimit).ToArray()
+                PairingIdentity(NoticePeer(notice)) is not null)
+                // r5 (Codex L's finding 2): refusals first, then the newest revokes, shown oldest first.
+                .OrderBy(notice => notice.Kind == PairingNoticeView.RefusedByPeer ? 0 : 1).ThenByDescending(notice => notice.AtUtc)
+                .Take(BrokerGroupLimit).OrderBy(notice => notice.AtUtc).ToArray()
             : [];
 
     // The pairing token the worker reported for exactly this trust record (broker ID, name, endpoint and certificate, as the
@@ -62,12 +65,16 @@ public sealed partial class AgentBrokerModule
 
     internal const string RevokedHere = "Sharing revoked here.";
     internal const string RevokeStaleText = "That pairing changed after it was shown, so nothing was revoked. Press Refresh brokers and choose again.";
+    internal const string RevokeUnconfirmedText =
+        "The broker did not answer, so this PC cannot tell whether sharing was revoked. Press Refresh brokers to see whether it is still paired.";
 
     // The answer to Revoke sharing. Every answer for a committed revoke starts with RevokedHere, whatever the other broker said;
     // only "notified" (its exact 204) confirms the removal there.
     internal static string RevokeResultText(ControlResponse? response, PeerView peer)
     {
-        if (response?.Success != true) return "The broker could not revoke sharing. Press Refresh brokers and check it again.";
+        // r5 (Codex L): no answer at all (a timeout or a lost pipe) can follow a revoke the worker committed, so it claims nothing.
+        if (response is null) return RevokeUnconfirmedText;
+        if (response.Success != true) return "The broker could not revoke sharing. Press Refresh brokers and check it again.";
         string who = BrokerRowName(peer);
         string code = response.Code ?? "";
         if (code == PeerRevokeNotice.Stale) return RevokeStaleText;

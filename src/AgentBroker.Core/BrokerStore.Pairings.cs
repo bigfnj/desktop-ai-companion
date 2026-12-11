@@ -28,6 +28,8 @@ public sealed partial class BrokerStore
     internal static readonly TimeSpan WitnessOffset = TimeSpan.FromMinutes(1);
     private const string PairingFile = "broker-pairings-v1.json";
     private const int MaximumPairingFileBytes = 64 * 1024;
+    // r5 (Codex L): the highest LastIssued that still leaves room for the next witness at the marker offset.
+    private static readonly long MaximumLastIssuedUtcTicks = DateTimeOffset.MaxValue.UtcTicks - WitnessOffset.Ticks - 1;
     private sealed record PairingRow(Guid BrokerId, string CertificateSha256, DateTimeOffset PairedAt, Guid PairingId);
     private sealed record PairingRows(int Version, Guid BrokerId, long LastIssuedUtcTicks, List<PairingRow> Entries);
     // The rows as last read (those naming a saved trust) or written. A replaced or revoked pairing's row names nothing and
@@ -110,8 +112,11 @@ public sealed partial class BrokerStore
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         { PairingRowsUnreadable(error is JsonException ? "malformed" : "unreadable"); return; }
         // A null Entries never gets here: the journal options respect nullable annotations, so it is a JsonException above.
+        // r5 (Codex L): LastIssued must leave room for the next witness, and (below) be at least every row's instant. No
+        // separate lower bound: with rows the row rule rejects a negative value, and with none it is harmless (the next
+        // witness is above the clock).
         if (saved is not { Version: 1 } || saved.BrokerId != state.BrokerId ||
-            saved.Entries.Count > 2 * limits.MaximumPeers || saved.LastIssuedUtcTicks < 0)
+            saved.Entries.Count > 2 * limits.MaximumPeers || saved.LastIssuedUtcTicks > MaximumLastIssuedUtcTicks)
         { PairingRowsUnreadable("invalid"); return; }
         var witnesses = new HashSet<(Guid, long)>();
         var ids = new HashSet<Guid>();
@@ -119,6 +124,7 @@ public sealed partial class BrokerStore
         {
             if (row is null || row.BrokerId == Guid.Empty || row.PairingId == Guid.Empty || row.CertificateSha256 is not { Length: 64 } ||
                 !row.CertificateSha256.All(Uri.IsHexDigit) || row.PairedAt.Offset != WitnessOffset ||
+                row.PairedAt.UtcTicks > saved.LastIssuedUtcTicks ||
                 !witnesses.Add((row.BrokerId, row.PairedAt.UtcTicks)) || !ids.Add(row.PairingId))
             { PairingRowsUnreadable("invalid"); return; }
         }
@@ -144,6 +150,7 @@ public sealed partial class BrokerStore
             }
             CommitStageProbe?.Invoke("pairing-file-ready");
             ReplaceFile(temporary, PairingPath);
+            CommitStageProbe?.Invoke("pairing-file-replaced");
         }
         finally
         {

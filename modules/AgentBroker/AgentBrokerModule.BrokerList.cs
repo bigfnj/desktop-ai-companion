@@ -38,6 +38,12 @@ public sealed partial class AgentBrokerModule
     // pairing (none known: Guid.Empty is sent, and the worker answers stale).
     private (string RowId, DateTimeOffset Deadline, Guid? Token)? revokeArm;
     private bool brokerActionRunning;
+    // The owner's report (2026-12-11): a restart clears the ticks (no action may run on a list rendered before it), but the
+    // host still shows the old boxes ticked until the pane is rebuilt. Set by that clearing and cleared by the next render, so
+    // an action pressed in between says why, never "tick one first" beside a visibly ticked row.
+    private bool brokerListReset;
+    internal const string BrokerListResetText =
+        "AgentBroker restarted after this list was shown, so its ticks were cleared. Press Refresh brokers, then tick the broker again.";
     private const string CopyInvitationLabel = "Copy my invitation";
     private const string PairCopiedInvitationLabel = "Pair from copied invitation";
 
@@ -172,6 +178,7 @@ public sealed partial class AgentBrokerModule
     {
         revokeArm = null;
         invitationArm = null;
+        brokerListReset = false;
         if (brokerCard is not null) brokerCard.EmptyHint = BrokerListUnreadable;
         BrokerSnapshot? view = shutDown || !settings.Enabled ? null : snapshot;
         List<BrokerRow> rows = view is null ? [] : BrokerRows(view, CurrentPairingNotices(), peer => PairingTokenFor(view, pairingsAnswer, peer));
@@ -195,6 +202,9 @@ public sealed partial class AgentBrokerModule
 
     private void ResetBrokerList()
     {
+        // Only a list that was on screen can still show ticks the reset cleared. Latched until the next render: a tray off and
+        // on is two restarts, and the second one finds the map already empty (Codex L, r5a review).
+        brokerListReset = brokerListReset || renderedBrokerRows.Count != 0;
         renderedBrokerRows = new Dictionary<string, BrokerRow>(StringComparer.Ordinal);
         tickedBrokerRows.Clear();
         revokeArm = null;
@@ -208,7 +218,7 @@ public sealed partial class AgentBrokerModule
     private BrokerRow? TickedBrokerRow(string group, out string refusal)
     {
         string[] ticked = tickedBrokerRows.Where(renderedBrokerRows.ContainsKey).ToArray();
-        refusal = ticked.Length == 0 ? "Tick one broker under " + group + " first."
+        refusal = ticked.Length == 0 ? (brokerListReset ? BrokerListResetText : "Tick one broker under " + group + " first.")
             : ticked.Length > 1 ? "Tick exactly one broker. " + ticked.Length + " are ticked." : "";
         if (ticked.Length != 1) return null;
         BrokerRow row = renderedBrokerRows[ticked[0]];
@@ -238,11 +248,17 @@ public sealed partial class AgentBrokerModule
         if (shutDown || !settings.Enabled) return "Enable AgentBroker to list brokers.";
         int current = generation;
         ControlResponse? response = await SendAsync(new("status"));
-        // Lane 1211-revoke: the pairing tokens and notices too, before the pane rebuilds. Kept only when they are an answer,
-        // and used only with a status from the same broker (UsablePairings).
-        if (response is { Success: true, Snapshot: not null } && !shutDown && generation == current &&
-            await SendAsync(new(ControlProtocol.PairingsOperation)) is { Success: true } pairings && !shutDown && generation == current)
-            pairingsAnswer = pairings;
+        long observed = lastAppliedObservation;
+        // Lane 1211-revoke: the pairing tokens and notices too, before the pane rebuilds, used only with a status from the same
+        // broker (UsablePairings). r5 (Codex L's finding 1): the answer belongs to this status observation, so a failed read
+        // clears the previous one (no notices, no tokens), and an answer that arrives after a newer status was applied is
+        // dropped rather than written over that status's own answer.
+        if (response is { Success: true, Snapshot: not null } && !shutDown && generation == current)
+        {
+            ControlResponse? pairings = await SendAsync(new(ControlProtocol.PairingsOperation));
+            if (!shutDown && generation == current && lastAppliedObservation == observed)
+                pairingsAnswer = pairings is { Success: true } ? pairings : null;
+        }
         pressed.ReloadPaneAfter = true;
         return response is { Success: true, Snapshot: not null } ? "Broker list refreshed." : "The broker is unavailable. Try again after it reconnects.";
     }

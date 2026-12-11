@@ -119,10 +119,15 @@ public sealed class LocalControlServer : IAsyncDisposable
                 return new(true, PeerRevokeNotice.PeerRevokedPrefix + told, Snapshot());
             }
             case ControlProtocol.PairingsOperation:
+            {
+                var notices = worker.Runtime.Federation.PairingNotices;
                 return new(true, "ok", Pairings: new(worker.Runtime.Store.BrokerId,
                     worker.Runtime.Store.PairingTokens().Take(32).Select(p => new PairingTokenView(PairedView(p.Peer), p.Token)).ToArray(),
-                    worker.Runtime.Federation.PairingNotices.Take(32)
+                    // r5 (Codex L's finding 2): current refusals first, then the newest revokes.
+                    AgentBroker.Worker.Federation.PeerFederation.SelectPairingNotices(
+                        notices.Where(n => n.Kind == PairingNoticeView.RefusedByPeer), notices.Where(n => n.Kind != PairingNoticeView.RefusedByPeer), 32)
                         .Select(n => new PairingNoticeView(n.BrokerId, n.Name, n.CertificateSha256, n.Kind, n.AtUtc, n.Token)).ToArray()));
+            }
             // Lane attach-pairing (the owner's decision of 2026-12-04): pairing grants file permission, so the per-broker choice
             // is gone. A pane that predates this lane still sends this operation from its "Allow or stop attachments" action; it
             // gets this answer, never "ok", and its own failure text, so nothing reads as a saved change. Nothing is read or

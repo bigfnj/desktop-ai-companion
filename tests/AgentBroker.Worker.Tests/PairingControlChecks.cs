@@ -102,6 +102,15 @@ internal static class PairingControlChecks
         ControlResponse legacy = await Ask(new(ControlProtocol.PeerRevokeOperation, c.BrokerId));
         check(legacy is { Success: true, Code: "ok" } && !Saved(c) && federation.Told.Count == 1 && federation.Revoked.SequenceEqual([c.BrokerId]),
             "PAIRING_CONTROL_LEGACY_REVOKE: the old peer-revoke still revokes by broker ID, answers ok and tells nobody");
+
+        // r5 (Codex L's finding 2): a current refusal listed after 32 newer past revokes still reaches the pane.
+        var refusal = new PeerPairingNotice(d.BrokerId, d.Name, d.CertificateSha256, PairingNoticeView.RefusedByPeer, now, Guid.NewGuid());
+        federation.Notices = [.. Enumerable.Range(0, 32).Select(i => new PeerPairingNotice(Guid.NewGuid(), "Past " + i, cert('A'),
+            PairingNoticeView.RevokedByPeer, now.AddMinutes(1 + i))), refusal];
+        ControlResponse prioritized = await Ask(new(ControlProtocol.PairingsOperation));
+        check(prioritized.Pairings?.Notices is { Length: 32 } shown && shown.Count(n => n.Kind == PairingNoticeView.RefusedByPeer && n.BrokerId == d.BrokerId) == 1 &&
+            shown.Select(n => n.AtUtc).SequenceEqual(shown.Select(n => n.AtUtc).Order()),
+            "PAIRING_CONTROL_REFUSALS_FIRST: the pairings read keeps a current refusal ahead of past revokes, at most 32, oldest first");
     }
 
     private sealed class RecordingFederation : IPeerFederation

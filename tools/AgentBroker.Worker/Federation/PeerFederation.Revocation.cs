@@ -157,10 +157,19 @@ public sealed partial class PeerFederation
             lock (gate)
             {
                 TrimPairingNotices();
-                return revokedNotices.Values.Concat(refusedNotices.Values.Select(r => r.Notice))
-                    .OrderBy(n => n.AtUtc).ThenBy(n => n.BrokerId).Take(MaximumPairingNotices).ToArray();
+                return SelectPairingNotices(refusedNotices.Values.Select(r => r.Notice), revokedNotices.Values, MaximumPairingNotices);
             }
         }
+    }
+
+    // r5 (Codex L's finding 2): a current refusal is never hidden behind past revokes. Refusals first (at most one per saved
+    // pairing), then the newest revokes, at most limit in all, shown oldest first. The control pipe and the pane keep the same
+    // order of priority.
+    internal static PeerPairingNotice[] SelectPairingNotices(IEnumerable<PeerPairingNotice> refused, IEnumerable<PeerPairingNotice> revoked, int limit)
+    {
+        var kept = refused.OrderByDescending(n => n.AtUtc).Take(limit).ToList();
+        kept.AddRange(revoked.OrderByDescending(n => n.AtUtc).Take(limit - kept.Count));
+        return kept.OrderBy(n => n.AtUtc).ThenBy(n => n.BrokerId).ToArray();
     }
 
     // Under gate. A notice about a broker paired again is dropped by FinalizePair.

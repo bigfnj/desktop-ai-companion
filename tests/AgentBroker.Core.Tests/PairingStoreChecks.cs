@@ -92,8 +92,36 @@ internal static class PairingStoreChecks
             PeerTrust again = store.AuthorizePeer(Peer(idB, 'B'), Guid.NewGuid());
             bool sameWitness = again.PairedAt == lostPairing.PairedAt && again.PairedAt.Offset == lostPairing.PairedAt.Offset;
             RevokedPairing? stale = store.RevokePeerForNotice(idB, trust => store.PairingToken(trust) == lostToken);
-            Check(sameWitness && store.PairingToken(again) != lostToken && stale is null && store.Peers().SingleOrDefault() == again,
-                "PAIRINGS_TOKEN_NOT_REUSED_AFTER_LOSS: a re-pair issued a lost pairing's witness never gets its token, so a revoke armed for the lost pairing removes nothing");
+            bool keptAfterStale = store.Peers().SingleOrDefault() == again;
+            // The new pairing's own token exists and selects it (r5, Codex L).
+            Guid? freshToken = store.PairingToken(again);
+            RevokedPairing? current = freshToken is { } token ? store.RevokePeerForNotice(idB, trust => store.PairingToken(trust) == token) : null;
+            Check(sameWitness && freshToken is not null && freshToken != lostToken && stale is null && keptAfterStale && current?.Peer == again &&
+                store.Peers().Count == 0,
+                "PAIRINGS_TOKEN_NOT_REUSED_AFTER_LOSS: a re-pair issued a lost pairing's witness never gets its token, so a revoke armed for the lost pairing removes nothing, and its own token revokes it");
+        }
+
+        // An unchanged pairing reopened gets a new token (the generation is per run), so a revoke armed before a restart is stale.
+        PeerTrust savedBeforeReopen;
+        Guid beforeReopen;
+        using (var store = new BrokerStore(Dir("token-reopen"), clock: clock))
+        {
+            savedBeforeReopen = store.AuthorizePeer(Peer(idB, 'B'), Guid.NewGuid());
+            beforeReopen = store.PairingToken(savedBeforeReopen)!.Value;
+        }
+        Guid? reopenOneToken;
+        using (var store = new BrokerStore(Dir("token-reopen"), clock: clock))
+            reopenOneToken = store.PairingToken(store.Peers().Single());
+        using (var store = new BrokerStore(Dir("token-reopen"), clock: clock))
+        {
+            PeerTrust savedAfterReopen = store.Peers().Single();
+            // Two reopens, so a stamp fixed at open (the same on every run) is caught as well as one kept from before.
+            Guid? reopenTwoToken = store.PairingToken(savedAfterReopen);
+            Check(savedAfterReopen == savedBeforeReopen && reopenOneToken is not null && reopenTwoToken is not null &&
+                reopenOneToken != beforeReopen && reopenTwoToken != reopenOneToken && reopenTwoToken != beforeReopen &&
+                store.RevokePeerForNotice(idB, trust => store.PairingToken(trust) == beforeReopen || store.PairingToken(trust) == reopenOneToken) is null &&
+                store.Peers().Count == 1,
+                "PAIRINGS_TOKEN_RESETS_ON_REOPEN: the same saved pairing gets a new token after a reopen, and the old one selects nothing");
         }
 
         // A stop after step 1 (pairing file written, state not committed): the saved pairing keeps its own row.
@@ -129,6 +157,9 @@ internal static class PairingStoreChecks
             store.CommitStageProbe = null;
         }
         string afterReplace = FileText(Dir("no-post-commit"));
+        byte[] FileBytes(string directory) => File.ReadAllBytes(Path.Combine(directory, PairingFile));
+        byte[] bytesBefore = FileBytes(Dir("no-post-commit"));
+        bool bytesKept = false;
         using (var store = new BrokerStore(Dir("no-post-commit"), clock: clock))
         {
             reopened = store.PairingId(idB) == u2;
@@ -141,9 +172,11 @@ internal static class PairingStoreChecks
             try { store.AuthorizePeer(Peer(idC, 'C')); legacyKept = store.Peers().SingleOrDefault()?.BrokerId == idC && store.PairingId(idC) is null; }
             catch (IOException) { }
             store.CommitStageProbe = null;
+            // The file itself is unchanged across the revoke and the legacy pairing, whatever writer a cleanup might use (r5).
+            bytesKept = FileBytes(Dir("no-post-commit")).AsSpan().SequenceEqual(bytesBefore);
         }
         Check(pairingWrites == 1 && laterWrites == 0 && afterReplace.Contains(u1.ToString(), StringComparison.OrdinalIgnoreCase) &&
-            afterReplace.Contains(u2.ToString(), StringComparison.OrdinalIgnoreCase) && reopened && revokeAnswered && legacyKept,
+            afterReplace.Contains(u2.ToString(), StringComparison.OrdinalIgnoreCase) && reopened && revokeAnswered && legacyKept && bytesKept,
             "PAIRINGS_NO_POST_COMMIT_WRITE: a pairing writes the pairing file once, before its commit, leaving the replaced row; a revoke and a pairing without a pair id write nothing, so a failing file never touches their answers");
 
         // A pairing whose pairing file cannot be written commits nothing and leaves the store usable: the saved pairing keeps
@@ -158,8 +191,18 @@ internal static class PairingStoreChecks
             store.CommitStageProbe = null;
             try { unchanged = store.Peers().Single() == kept && store.PairingId(idB) == f1; } catch (IOException) { }
             try { store.AuthorizePeer(Peer(idB, 'B'), f3); next = store.PairingId(idB) == f3; } catch (IOException) { }
-            Check(failed && unchanged && next,
-                "PAIRINGS_STEP1_FAILURE_USABLE: a pairing whose pairing file cannot be written fails with nothing committed, and the store answers at once and pairs next time");
+            // The same at the replace boundary (r5, Codex L): the file was replaced, then the write reported an error.
+            Guid f4 = Guid.NewGuid(), f5 = Guid.NewGuid();
+            PeerTrust? beforeReplaceError = null;
+            try { beforeReplaceError = store.Peers().Single(); } catch (IOException) { }
+            store.CommitStageProbe = stage => { if (stage == "pairing-file-replaced") throw new IOException("synthetic error after the replace"); };
+            bool failedAfterReplace = false, unchangedAfterReplace = false, nextAfterReplace = false;
+            try { store.AuthorizePeer(Peer(idB, 'B'), f4); } catch (IOException) { failedAfterReplace = true; }
+            store.CommitStageProbe = null;
+            try { unchangedAfterReplace = store.Peers().Single() == beforeReplaceError && store.PairingId(idB) == f3; } catch (IOException) { }
+            try { store.AuthorizePeer(Peer(idB, 'B'), f5); nextAfterReplace = store.PairingId(idB) == f5; } catch (IOException) { }
+            Check(failed && unchanged && next && failedAfterReplace && unchangedAfterReplace && nextAfterReplace,
+                "PAIRINGS_STEP1_FAILURE_USABLE: a pairing whose pairing file cannot be written, before or after the replace, fails with nothing committed, and the store answers at once and pairs next time");
         }
 
         // An older writer saves PairedAt from its clock (offset zero), here at the very instant of a witness: never a match.
@@ -224,7 +267,9 @@ internal static class PairingStoreChecks
                     rows.Add(extra);
                 }
             }).ToJsonString()),
-            ("LAST_ISSUED", Edited(file => file["LastIssuedUtcTicks"] = -1).ToJsonString()),
+            ("LAST_ISSUED_RANGE", Edited(file => file["LastIssuedUtcTicks"] = DateTimeOffset.MaxValue.UtcTicks).ToJsonString()),
+            ("ROW_ABOVE_LAST_ISSUED", Edited(file =>
+                file["LastIssuedUtcTicks"] = DateTimeOffset.Parse(Row(file)["PairedAt"]!.GetValue<string>()).UtcTicks - 1).ToJsonString()),
             ("EMPTY_BROKER", Edited(file => Row(file)["BrokerId"] = Guid.Empty.ToString()).ToJsonString()),
             ("EMPTY_PAIR_ID", Edited(file => Row(file)["PairingId"] = Guid.Empty.ToString()).ToJsonString()),
             ("CERT_LENGTH", Edited(file => Row(file)["CertificateSha256"] = cert('B')[..63]).ToJsonString()),
