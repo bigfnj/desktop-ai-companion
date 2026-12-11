@@ -1,4 +1,5 @@
 using AgentBroker.Core;
+using ModelContextProtocol;
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -22,16 +23,17 @@ public static class InboxWatchClient
 
     public sealed record Options(string DataDirectory, SessionAddress Session, string ArmRoot, long MaxSeconds,
         string? Cursor, IReadOnlySet<string> SeenIds, int IntervalSeconds = 15, int ParentPid = 0,
-        long ParentStartFileTime = 0, bool Unbound = false)
+        long ParentStartFileTime = 0, bool Unbound = false, bool AutoParent = false)
     {
         public static Options Parse(string[] args)
         {
             if (args.Length == 0 || args[0] != Command) throw new ArgumentException("invalid_arguments");
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
-            bool unbound = false;
+            bool unbound = false, autoParent = false;
             for (int index = 1; index < args.Length; index++)
             {
                 if (args[index] == "--unbound" && !unbound) { unbound = true; continue; }
+                if (args[index] == "--auto-parent" && !autoParent) { autoParent = true; continue; }
                 if (args[index] is not ("--data" or "--broker-id" or "--session-id" or "--incarnation" or "--arm-root" or
                     "--max-seconds" or "--cursor" or "--seen-ids" or "--interval-seconds" or "--parent-pid" or "--parent-start") ||
                     index + 1 >= args.Length || !values.TryAdd(args[index], args[++index])) throw new ArgumentException("invalid_arguments");
@@ -54,12 +56,16 @@ public static class InboxWatchClient
             }
             if (!Positive(values.GetValueOrDefault("--interval-seconds", "15"), 300, out long interval)) throw new ArgumentException("invalid_arguments");
             bool hasPid = values.ContainsKey("--parent-pid"), hasStart = values.ContainsKey("--parent-start");
-            if (hasPid != hasStart || hasPid == unbound) throw new ArgumentException("invalid_arguments");
+            if (autoParent)
+            {
+                if (hasPid || hasStart || unbound) throw new ArgumentException("invalid_arguments");
+            }
+            else if (hasPid != hasStart || hasPid == unbound) throw new ArgumentException("invalid_arguments");
             long pid = 0, start = 0;
             if (hasPid && (!Positive(values["--parent-pid"], int.MaxValue, out pid) ||
                 !Positive(values["--parent-start"], long.MaxValue, out start))) throw new ArgumentException("invalid_arguments");
             return new(data, new(Guid.Parse(broker), session, Guid.Parse(incarnation)), root, maximum,
-                cursor, seen, (int)interval, (int)pid, start, unbound);
+                cursor, seen, (int)interval, (int)pid, start, unbound, autoParent);
         }
     }
 
@@ -140,8 +146,25 @@ public static class InboxWatchClient
 
     private static bool ParentAlive(Options options) => options.Unbound || WorkerLifetime.ParentIsAlive(options.ParentPid, options.ParentStartFileTime);
 
+    private static async Task<bool> ConfirmAutoParentAsync(Options options, Call call, TimeProvider clock, CancellationToken stop)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(Math.Min(options.MaxSeconds, 40)), clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop, timeout.Token);
+        try
+        {
+            var reply = await call("whoami", JsonSerializer.SerializeToElement(new { }), linked.Token);
+            if (reply.ExitCode != 0 || !ExactString(reply.Envelope, "status", "ok") ||
+                !ExactString(reply.Envelope, "dispatchState", "confirmed") || !Property(reply.Envelope, "result", out var result)) return false;
+            var row = result.Deserialize<BrokerSession>(McpJsonUtilities.DefaultOptions);
+            return row?.Address == options.Session && row.Adapter == "claude-native" &&
+                row.Capabilities.HasFlag(SessionCapabilities.Receive) && !linked.IsCancellationRequested;
+        }
+        catch (Exception error) when (error is JsonException or OperationCanceledException or IOException or HttpRequestException)
+        { return false; }
+    }
+
     internal static async Task<int> RunAsync(Options options, Stream output, Call call, TimeProvider clock,
-        CancellationToken cancellation = default)
+        CancellationToken cancellation = default, Func<IReadOnlyList<CallerProcess>>? callerChain = null)
     {
         string parentMode = options.Unbound ? "unbound" : "bound", cleanup = "ok";
         FileStream? arm = null;
@@ -153,6 +176,14 @@ public static class InboxWatchClient
         Outcome outcome;
         try
         {
+            if (options.AutoParent)
+            {
+                var chain = (callerChain ?? WindowsCallerProcessResolver.CurrentProcessChain)();
+                var nearest = chain.FirstOrDefault(process => BrokerRuntime.IsAgentImage(process.ImageName));
+                if (nearest is null || !string.Equals(nearest.ImageName, "claude.exe", StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("parent_identity");
+                options = options with { ParentPid = nearest.ProcessId, ParentStartFileTime = checked((long)nearest.StartFileTime) };
+            }
             if (!ParentAlive(options)) outcome = new(2, "parent_identity");
             else
             {
@@ -164,6 +195,8 @@ public static class InboxWatchClient
                         throw new ArgumentException("parent_identity");
                     monitor = MonitorParentAsync(parent, stopped, monitorStop.Token);
                 }
+                if (options.AutoParent && (!await ConfirmAutoParentAsync(options, call, clock, stopped.Token) || !ParentAlive(options)))
+                    throw new ArgumentException("parent_identity");
                 outcome = new(2, "arm_directory");
                 if (Directory.Exists(options.DataDirectory) && Directory.Exists(options.ArmRoot) && PlainChain(options.ArmRoot))
                 {

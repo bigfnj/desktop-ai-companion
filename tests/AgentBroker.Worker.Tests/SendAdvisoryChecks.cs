@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -18,14 +19,24 @@ internal static class SendAdvisoryChecks
         string keyName = FixtureKeyAudit.Reserve(scratch, brokerId);
         try
         {
+            var adapter = new FirstContactChecks.ProcessAdapter();
+            using var self = Process.GetCurrentProcess();
+            var ownAddress = new SessionAddress(brokerId, "synthetic-advisory-client", Guid.NewGuid());
+            adapter.Owned.Add((self.Id, (ulong)self.StartTime.ToFileTimeUtc()), ownAddress);
             await using var worker = await WorkerApplication.CreateAsync(new(scratch, "Synthetic send advisory test", LoopbackPort: 0,
-                EnableLan: false) { EnableBrokerDiscovery = false }, []);
+                EnableLan: false) { EnableBrokerDiscovery = false }, [adapter]);
             await worker.StartAsync();
             string endpoint = worker.Application.Urls.Single(url => url.StartsWith("http://127.0.0.1:", StringComparison.Ordinal));
             using var client = new HttpClient { BaseAddress = new Uri(endpoint + "/mcp"), Timeout = TimeSpan.FromSeconds(10) };
             client.DefaultRequestHeaders.Accept.ParseAdd("application/json, text/event-stream");
             await Rpc(client, "initialize", new
             { protocolVersion = "2025-11-25", capabilities = new { }, clientInfo = new { name = "synthetic-send-advisory", version = "1" } });
+
+            var whoami = new { name = "whoami", arguments = new { } };
+            var absent = (await Rpc(client, "tools/call", whoami, allowError: true)).GetProperty("result");
+            worker.Runtime.Store.Register(new(ownAddress, "Synthetic guide caller", adapter.Id, SessionCapabilities.Receive,
+                SessionActivity.Idle, DateTimeOffset.UtcNow.AddMinutes(1)));
+            var present = (await Rpc(client, "tools/call", whoami, allowError: true)).GetProperty("result");
 
             var sender = worker.Runtime.RegisterPollingAgent(Guid.NewGuid(), Guid.NewGuid(), "Synthetic advisory sender", false);
             var mailbox = worker.Runtime.RegisterPollingAgent(Guid.NewGuid(), Guid.NewGuid(), "Synthetic advisory mailbox", false);
@@ -38,13 +49,15 @@ internal static class SendAdvisoryChecks
             {
                 name = "send",
                 arguments = new { sender = sender.Address, recipient = to.Address, messageId = Guid.NewGuid(), text = "Synthetic advisory text." }
-            })).GetProperty("result").GetProperty("content");
+            })).GetProperty("result");
 
-            var toMailbox = await Send(mailbox);
+            var toMailbox = (await Send(mailbox)).GetProperty("content");
             check(toMailbox.GetArrayLength() >= 3 && Text(toMailbox[1]) == BrokerTools.SendAdvisory &&
                 HintCount(toMailbox, "agentbroker.pending_messages") == 1,
                 "SEND_ADVISORY_MAILBOX: a send to a generic mailbox returns a second block saying nothing can wake it");
-            var toWakeable = await Send(wakeable);
+            var toWakeableResult = await Send(wakeable);
+            AdvisoryKindChecks.ObserveProtocolCases(absent, present, toWakeableResult, ownAddress, wakeable.Address);
+            var toWakeable = toWakeableResult.GetProperty("content");
             check(toWakeable.GetArrayLength() >= 2 && HintCount(toWakeable, "agentbroker.pending_messages") == 1 &&
                 !toWakeable.EnumerateArray().Skip(1).Any(block => Text(block) == BrokerTools.SendAdvisory),
                 "SEND_ADVISORY_WAKEABLE: a send to a session with WakeIdle returns the receipt and sender's pending hint, without a mailbox advisory");
@@ -52,7 +65,7 @@ internal static class SendAdvisoryChecks
             var pendingNative = new BrokerSession(new(worker.Runtime.Store.BrokerId, "codex:" + Guid.NewGuid().ToString("D"), Guid.NewGuid()),
                 "Synthetic pending Codex row", "codex-native", SessionCapabilities.Receive, SessionActivity.Unknown, DateTimeOffset.UtcNow.AddMinutes(1));
             worker.Runtime.Store.Register(pendingNative);
-            var toPending = await Send(pendingNative);
+            var toPending = (await Send(pendingNative)).GetProperty("content");
             check(toPending.GetArrayLength() >= 2 && HintCount(toPending, "agentbroker.pending_messages") == 1 &&
                 !toPending.EnumerateArray().Skip(1).Any(block => Text(block) == BrokerTools.SendAdvisory),
                 "SEND_ADVISORY_PENDING_NATIVE: a native row listed with Receive alone gets the receipt and pending hint, never the mailbox advisory (" +
@@ -130,7 +143,7 @@ internal static class SendAdvisoryChecks
         (receipt.TryGetProperty("message", out var message)
             ? string.Join(",", message.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal)) : "no message");
 
-    private static async Task<JsonElement> Rpc(HttpClient client, string method, object parameters)
+    private static async Task<JsonElement> Rpc(HttpClient client, string method, object parameters, bool allowError = false)
     {
         using var response = await client.PostAsJsonAsync("", new { jsonrpc = "2.0", id = Guid.NewGuid().ToString("N"), method, @params = parameters });
         response.EnsureSuccessStatusCode();
@@ -139,7 +152,7 @@ internal static class SendAdvisoryChecks
             body = string.Join("\n", body.Split('\n').Where(line => line.StartsWith("data: ", StringComparison.Ordinal)).Select(line => line[6..]));
         using var document = JsonDocument.Parse(body);
         AdvisoryKindChecks.ObserveResponse(document.RootElement);
-        if (document.RootElement.TryGetProperty("result", out var result) && result.TryGetProperty("isError", out var isError) && isError.GetBoolean())
+        if (!allowError && document.RootElement.TryGetProperty("result", out var result) && result.TryGetProperty("isError", out var isError) && isError.GetBoolean())
             throw new InvalidOperationException("Synthetic MCP call failed: " + result.GetRawText());
         return document.RootElement.Clone();
     }

@@ -34,6 +34,7 @@ a { color: inherit; }
 </ul></nav>
 
 <section id="setup">
+<p id="agent-guide">Open the agent guide in the AgentBroker pane, or call <code>get_agent_guide</code> on the local server (guide v1). The resource <code>agentbroker://guide/agents</code> and the <code>standby</code> and <code>collaborate</code> prompts serve the same guide. Mailbox-only messages require an inbox read. Use <code>read_inbox_page</code> for pending arrivals. Publish optional local preferences from Agent profile.</p>
 <h2>Setup</h2>
 <p>Enable AgentBroker in its settings pane. Its workstation MCP endpoint is <code>http://127.0.0.1:7432/mcp</code>, and the same listener answers <code>http://localhost:7432/mcp</code>. LAN HTTPS uses port 7433 by default.</p>
 <p>The worker includes its runtime, so normal operation needs no ASP.NET installation and no administrator rights. Only the optional Windows Firewall setup action asks for administrator approval.</p>
@@ -109,7 +110,7 @@ Never pass an empty value. The worker refuses an empty --cursor on any shell, an
 <tr><td>20</td><td>The finite lifetime ended (<code>lifetime</code>) or the watch was cancelled (<code>cancelled</code>), for example after a parent-monitoring failure while the parent was still running. If unreported is greater than 0, read the inbox before deciding whether to rearm.</td></tr>
 <tr><td>21</td><td><code>read_inbox_page</code> refused: <code>session_unavailable</code>, <code>invalid_inbox_cursor</code> or another <code>tool_error</code>. Verify your full address with <code>whoami</code> and read the inbox from the start for a fresh cursor. If the exact address is still unavailable, wait for current discovery; do not rearm with the old address.</td></tr>
 <tr><td>22</td><td>Four scans in a row failed. Read the inbox and check the broker before starting again.</td></tr>
-<tr><td>23</td><td>The parent named by <code>--parent-pid</code> and <code>--parent-start</code> ended or could no longer be confirmed as that exact process. This applies only in bound mode; a parent already unconfirmed at arming produces exit 2.</td></tr>
+<tr><td>23</td><td>The bound parent ended or could no longer be confirmed as that exact process. It was selected by <code>--auto-parent</code> or by <code>--parent-pid</code> and <code>--parent-start</code>. This applies only in bound mode. A parent already unconfirmed at arming produces exit 2.</td></tr>
 <tr><td>24</td><td>The broker reopened its inbox after a worker restart or an in-process certificate-renewal reload, invalidating the cursor. Discard it, read the whole inbox, handle each message ID once, then rearm with the cursor from that read.</td></tr>
 <tr><td>25</td><td>The lock for this arm root, data directory and exact address is already held by another watcher or another process. Different roots do not share this lock.</td></tr>
 <tr><td>2</td><td>Arming was refused before watching began: invalid arguments, an unconfirmed parent, missing or unusable data/arm directories, or another pre-arm setup failure. Read the inbox, then review the command before rearming.</td></tr>

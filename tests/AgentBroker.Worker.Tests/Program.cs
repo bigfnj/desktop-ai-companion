@@ -86,6 +86,16 @@ if (args is ["--sender-admission-only"] or ["--sender-admission-only", "transpor
     try { await SenderAdmissionChecks.RunAsync(Check, includeRestart: args.Length == 1); scratchAudit.PassAfterCleanup(assertions); return 0; }
     catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
+if (args.SequenceEqual(["--watch-auto-parent-only"]))
+{
+    try { await InboxWatchChecks.RunAutoParentOnlyAsync(Check); scratchAudit.PassAfterCleanup(assertions); return 0; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
+if (args is ["--agentbroker-version-only", var versionRepo, var versionPayload])
+{
+    try { AgentBrokerVersionChecks.Run(Check, versionRepo, versionPayload); scratchAudit.PassAfterCleanup(assertions); return 0; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
 if (args.SequenceEqual(["--inbox-watch-only"]))
 {
     try { await InboxWatchChecks.RunAsync(Check); scratchAudit.PassAfterCleanup(assertions); return 0; }

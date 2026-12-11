@@ -793,24 +793,16 @@ public sealed partial class BrokerStore : IDisposable
     // participant's tombstone history the way Messages does for every read_inbox page (N-broker-e-02: at the 65,536
     // bound each wait pass rebuilt the whole retained history only to discard it). The expire-and-commit step is the
     // one Messages runs, so a record past its deadline reads Expired here as well, and is never returned.
-    public IReadOnlyList<MessageReceipt> AcceptedIncoming(SessionAddress recipient, int limit) =>
-        SelectAcceptedIncoming(recipient, limit, includeMailboxOnly: true);
-
-    public IReadOnlyList<MessageReceipt> AcceptedForDelivery(SessionAddress recipient, int limit) =>
-        SelectAcceptedIncoming(recipient, limit, includeMailboxOnly: false);
-
-    private IReadOnlyList<MessageReceipt> SelectAcceptedIncoming(SessionAddress recipient, int limit, bool includeMailboxOnly)
+    public IReadOnlyList<MessageReceipt> AcceptedIncoming(SessionAddress recipient, int limit)
     {
         lock (gate)
         {
             EnsureOpen();
             recipient.Validate();
             if (limit < 1) throw new ArgumentOutOfRangeException(nameof(limit));
-            if (!includeMailboxOnly) evidence.CheckAvailability();
             var messages = Expire(state.Messages);
             if (!messages.SequenceEqual(state.Messages)) Commit(state with { Messages = messages });
-            return state.Messages.Where(r => r.Message.Recipient == recipient && r.Status == MessageStatus.Accepted &&
-                (includeMailboxOnly || MayDispatch(r)))
+            return state.Messages.Where(r => r.Message.Recipient == recipient && r.Status == MessageStatus.Accepted)
                 .OrderBy(r => r.Message.CreatedAt).ThenBy(r => r.Message.Id).Take(limit).ToArray();
         }
     }
@@ -1266,11 +1258,9 @@ public sealed partial class BrokerStore : IDisposable
     }
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     private void SignalChange() => Interlocked.Exchange(ref changeSignal, NewSignal()).TrySetResult();
-    private List<MessageReceipt> Expire(List<MessageReceipt> messages)
-    {
-        var now = Now;
-        return messages.Where(r => WithinRetention(r, now)).Select(r => ApplyDeadline(r, now)).ToList();
-    }
+    private List<MessageReceipt> Expire(List<MessageReceipt> messages) => Expire(messages, Now);
+    private static List<MessageReceipt> Expire(List<MessageReceipt> messages, DateTimeOffset now) =>
+        messages.Where(r => WithinRetention(r, now)).Select(r => ApplyDeadline(r, now)).ToList();
 
     private static bool WithinRetention(MessageReceipt receipt, DateTimeOffset now) => receipt.Message.ExpiresAt > now - RecordGrace;
 

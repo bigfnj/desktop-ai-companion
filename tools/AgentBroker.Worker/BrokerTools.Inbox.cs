@@ -35,6 +35,7 @@ public sealed partial class BrokerTools
 internal static class McpInboxHints
 {
     internal const string ParticipantKey = "agentbroker.inbox-participant";
+    internal const string WaitObservationKey = "agentbroker.incoming-wait-observation";
     private static readonly JsonSerializerOptions HintJson = new(McpJsonUtilities.DefaultOptions)
     { DefaultIgnoreCondition = JsonIgnoreCondition.Never };
 
@@ -42,12 +43,13 @@ internal static class McpInboxHints
     internal static void Append(CallToolResult result, HttpContext context, BrokerRuntime runtime)
     {
         if (result.IsError is true || context.Items[ParticipantKey] is not SessionAddress session) return;
-        int? pending = null;
+        var wait = context.Items[WaitObservationKey] as PendingInboxObservation;
+        PendingInboxObservation? pending = null;
         int? recoveryPending = null;
         string? reason = null;
         try
         {
-            pending = runtime.Store.PendingIncomingCount(session);
+            pending = wait ?? runtime.Store.ObservePendingInbox(session);
             recoveryPending = runtime.Store.NativeRecoveryPendingCount(session);
         }
         catch (BrokerException error) { reason = error.Code; }
@@ -55,9 +57,20 @@ internal static class McpInboxHints
         var hint = new Dictionary<string, object?>
         {
             ["kind"] = "agentbroker.pending_messages", ["session"] = session,
-            ["status"] = pending is null ? "unavailable" : "available", ["pendingCount"] = pending,
+            ["status"] = pending is null ? "unavailable" : "available", ["pendingCount"] = pending?.PendingCount,
+            ["mailboxOnlyCount"] = pending?.MailboxOnlyCount, ["mailboxOnlyReasons"] = pending?.MailboxOnlyReasons,
             ["fetchTool"] = "read_inbox_page", ["reason"] = reason
         };
+        if (pending?.MailboxOnlyCount > 0)
+            hint["mailboxOnlyAdvice"] = "Read mailbox-only messages with read_inbox_page. They cannot wake this session or appear on the Claude channel.";
+        if (wait is not null || context.Items[BrokerRecoveryGuidance.OperationKey] as string == "wait_for_messages")
+        {
+            hint["eligibleCount"] = pending?.EligibleCount;
+            hint["waitExcludedCount"] = pending?.WaitExcludedCount;
+            hint["waitExcludedReasons"] = pending?.WaitExcludedReasons;
+            if (pending is { EligibleCount: 0, WaitExcludedCount: > 0 })
+                hint["emptyBecause"] = "pending_mail_needs_read_inbox_page";
+        }
         if (recoveryPending is not null)
         {
             hint["recoveryPendingCount"] = recoveryPending;

@@ -8,6 +8,45 @@ public sealed record PendingInboxEntry(long ArrivalSequence, MessageReceipt Rece
 public sealed record PendingInboxPage(IReadOnlyList<PendingInboxEntry> Entries, string NextCursor,
     bool HasMore, int PendingCount);
 
+// Local advisory data. Mailbox policy and wait eligibility answer different questions:
+// a submitted mailbox-only receipt still has that policy, but its wait exclusion is its current state.
+public sealed class PendingInboxObservation
+{
+    private readonly Dictionary<string, int> mailboxOnlyReasons = new();
+    private readonly Dictionary<string, int> waitExcludedReasons = new();
+    public int PendingCount { get; private set; }
+    public int EligibleCount { get; private set; }
+    public int WaitExcludedCount => PendingCount - EligibleCount;
+    public int MailboxOnlyCount { get; private set; }
+    public IReadOnlyDictionary<string, int> MailboxOnlyReasons => mailboxOnlyReasons;
+    public IReadOnlyDictionary<string, int> WaitExcludedReasons => waitExcludedReasons;
+
+    internal void Count(MessageReceipt receipt, bool eligible, bool conflicted, bool evidenceUnavailable)
+    {
+        PendingCount++;
+        if (eligible) { EligibleCount++; return; }
+
+        string? temporary = null;
+        if (receipt.IncompletePublication)
+            temporary = receipt.Reason == SenderAdmission.EvidenceReason ? SenderAdmission.EvidenceReason : SenderAdmission.IncompleteReason;
+        else if (receipt.Principal == SenderPrincipal.Legacy && receipt.AmendmentOrigin is { } origin && SenderAdmission.CanActuate(origin))
+            temporary = SenderAdmission.EvidenceReason;
+
+        string? policy = null;
+        if (!conflicted && temporary is null && (receipt.InPrivateMailbox || !evidenceUnavailable))
+            policy = SenderAdmission.MailboxReason(receipt.Principal, receipt.ProtectedConversation);
+        if (policy is not null)
+        {
+            MailboxOnlyCount++;
+            mailboxOnlyReasons[policy] = mailboxOnlyReasons.GetValueOrDefault(policy) + 1;
+        }
+        string reason = receipt.Status != MessageStatus.Accepted ? "not_accepted" :
+            conflicted ? BrokerStore.IdentityConflict : temporary ?? policy ??
+            (evidenceUnavailable ? SenderAdmission.EvidenceReason : "not_dispatchable");
+        waitExcludedReasons[reason] = waitExcludedReasons.GetValueOrDefault(reason) + 1;
+    }
+}
+
 public sealed partial class BrokerStore
 {
     private sealed record InboxCursor(int Version, Guid Epoch, SessionAddress Session, long AfterSequence);
@@ -60,6 +99,55 @@ public sealed partial class BrokerStore
             var now = Now;
             return state.Messages.Count(receipt => receipt.Message.Recipient == recipient && NeedsRecipientReceipt(receipt, now));
         }
+    }
+
+    public PendingInboxObservation ObservePendingInbox(SessionAddress recipient)
+    {
+        lock (gate)
+        {
+            EnsureOpen();
+            recipient.Validate();
+            if (!Addressable(recipient)) FailAvailability("session_unavailable", recipient, "caller_recipient");
+            // Check the journal's current readability without expiring or publishing receipts.
+            evidence.CheckAvailability();
+            return ObservePending(recipient, Now, null);
+        }
+    }
+
+    // The original incoming wait still refreshes evidence and expires records. Its advisory describes
+    // this same observation, before limiting the oldest-first result. Other tool hints only count.
+    public IReadOnlyList<MessageReceipt> AcceptedForDelivery(SessionAddress recipient, int limit) =>
+        AcceptedForDelivery(recipient, limit, out _);
+
+    public MessageReceipt[] AcceptedForDelivery(SessionAddress recipient, int limit, out PendingInboxObservation observation)
+    {
+        lock (gate)
+        {
+            EnsureOpen();
+            recipient.Validate();
+            if (limit < 1) throw new ArgumentOutOfRangeException(nameof(limit));
+            evidence.CheckAvailability();
+            var now = Now;
+            var messages = Expire(state.Messages, now);
+            if (!messages.SequenceEqual(state.Messages)) Commit(state with { Messages = messages });
+            var eligible = new List<MessageReceipt>();
+            observation = ObservePending(recipient, now, eligible);
+            return eligible.OrderBy(r => r.Message.CreatedAt).ThenBy(r => r.Message.Id).Take(limit).ToArray();
+        }
+    }
+
+    private PendingInboxObservation ObservePending(SessionAddress recipient, DateTimeOffset now, List<MessageReceipt>? eligible)
+    {
+        var observation = new PendingInboxObservation();
+        foreach (var receipt in state.Messages)
+        {
+            if (receipt.Message.Recipient != recipient || !NeedsRecipientReceipt(receipt, now)) continue;
+            bool conflicted = IsConflicted(receipt.Message.Id, now);
+            bool canReturn = receipt.Status == MessageStatus.Accepted && MayDispatch(receipt, conflicted);
+            observation.Count(receipt, canReturn, conflicted, evidence.Failure is not null);
+            if (canReturn) eligible?.Add(receipt);
+        }
+        return observation;
     }
 
     /// <summary>

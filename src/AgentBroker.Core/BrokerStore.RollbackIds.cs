@@ -4,16 +4,17 @@ namespace AgentBroker.Core;
 
 public sealed partial class BrokerStore
 {
-    private const string IdentityConflict = "sender_identity_conflict";
+    internal const string IdentityConflict = "sender_identity_conflict";
     private const string ConflictFile = "broker-mail-conflicts.json";
     private sealed record RollbackId(Guid Id, string OrdinaryIdentity, DateTimeOffset RetainUntil, bool Conflict,
         PrivateFull? PrivateMessage, PrivateHistory? PrivateTombstone);
     private sealed record RollbackIds(int Version, Guid BrokerId, List<RollbackId> Entries);
     private readonly Dictionary<Guid, RollbackId> rollbackIds = new();
     private string ConflictPath => Path.Combine(Path.GetDirectoryName(path)!, ConflictFile);
-    private bool IsConflicted(Guid id) =>
-        rollbackIds.TryGetValue(id, out var retained) && retained.Conflict && retained.RetainUntil > Now ||
-        amendmentConflicts.TryGetValue(id, out var amendment) && amendment.ConflictUntil > Now;
+    private bool IsConflicted(Guid id) => IsConflicted(id, Now);
+    private bool IsConflicted(Guid id, DateTimeOffset now) =>
+        rollbackIds.TryGetValue(id, out var retained) && retained.Conflict && retained.RetainUntil > now ||
+        amendmentConflicts.TryGetValue(id, out var amendment) && amendment.ConflictUntil > now;
 
     private IEnumerable<MessageReceipt> AlternativeMessages() => rollbackIds.Values
         .Where(row => row.PrivateMessage is not null && row.PrivateMessage.Receipt.Message.ExpiresAt + RecordGrace > Now)

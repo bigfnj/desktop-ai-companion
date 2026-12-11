@@ -703,14 +703,21 @@ foreach ($id in $ids) {
         } catch { $contractFindings.Add("$id permissions could not be checked: $($_.Exception.Message)") }
         # Anchored to the start of the line: an unanchored 'Version\s*=' also matches MinHostVersion, which
         # sits two lines below it in every module.
-        $versionMatches = @([regex]::Matches($moduleSource, '(?m)^\s*Version\s*=\s*"([^"]+)"'))
-        if ($versionMatches.Count -ne 1) {
+        if ($id -ceq 'agentbroker') {
+            [xml]$props = [IO.File]::ReadAllText((Join-Path $RepoRoot 'packaging/AgentBrokerVersion.props'))
+            $versions = @($props.SelectNodes('/Project/PropertyGroup/AgentBrokerVersion') |
+                ForEach-Object { $_.InnerText } | Where-Object { $_ -match '^\d+\.\d+\.\d+$' })
+        } else {
+            $versions = @([regex]::Matches($moduleSource, '(?m)^\s*Version\s*=\s*"([^"]+)"') |
+                ForEach-Object { $_.Groups[1].Value })
+        }
+        if ($versions.Count -ne 1) {
             $mismatched += [pscustomobject]@{
                 Id = $id
-                Reason = "found $($versionMatches.Count) ModuleInfo.Version declarations in $($moduleClass[0].Name); expected exactly 1"
+                Reason = "found $($versions.Count) source version declarations for $id; expected exactly 1"
             }
         } else {
-            $sourceVersion = $versionMatches[0].Groups[1].Value
+            $sourceVersion = $versions[0]
             $sourceVersions[$id] = $sourceVersion
             $jsonVersion = $declaredVersions[$id]
             $catalogVersion = if ($catalogVersions.ContainsKey($id)) { $catalogVersions[$id] } else { '(absent)' }

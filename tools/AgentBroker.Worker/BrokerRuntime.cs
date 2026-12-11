@@ -578,7 +578,7 @@ public sealed partial class BrokerRuntime(BrokerStore store, IPeerFederation fed
         return (null, nearestAgent is not null && resolver.QueryDenied(nearestAgent) ? "caller_elevated" : "no_native_session");
     }
 
-    private static bool IsAgentImage(string image) => Path.GetFileNameWithoutExtension(image) is { } name &&
+    internal static bool IsAgentImage(string image) => Path.GetFileNameWithoutExtension(image) is { } name &&
         (name.Equals("claude", StringComparison.OrdinalIgnoreCase) || name.Equals("codex", StringComparison.OrdinalIgnoreCase));
 
     // The envelope's description of a sender: its own registration label when it is a session on this broker (null once it

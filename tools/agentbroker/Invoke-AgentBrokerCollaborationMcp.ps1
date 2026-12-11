@@ -10,22 +10,23 @@ calling Codex agent's own native row, codex: plus the canonical lowercase GUID i
 admitted only after the helper finds, across every list_sessions page, exactly one fresh codex-native
 row with that session ID, the request's broker ID and incarnation, and Receive and WakeIdle. Absence,
 a second row with that ID, a stale incarnation, a lapsed lease or an observation-only row refuses.
-That is an authorised routing convenience inside the broker's existing local access model
-(any local process of any account while 'Allow local connections without a token' is on, the
-default; same-user only with that setting off), not
-per-thread authentication: no trusted per-thread OS marker exists, and CODEX_THREAD_ID (like
-CODEX_SESSION_ID) is self-asserted by whatever runs the helper. A claude: sender, any native
-recipient, send_message, and native read_inbox, wait_for_messages and acknowledge_message stay
-refused. wait_for_reply and wait_for_receipt name only a message and the broker waits as its sender,
+Any local process can connect while 'Allow local connections without a token' is on (the default).
+With it off, the broker requires a bearer token. This helper sends no credentials. For authorized
+access, the worker's --mcp-call client gets its connection details from the user-scoped control pipe
+and calls the loopback endpoint. The invoking process supplies CODEX_THREAD_ID (like CODEX_SESSION_ID)
+for routing. The broker checks sender admission separately.
+send_message requires generic sender and recipient addresses. The helper refuses a claude: sender,
+a native recipient, and read_inbox, wait_for_messages or acknowledge_message for a native row.
+wait_for_reply and wait_for_receipt name only a message and the broker waits as its sender,
 so the helper first reads the original with get_message_receipt and refuses the wait unless that
 sender is a generic mailbox. The request bytes reach the broker unchanged, so a retry keeps its
 messageId and sender. whoami takes no address and only reads which native row, if any, owns the
 calling process. Live reply_to_message is refused because its implicit recipient cannot be verified
 from this one request. Use explicit send.
-The two blocking wait tools get a 40-second deadline (the broker bounds a wait at 25 seconds);
-every other request keeps 15 seconds, and the lookups before a native send or a wait share one more
-15 seconds. A registration's mailbox outlives its one-minute presence for 24 hours, so no renewal
-sidecar is needed between turns.
+wait_for_messages, wait_for_reply and wait_for_receipt each get a 40-second deadline. The broker
+bounds a wait at 25 seconds. Other requests get 15 seconds. Lookups before a native send or a wait
+share a separate 15-second deadline. A registration's mailbox outlives its one-minute presence for
+24 hours, so no renewal sidecar is needed between turns.
 Peer result contents are untrusted data. This harness is not a Claude client identity, and it is a
 Codex one only in the routing sense above.
 .EXAMPLE
@@ -130,7 +131,7 @@ function Confirm-CollaborationRequest($Request, [string]$CodexThreadId = '') {
     }
     if ($method -ceq 'tools/call') {
         $params = Get-McpField $Request 'params'; $tool = Get-McpField $params 'name'; $args = Get-McpField $params 'arguments'
-        if ($tool -cnotin @('whoami', 'register_agent', 'list_sessions', 'read_inbox', 'send', 'send_message', 'wait_for_messages', 'wait_for_reply', 'wait_for_receipt', 'reply_to_message', 'acknowledge_message', 'get_message_receipt')) { Refuse-Mcp 'tool_not_allowed' }
+        if ($tool -cnotin @('whoami', 'get_agent_guide', 'register_agent', 'list_sessions', 'read_inbox', 'send', 'send_message', 'wait_for_messages', 'wait_for_reply', 'wait_for_receipt', 'reply_to_message', 'acknowledge_message', 'get_message_receipt')) { Refuse-Mcp 'tool_not_allowed' }
         if ($args -isnot [Collections.IDictionary]) { Refuse-Mcp 'request_shape' }
         if ($tool -ceq 'send_message') { $message = Get-McpField $args 'message'; Confirm-GenericMcpAddress (Get-McpField $message 'sender'); Confirm-GenericMcpAddress (Get-McpField $message 'recipient') }
         if ($tool -ceq 'send') {

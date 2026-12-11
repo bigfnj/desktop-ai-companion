@@ -220,6 +220,15 @@ public sealed partial class AgentBrokerModule
                 bytes is not null && File.ReadAllBytes(expected).AsSpan().SequenceEqual(bytes) &&
                 result.Contains(expected, StringComparison.Ordinal) && !result.Contains("is open", StringComparison.OrdinalIgnoreCase),
                 "GUIDE_ACTION: the guide is copied into module storage and the starter opens exactly that copy, once");
+            byte[]? agentGuide = GuideBytes(AgentGuideResource);
+            string markdownPath = Path.Combine(storage, GuideFolder, AgentGuideResource);
+            var markdownAction = pane.Actions.Single(item => item.Label == AgentGuideActionLabel);
+            string markdownResult = markdownAction.InvokeAsync!().GetAwaiter().GetResult();
+            check(markdownAction.Group == "AgentBroker" && opened.Count == 2 && opened[1] == markdownPath &&
+                markdownResult.Contains(markdownPath, StringComparison.Ordinal) && File.Exists(markdownPath) &&
+                agentGuide is { Length: > 0 } && agentGuide.AsSpan().StartsWith("AgentBroker agent guide, version "u8) &&
+                agentGuide[^1] == (byte)'\n' && File.ReadAllBytes(markdownPath).AsSpan().SequenceEqual(agentGuide),
+                "GUIDE_SERVED: the agent guide pane action opens the identical embedded Markdown bytes through their final LF");
             check(GuideTarget(storage, GuideFolder) == expected && GuideTarget(storage, "..") is null &&
                 GuideTarget(storage, Path.Combine("..", "outside")) is null,
                 "GUIDE_ACTION: a guide folder that leaves module storage is refused");

@@ -43,17 +43,18 @@ public sealed partial class AgentBrokerModule
             var schema = pane.Schema.ToArray();
             SettingField? Lead(string group) => schema.FirstOrDefault(field => field.Group == group);
             string[] groups = schema.Select(field => field.Group).Distinct(StringComparer.Ordinal).ToArray();
-            check(groups.SequenceEqual(new[] { "AgentBroker", "Clients", "Connections", "Coding agents", "Reopen a Codex desktop chat" }, StringComparer.Ordinal) &&
+            check(groups.SequenceEqual(new[] { "AgentBroker", "Clients", "Connections", "Coding agents", "Agent profile", "Reopen a Codex desktop chat" }, StringComparer.Ordinal) &&
                 Lead("AgentBroker") is { FullWidth: true, PinTop: true } &&
                 Lead("Clients") is { FullWidth: true, Collapsible: true } &&
                 Lead("Connections") is { FullWidth: false, PinTop: false } &&
                 Lead("Coding agents") is { FullWidth: false, PinTop: false } &&
+                Lead("Agent profile") is { FullWidth: false, PinTop: false } &&
                 Lead("Reopen a Codex desktop chat") is { FullWidth: false, PinTop: false, Collapsible: true, StartCollapsed: true } &&
-                schema.Where(field => field.Group is "Connections" or "Coding agents" or "Reopen a Codex desktop chat").All(field => !field.FullWidth) &&
+                schema.Where(field => field.Group is "Connections" or "Coding agents" or "Agent profile" or "Reopen a Codex desktop chat").All(field => !field.FullWidth) &&
                 schema.SingleOrDefault(field => field.Id == "pairingStatus") is { Group: "AgentBroker", Kind: SettingKind.Info } &&
                 schema.Count(field => field.Id is "claudeClient" or "codexClient" or "nativeStatus") == 3 &&
                 schema.Where(field => field.Id is "claudeClient" or "codexClient" or "nativeStatus").All(field => field.Group == "Clients"),
-                "CARD_ORDER_AND_WIDTHS: pinned status and full-width Clients precede consecutive narrow Connections, Coding agents and folded Reopen cards");
+                "CARD_ORDER_AND_WIDTHS: pinned status and full-width Clients precede narrow Connections, Coding agents, Agent profile and folded Reopen cards");
 
             ListCard[] lists = pane.Lists?.ToArray() ?? [];
             // Lane attach-pairing: pairing itself grants file permission, so the per-broker attachments allow that lane F

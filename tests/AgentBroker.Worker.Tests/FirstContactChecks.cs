@@ -366,7 +366,7 @@ internal static class FirstContactChecks
         { Calls.Add((clientAddress, clientPort, serverPort)); return new(Chain, Denied && Chain.Count == 0); }
     }
 
-    private sealed class ProcessAdapter : ILocalAgentAdapter
+    internal sealed class ProcessAdapter : ILocalAgentAdapter
     {
         internal Dictionary<(int, ulong), SessionAddress> Owned { get; } = [];
         public string Id => "synthetic-native";

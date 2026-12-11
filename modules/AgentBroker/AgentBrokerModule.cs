@@ -44,7 +44,7 @@ public sealed partial class AgentBrokerModule : IModule
     {
         Id = "agentbroker",
         Name = "AgentBroker",
-        Version = "2.0.2",   // During the 24 hours starting at a message's deadline, retrying the original message locally or forwarding it
+        Version = AgentBrokerVersion.Current, // During the 24 hours starting at a message's deadline, retrying the original message locally or forwarding it
                              //        again from a paired broker now returns Uncertain (receipt_unconfirmed) if it was Submitted and never
                              //        confirmed. A receipt lookup gives the same status. Previously the retry could still return Submitted
                              //        until a receipt lookup or delivery pass updated the record. Accepted or Held messages still return
@@ -424,6 +424,7 @@ public sealed partial class AgentBrokerModule : IModule
             new() { Id = "claudeUpdateTolerantDelivery", Label = "Also wake updated Claude builds (publisher verified)", Kind = SettingKind.Bool,
                 Group = "Coding agents", EnabledWhen = "claudePeerCredentials=true" },
             .. CodexWakeSchemaRows(),
+            .. ProfileFields(),
             new() { Id = "desktopChatHelp", Label = "Open an existing chat", Kind = SettingKind.Info,
                 Group = "Reopen a Codex desktop chat", Collapsible = true, StartCollapsed = true },
             new() { Id = "desktopChatOrigin", Label = "Original app", Kind = SettingKind.Enum,
@@ -436,13 +437,14 @@ public sealed partial class AgentBrokerModule : IModule
         Actions = [new PaneAction { Label = "Refresh status", Group = "AgentBroker", ReloadPaneAfter = true,
             InvokeAsync = RefreshStatusAsync },
             new PaneAction { Label = GuideActionLabel, Group = "AgentBroker", InvokeAsync = OpenGuideAsync },
+            new PaneAction { Label = AgentGuideActionLabel, Group = "AgentBroker", InvokeAsync = () => OpenGuideAsync(AgentGuideResource) },
             new PaneAction { Label = "Check client setup", Group = "Clients", ReloadPaneAfter = true, InvokeAsync = () => CheckClientSetupAsync() },
             new PaneAction { Label = "Connect Codex MCP", Group = "Clients", ReloadPaneAfter = true, InvokeAsync = () => ConnectAndCheckAsync("codex") },
             new PaneAction { Label = "Connect Claude MCP", Group = "Clients", ReloadPaneAfter = true, InvokeAsync = () => ConnectAndCheckAsync("claude") },
             new PaneAction { Label = "Open existing desktop chat", Group = "Reopen a Codex desktop chat",
                 InvokeWithPendingAsync = OpenCodexDesktopChatAsync },
             new PaneAction { Label = "Allow LAN access", Group = "Connections", ReloadPaneAfter = true, InvokeAsync = AllowLanAccessAsync },
-            .. AttachmentActions(), .. CodexWakeActions()]
+            .. AttachmentActions(), .. CodexWakeActions(), .. ProfileActions()]
     };
 
     private IReadOnlyDictionary<string, string> LoadOptions()
@@ -469,6 +471,7 @@ public sealed partial class AgentBrokerModule : IModule
         values["desktopChatOrigin"] = DesktopChatOriginPrompt;
         values["desktopChatThreadId"] = "";
         LoadAttachmentValues(values);
+        LoadProfileFields(values);
         LoadCodexWakeValues(values);
         return values;
     }
@@ -520,17 +523,24 @@ public sealed partial class AgentBrokerModule : IModule
     private bool SaveOptions(IReadOnlyDictionary<string, string> values)
     {
         if (shutDown || settingsStore is null || !BrokerSettings.TryEdit(settings, values, out var edited)) return false;
-        if (edited == settings) return true;
+        bool profileSaved = ApplyProfile(values, publishDraft: false, out string profileResult);
+        if (edited == settings) return profileSaved;
         var previous = settings.Values();
         BrokerSettings.SetChoice(settingsStore, edited);
         if (!settingsStore.Save())
         {
             foreach (var pair in previous) settingsStore.Set(pair.Key, pair.Value);
+            if (profileResult.Length != 0)
+            {
+                profileSaveNotice = profileSaved ? "Broker settings could not be saved." : profileResult + " Broker settings could not be saved.";
+                optionsPane?.NotifyInfoChanged();
+            }
             return false;
         }
         settings = edited;
+        if (!profileSaved) profileSaveNotice = profileResult + " Broker settings were saved.";
         Restart();
-        return true;
+        return profileSaved;
     }
 
     private void Restart()

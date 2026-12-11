@@ -13,6 +13,23 @@ using System.Text.Json.Nodes;
 // process, no Restart Manager query. The homes below are names, never touched on disk. --codex-engine-queue-only.
 internal static class CodexEngineQueueWakeChecks
 {
+    internal static async Task<bool> LaunchAttemptConsumesSlotAsync()
+    {
+        await using var fixture = Fixture.Create();
+        Guid thread = Guid.NewGuid();
+        var row = await fixture.EligibleRowAsync(thread);
+        fixture.Gate.Result = _ => new(CodexQueueRunState.NotStarted, null, "", false, "not_started");
+        fixture.Send(row.Address);
+        var attempted = await fixture.AttemptAsync();
+        // Even a run reported as NotStarted consumed an attempt. At exactly the spacing boundary the same mail can try again.
+        var immediate = await fixture.AttemptAsync();
+        fixture.Clock.Advance(CodexQueueAdapter.PerThreadSpacing);
+        await fixture.PassAsync();
+        var next = await fixture.AttemptAsync();
+        return attempted?.Reason == "codex_wake_not_started" && immediate?.Reason == "codex_wake_rate_limited" &&
+            next?.Reason == "codex_wake_not_started" && fixture.Gate.Runs == 2;
+    }
+
     private const string HomeA = @"C:\synthetic-codex\home-a";
     private const string HomeB = @"C:\synthetic-codex\home-b";
     private const string EngineImage = @"C:\synthetic-codex\extensions\openai.chatgpt-26.1.2-win32-x64\bin\codex.exe";

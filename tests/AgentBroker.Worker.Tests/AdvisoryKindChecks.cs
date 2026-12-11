@@ -1,4 +1,6 @@
 using System.Text.Json;
+using AgentBroker.Core;
+using AgentBroker.Worker;
 
 // 1.10.6 lane N round 2 (N-broker-standby-response-shape-01, BACKLOG.md:117): the advisory contract in docs/agentbroker.md
 // ("### Advisory blocks"). A tool result's content[0] (or structuredContent) holds the result. Every later block is either a
@@ -20,6 +22,37 @@ internal static class AdvisoryKindChecks
     private static readonly object Gate = new();
     private static readonly SortedSet<string> Kinds = new(StringComparer.Ordinal);
     private static int results, skippedPlainText;
+    private static bool? protocolCases;
+    private static bool ordered = true;
+
+    // Use the same decoder as --mcp-call. This client knows exactly two advisory kinds and checks the payload first.
+    // A known hint on the wrong method, an extra block, or a missing hint must fail even when the overall set is unchanged.
+    internal static void ObserveProtocolCases(JsonElement absent, JsonElement present, JsonElement accepted,
+        SessionAddress caller, SessionAddress recipient)
+    {
+        bool matches;
+        try
+        {
+            var error = McpCallClient.DecodeToolResult(absent);
+            var session = McpCallClient.DecodeToolResult(present);
+            var receipt = McpCallClient.DecodeToolResult(accepted);
+            matches = Failed(absent) && !Failed(present) && !Failed(accepted) &&
+                error.Value.ValueKind == JsonValueKind.String && error.Value.GetString() == "An error occurred invoking 'whoami': no_native_session" &&
+                error.Advisories.Select(KindOf).SequenceEqual([GuidanceKind]) &&
+                AddressMatches(session.Value.GetProperty("address"), caller) && session.Advisories.Select(KindOf).SequenceEqual([PendingKind]) &&
+                AddressMatches(receipt.Value.GetProperty("message").GetProperty("recipient"), recipient) &&
+                receipt.Advisories.Select(KindOf).SequenceEqual([GuidanceKind, PendingKind]);
+        }
+        catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or InvalidDataException or JsonException)
+        { matches = false; }
+        lock (Gate) protocolCases = (protocolCases ?? true) && matches;
+
+        static bool Failed(JsonElement result) => result.TryGetProperty("isError", out var error) && error.ValueKind == JsonValueKind.True;
+        static bool AddressMatches(JsonElement address, SessionAddress expected) =>
+            address.GetProperty("brokerId").TryGetGuid(out var broker) && broker == expected.BrokerId &&
+            address.GetProperty("sessionId").GetString() == expected.SessionId &&
+            address.GetProperty("incarnation").TryGetGuid(out var incarnation) && incarnation == expected.Incarnation;
+    }
 
     // A JSON-RPC response to tools/call: its result.content[1..]. content[0] (the payload or the SDK error text) is never read.
     // Other responses (initialize, tools/list, JSON-RPC errors) carry no result.content and are ignored.
@@ -63,18 +96,20 @@ internal static class AdvisoryKindChecks
     {
         string[] observed;
         int observedResults, skipped;
+        bool placement;
         lock (Gate)
         {
             observed = [.. Kinds];
             observedResults = results;
             skipped = skippedPlainText;
+            placement = protocolCases == true && ordered;
         }
         int unexpected = observed.Count(kind => !Expected.Contains(kind, StringComparer.Ordinal));
         Console.WriteLine("NOTE ADVISORY_KINDS_OBSERVED results=" + observedResults +
             " pending_messages=" + (observed.Contains(PendingKind, StringComparer.Ordinal) ? "true" : "false") +
             " recovery_guidance=" + (observed.Contains(GuidanceKind, StringComparer.Ordinal) ? "true" : "false") +
-            " unexpected=" + unexpected + " skipped_plain_text=" + skipped);
-        check(observed.SequenceEqual(Expected, StringComparer.Ordinal), Label);
+            " unexpected=" + unexpected + " skipped_plain_text=" + skipped + " method_placement=" + placement);
+        check(observed.SequenceEqual(Expected, StringComparer.Ordinal) && placement, Label);
     }
 
     // One observed tool result. A later block that is not a JSON object with a string agentbroker.* kind is counted as a
@@ -93,6 +128,8 @@ internal static class AdvisoryKindChecks
             results++;
             skippedPlainText += skipped;
             Kinds.UnionWith(kinds);
+            ordered &= kinds.Distinct(StringComparer.Ordinal).Count() == kinds.Count &&
+                (!kinds.Contains(PendingKind) || KindOf(later[^1]) == PendingKind);
         }
     }
 

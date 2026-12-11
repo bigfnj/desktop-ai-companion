@@ -142,10 +142,16 @@ if (-not $moduleSource) { throw "No *Module.cs in $($moduleDir.FullName); cannot
 # ---- read version + permissions from the source, so the catalog cannot drift from the code ----
 $sourceText = Get-Content -LiteralPath $moduleSource.FullName -Raw
 
-# Anchored so it cannot match MinHostVersion.
-$versionMatch = [regex]::Match($sourceText, '(?m)^\s*Version\s*=\s*"([^"]+)"')
-if (-not $versionMatch.Success) { throw "Could not read ModuleInfo.Version from $($moduleSource.Name)." }
-$version = $versionMatch.Groups[1].Value
+if ($moduleId -ceq 'agentbroker') {
+    [xml]$props = [IO.File]::ReadAllText((Join-Path $repoRoot 'packaging/AgentBrokerVersion.props'))
+    $version = [string]$props.Project.PropertyGroup.AgentBrokerVersion
+    if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Could not read AgentBrokerVersion.' }
+} else {
+    # Anchored so it cannot match MinHostVersion.
+    $versionMatch = [regex]::Match($sourceText, '(?m)^\s*Version\s*=\s*"([^"]+)"')
+    if (-not $versionMatch.Success) { throw "Could not read ModuleInfo.Version from $($moduleSource.Name)." }
+    $version = $versionMatch.Groups[1].Value
+}
 
 function Get-PublishModulePermissions([string]$Id, [string]$ContractPath, [string]$SourceText, [string]$SourceName, [string]$EnumSource) {
     $held = $null

@@ -12,6 +12,8 @@ namespace DesktopAICompanion.AgentBroker;
 public sealed partial class AgentBrokerModule
 {
     internal const string GuideActionLabel = "Open the AgentBroker guide";
+    internal const string AgentGuideActionLabel = "Open the agent guide";
+    internal const string AgentGuideResource = "agent-guide.md";
     internal const string GuideResourceName = "agentbroker-guide.html";
     internal const string GuideFolder = "guide";
     // The section ids the guide carries for the pane's summaries; GUIDE_EMBEDDED holds the compiled resource to each one.
@@ -21,15 +23,15 @@ public sealed partial class AgentBrokerModule
     internal Func<string, bool> GuideOpener = OpenWithShell;
     private int guideOpenPending;
 
-    internal static byte[]? GuideBytes() =>
-        DesktopAICompanion.ModuleKit.EmbeddedResources.LoadBytes(typeof(AgentBrokerModule).Assembly, GuideResourceName);
+    internal static byte[]? GuideBytes(string resourceName = GuideResourceName) =>
+        DesktopAICompanion.ModuleKit.EmbeddedResources.LoadBytes(typeof(AgentBrokerModule).Assembly, resourceName);
 
     /// <summary>The guide copy's full path inside <paramref name="storage"/>, or null when <paramref name="folder"/> would
     /// place it anywhere else.</summary>
-    internal static string? GuideTarget(string storage, string folder)
+    internal static string? GuideTarget(string storage, string folder, string resourceName = GuideResourceName)
     {
         string root = Path.GetFullPath(storage);
-        string target = Path.GetFullPath(Path.Combine(root, folder, GuideResourceName));
+        string target = Path.GetFullPath(Path.Combine(root, folder, resourceName));
         string prefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
         return target.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? target : null;
     }
@@ -58,25 +60,27 @@ public sealed partial class AgentBrokerModule
         return true;
     }
 
-    private Task<string> OpenGuideAsync()
+    private Task<string> OpenGuideAsync() => OpenGuideAsync(GuideResourceName);
+
+    private Task<string> OpenGuideAsync(string resourceName)
     {
         if (shutDown) return Task.FromResult("AgentBroker has shut down. Reopen its options before opening the guide.");
         if (dataDirectory is null) return Task.FromResult("Module storage is unavailable, so the guide cannot be copied there.");
-        byte[]? guide = GuideBytes();
+        byte[]? guide = GuideBytes(resourceName);
         if (guide is null || guide.Length == 0) return Task.FromResult("This AgentBroker build carries no guide.");
         if (Interlocked.Exchange(ref guideOpenPending, 1) == 1) return Task.FromResult("The guide is already opening.");
         string storage = dataDirectory;
         Func<string, bool> opener = GuideOpener;
         return Task.Run(() =>
         {
-            try { return CopyAndOpenGuide(storage, guide, opener); }
+            try { return CopyAndOpenGuide(storage, guide, opener, resourceName); }
             finally { Volatile.Write(ref guideOpenPending, 0); }
         });
     }
 
-    private static string CopyAndOpenGuide(string storage, byte[] guide, Func<string, bool> opener)
+    private static string CopyAndOpenGuide(string storage, byte[] guide, Func<string, bool> opener, string resourceName = GuideResourceName)
     {
-        string? target = GuideTarget(storage, GuideFolder);
+        string? target = GuideTarget(storage, GuideFolder, resourceName);
         if (target is null) return GuideRefused;
         try
         {

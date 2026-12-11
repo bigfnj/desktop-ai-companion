@@ -1,5 +1,20 @@
 <Project>
-  <!-- Opt-in only. The release helper supplies GLOBAL properties to both CLI invocations. -->
+  <ItemGroup>
+    <AssemblyMetadata Include="AgentBroker.Version" Value="$(AgentBrokerVersion)" />
+  </ItemGroup>
+  <!-- The compiled literal preserves the module payload reader's existing IL contract. -->
+  <Target Name="GenerateAgentBrokerVersion" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <_AgentBrokerVersionFile>$(IntermediateOutputPath)AgentBrokerVersion.g.cs</_AgentBrokerVersionFile>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_AgentBrokerVersionFile)" Overwrite="true" WriteOnlyWhenDifferent="true"
+      Lines="namespace AgentBroker.Protocol { internal static class AgentBrokerVersion { public const string Current = &quot;$(AgentBrokerVersion)&quot;%3B } }" />
+    <ItemGroup>
+      <Compile Include="$(_AgentBrokerVersionFile)" />
+      <FileWrites Include="$(_AgentBrokerVersionFile)" />
+    </ItemGroup>
+  </Target>
+  <!-- Only the source provenance stamp is conditional on a release build. -->
   <ItemGroup Condition="'$(AgentBrokerReleaseProvenance)' == 'true'">
     <AssemblyMetadata Include="AgentBroker.SourceContentSha256" Value="$(AgentBrokerSourceContentSha256)" />
     <AssemblyMetadata Include="AgentBroker.SourceParentCommit" Value="$(AgentBrokerSourceParentCommit)" />

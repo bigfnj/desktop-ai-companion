@@ -38,6 +38,7 @@ public sealed partial class AgentBrokerModule
             RunGroup(Check, nameof(RunDesktopChatChecks), () => RunDesktopChatChecks(Check, dispatcher));
             RunGroup(Check, nameof(RunPeerClockChecks), () => RunPeerClockChecks(Check));
             RunGroup(Check, nameof(RunPaneTextChecks), () => RunPaneTextChecks(Check, dispatcher));
+            RunGroup(Check, nameof(RunProfileChecks), () => RunProfileChecks(Check, dispatcher));
             RunGroup(Check, nameof(RunWaitingMailChecks), () => RunWaitingMailChecks(Check, dispatcher));
             RunGroup(Check, nameof(RunAttachmentChecks), () => RunAttachmentChecks(Check, dispatcher));
             // ---- lane 1109-q ---- queued Codex wake: the switch, the Codex lines, the owner's pick list and grant results.
