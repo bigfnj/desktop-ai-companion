@@ -116,6 +116,11 @@ async Task RunChecksAsync(string scratch)
         MailboxForwardChecks.CheckStageDiagnostics(scratch, Check);
         return;
     }
+    if (args.SequenceEqual(["--peer-revocation-only"]))
+    {
+        await PeerRevocationChecks.RunAsync(scratch, Identity, Check);
+        return;
+    }
     if (args.SequenceEqual(["--mailbox-forward-only"]))
     {
         await MailboxForwardChecks.RunAsync(scratch, Identity, Check);
@@ -319,6 +324,7 @@ async Task RunChecksAsync(string scratch)
     MailboxForwardChecks.CheckStageDiagnostics(scratch, Check);
     await FederationBoundaryChecks.RunAsync(scratch, Identity, Check);
     await AttachmentFederationChecks.RunAsync(scratch, Identity, Check);
+    await PeerRevocationChecks.RunAsync(scratch, Identity, Check);
 }
 
 void CheckDnsBound(IPAddress source, DateTimeOffset now)
@@ -411,7 +417,8 @@ sealed class Node : IAsyncDisposable
     public AgentBroker.Worker.Attachments.AttachmentStore? Attachments => Federation.Attachments;
     public static async Task<Node> Create(string directory, TimeProvider clock, Func<string, Guid, BrokerIdentity> loadIdentity,
         Func<IReadOnlyList<BrokerAdvertisement>>? discovered = null, TimeSpan? reconnectInterval = null, bool enableLan = true,
-        bool? attachments = null, AgentBroker.Worker.Attachments.AttachmentLimits? attachmentLimits = null, bool workerDataLayout = false)
+        bool? attachments = null, AgentBroker.Worker.Attachments.AttachmentLimits? attachmentLimits = null, bool workerDataLayout = false,
+        TimeSpan? pairingCheckPass = null, TimeSpan? pairingCheckInterval = null)
     {
         var store = new BrokerStore(workerDataLayout ? Path.Combine(directory, "store") : directory, clock: clock);
         BrokerIdentity? identity = null;
@@ -450,8 +457,17 @@ sealed class Node : IAsyncDisposable
                 Interlocked.Increment(ref probe.InfoRequests);
                 if (probe.BeforeInfo is { } beforeInfo && await beforeInfo(context)) return;
             }
-            if (context.Request.Path == "/federation/directory" && probe.BeforeDirectory is { } beforeDirectory)
-                await beforeDirectory();
+            if (context.Request.Path == "/federation/directory")
+            {
+                Interlocked.Increment(ref probe.DirectoryRequests);
+                if (probe.BeforeDirectory is { } beforeDirectory) await beforeDirectory();
+                if (probe.InterceptDirectory is { } interceptDirectory && await interceptDirectory(context)) return;
+            }
+            if (context.Request.Path == "/federation/revoke/v1")
+            {
+                Interlocked.Increment(ref probe.RevokeRequests);
+                if (probe.BeforeRevoke is { } beforeRevoke && await beforeRevoke(context)) return;
+            }
             if (context.Request.Path == "/pair/request" && probe.BeforeRequest is { } beforeRequest)
             {
                 context.Request.EnableBuffering();
@@ -475,6 +491,9 @@ sealed class Node : IAsyncDisposable
         });
         federation = new PeerFederation(store, identity, new(directory, "Synthetic broker", LanPort: 0, EnableLan: enableLan), enableDiscovery: false, clock: clock)
         { DiscoverySource = discovered, ReconnectInterval = reconnectInterval ?? TimeSpan.FromSeconds(5),
+          // Lane 1211-revoke: the pairing check loop runs in every LAN node; an hour unless a check asks, so no other check
+          // sees a background directory read.
+          PairingCheckPass = pairingCheckPass ?? TimeSpan.FromHours(1), PairingCheckInterval = pairingCheckInterval ?? TimeSpan.FromSeconds(60),
           Attachments = attachments is { } enabled ? new AgentBroker.Worker.Attachments.AttachmentStore(directory, store, enabled, clock, attachmentLimits) : null };
         federation.MapEndpoints(app); await app.StartAsync(); await federation.StartAsync(default);
         return new Node { Directory = directory, Store = store, Identity = identity, Federation = federation, App = app,
@@ -534,6 +553,11 @@ sealed class PairingProbe
     public Func<HttpContext, Task<bool>>? BeforeInfo;
     public int InfoRequests;
     public Func<Task>? BeforeDirectory;
+    // Lane 1211-revoke: every /federation/directory and /federation/revoke/v1 request, and an optional revoke interception.
+    public int DirectoryRequests, RevokeRequests;
+    public Func<HttpContext, Task<bool>>? BeforeRevoke;
+    // Answers a directory request itself when it returns true (design r3: a 500, an invalid body, a silent broker).
+    public Func<HttpContext, Task<bool>>? InterceptDirectory;
     public Func<Task>? BeforeRequest;
     public string? LastRequest;
     public bool DropNextApprovalResponse;

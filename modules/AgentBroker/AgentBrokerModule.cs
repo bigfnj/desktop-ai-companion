@@ -383,7 +383,7 @@ public sealed partial class AgentBrokerModule : IModule
         _ = pending.ContinueWith(_ => stopped?.Dispose(), TaskScheduler.Default);
         // RunAsync's finally stops our own child off the UI thread. Parent PID/start binding is
         // the worker's last cleanup guard if host exit prevents this continuation.
-        host = null; questions = null; snapshot = null; waitingMail = null; optionsPane = null;
+        host = null; questions = null; snapshot = null; waitingMail = null; pairingsAnswer = null; optionsPane = null;
     }
 
     private OptionsPane BuildOptions() => new()
@@ -544,7 +544,7 @@ public sealed partial class AgentBrokerModule : IModule
         snapshot = null; ownsWorker = false;
         ResetBrokerList();
         // BSM-4: the previous worker's waiting mail is process-local and never joins a status read after the restart.
-        waitingMail = null;
+        waitingMail = null; pairingsAnswer = null;
         ResetPairingStatus();
         lanFirewallStatus = "";
         // A check compared the entry with the previous port, worker and data directory; it no longer applies.
@@ -603,14 +603,19 @@ public sealed partial class AgentBrokerModule : IModule
                 // BSM-4 (1.10.5): waiting mail is the worker's separate "waiting-mail" read, after a connected status in this
                 // poll and applied in the same generation-guarded post. Any failure is "measurement unavailable" for this poll
                 // and never ends supervision.
-                ControlResponse? mail = null;
+                ControlResponse? mail = null, notices = null;
                 if (state.Connected && state.Snapshot is not null)
                 {
                     try { mail = await supervisor.ReadWaitingMailAsync(launch, token).ConfigureAwait(false); }
                     catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
                     catch (Exception) { mail = null; }
+                    // Lane 1211-revoke: the pairings read (tokens and notices), the same way. No answer shows no notices and
+                    // arms revokes with no token (the worker then answers stale), never a claim.
+                    try { notices = await supervisor.ReadPairingsAsync(launch, token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
+                    catch (Exception) { notices = null; }
                 }
-                Post(current, () => ApplyStatus(state, requestedObservation, mail));
+                Post(current, () => ApplyStatus(state, requestedObservation, mail, notices));
                 await Task.Delay(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
             }
         }
@@ -618,7 +623,7 @@ public sealed partial class AgentBrokerModule : IModule
         catch (Exception) { Post(current, () => {
             if (!AcceptObservation(observation)) return;
             // BSM-4: no status means no measurement, so a later action's status never re-joins this answer.
-            snapshot = null; waitingMail = null;
+            snapshot = null; waitingMail = null; pairingsAnswer = null;
             SetStatus("Worker unavailable. Check the packaged worker and settings.");
         }); }
         finally
@@ -648,14 +653,15 @@ public sealed partial class AgentBrokerModule : IModule
 
     // A status from any other source (Refresh status, an action's answer) keeps the waiting mail already held; the row joins
     // it to the new snapshot by BrokerId and exact address when it is drawn.
-    private bool ApplyStatus(WorkerStatus state, long observation) => ApplyStatus(state, observation, waitingMail);
+    private bool ApplyStatus(WorkerStatus state, long observation) => ApplyStatus(state, observation, waitingMail, pairingsAnswer);
 
-    private bool ApplyStatus(WorkerStatus state, long observation, ControlResponse? mail)
+    private bool ApplyStatus(WorkerStatus state, long observation, ControlResponse? mail, ControlResponse? notices = null)
     {
         if (!AcceptObservation(observation)) return false;
         // BSM-4: the poll's waiting-mail answer belongs to this accepted observation and is set before Status notifies, so
         // one poll raises one InfoChanged. No status means no measurement.
         waitingMail = state.Snapshot is null ? null : mail;
+        pairingsAnswer = state.Snapshot is null ? null : notices;
         // A standby that takes over, or a worker that reappears on another port, makes every client verdict stale; Restart is
         // not the only way that happens (post-push audit U5). The same endpoint seen again keeps them.
         string? liveEndpoint = state.Snapshot?.LoopbackEndpoint;
@@ -784,11 +790,15 @@ public sealed partial class AgentBrokerModule : IModule
 
     private void ReportControlFailure(ControlRequest request, string reason, long observation)
     {
+        // Lane 1211-revoke: Refresh brokers' pairings read is a read beside a status that already succeeded. A worker without it
+        // (unknown_control_operation) or a failed read only leaves no tokens and no notices; it never replaces the module status
+        // and never consumes an observation a later status needs.
+        if (request.Operation == ControlProtocol.PairingsOperation) return;
         if (!AcceptObservation(observation)) return;
         if (request.Operation == "status")
         {
             // BSM-4: no status means no measurement, so a later action's status never re-joins the held waiting mail.
-            snapshot = null; waitingMail = null;
+            snapshot = null; waitingMail = null; pairingsAnswer = null;
             SetStatus("Worker unavailable. " + reason + " Retrying automatically.");
         }
         // The read-only "connection" probe (Check client setup, Connect) changes nothing, so its failure must not replace the

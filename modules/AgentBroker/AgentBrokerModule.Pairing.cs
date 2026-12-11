@@ -67,6 +67,9 @@ public sealed partial class AgentBrokerModule
         var lines = new List<string>();
         if (snapshot.AdapterNotes?.TryGetValue(ControlProtocol.PeerDiscoveryNoteKey, out var discovery) == true)
             lines.Add(Safe(StripCode(discovery), 320));
+        // Lane 1211-revoke: what other brokers said about their pairing with this one, including brokers with no current row.
+        string notices = PairingNoticesText();
+        if (notices.Length != 0) lines.Add(notices);
         bool clockWarned = false;
         foreach (var peer in snapshot.Paired.OrderBy(SafeBrokerName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(peer => peer.BrokerId).Take(BrokerGroupLimit))

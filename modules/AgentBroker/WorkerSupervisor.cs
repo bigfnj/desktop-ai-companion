@@ -17,6 +17,8 @@ internal interface IWorkerSupervisor
     // BSM-4 (1.10.5): the worker's separate waiting-mail read, made after a connected status in the same poll. Null is no
     // answer. A supervisor without the read reports none, which the pane shows as "measurement unavailable", never as zero.
     Task<ControlResponse?> ReadWaitingMailAsync(WorkerLaunch launch, CancellationToken token) => Task.FromResult<ControlResponse?>(null);
+    // Lane 1211-revoke: the worker's separate pairings read (tokens and notices), the same way. Null is no answer.
+    Task<ControlResponse?> ReadPairingsAsync(WorkerLaunch launch, CancellationToken token) => Task.FromResult<ControlResponse?>(null);
 }
 
 internal sealed class WorkerSupervisor(IBrokerControlClient control, IWorkerChildLauncher? launcher = null,
@@ -140,6 +142,20 @@ internal sealed class WorkerSupervisor(IBrokerControlClient control, IWorkerChil
             // Bound to the owned child exactly as its status is, so the answer never comes from another process (a child
             // that exited fails the bound read); a standby reads unbound, as its status does.
             return await control.SendAsync(launch.DataDirectory, new(AgentBrokerModule.WaitingMailOperation), token, owned?.Id).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+            OperationCanceledException or System.Text.Json.JsonException)
+        { token.ThrowIfCancellationRequested(); return null; }
+        finally { gate.Release(); }
+    }
+
+    // Lane 1211-revoke: bound to the owned child exactly as the waiting-mail read is.
+    public async Task<ControlResponse?> ReadPairingsAsync(WorkerLaunch launch, CancellationToken token)
+    {
+        await gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            return await control.SendAsync(launch.DataDirectory, new(ControlProtocol.PairingsOperation), token, owned?.Id).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
             OperationCanceledException or System.Text.Json.JsonException)

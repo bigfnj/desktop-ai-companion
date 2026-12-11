@@ -15,6 +15,7 @@ public sealed partial class AgentBrokerModule
         // labelled failure (SELFTEST_GROUP_ABORTED) and the other sub-groups still run.
         RunGroup(check, nameof(CheckPairingControlDeadlinesAsync), () => CheckPairingControlDeadlinesAsync(check).GetAwaiter().GetResult());
         RunGroup(check, nameof(RunPaneBrokerChecks), () => RunPaneBrokerChecks(check, dispatcher));
+        RunGroup(check, nameof(RunRevokeNoticeChecks), () => RunRevokeNoticeChecks(check, dispatcher));
         RunGroup(check, nameof(RunPaneLayoutChecks), () => RunPaneLayoutChecks(check, dispatcher));
         RunGroup(check, nameof(RunBrokerIdentityChecks), () => RunBrokerIdentityChecks(check, dispatcher));
         RunGroup(check, nameof(CheckConfirmedPairingStatus), () => CheckConfirmedPairingStatus(check, dispatcher));

@@ -153,6 +153,7 @@ public sealed partial class BrokerStore : IDisposable
             LoadPrivateMailbox();
             RecoverPublication();
             LoadAmendments();
+            LoadPairingRows();
             foreach (var peer in state.Peers) peerAuthorizations.Add(peer.BrokerId, Guid.NewGuid());
             // Submission interrupted between adapter admission and receipt is ambiguous. Never
             // blindly re-submit a native client prompt after a crash and claim exactly-once delivery.
@@ -413,21 +414,35 @@ public sealed partial class BrokerStore : IDisposable
     }
 
     // The caller is the local control boundary after an explicit user pairing confirmation.
+    // Without a pair id (callers before lane 1211-revoke, and tests): the pairing reads as made before 2.1.0, so no revoke
+    // notice can end it and its own revoke tells nobody. Its PairedAt is the caller's, so no pairing row names it.
     public void AuthorizePeer(PeerTrust peer)
     {
         lock (gate)
         {
             EnsureOpen();
-            if (!ValidPeer(peer)) Fail("invalid_peer");
-            var existing = state.Peers.Find(p => p.BrokerId == peer.BrokerId);
-            if (existing is not null && !string.Equals(existing.CertificateSha256, peer.CertificateSha256, StringComparison.OrdinalIgnoreCase))
-                Fail("peer_identity_changed");
-            var peers = state.Peers.Where(p => p.BrokerId != peer.BrokerId).ToList();
-            if (peers.Count >= limits.MaximumPeers) Fail("peer_limit");
-            peers.Add(peer);
-            Commit(state with { Peers = peers });
-            peerAuthorizations[peer.BrokerId] = Guid.NewGuid();
+            CheckAuthorizable(peer);
+            AuthorizePeerCore(peer);
         }
+    }
+
+    // Under the store lock.
+    private void CheckAuthorizable(PeerTrust peer)
+    {
+        if (!ValidPeer(peer)) Fail("invalid_peer");
+        var existing = state.Peers.Find(p => p.BrokerId == peer.BrokerId);
+        if (existing is not null && !string.Equals(existing.CertificateSha256, peer.CertificateSha256, StringComparison.OrdinalIgnoreCase))
+            Fail("peer_identity_changed");
+        if (state.Peers.Count(p => p.BrokerId != peer.BrokerId) >= limits.MaximumPeers) Fail("peer_limit");
+    }
+
+    // Under the store lock, after CheckAuthorizable.
+    private void AuthorizePeerCore(PeerTrust peer)
+    {
+        var peers = state.Peers.Where(p => p.BrokerId != peer.BrokerId).ToList();
+        peers.Add(peer);
+        Commit(state with { Peers = peers });
+        peerAuthorizations[peer.BrokerId] = Guid.NewGuid();
     }
 
     public void RevokePeer(Guid brokerId)

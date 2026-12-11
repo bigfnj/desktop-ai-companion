@@ -194,6 +194,7 @@ public sealed partial class PeerFederation : IPeerFederation
         MapMailboxOnlyEndpoints(application);
         MapAmendmentEndpoints(application);
         MapAttachmentEndpoints(application);
+        MapRevocationEndpoints(application);
     }
     private Guid RequirePeer(HttpContext c) => AuthenticatePeer(c) ?? throw new UnauthorizedAccessException("An explicitly paired TLS identity is required.");
     private static async Task<IResult> Handle(HttpContext c, Func<Task<IResult>> action)
@@ -211,6 +212,7 @@ public sealed partial class PeerFederation : IPeerFederation
         if (port == 0) throw new InvalidOperationException("Start HTTPS before starting peer federation.");
         if (enableDiscovery) { discovery = new MdnsDiscovery(LocalAdvertisement, clock, ReadPrivateAddresses); await discovery.StartAsync(token); }
         if (enableDiscovery || DiscoverySource is not null) StartReconnect(token);
+        StartPairingChecks(token);
     }
     public async Task RequestPairAsync(BrokerAdvertisement peer, CancellationToken token)
     {
@@ -273,18 +275,24 @@ public sealed partial class PeerFederation : IPeerFederation
         }
     }
     public void RejectPair(Guid requestId) { lock (gate) { if (pending.Remove(requestId, out var item)) Remember(item); } }
-    public void RevokePeer(Guid brokerId)
-    {
-        // Lane attach-pairing: the pairing is the attachment permission, so removing it here ends both at once.
-        lock (gate) { foreach (var item in pending.Values.Where(p => p.Offer.Peer.BrokerId == brokerId).ToArray()) { Remember(item); pending.Remove(item.Offer.RequestId); } store.RevokePeer(brokerId); }
-    }
+    // Lane 1211-revoke: the same local revoke as RevokePeerForNotice (PeerFederation.Revocation.cs), which also returns what it removed.
+    public void RevokePeer(Guid brokerId) => RevokePeerForNotice(brokerId);
     public async Task<PeerDirectory> GetDirectoryAsync(PeerTrust peer, CancellationToken token)
     {
         var authorization = Current(peer); using var client = Client(Advert(peer));
-        var directory = await Exchange<PeerDirectory>(client, HttpMethod.Get, "federation/directory", null, token, maximum: MaximumDirectoryBodyBytes,
-            authorization: authorization, peerBrokerId: peer.BrokerId); Current(authorization);
+        PeerDirectory directory;
+        // Lane 1211-revoke: the pinned broker's 403 here means it refused this pairing's access; only a valid directory for
+        // the pinned broker means it accepts it. Recorded for the pane only (ObservePairingAnswer), in ticket order; the
+        // pairing itself is not changed.
+        long ticket = BeginPairingObservation(peer.BrokerId);
+        try { directory = await Exchange<PeerDirectory>(client, HttpMethod.Get, "federation/directory", null, token, maximum: MaximumDirectoryBodyBytes,
+            authorization: authorization, peerBrokerId: peer.BrokerId); }
+        catch (HttpRequestException refused) when (refused.StatusCode == HttpStatusCode.Forbidden)
+        { ObservePairingAnswer(peer, authorization, ticket, refused: true); throw; }
+        Current(authorization);
         if (!PeerDirectoryPolicy.IsValid(directory, peer.BrokerId, PeerDirectoryPolicy.WireMaximumSessions))
             throw new InvalidDataException("Peer directory contains invalid or transitive identities.");
+        ObservePairingAnswer(peer, authorization, ticket, refused: false);
         return directory;
     }
     public Task<MessageReceipt> SubmitAsync(PeerTrust peer, BrokerMessage message, CancellationToken token) =>
@@ -341,7 +349,9 @@ public sealed partial class PeerFederation : IPeerFederation
     }
     private void FinalizePair(Pending item)
     {
-        store.AuthorizePeer(Trust(item.Offer.Peer));
+        // Lane 1211-revoke: the RequestId both brokers finalize under is the pairing's agreed id (BrokerStore.Pairings).
+        store.AuthorizePeer(Trust(item.Offer.Peer), item.Offer.RequestId);
+        ForgetPairingNotices(item.Offer.Peer.BrokerId);
         Remember(item, authorized: true); pending.Remove(item.Offer.RequestId);
     }
     private void Remember(Pending p, bool authorized = false)
@@ -447,6 +457,7 @@ public sealed partial class PeerFederation : IPeerFederation
         try
         {
             await StopReconnectAsync();
+            await StopPairingChecksAsync();
             if (discovery is not null) await discovery.DisposeAsync();
         }
         finally { await pullsStopped; }

@@ -149,6 +149,13 @@ try
         Console.WriteLine($"AgentBroker commit timing smoke: {passed} assertions passed.");
         return 0;
     }
+    // Lane 1211-revoke (AgentBroker 2.1.0): the pairing witness and its publication.
+    if (args.SequenceEqual(["--pairings-only"]))
+    {
+        passed += PairingStoreChecks.Run(root);
+        Console.WriteLine($"AgentBroker pairing store smoke: {passed} assertions passed.");
+        return 0;
+    }
     Guid identity;
     BrokerMessage uncertain;
     using (var store = new BrokerStore(root, clock: clock))
@@ -256,6 +263,7 @@ try
     passed += PeerReceiptChecks.Run(root);
     passed += HygieneChecks.Run(root);
     passed += CommitTimingChecks.Run(root);
+    passed += PairingStoreChecks.Run(root);
     passed += AcceptedIncomingChecks.Run(root);
     passed += PendingInboxChecks.Run(root);
     passed += NativeRecoveryChecks.Run(root);

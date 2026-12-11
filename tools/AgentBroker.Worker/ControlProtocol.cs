@@ -45,6 +45,45 @@ public sealed record NoticeDropView(int SenderUnavailable, int StoreFull, int Qu
 public sealed record PeerClockView(Guid BrokerId, string State, double? OffsetSeconds, double? UncertaintySeconds,
     double? RoundTripSeconds, DateTimeOffset? CheckedUtc, double? AgeSeconds, bool Warning);
 public sealed record ApprovalPromptView(string State, int? VisiblePromptCount, DateTimeOffset? ObservedAtUtc);
+// Lane 1211-revoke: what this broker learned about a pairing from the other side. Kind "revoked_by_peer": that broker's
+// authenticated revoke notice removed the pairing here. Kind "refused_by_peer": that broker refuses this broker's current
+// pairing; the pairing stays until it is revoked here. Local control pipe only.
+// Lane 1211-revoke (design r3): only the separate pairings operation returns these (ControlResponse.Pairings), so no status
+// or action answer changes shape and every strict reader of the snapshot is untouched whatever notices exist.
+// CertificateSha256 is the pinned identity of the trust the notice is about, and Token (a refusal only; empty for a revoke)
+// the pairing it was observed under: the pane marks a Paired row only when broker ID, certificate AND token match, and a
+// Discovered row only by broker ID and certificate.
+public sealed record PairingNoticeView(Guid BrokerId, string Name, string CertificateSha256, string Kind, DateTimeOffset AtUtc,
+    Guid Token = default)
+{
+    // RevokedByPeer: that broker's authenticated revoke notice removed the pairing here. RefusedByPeer: that broker refused
+    // this broker's current pairing on an authenticated directory read; shown only, the pairing stays until revoked here.
+    public const string RevokedByPeer = "revoked_by_peer", RefusedByPeer = "refused_by_peer";
+}
+// One saved trust's pairing token (BrokerStore.PairingToken, its process-local generation, so it changes when the worker
+// restarts) with the trust exactly as the status lists it (design r4, J's finding 1 on r3). The pane gives a Paired row a
+// token only when the row shows that same record, so a row rendered from a status read before a re-pairing or an endpoint
+// change never carries the token of a trust it does not show. The row keeps it and peer-revoke-notify sends it back, so the
+// worker revokes only the exact pairing the owner armed.
+public sealed record PairingTokenView(PeerView Peer, Guid Token);
+// BrokerId is the answering worker's, so the pane discards an answer from another broker identity, as with waiting mail.
+public sealed record PairingsView(Guid BrokerId, PairingTokenView[] Pairings, PairingNoticeView[] Notices);
+// Lane 1211-revoke: a peer-revoke-notify answer is PeerRevokedPrefix plus one of these, what the other broker answered after
+// the local revoke committed. Only Notified (its exact 204) confirms the removal there. Stale: the armed pairing (broker,
+// certificate and token) is no longer the saved one, and nothing was changed.
+public static class PeerRevokeNotice
+{
+    public const string PeerRevokedPrefix = "peer_revoked_";
+    public const string Stale = "peer_revoke_stale";
+    // 204 / 404 / 403 / 409 pairing_changed or pairing_mismatch.
+    public const string Notified = "notified", NotSupported = "not_supported", Refused = "refused", Mismatch = "mismatch";
+    // No pair id here (paired before 2.1.0): nothing was sent.
+    public const string Legacy = "legacy";
+    // Connected, then no complete answer in time; it may have committed. No socket connected. The TLS handshake failed.
+    public const string NoAnswer = "no_answer", Unreachable = "unreachable", TlsFailed = "tls_failed";
+    // Anything else: another status, another 2xx, an unrecognised 409.
+    public const string Failed = "failed";
+}
 // File attachments (lane F, 1.10.5): the master switch, the paired brokers that may send files, what the quarantine holds
 // (counts only), and the README the pane reveals. Local control pipe only; never sent to a peer.
 // Lane attach-pairing (the owner's decision of 2026-12-04): pairing grants file permission and the per-broker allow list is
@@ -118,7 +157,9 @@ public sealed record PeerDiagnosticView(Guid BrokerId, string Endpoint, string C
 public sealed record ControlResponse(bool Success, string Code, BrokerSnapshot? Snapshot = null,
     LocalConnection? Connection = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PeerDiagnosticView[]? PeerDiagnostics = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WaitingMailView? WaitingMail = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WaitingMailView? WaitingMail = null,
+    // Lane 1211-revoke: set only by the pairings operation, which no older client sends.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PairingsView? Pairings = null);
 // Only the separate waiting-mail operation returns these members. Legacy status/session JSON stays unchanged.
 public sealed record WaitingMailView(Guid BrokerId, DateTimeOffset ObservedAtUtc, int NoticeAfterSeconds,
     WaitingMailSessionView[] Sessions);
@@ -141,12 +182,20 @@ public static class ControlProtocol
     public static string PipeName(string dataDirectory) => "desktop-ai-companion.agentbroker." +
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory)).ToUpperInvariant())))[..24];
     public static bool IsPairingOperation(string? operation) => operation is "pair-request" or "pair-approve";
+    // Lane 1211-revoke (design r3): peer-revoke keeps exactly its old behaviour and 3 s budget (local revoke by broker ID,
+    // "ok"). peer-revoke-notify names the armed pairing (Id: its token; Peer: the selected broker and certificate), revokes it
+    // locally only if it is still the saved one, then tells the other broker within an independent 5 s deadline, so it has
+    // its own budget. It uses only existing request members, so a worker without it parses it and answers
+    // unknown_control_operation having done nothing, the only answer the pane falls back on. pairings is a read.
+    public const string PeerRevokeOperation = "peer-revoke";
+    public const string PeerRevokeNotifyOperation = "peer-revoke-notify";
+    public const string PairingsOperation = "pairings";
     // Requesting pairing performs two ten-second HTTPS exchanges. The worker must finish
     // and report a classified result before its caller's outer deadline expires.
     public static TimeSpan ClientTimeout(string? operation) => TimeSpan.FromSeconds(IsPairingOperation(operation) ? 30 :
-        operation == "peer-diagnostics" ? 8 : 3);
+        operation == "peer-diagnostics" ? 8 : operation == PeerRevokeNotifyOperation ? 15 : 3);
     public static TimeSpan ServerTimeout(string? operation) => TimeSpan.FromSeconds(IsPairingOperation(operation) ? 25 :
-        operation == "peer-diagnostics" ? 7 : 20);
+        operation == "peer-diagnostics" ? 7 : operation == PeerRevokeNotifyOperation ? 12 : 20);
     public static string FailureCode(string? operation, Exception error)
     {
         if (!IsPairingOperation(operation)) return "control_request_failed";

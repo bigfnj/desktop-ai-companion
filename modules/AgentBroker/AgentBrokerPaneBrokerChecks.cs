@@ -12,17 +12,20 @@ public sealed partial class AgentBrokerModule
     {
         internal List<ControlRequest> Requests { get; } = [];
         internal ControlResponse Response = new(true, "ok");
+        // Lane 1211-revoke: an answer per request when set (RunRevokeNoticeChecks), otherwise Response.
+        internal Func<ControlRequest, ControlResponse>? Respond;
         internal TaskCompletionSource<ControlResponse>? Pending;
         public Task<ControlResponse> SendAsync(string directory, ControlRequest request, CancellationToken token, int? requiredServerPid = null)
         {
             token.ThrowIfCancellationRequested();
             Requests.Add(request);
-            return Pending?.Task ?? Task.FromResult(Response);
+            return Pending?.Task ?? Task.FromResult(Respond?.Invoke(request) ?? Response);
         }
     }
 
     private static int PairingRequestCount(PaneControl control) =>
-        control.Requests.Count(request => request.Operation is "pair-request" or "pair-approve" or "pair-reject" or "peer-revoke");
+        control.Requests.Count(request => request.Operation is "pair-request" or "pair-approve" or "pair-reject" or
+            ControlProtocol.PeerRevokeOperation or ControlProtocol.PeerRevokeNotifyOperation);
 
     // Ticks exactly the rows `pick` selects on a fresh render, then presses one list action. An exception is a result too.
     private static string PressBrokerAction(OptionsPane pane, string label, Func<ListItem, bool> pick)
@@ -287,8 +290,8 @@ public sealed partial class AgentBrokerModule
             string second = Invoke(card, RevokeSharingLabel);
             module.McpNow = () => now;
             check(afterFirst == before && !reloadAfterFirst && first.StartsWith("Press Revoke sharing again", StringComparison.Ordinal) &&
-                control.Requests.LastOrDefault() is { Operation: "peer-revoke" } revoked && revoked.Id == b.BrokerId &&
-                second.StartsWith("Sharing revoked", StringComparison.Ordinal),
+                control.Requests.LastOrDefault() is { Operation: ControlProtocol.PeerRevokeNotifyOperation } revoked && revoked.Peer == b &&
+                second == RevokeResultText(new(true, "ok"), b),
                 "BROKER_REVOKE_TWO_PRESS: the first press only arms, the second within 15 seconds revokes the ticked broker");
             check(revoke.ReloadPaneAfter, "BROKER_REVOKE_RELOADS: a press that revoked asks the host to reload the pane");
             // The next first press, after a revoke left ReloadPaneAfter true, must not reload: the reload would disarm it.
