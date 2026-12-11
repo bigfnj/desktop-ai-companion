@@ -25,11 +25,11 @@ public sealed partial class AgentBrokerModule
     // An incoming request this workstation has not approved yet: the only offer that raises the passive signals.
     private PairingView[] IncomingOffers() => WaitingOffers().Where(offer => !offer.Outbound && !offer.LocalApproved).ToArray();
 
-    // "Name (1a2b3c4d, until 14:32)", with the certificate hint where the broker ID is paired under another certificate.
+    // "Name (1a2b3c4d, until 2:32 pm)", with the certificate hint where the broker ID is paired under another certificate.
     private string OfferNames(PairingView[] offers)
     {
         string names = string.Join(", ", offers.Take(4).Select(offer => SafeBrokerName(offer.Peer) + " (" + ShortBrokerId(offer.Peer.BrokerId) +
-            ", until " + offer.ExpiresAt.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture) +
+            ", until " + NoticeTime(offer.ExpiresAt) +
             (CertificateDiffers(snapshot, offer.Peer) ? ", " + CertificateDiffersHint : "") + ")"));
         return offers.Length > 4 ? names + " and " + (offers.Length - 4) + " more" : names;
     }
@@ -42,10 +42,16 @@ public sealed partial class AgentBrokerModule
     {
         PairingView[] waiting = WaitingOffers();
         if (waiting.Length == 0) return "";
-        PairingView[] incoming = waiting.Where(offer => !offer.Outbound && !offer.LocalApproved).ToArray();
-        PairingView[] outgoing = waiting.Where(offer => offer.Outbound && !offer.LocalApproved).ToArray();
+        // r5b (design H1): an offer the other broker already approved gets its own line, with its peer and deadline together, and
+        // is not counted again in the generic waiting sentences. No code prefix, so the full code is what gets compared.
+        PairingView[] remoteApproved = waiting.Where(offer => offer.RemoteApproved && !offer.LocalApproved).ToArray();
+        PairingView[] incoming = waiting.Where(offer => !offer.Outbound && !offer.LocalApproved && !offer.RemoteApproved).ToArray();
+        PairingView[] outgoing = waiting.Where(offer => offer.Outbound && !offer.LocalApproved && !offer.RemoteApproved).ToArray();
         PairingView[] approved = waiting.Where(offer => offer.LocalApproved).ToArray();
         var parts = new List<string>();
+        foreach (var offer in remoteApproved.Take(4))
+            parts.Add(BrokerRowName(offer.Peer) + " approved. Compare the full code under Awaiting approval on both PCs, then press " +
+                ApprovePairingLabel + " here before " + NoticeTime(offer.ExpiresAt) + ".");
         if (incoming.Length != 0)
             parts.Add((incoming.Length == 1 ? "Pairing request waiting from " : incoming.Length + " pairing requests waiting, from ") + OfferNames(incoming) + ".");
         if (outgoing.Length != 0) parts.Add("Your pairing request to " + OfferNames(outgoing) + " also needs approval here.");

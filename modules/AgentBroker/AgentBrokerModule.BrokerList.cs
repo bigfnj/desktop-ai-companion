@@ -44,6 +44,23 @@ public sealed partial class AgentBrokerModule
     private bool brokerListReset;
     internal const string BrokerListResetText =
         "AgentBroker restarted after this list was shown, so its ticks were cleared. Press Refresh brokers, then tick the broker again.";
+    // r5b (design H6): counts only, in memory, never written anywhere: list renders, ticks and unticks received since the last
+    // render, restarts since the last render, and when the list was last shown. A press that finds no ticked row quotes them, so
+    // a lost tick can be described if it happens again.
+    private int brokerListRenders, ticksSinceRender, unticksSinceRender, resetsSinceRender;
+    private DateTimeOffset? brokerListShownAt;
+
+    private string TickCounts()
+    {
+        string age = "list not shown since the module started";
+        if (brokerListShownAt is { } shown)
+        {
+            int minutes = (int)Math.Max(0, (McpNow() - shown).TotalMinutes);
+            age = minutes == 0 ? "list shown less than a minute ago" : minutes == 1 ? "list shown 1 minute ago" : "list shown " + minutes + " minutes ago";
+        }
+        return " (" + age + "; renders: " + brokerListRenders + "; ticks received since: " + ticksSinceRender +
+            "; unticks received since: " + unticksSinceRender + "; restarts since: " + resetsSinceRender + ")";
+    }
     private const string CopyInvitationLabel = "Copy my invitation";
     private const string PairCopiedInvitationLabel = "Pair from copied invitation";
 
@@ -179,6 +196,7 @@ public sealed partial class AgentBrokerModule
         revokeArm = null;
         invitationArm = null;
         brokerListReset = false;
+        brokerListRenders++; ticksSinceRender = 0; unticksSinceRender = 0; resetsSinceRender = 0; brokerListShownAt = McpNow();
         if (brokerCard is not null) brokerCard.EmptyHint = BrokerListUnreadable;
         BrokerSnapshot? view = shutDown || !settings.Enabled ? null : snapshot;
         List<BrokerRow> rows = view is null ? [] : BrokerRows(view, CurrentPairingNotices(), peer => PairingTokenFor(view, pairingsAnswer, peer));
@@ -196,6 +214,7 @@ public sealed partial class AgentBrokerModule
     private void SetBrokerChecked(string id, bool value)
     {
         revokeArm = null;
+        if (value) ticksSinceRender++; else unticksSinceRender++;
         if (value && renderedBrokerRows.ContainsKey(id)) tickedBrokerRows.Add(id);
         else tickedBrokerRows.Remove(id);
     }
@@ -205,6 +224,7 @@ public sealed partial class AgentBrokerModule
         // Only a list that was on screen can still show ticks the reset cleared. Latched until the next render: a tray off and
         // on is two restarts, and the second one finds the map already empty (Codex L, r5a review).
         brokerListReset = brokerListReset || renderedBrokerRows.Count != 0;
+        resetsSinceRender++;
         renderedBrokerRows = new Dictionary<string, BrokerRow>(StringComparer.Ordinal);
         tickedBrokerRows.Clear();
         revokeArm = null;
@@ -218,7 +238,7 @@ public sealed partial class AgentBrokerModule
     private BrokerRow? TickedBrokerRow(string group, out string refusal)
     {
         string[] ticked = tickedBrokerRows.Where(renderedBrokerRows.ContainsKey).ToArray();
-        refusal = ticked.Length == 0 ? (brokerListReset ? BrokerListResetText : "Tick one broker under " + group + " first.")
+        refusal = ticked.Length == 0 ? (brokerListReset ? BrokerListResetText : "Tick one broker under " + group + " first.") + TickCounts()
             : ticked.Length > 1 ? "Tick exactly one broker. " + ticked.Length + " are ticked." : "";
         if (ticked.Length != 1) return null;
         BrokerRow row = renderedBrokerRows[ticked[0]];
@@ -273,7 +293,7 @@ public sealed partial class AgentBrokerModule
         ControlResponse? response = await SendAsync(new("pair-request", Peer: row.Peer));
         pressed.ReloadPaneAfter = true;
         if (shutDown || generation != current) return BrokerActionRestarted;
-        if (IsTrustedPairingPeer(PairingIdentity(row.Peer))) return PairingDisplayText();
+        // r5b (design H2): the request's own answer, never "already paired" inferred from a saved trust.
         return response?.Success == true
             ? "Pairing requested with " + BrokerRowName(row.Peer) + ". Compare the full code under Awaiting approval on both workstations, then approve on both. The request alone does not share sessions."
             : pairingStatus.Length != 0 ? pairingStatus : "The broker could not request pairing.";
@@ -287,18 +307,22 @@ public sealed partial class AgentBrokerModule
         PairingView? offer = snapshot!.PairingOffers.FirstOrDefault(candidate => candidate.RequestId == shown.RequestId);
         if (offer is null || offer.VerificationCode != shown.VerificationCode || offer.Peer != shown.Peer)
             return "This offer changed or ended after the list was shown. Press Refresh brokers and compare the new code.";
-        if (offer.ExpiresAt <= McpNow()) return "This offer expired. Request pairing again, then compare the new code.";
+        if (offer.ExpiresAt <= McpNow()) return OfferExpiredText;
         int current = generation;
         ControlResponse? response = await SendAsync(new("pair-approve", offer.RequestId));
         pressed.ReloadPaneAfter = true;
         if (shutDown || generation != current) return BrokerActionRestarted;
-        string approved = "Approved code " + Safe(offer.VerificationCode, 35) + " for " + BrokerRowName(offer.Peer) + ". ";
-        // The workstation that approves second gets a snapshot that already lists the broker as paired; its result still
-        // states the scope it just granted (review LP-SAFE-2).
-        if (IsTrustedPairingPeer(PairingIdentity(offer.Peer))) return approved + PairingCompleteSentence + " " + PairingScope;
-        return response?.Success == true
-            ? approved + PairingScopeSentence
-            : pairingStatus.Length != 0 ? pairingStatus : "The broker could not send this approval.";
+        // r5b (design H2): the result says what this approval's own answer established, never what a saved trust suggests: a
+        // pairing the other PC never learned was revoked would make that inference claim success. A failure or a lost answer is
+        // its text alone. A saved pairing still states the scope it granted (review LP-SAFE-2).
+        string outcome = ApproveOutcomeText(response, offer);
+        if (response is not { Success: true }) return outcome;
+        // Every outcome text but "paired" names the broker itself, so the prefix names it only then (the line stays short).
+        string approved = "Approved code " + Safe(offer.VerificationCode, 35) +
+            (response.Code == PairApproveOutcome.Paired ? " for " + BrokerRowName(offer.Peer) : "") + ". ";
+        return response.Code is PairApproveOutcome.Paired or PairApproveOutcome.PairedLocal
+            ? approved + outcome + " " + PairingScope
+            : approved + outcome + " " + PairingScopeSentence;
     }
 
     // The scope consent at the decision point: in the live Pairing row while an offer waits, and in the approve result.

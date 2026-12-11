@@ -36,6 +36,10 @@ public interface IPeerFederation : IAsyncDisposable
     // Requests an offer only. Both local users must separately compare and approve its full code.
     Task RequestPairAsync(BrokerAdvertisement peer, CancellationToken token);
     Task ApprovePairAsync(Guid requestId, CancellationToken token);
+    // Lane 1211-revoke r5b (design H2): the same approval with its outcome, a PairApproveOutcome success code, or a BrokerException
+    // whose Code is the concrete failure class. A federation without outcomes approves and answers "ok", as before 2.1.0.
+    async Task<string> ApprovePairOutcomeAsync(Guid requestId, CancellationToken token)
+    { await ApprovePairAsync(requestId, token); return "ok"; }
     void RejectPair(Guid requestId);
     void RevokePeer(Guid brokerId);
     // Lane 1211-revoke: RevokePeer (offers for that broker cancelled whether or not a trust is saved) that also returns the

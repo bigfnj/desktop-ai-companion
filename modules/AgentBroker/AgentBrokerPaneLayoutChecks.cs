@@ -190,7 +190,7 @@ public sealed partial class AgentBrokerModule
             f.Arm();
             string refused = f.Press();
             check(PairingRequestCount(f.Control) == 0 && f.Module.invitationArm is null && !f.Pair.ReloadPaneAfter &&
-                refused == "That broker identity is already paired. See Paired in the Brokers list.",
+                refused == "That broker is already paired here. If the other PC no longer lists this one, tick the broker under Paired and press Revoke sharing here.",
                 "CLIPBOARD_PAIRING_PREVIEW_NO_ECHO_OWN_REFUSED_PAIRED_REFUSED: an already-paired identity clears an existing arm without sending");
         });
 

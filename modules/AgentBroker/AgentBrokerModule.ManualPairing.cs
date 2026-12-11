@@ -178,7 +178,7 @@ public sealed partial class AgentBrokerModule
         if (IsTrustedPairingPeer(PairingIdentity(peer)))
         {
             invitationArm = null;
-            return "That broker identity is already paired. See Paired in the Brokers list.";
+            return InvitationAlreadyPairedText(snapshot!, PairingIdentity(peer)!.Value, McpNow());
         }
         DateTimeOffset now = McpNow();
         if (invitationArm is not { } arm || arm.Peer != peer || arm.Generation != current || arm.BrokerId != localBrokerId ||
@@ -202,6 +202,17 @@ public sealed partial class AgentBrokerModule
         return shutDown || generation != current ? BrokerActionRestarted : result;
     }
 
+    // r5b (design H4): a one-sided pairing (the other PC no longer lists this one) is revoked here. While an offer for the same
+    // identity is current the Brokers list shows it under Awaiting approval and hides the Paired row, so the route says first how
+    // to get the Paired row back.
+    internal const string InvitationAlreadyPaired = "That broker is already paired here.";
+    internal const string InvitationOfferFirst = "Cancel the waiting offer or let it expire, then press Refresh brokers.";
+    internal const string InvitationRevokeRoute = "If the other PC no longer lists this one, tick the broker under Paired and press Revoke sharing here.";
+    private static string InvitationAlreadyPairedText(BrokerSnapshot view, PairingPeerIdentity identity, DateTimeOffset now) =>
+        view.PairingOffers.Any(offer => offer.ExpiresAt > now && PairingIdentity(offer.Peer) == identity)
+            ? InvitationAlreadyPaired + " " + InvitationOfferFirst + " " + InvitationRevokeRoute
+            : InvitationAlreadyPaired + " " + InvitationRevokeRoute;
+
     private async Task<string> PairInvitationAsync(IReadOnlyDictionary<string, string> values)
     {
         if (shutDown || !settings.Enabled || !settings.EnableLan || snapshot is null)
@@ -211,7 +222,7 @@ public sealed partial class AgentBrokerModule
         if (!TryReadInvitation(json, out PeerView? peer) || peer!.BrokerId == snapshot.BrokerId)
             return "This broker invitation is invalid.";
         ControlResponse? response = await SendAsync(new("pair-request", Peer: peer));
-        if (IsTrustedPairingPeer(PairingIdentity(peer))) return PairingDisplayText();
+        // r5b (design H2): the request's own answer, never "already paired" inferred from a saved trust.
         if (response?.Code == "pairing_in_progress") return pairingStatus;
         return response?.Success == true
             ? "Pairing requested. Compare the complete code, then approve on both workstations to share current and future discoverable sessions. The request alone does not share sessions."

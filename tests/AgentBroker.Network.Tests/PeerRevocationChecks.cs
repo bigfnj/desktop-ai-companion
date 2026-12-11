@@ -152,6 +152,8 @@ internal static class PeerRevocationChecks
         await SilentFairnessAsync(scratch, identity, check, clock);
         await SelectedStaleAsync(scratch, identity, check, clock);
         NoticeSelection(check);
+        // Lane 1211-revoke r5b: the handshake's outcome codes, retry binding and offer window, in the same lane run.
+        await PairingHandshakeChecks.RunAsync(scratch, identity, check);
     }
 
     // Design r3 (J's finding 4): only a 403 or a valid directory from the pinned broker changes what is shown. A 500 and an

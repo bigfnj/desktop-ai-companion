@@ -137,7 +137,7 @@ public sealed partial class AgentBrokerModule
             before = control.Requests.Count;
             string unticked = Invoke(card, RevokeSharingLabel);
             check(keptOnSameToken && rerendered.Count(item => item.Group == PairedGroup) == 2 && rerendered.All(item => !item.Checked) &&
-                unticked == "Tick one broker under " + PairedGroup + " first." && control.Requests.Count == before,
+                unticked.StartsWith("Tick one broker under " + PairedGroup + " first.", StringComparison.Ordinal) && control.Requests.Count == before,
                 "REVOKE_ROW_TICK_DROPPED: a render after the pairing was replaced drops the tick made on the earlier pairing's row");
             control.Respond = null;
 

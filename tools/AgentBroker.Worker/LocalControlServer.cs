@@ -97,8 +97,10 @@ public sealed class LocalControlServer : IAsyncDisposable
             case "pair-request" when request.Peer is { } peer:
                 await worker.Runtime.Federation.RequestPairAsync(new(peer.BrokerId, peer.Name, peer.Endpoint,
                     peer.CertificateSha256, DateTimeOffset.UtcNow), token); break;
+            // Lane 1211-revoke r5b (design H2): Success and the snapshot as before; the Code says what this approval established
+            // (PairApproveOutcome). A failure is the federation's BrokerException, whose Code is its concrete class.
             case "pair-approve" when request.Id != Guid.Empty:
-                await worker.Runtime.Federation.ApprovePairAsync(request.Id, token); break;
+                return new(true, await worker.Runtime.Federation.ApprovePairOutcomeAsync(request.Id, token), Snapshot());
             case "pair-reject" when request.Id != Guid.Empty:
                 worker.Runtime.Federation.RejectPair(request.Id); break;
             case ControlProtocol.PeerRevokeOperation when request.Id != Guid.Empty:

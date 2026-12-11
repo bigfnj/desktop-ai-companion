@@ -111,6 +111,23 @@ internal static class PairingControlChecks
         check(prioritized.Pairings?.Notices is { Length: 32 } shown && shown.Count(n => n.Kind == PairingNoticeView.RefusedByPeer && n.BrokerId == d.BrokerId) == 1 &&
             shown.Select(n => n.AtUtc).SequenceEqual(shown.Select(n => n.AtUtc).Order()),
             "PAIRING_CONTROL_REFUSALS_FIRST: the pairings read keeps a current refusal ahead of past revokes, at most 32, oldest first");
+
+        // Lane 1211-revoke r5b (design H2): pair-approve answers Success with the snapshot and the federation's outcome as its Code;
+        // a classified failure is the federation's BrokerException, whose Code the pipe listener answers. The outcomes themselves
+        // are decided by the real federation between two nodes (tests/AgentBroker.Network.Tests, PairingHandshakeChecks).
+        Guid approveId = Guid.NewGuid();
+        var answered = new List<ControlResponse>();
+        foreach (string outcome in new[] { PairApproveOutcome.Paired, PairApproveOutcome.PairedLocal, PairApproveOutcome.ApprovedWaiting })
+        {
+            federation.Outcome = outcome;
+            answered.Add(await Ask(new("pair-approve", approveId)));
+        }
+        federation.Outcome = null;
+        ControlResponse failed = await Ask(new("pair-approve", approveId));
+        check(answered.Select(answer => answer.Code).SequenceEqual([PairApproveOutcome.Paired, PairApproveOutcome.PairedLocal, PairApproveOutcome.ApprovedWaiting]) &&
+            answered.All(answer => answer.Success && answer.Snapshot?.BrokerId == fixture.Store.BrokerId) &&
+            failed.Code == "threw BrokerException" && federation.Approved.Count == 4 && federation.Approved.All(id => id == approveId),
+            "PAIRING_CONTROL_APPROVE_CODE: pair-approve answers Success with the snapshot and the federation's outcome as its Code, and a failure is the federation's classified BrokerException");
     }
 
     private sealed class RecordingFederation : IPeerFederation
@@ -128,6 +145,15 @@ internal static class PairingControlChecks
         public Task StartAsync(CancellationToken token) => Task.CompletedTask;
         public Task RequestPairAsync(BrokerAdvertisement peer, CancellationToken token) => throw new NotSupportedException();
         public Task ApprovePairAsync(Guid requestId, CancellationToken token) => throw new NotSupportedException();
+        // r5b: the outcome to answer, or null to fail with a classified BrokerException.
+        internal string? Outcome;
+        internal List<Guid> Approved { get; } = [];
+        public Task<string> ApprovePairOutcomeAsync(Guid requestId, CancellationToken token)
+        {
+            Approved.Add(requestId);
+            return Outcome is { } outcome ? Task.FromResult(outcome)
+                : Task.FromException<string>(new BrokerException(PairApproveOutcome.NoAnswer, "Synthetic failure."));
+        }
         public void RejectPair(Guid requestId) { }
         public void RevokePeer(Guid brokerId) { Revoked.Add(brokerId); Store!.RevokePeer(brokerId); }
         public RevokedPairing? RevokePeerForNotice(Guid brokerId, Func<PeerTrust, bool>? selected = null) =>

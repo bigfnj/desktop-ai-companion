@@ -84,6 +84,17 @@ public static class PeerRevokeNotice
     // Anything else: another status, another 2xx, an unrecognised 409.
     public const string Failed = "failed";
 }
+// Lane 1211-revoke r5b (design H2): the pair-approve answer's Code. Success answers: Paired only when this call's own exchange
+// received the other broker's same-request positive answer and this call then saved that request here; PairedLocal for every
+// other completion saved here under this request (nothing proves the other PC saved it); ApprovedWaiting while this exact
+// offer is still pending here with this PC's approval. A worker before 2.1.0 answers "ok". Failure answers (Success false)
+// keep their concrete class; NoAnswer means no response, which proves nothing about the other side.
+public static class PairApproveOutcome
+{
+    public const string Paired = "paired", PairedLocal = "paired_local", ApprovedWaiting = "approved_waiting";
+    public const string Refused = "approval_refused", IdentityChanged = "pairing_identity_changed", TlsFailed = "approval_tls_failed",
+        Cancelled = "approval_cancelled", OfferExpired = "offer_expired", NoAnswer = "approval_no_answer";
+}
 // File attachments (lane F, 1.10.5): the master switch, the paired brokers that may send files, what the quarantine holds
 // (counts only), and the README the pane reveals. Local control pipe only; never sent to a peer.
 // Lane attach-pairing (the owner's decision of 2026-12-04): pairing grants file permission and the per-broker allow list is

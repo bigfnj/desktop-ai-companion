@@ -197,7 +197,7 @@ public sealed partial class AgentBrokerModule
         {
             f.Apply(f.View with { Paired = [f.Peer with { CertificateSha256 = f.Peer.CertificateSha256.ToLowerInvariant() }] });
             f.Arm();
-            check(f.Press() == "That broker identity is already paired. See Paired in the Brokers list." &&
+            check(f.Press() == "That broker is already paired here. If the other PC no longer lists this one, tick the broker under Paired and press Revoke sharing here." &&
                 f.Module.invitationArm is null && PairingRequestCount(f.Control) == 0,
                 "CLIPBOARD_PAIRING_PREVIEW_NO_ECHO_OWN_REFUSED_PAIRED_REFUSED: certificate hex casing does not invent a different identity");
         }

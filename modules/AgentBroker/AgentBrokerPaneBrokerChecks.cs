@@ -220,7 +220,7 @@ public sealed partial class AgentBrokerModule
 
             // The workstation that approves second: the reply's snapshot already lists the broker as paired.
             Apply(empty with { PairingOffers = [offerA] });
-            control.Response = new(true, "ok", empty with { Paired = [a] });
+            control.Response = new(true, PairApproveOutcome.Paired, empty with { Paired = [a] });
             string secondApprover = PressBrokerAction(pane, ApprovePairingLabel, row => row.Group == AwaitingGroup);
             control.Response = new(true, "ok");
             check(module.snapshot!.Paired.Length == 1 && secondApprover.Contains(codeA, StringComparison.Ordinal) &&
@@ -247,7 +247,7 @@ public sealed partial class AgentBrokerModule
             before = PairingRequestCount(control);
             result = Invoke(card, ApprovePairingLabel);
             module.McpNow = () => now;
-            check(PairingRequestCount(control) == before && result.StartsWith("This offer expired.", StringComparison.Ordinal),
+            check(PairingRequestCount(control) == before && result.StartsWith("This offer expired", StringComparison.Ordinal),
                 "BROKER_APPROVE_EXPIRED_REFUSED: an expired offer is never approved from a row still on screen");
 
             // Cancel sends pair-reject for the exact ticked request.
@@ -570,7 +570,7 @@ public sealed partial class AgentBrokerModule
             card.LoadItems();
             string afterRender = Invoke(card, ApprovePairingLabel);
             check(control.Requests.Count(request => request.Operation == "pair-approve") == 1 &&
-                afterRestart == BrokerListResetText && afterRender.StartsWith("Tick one broker", StringComparison.Ordinal),
+                afterRestart.StartsWith(BrokerListResetText, StringComparison.Ordinal) && afterRender.StartsWith("Tick one broker", StringComparison.Ordinal),
                 "BROKER_RESTART_CLEARS_TICKS: restart clears ticks and rendered rows, so no approval or rejection is sent for stale state; until the next render a press says so");
         }
         finally { module.Shutdown(); Pump(() => module.pending.IsCompleted, dispatcher); }

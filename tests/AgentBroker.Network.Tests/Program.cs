@@ -268,7 +268,7 @@ async Task RunChecksAsync(string scratch)
     a.Federation.RevokePeer(b.Store.BrokerId);
     await MutualPairingChecks.RunAsync(a, b, Check, Refuses);
     await c.Federation.RequestPairAsync(b.Advertisement, default);
-    Check(b.Federation.PairingOffers.Single().ExpiresAt <= clock.GetUtcNow().AddMinutes(2), "clock-skewed initiators cannot extend the receiver's local offer deadline");
+    Check(b.Federation.PairingOffers.Single().ExpiresAt <= clock.GetUtcNow().AddMinutes(5), "clock-skewed initiators cannot extend the receiver's local offer deadline");
     Guid rejectedId = b.Federation.PairingOffers.Single().RequestId;
     b.Federation.RejectPair(rejectedId); c.Federation.RejectPair(rejectedId);
     await Refuses(() => b.Federation.ApprovePairAsync(rejectedId, default), "explicitly rejected pairing cannot become trust");
@@ -481,6 +481,9 @@ sealed class Node : IAsyncDisposable
             using (var reader = new StreamReader(context.Request.Body, Encoding.UTF8, leaveOpen: true))
                 probe.LastApproval = await reader.ReadToEndAsync();
             context.Request.Body.Position = 0;
+            // Lane 1211-revoke r5b: holds an inbound approval before the handler sees it, so a check can let the other
+            // direction complete first (simultaneous approval).
+            if (probe.BeforeApprove is { } beforeApprove) await beforeApprove();
             if (!probe.DropNextApprovalResponse) { await next(context); return; }
             probe.DropNextApprovalResponse = false;
             Stream original = context.Response.Body;
@@ -562,6 +565,7 @@ sealed class PairingProbe
     public string? LastRequest;
     public bool DropNextApprovalResponse;
     public string? LastApproval;
+    public Func<Task>? BeforeApprove;
     // Lane F: every /federation/attachments request this node served or intercepted, and an optional interception.
     public int AttachmentRequests;
     public Func<HttpContext, Task<bool>>? BeforeAttachment;

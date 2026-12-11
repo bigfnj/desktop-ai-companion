@@ -758,10 +758,13 @@ public sealed partial class AgentBrokerModule : IModule
         int current = generation;
         CancellationToken token = run.Token;
         bool pairing = ControlProtocol.IsPairingOperation(request.Operation);
+        bool approving = request.Operation == "pair-approve";
         PairingPeerIdentity? pairingPeer = pairing ? PairingSubject(request, snapshot) : null;
-        if (pairing) SetPairingStatus(request.Operation == "pair-request"
-            ? "Contacting the other broker. Pairing can take up to 25 seconds."
-            : "Sending this workstation's confirmation. Sharing requires both approvals.", false, pairingPeer);
+        // r5b (design H3): an approval's texts are bound to the exact offer it named, as the snapshot showed it at the press.
+        PairingView? approvedOffer = approving ? snapshot?.PairingOffers.FirstOrDefault(offer => offer.RequestId == request.Id) : null;
+        if (request.Operation == "pair-reject" && offerNotes.Remove(request.Id)) RefreshPairingStatus();
+        if (approving) SetOfferNote(request.Id, approvedOffer, "Sending this workstation's confirmation. Sharing requires both approvals.", false, false);
+        else if (pairing) SetPairingStatus("Contacting the other broker. Pairing can take up to 25 seconds.", false, pairingPeer);
         long requestedObservation = NextObservation();
         try
         {
@@ -771,18 +774,21 @@ public sealed partial class AgentBrokerModule : IModule
                 ApplyStatus(new(true, ownsWorker, "updated", response.Snapshot), requestedObservation);
             else if (!pairing && (!response.Success || request.Operation == "status"))
                 ReportControlFailure(request, "The worker did not return its status.", requestedObservation);
-            if (pairing) ReportPairingResult(request, response, pairingPeer);
+            if (pairing) ReportPairingResult(request, response, pairingPeer, approvedOffer);
             return response;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        // The module never heard from its own worker. For an approval that claims nothing (design H3), bound to its offer.
         catch (OperationCanceledException)
         { if (!shutDown && generation == current) {
-            if (pairing) SetPairingStatus(PairingFailureText("pairing_outcome_unknown"), true, pairingPeer);
+            if (approving) ReportApproveResult(request.Id, null, approvedOffer);
+            else if (pairing) SetPairingStatus(PairingFailureText("pairing_outcome_unknown"), true, pairingPeer);
             else ReportControlFailure(request, "The status request timed out.", requestedObservation);
         } }
         catch (Exception)
         { if (!shutDown && generation == current) {
-            if (pairing) SetPairingStatus(PairingFailureText("pairing_control_unavailable"), true, pairingPeer);
+            if (approving) ReportApproveResult(request.Id, null, approvedOffer);
+            else if (pairing) SetPairingStatus(PairingFailureText("pairing_control_unavailable"), true, pairingPeer);
             else ReportControlFailure(request, "The status connection is unavailable.", requestedObservation);
         } }
         return null;

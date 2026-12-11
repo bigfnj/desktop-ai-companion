@@ -91,24 +91,104 @@ public sealed partial class AgentBrokerModule
     private void ResetPairingStatus()
     {
         pairingStatus = ""; pairingFailed = false; pairingActivity = ""; pairingActivityPeer = null;
-        unscopedPairingFailure = null; pairingFailures.Clear();
+        unscopedPairingFailure = null; pairingFailures.Clear(); offerNotes.Clear();
     }
 
+    // r5b (design H2): a saved trust never suppresses a pairing result any more. A pairing the other side never learned was
+    // revoked would make every such inference claim success, so each text stays until its own request's outcome replaces it.
     private void ReconcilePairingStatus()
     {
-        foreach (var peer in pairingFailures.Keys.Where(peer => IsTrustedPairingPeer(peer)).ToArray())
-            pairingFailures.Remove(peer);
-        if (IsTrustedPairingPeer(pairingActivityPeer)) { pairingActivity = ""; pairingActivityPeer = null; }
+        ReconcileOfferNotes();
         RefreshPairingStatus();
     }
 
     private void RefreshPairingStatus()
     {
-        pairingFailed = pairingFailures.Count != 0 || unscopedPairingFailure is not null;
-        IEnumerable<string> errors = pairingFailures.Values;
+        pairingFailed = pairingFailures.Count != 0 || unscopedPairingFailure is not null || offerNotes.Values.Any(note => note.Failed);
+        IEnumerable<string> errors = offerNotes.Values.OrderBy(note => note.ExpiresAt ?? DateTimeOffset.MaxValue).ThenBy(note => note.RequestId)
+            .Select(note => note.Text).Concat(pairingFailures.Values);
         if (unscopedPairingFailure is not null) errors = errors.Append(unscopedPairingFailure);
         pairingStatus = string.Join(" ", (pairingActivity.Length == 0 ? errors : errors.Prepend(pairingActivity)).Distinct(StringComparer.Ordinal));
         NotifyInfoChanged();
+    }
+
+    // r5b (design H3): what the last approval said about one offer, bound to that offer's request ID (and its peer and deadline
+    // as the snapshot showed them when it was pressed, unknown when it was not listed). Expires: a retry or no-answer note that
+    // becomes the expiry guidance once its deadline passes.
+    private sealed record OfferNote(Guid RequestId, PairingPeerIdentity? Peer, DateTimeOffset? ExpiresAt, string Text, bool Failed, bool Expires);
+    private readonly Dictionary<Guid, OfferNote> offerNotes = [];
+
+    private void SetOfferNote(Guid requestId, PairingView? offer, string text, bool failed, bool expires)
+    {
+        offerNotes[requestId] = new(requestId, PairingIdentity(offer?.Peer), offer?.ExpiresAt, text, failed, expires);
+        RefreshPairingStatus();
+    }
+
+    // Each note is dropped once its offer is replaced (another offer for the same identity is listed), completes or is cancelled
+    // (it left the list before its deadline). Past the deadline a retry note becomes the expiry guidance and stays until replaced.
+    private void ReconcileOfferNotes()
+    {
+        if (snapshot is not { } view) return;
+        DateTimeOffset now = McpNow();
+        foreach (var note in offerNotes.Values.ToArray())
+        {
+            bool listed = view.PairingOffers.Any(offer => offer.RequestId == note.RequestId);
+            if (note.Peer is { } peer && view.PairingOffers.Any(offer => offer.RequestId != note.RequestId && PairingIdentity(offer.Peer) == peer))
+                offerNotes.Remove(note.RequestId);
+            else if (note.ExpiresAt is { } deadline && now >= deadline)
+            { if (note.Expires) offerNotes[note.RequestId] = note with { Text = OfferExpiredText, Failed = true, Expires = false }; }
+            else if (note.ExpiresAt is not null && !listed) offerNotes.Remove(note.RequestId);
+        }
+    }
+
+    internal const string OfferExpiredText = "This offer expired here before pairing was confirmed. Check Paired on both PCs.";
+    internal const string LocalNoAnswerText = "This PC's broker did not answer. Press Refresh brokers to see whether the approval was sent.";
+
+    private static string OfferPeerName(PairingView? offer) => offer is null ? "the other PC" : BrokerRowName(offer.Peer);
+    private static string OfferDeadline(PairingView? offer) => offer is null ? "it expires" : NoticeTime(offer.ExpiresAt);
+
+    // r5b (design H2 and H3): the text for one pair-approve answer. Only "paired" says sharing has started; a lost local answer
+    // claims nothing.
+    internal static string ApproveOutcomeText(ControlResponse? response, PairingView? offer)
+    {
+        string who = OfferPeerName(offer);
+        if (response is null) return LocalNoAnswerText;
+        if (response.Success)
+            return response.Code switch
+            {
+                PairApproveOutcome.Paired => PairingCompleteSentence,
+                PairApproveOutcome.PairedLocal => "Both approvals were received. Pairing saved on this PC; check that " + who + " lists it too.",
+                PairApproveOutcome.ApprovedWaiting => "Approved here. Waiting for " + who + " to approve before " + OfferDeadline(offer) + ".",
+                _ => "Approval sent. If " + who + " also approved, the pairing appears under Paired; check both PCs."
+            };
+        return response.Code switch
+        {
+            PairApproveOutcome.NoAnswer => who + " did not answer. If the offer is still under Awaiting approval, press " + ApprovePairingLabel +
+                " again before " + OfferDeadline(offer) + "; a retry can complete it if " + who + " still holds it.",
+            PairApproveOutcome.OfferExpired => OfferExpiredText,
+            PairApproveOutcome.Refused => who + " refused this approval. Compare the pending code on both PCs; the offer may have ended there.",
+            PairApproveOutcome.IdentityChanged => "The identity of " + who + " differs from this offer's, so nothing was saved here. Copy a current invitation and compare the complete code again.",
+            PairApproveOutcome.TlsFailed => "The secure connection to " + who + " failed, so the approval was not sent. Copy a current invitation and verify the complete code. Never bypass the certificate check.",
+            PairApproveOutcome.Cancelled => "This PC's broker stopped before " + who + " answered. Press Refresh brokers to see whether the approval was sent.",
+            _ => PairingFailureText(response.Code ?? "")
+        };
+    }
+
+    // The result of one pair-approve, from the pane or the tray, bound to its offer. A pending approval needs no note: the live
+    // Pairing row already says it is approved here and waiting.
+    private void ReportApproveResult(Guid requestId, ControlResponse? response, PairingView? offer)
+    {
+        string code = response?.Code ?? "";
+        if (response is { Success: true } && code == PairApproveOutcome.ApprovedWaiting) { offerNotes.Remove(requestId); RefreshPairingStatus(); return; }
+        bool saved = response is { Success: true } && code is PairApproveOutcome.Paired or PairApproveOutcome.PairedLocal;
+        // A saved pairing is that identity's request outcome, so it replaces the identity's earlier request text.
+        if (saved && PairingIdentity(offer?.Peer) is { } identity)
+        {
+            pairingFailures.Remove(identity);
+            if (pairingActivityPeer == identity) { pairingActivity = ""; pairingActivityPeer = null; }
+        }
+        SetOfferNote(requestId, offer, ApproveOutcomeText(response, offer), failed: response is not { Success: true },
+            expires: response is null || code is PairApproveOutcome.NoAnswer or PairApproveOutcome.Cancelled);
     }
 
     // The passive waiting-mail suffix precedes pairing errors and dropped notices. Incoming offers appear in Pairing and
@@ -140,12 +220,7 @@ public sealed partial class AgentBrokerModule
 
     private void SetPairingStatus(string value, bool failed, PairingPeerIdentity? peer = null, bool clearFailure = false)
     {
-        if (IsTrustedPairingPeer(peer))
-        {
-            pairingFailures.Remove(peer!.Value);
-            if (pairingActivityPeer == peer) { pairingActivity = ""; pairingActivityPeer = null; }
-        }
-        else if (failed)
+        if (failed)
         {
             if (peer is { } identity) pairingFailures[identity] = value;
             else unscopedPairingFailure = value;
@@ -162,22 +237,18 @@ public sealed partial class AgentBrokerModule
         RefreshPairingStatus();
     }
 
-    private void ReportPairingResult(ControlRequest request, ControlResponse response, PairingPeerIdentity? peer)
+    // r5b (design H2): the request's own answer, never inferred from a saved trust; an approval's answer is bound to its offer.
+    private void ReportPairingResult(ControlRequest request, ControlResponse response, PairingPeerIdentity? peer, PairingView? offer)
     {
-        // The current persisted trust record outranks a late command result. A failed
-        // exchange can arrive after the peer's approved callback already finalized trust.
-        if (IsTrustedPairingPeer(peer)) { ReconcilePairingStatus(); return; }
+        if (request.Operation == "pair-approve") { ReportApproveResult(request.Id, response, offer); return; }
         if (!response.Success)
         {
             SetPairingStatus(PairingFailureText(response.Code), response.Code != "pairing_in_progress", peer,
                 clearFailure: response.Code == "pairing_in_progress");
             return;
         }
-        SetPairingStatus(request.Operation == "pair-request"
-            ? "Pairing requested. Compare the complete code on both workstations, then approve on both. The request alone does not share sessions."
-            : snapshot?.PairingOffers.Any(offer => offer.RequestId == request.Id) == true
-                ? "This workstation sent its confirmation. Both workstations must approve the same complete code; check pending or paired brokers for current state."
-                : "Confirmation received. Check Paired in the Brokers list for the completed connection.", false, peer, clearFailure: true);
+        SetPairingStatus("Pairing requested. Compare the complete code on both workstations, then approve on both. The request alone does not share sessions.",
+            false, peer, clearFailure: true);
     }
 
     private static string PairingFailureText(string code) => code switch
