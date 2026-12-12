@@ -336,6 +336,7 @@
         Pkg                                       = @{ Skip = $true; Prefix = $true; Reason = 'GeneratePathProperty: always a NuGet package folder, never this repository' }
         _DesktopAICompanionProductInfoFile        = @{ Skip = $true; Reason = 'a file the host project generates under obj from ProductVersion.props' }
         _DesktopAICompanionCoreTestProductInfoFile = @{ Skip = $true; Reason = 'a file CoreTests generates under obj from ProductVersion.props' }
+        _AgentBrokerVersionFile                   = @{ Skip = $true; Reason = 'a file packaging/AgentBrokerReleaseProvenance.props generates under obj ($(IntermediateOutputPath)AgentBrokerVersion.g.cs) from packaging/AgentBrokerVersion.props' }
     }
 
     # Run-step tokens besides {RepoRoot}: the build output the gate's later sections read.
