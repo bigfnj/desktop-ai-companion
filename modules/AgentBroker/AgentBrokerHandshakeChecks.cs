@@ -45,19 +45,23 @@ public sealed partial class AgentBrokerModule
             string xLine = BrokerRowName(x) + " approved. Compare the full code under Awaiting approval on both PCs, then press " +
                 ApprovePairingLabel + " here before " + NoticeTime(offerX.ExpiresAt) + ".";
             IReadOnlyList<ListItem> rows = card.LoadItems();
-            // r5d (Codex L, finding 4): six offers the other brokers approved; every one is named with its deadline, none dropped.
-            PeerView[] six = Enumerable.Range(0, 6).Select(i => new PeerView(Guid.NewGuid(), "Remote" + i, "https://192.0.2." + (60 + i) + ":7433/",
-                new string((char)('A' + i), 64))).ToArray();
-            Apply(empty with { PairingOffers = six.Select((peer, i) => new PairingView(Guid.NewGuid(), peer, codeY, now.AddMinutes(1 + i), false, RemoteApproved: true)).ToArray() });
-            string sixText = module.PendingOfferText();
-            bool allSix = six.Select((peer, i) => peer.Name + " (" + ShortBrokerId(peer.BrokerId)).All(name => sixText.Contains(name, StringComparison.Ordinal)) &&
-                six.Select((peer, i) => NoticeTime(now.AddMinutes(1 + i))).All(time => sixText.Contains(time, StringComparison.Ordinal));
-            check(allSix && offers.Contains(xLine, StringComparison.Ordinal) && !offers.Contains(BrokerRowName(y) + " approved", StringComparison.Ordinal) &&
+            // r5d (Codex L, finding 4) and r5e (Codex L's review of 449c64c2, finding 7, with that review's nine offers 25 seconds
+            // apart): every offer the other brokers approved is named beside its own deadline, none counted instead.
+            PeerView[] nine = Enumerable.Range(1, 9).Select(i => new PeerView(Guid.NewGuid(), "Desk" + i.ToString("00", System.Globalization.CultureInfo.InvariantCulture),
+                "https://192.0.2." + (70 + i) + ":7433/", cert('A'))).ToArray();
+            DateTimeOffset Due(int i) => now.AddSeconds((i + 1) * 25);
+            Apply(empty with { PairingOffers = nine.Select((peer, i) => new PairingView(Guid.NewGuid(), peer, codeY, Due(i), false, RemoteApproved: true)).ToArray() });
+            string nineText = module.PendingOfferText();
+            bool allNine = nine.Select((peer, i) => i < 4
+                    ? BrokerRowName(peer) + " approved. Compare the full code under Awaiting approval on both PCs, then press " + ApprovePairingLabel + " here before " + NoticeTime(Due(i)) + "."
+                    : peer.Name + " (" + ShortBrokerId(peer.BrokerId) + ", until " + NoticeTime(Due(i)) + ")")
+                .All(part => nineText.Contains(part, StringComparison.Ordinal)) && !nineText.Contains(" more", StringComparison.Ordinal);
+            check(allNine && offers.Contains(xLine, StringComparison.Ordinal) && !offers.Contains(BrokerRowName(y) + " approved", StringComparison.Ordinal) &&
                 offers.Contains("Pairing request waiting from Yankee (", StringComparison.Ordinal) &&
                 !offers.Contains("Xray (" + ShortBrokerId(x.BrokerId) + ", until", StringComparison.Ordinal) &&
                 !offers.Contains(codeX, StringComparison.Ordinal) &&
                 rows.Single(row => row.Id.Contains(offerX.RequestId.ToString("N"), StringComparison.Ordinal)).Detail == codeX,
-                "PAIRING_REMOTE_APPROVAL_SHOWN: the offer the other broker approved gets its own line with its peer and local deadline, no code prefix, and is not counted again; the other offer stays in the generic sentence; a fifth and sixth are named too: " + offers + " / " + sixText);
+                "PAIRING_REMOTE_APPROVAL_SHOWN: the offer the other broker approved gets its own line with its peer and local deadline, no code prefix, and is not counted again; the other offer stays in the generic sentence; the fifth to ninth are each named with their deadline too: " + offers + " / " + nineText);
 
             // H2: each approve result says what its own answer established. A snapshot that lists the broker as paired (a stale
             // trust the other side may never have learned was revoked) never earns "sharing has started".
@@ -117,8 +121,9 @@ public sealed partial class AgentBrokerModule
             bool droppedOnCancel = keptOnFailedCancel && control.Requests.Count(request => request.Operation == "pair-reject") == rejectsBefore + 2 &&
                 !Status().Contains("did not answer", StringComparison.Ordinal);
 
-            // H3: expiry. A press on a row whose offer expired, the worker's offer_expired, and a retry text whose offer passed its
-            // deadline all give the expiry guidance.
+            // H3: expiry. The worker's offer_expired gives the expiry guidance. r5e (Codex L's review of 449c64c2, findings 3 and 4): a
+            // press on a row whose shown deadline passed (checked in PAIRING_DEADLINE_PASSED_ROW below) and a retry text whose offer
+            // is first seen gone after its deadline claim no cause and nothing about what was saved.
             Apply(empty with { PairingOffers = [offerY] });
             foreach (var item in card.LoadItems()) card.SetChecked(item.Id, true);
             module.McpNow = () => offerY.ExpiresAt;
@@ -133,8 +138,8 @@ public sealed partial class AgentBrokerModule
             Apply(empty);
             string afterDeadline = Status();
             // The expiry text stays with its offer, past its deadline, until a new offer for that broker replaces it.
-            bool OldOfferText() => Status().Contains(OfferEndedText, StringComparison.Ordinal) || Status().Contains(OfferExpiredText, StringComparison.Ordinal) ||
-                Status().Contains("did not answer", StringComparison.Ordinal);
+            bool OldOfferText() => Status().Contains(OfferGoneText, StringComparison.Ordinal) || Status().Contains(OfferEndedText, StringComparison.Ordinal) ||
+                Status().Contains(OfferExpiredText, StringComparison.Ordinal) || Status().Contains("did not answer", StringComparison.Ordinal);
             Apply(empty);
             bool expiredKept = OldOfferText();
             Apply(empty with { PairingOffers = [offerY with { RequestId = Guid.NewGuid(), ExpiresAt = offerY.ExpiresAt.AddMinutes(5) }] });
@@ -144,10 +149,10 @@ public sealed partial class AgentBrokerModule
                 "PAIRING_RETRY_TEXT_BOUND_TO_OFFER: the retry text names its offer's peer and deadline and is dropped once that offer is replaced, completes or is cancelled, never by another broker's offer; the expiry text goes when a new offer replaces it");
             Apply(empty with { PairingOffers = [offerY] });
             string endedAnswer = Approve(offerY, new(false, PairApproveOutcome.OfferEnded));
-            check(rowRefused && expiredRow == OfferExpiredText && expiredAnswer == OfferExpiredText && endedAnswer == OfferEndedText &&
-                afterDeadline.Contains(OfferEndedText, StringComparison.Ordinal) && !afterDeadline.Contains(OfferExpiredText, StringComparison.Ordinal) &&
-                !afterDeadline.Contains("did not answer", StringComparison.Ordinal),
-                "PAIRING_OFFER_EXPIRED_GUIDANCE: an expired row and the worker's offer_expired say the offer expired here; offer_ended, and a retry text whose offer is first seen gone after its deadline, say only that it ended (r5d)");
+            check(expiredAnswer == OfferExpiredText && endedAnswer == OfferEndedText &&
+                afterDeadline.Contains(OfferGoneText, StringComparison.Ordinal) && !afterDeadline.Contains(OfferExpiredText, StringComparison.Ordinal) &&
+                !afterDeadline.Contains("saved nothing", StringComparison.Ordinal) && !afterDeadline.Contains("did not answer", StringComparison.Ordinal),
+                "PAIRING_OFFER_EXPIRED_GUIDANCE: the worker's offer_expired says the offer expired here and its offer_ended that this approval saved nothing; a retry text whose offer is first seen gone after its deadline says only that it is no longer waiting (r5e): " + afterDeadline);
 
             // r5d (Codex L, finding 1): this PC's save failure and the other broker's are their own texts, each to retry, never
             // a missing answer or a claim that sharing started.
@@ -172,6 +177,10 @@ public sealed partial class AgentBrokerModule
             bool keptWhileSaved = Status().Contains(PairingCompleteSentence, StringComparison.Ordinal);
             Apply(empty);
             bool goneAfterRevoke = !Status().Contains(PairingCompleteSentence, StringComparison.Ordinal);
+            // r5e: the display alone would hide it while unlisted; retired, it stays gone when that identity is listed as paired
+            // again (a later pairing, and no pairings read to tell the two apart).
+            Apply(empty with { Paired = [x] });
+            goneAfterRevoke &= !Status().Contains(PairingCompleteSentence, StringComparison.Ordinal);
             module.McpNow = () => now;
             control.Respond = null; control.Response = new(false, PairApproveOutcome.NoAnswer);
             module.SendAsync(new("pair-approve", Guid.NewGuid())).GetAwaiter().GetResult();
@@ -181,6 +190,178 @@ public sealed partial class AgentBrokerModule
             check(keptWhileSaved && goneAfterRevoke && staleShown && staleGone,
                 "PAIRING_TEXT_RETIRED: a text that the pairing was saved goes once the snapshot no longer lists that pairing, whatever the deadline, and a text about an offer never listed goes at the next snapshot (" +
                 keptWhileSaved + " " + goneAfterRevoke + " " + staleShown + " " + staleGone + ")");
+
+            // r5e (Codex L's review of 449c64c2): that review's pane schedules (runs\codexl-pane-449c64c2\probe2-input.patch), with
+            // each saved pairing's pair id in the pairings read where the worker now reports it beside the token.
+            {
+                var near = offerX with { RequestId = Guid.NewGuid(), ExpiresAt = now.AddSeconds(1), RemoteApproved = false };
+                var waitingNear = empty with { PairingOffers = [near] };
+                var saved = empty with { Paired = [x] };
+                void Reset()
+                {
+                    module.McpNow = () => now;
+                    control.Pending = null; control.Respond = null; control.Response = new(true, "ok");
+                    module.ResetPairingStatus();
+                    module.ApplyStatus(new(true, false, "standby", empty), module.NextObservation(), null, null);
+                }
+                void SavedPoll(Guid token, Guid pairId) => module.ApplyStatus(new(true, false, "standby", saved), module.NextObservation(), null,
+                    new(true, "ok", Pairings: new(saved.BrokerId, [new(x, token, pairId)], [])));
+                bool HasCompletion(string text) => text.Contains(PairingCompleteSentence, StringComparison.Ordinal);
+                string Revoke()
+                {
+                    control.Respond = null;
+                    control.Response = new(true, PeerRevokeNotice.PeerRevokedPrefix + PeerRevokeNotice.Notified, empty);
+                    string arm = PressBrokerAction(pane, RevokeSharingLabel, row => row.Group == PairedGroup);
+                    return arm + " / " + Invoke(card, RevokeSharingLabel);
+                }
+
+                // Finding 2: a tray approval's answer arrives after a newer poll saw the pairing and a confirmed revoke removed it.
+                // Then a poll that started while an approval was in flight arrives after its answer, having read before the save.
+                Reset();
+                Apply(waitingNear);
+                var delayed = new TaskCompletionSource<ControlResponse>();
+                control.Pending = delayed;
+                var approval = module.SendAsync(new("pair-approve", near.RequestId));
+                control.Pending = null;
+                bool inFlight = !approval.IsCompleted;
+                module.McpNow = () => near.ExpiresAt.AddSeconds(1);
+                SavedPoll(Guid.NewGuid(), near.RequestId);
+                string revoked = Revoke();
+                delayed.SetResult(new(true, PairApproveOutcome.Paired, saved));
+                Pump(() => approval.IsCompleted, dispatcher);
+                string afterLate = Status();
+                bool lateHidden = inFlight && revoked.Contains(RevokedHere, StringComparison.Ordinal) && module.snapshot!.Paired.Length == 0 && !HasCompletion(afterLate);
+                Reset();
+                var held = offerX with { RequestId = Guid.NewGuid(), RemoteApproved = false };
+                Apply(empty with { PairingOffers = [held] });
+                var delayed2 = new TaskCompletionSource<ControlResponse>();
+                control.Pending = delayed2;
+                var approval2 = module.SendAsync(new("pair-approve", held.RequestId));
+                control.Pending = null;
+                long during = module.NextObservation();
+                delayed2.SetResult(new(true, PairApproveOutcome.Paired, saved));
+                Pump(() => approval2.IsCompleted, dispatcher);
+                bool shownAtAnswer = HasCompletion(Status());
+                module.ApplyStatus(new(true, false, "standby", empty with { PairingOffers = [held] }), during, null, null);
+                bool hiddenBeforeSave = !HasCompletion(Status());
+                Apply(saved);
+                bool shownWhenListed = HasCompletion(Status());
+                check(lateHidden && shownAtAnswer && hiddenBeforeSave && shownWhenListed,
+                    "PAIRING_DELAYED_ANSWER_ORDERED: an approval answer older than the status on screen never claims a pairing that status does not list, and a status read before the save neither shows the note nor retires it, so the next status that lists the pairing shows it (" +
+                    lateHidden + " " + shownAtAnswer + " " + hiddenBeforeSave + " " + shownWhenListed + "; right after the late answer: " + afterLate + ")");
+
+                // Finding 3: this PC's answer was lost after the worker saved the offer; the first poll after the deadline reports the
+                // pairing saved under exactly this request. With no pair id reported nothing claims a save (the offer's own wording
+                // after its deadline is PAIRING_OFFER_EXPIRED_GUIDANCE's).
+                Reset();
+                Apply(waitingNear);
+                Guid workerSaved = Guid.Empty;
+                control.Respond = request =>
+                {
+                    if (request.Operation != "pair-approve") return new(true, "ok");
+                    workerSaved = request.Id;
+                    throw new IOException("synthetic lost response after saving");
+                };
+                string lost = PressBrokerAction(pane, ApprovePairingLabel, row => row.Group == AwaitingGroup);
+                control.Respond = null;
+                module.McpNow = () => near.ExpiresAt.AddSeconds(1);
+                SavedPoll(Guid.NewGuid(), workerSaved);
+                string observed = Status();
+                Reset();
+                Apply(waitingNear);
+                control.Respond = request => request.Operation == "pair-approve" ? throw new IOException("synthetic lost response") : new(true, "ok");
+                PressBrokerAction(pane, ApprovePairingLabel, row => row.Group == AwaitingGroup);
+                control.Respond = null;
+                module.McpNow = () => near.ExpiresAt.AddSeconds(1);
+                SavedPoll(Guid.NewGuid(), Guid.Empty);
+                string unproven = Status();
+                check(lost == LocalNoAnswerText && workerSaved == near.RequestId &&
+                    observed.Contains(SavedObservedText(x), StringComparison.Ordinal) && !observed.Contains("saved nothing", StringComparison.Ordinal) &&
+                    !observed.Contains(LocalNoAnswerText, StringComparison.Ordinal) &&
+                    unproven.Contains("This offer is no longer waiting here", StringComparison.Ordinal) && !unproven.Contains(SavedObservedText(x), StringComparison.Ordinal),
+                    "PAIRING_SAVED_OFFER_OBSERVED: once the pairings read reports this exact request saved here the uncertain text gives way to what that shows, and a read without a pair id claims no save: " +
+                    observed + " / " + unproven);
+
+                // Finding 4: another control client completed or cancelled the offer before its deadline while this pane kept its
+                // list; a press on the old row after the shown deadline sends nothing and claims no cause.
+                var rowTexts = new List<string>();
+                bool rowsQuiet = true;
+                foreach (string elsewhere in new[] { "pair-approve", "pair-reject" })
+                {
+                    Reset();
+                    Apply(waitingNear);
+                    IReadOnlyList<ListItem> stale = card.LoadItems();
+                    card.SetChecked(stale.Single().Id, true);
+                    var otherClient = new PaneControl { Response = elsewhere == "pair-approve" ? new(true, PairApproveOutcome.Paired, saved) : new(true, "ok", empty) };
+                    ControlResponse other = otherClient.SendAsync("unused synthetic path", new(elsewhere, near.RequestId), CancellationToken.None).GetAwaiter().GetResult();
+                    module.McpNow = () => near.ExpiresAt.AddSeconds(1);
+                    int before = PairingRequestCount(control);
+                    rowTexts.Add(Invoke(card, ApprovePairingLabel));
+                    rowsQuiet &= other.Success && PairingRequestCount(control) == before;
+                }
+                check(rowRefused && expiredRow == OfferDeadlinePassedText && rowsQuiet && rowTexts.All(text => text == OfferDeadlinePassedText),
+                    "PAIRING_DEADLINE_PASSED_ROW: a press on a row whose shown deadline passed sends nothing and says only that, also when another client completed or cancelled the offer; only the worker's answer says it expired (" +
+                    expiredRow + " / " + string.Join(" / ", rowTexts) + ")");
+
+                // Finding 5: the same broker and certificate paired again under another request between two polls. A pairings read
+                // made after the note that reports another pair id retires it; a read made before the note (which an action's status
+                // keeps) does not; with no pair id reported, the note stays bound to the listed identity.
+                Reset();
+                SavedPoll(Guid.NewGuid(), Guid.NewGuid());
+                var again = near with { RequestId = Guid.NewGuid(), ExpiresAt = now.AddMinutes(4) };
+                Apply(saved with { PairingOffers = [again] });
+                Approve(again, new(true, PairApproveOutcome.Paired, saved));
+                Apply(saved);
+                bool keptOverOlderRead = HasCompletion(Status());
+                Guid ownToken = Guid.NewGuid();
+                SavedPoll(ownToken, again.RequestId);
+                bool keptOnOwnId = HasCompletion(Status());
+                SavedPoll(Guid.NewGuid(), Guid.NewGuid());
+                bool retiredOnOtherId = !HasCompletion(Status());
+                Reset();
+                Apply(waitingNear);
+                Approve(near, new(true, PairApproveOutcome.Paired, saved));
+                SavedPoll(Guid.NewGuid(), Guid.Empty);
+                bool keptWithoutPairId = HasCompletion(Status());
+                check(keptOverOlderRead && keptOnOwnId && retiredOnOtherId && keptWithoutPairId,
+                    "PAIRING_NEW_PAIR_ID_RETIRES: a saved note goes when a pairings read made after it reports another pair id for that broker and certificate, never on a read made before it, and stays with the listed identity when no pair id is reported (" +
+                    keptOverOlderRead + " " + keptOnOwnId + " " + retiredOnOtherId + " " + keptWithoutPairId + ")");
+
+                // Finding 6: a no-answer text, a failed cancel that keeps it, then a cancel that succeeds with its answer arriving just
+                // after the offer's deadline.
+                Reset();
+                Apply(waitingNear);
+                string retry = Approve(near, new(false, PairApproveOutcome.NoAnswer));
+                control.Respond = null; control.Response = new(false, "control_request_failed");
+                string failedCancel = PressBrokerAction(pane, CancelPairingLabel, row => row.Group == AwaitingGroup);
+                bool keptOnFailure = Status().Contains(retry, StringComparison.Ordinal);
+                control.Respond = _ => { module.McpNow = () => near.ExpiresAt.AddSeconds(1); return new(true, "ok", empty); };
+                string cancelled = PressBrokerAction(pane, CancelPairingLabel, row => row.Group == AwaitingGroup);
+                control.Respond = null;
+                string afterCancel = Status();
+                check(retry.Contains("did not answer", StringComparison.Ordinal) && failedCancel.Contains("could not cancel", StringComparison.Ordinal) && keptOnFailure &&
+                    cancelled.Contains("Pairing request cancelled", StringComparison.Ordinal) && !afterCancel.Contains(retry, StringComparison.Ordinal) &&
+                    !afterCancel.Contains(OfferGoneText, StringComparison.Ordinal) && !afterCancel.Contains("saved nothing", StringComparison.Ordinal),
+                    "PAIRING_CANCEL_CLEARS_NOTE: a cancel that succeeded removes its offer's text, also when its answer arrives after the deadline, and a failed cancel keeps it: " +
+                    failedCancel + " / " + cancelled + " / " + afterCancel);
+
+                // Findings 1 and 8: this PC's or the other broker's state that could not be read after a failed save, and a pairing
+                // record that cannot issue another pairing, each have their own text: no retry advice and no new invitation.
+                Reset();
+                string Outcome(string code) { Apply(empty with { PairingOffers = [offerY] }); return Approve(offerY, new(false, code)); }
+                string who = BrokerRowName(y);
+                string localUnknown = Outcome(PairApproveOutcome.LocalStateUnknown), peerUnknown = Outcome(PairApproveOutcome.PeerStateUnknown);
+                string localFull = Outcome(PairApproveOutcome.WitnessExhausted), peerFull = Outcome(PairApproveOutcome.PeerWitnessExhausted);
+                check(localUnknown == "This PC's broker could not read its own saved state after both approvals, so it cannot tell whether the pairing was saved here; " +
+                        who + " may already have saved it. Restart AgentBroker, then check Brokers on both PCs." &&
+                    peerUnknown == who + " received both approvals but could not read its own saved state, so it cannot tell whether it saved the pairing. Nothing was saved on this PC. Restart AgentBroker on " +
+                        who + ", then check Brokers on both PCs." &&
+                    localFull == "This PC's pairing record cannot issue another pairing, so nothing was saved here; " + who + " may have saved it. A new invitation cannot change this. Check Brokers on both PCs." &&
+                    peerFull == "The pairing record on " + who + " cannot issue another pairing, so it saved nothing, and nothing was saved here. A new invitation cannot change this. Check Brokers on both PCs.",
+                    "PAIRING_STORAGE_GUIDANCE: a state that could not be read after a failed save, here or there, and a pairing record that cannot issue another pairing, here or there, each say which PC and what is known, and send the owner to both PCs, never to a new invitation: " +
+                    localUnknown + " / " + peerUnknown + " / " + localFull + " / " + peerFull);
+                Reset();
+            }
 
             // H4: the invitation refusal for an identity paired here names the route to revoke here, and first how to get the
             // Paired row back while an offer for the same identity is current (and hides it).

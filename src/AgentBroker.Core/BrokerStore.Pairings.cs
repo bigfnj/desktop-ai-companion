@@ -90,14 +90,16 @@ public sealed partial class BrokerStore
         lock (gate) return CapturePeerAuthorization(peer) is { } authorization ? PairingToken(authorization) : null;
     }
 
-    // Every saved trust with its token, read under one store lock, for the local control pipe's pairings read.
-    public IReadOnlyList<(PeerTrust Peer, Guid Token)> PairingTokens()
+    // Every saved trust with its token, read under one store lock, for the local control pipe's pairings read. r5e (Codex L's
+    // review of 449c64c2): with its agreed pair id too (null when none is provable), read under the same lock, so the pane can
+    // tell which request a saved pairing completed; the token is a generation stamp and names no request.
+    public IReadOnlyList<(PeerTrust Peer, Guid Token, Guid? PairingId)> PairingTokens()
     {
         lock (gate)
         {
             EnsureOpen();
             return state.Peers.Select(peer => (Peer: peer, Token: PairingToken(peer)))
-                .Where(row => row.Token is not null).Select(row => (row.Peer, row.Token!.Value)).ToArray();
+                .Where(row => row.Token is not null).Select(row => (row.Peer, row.Token!.Value, PairingIdOf(row.Peer))).ToArray();
         }
     }
 

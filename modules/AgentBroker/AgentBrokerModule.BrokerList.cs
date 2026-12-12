@@ -279,7 +279,7 @@ public sealed partial class AgentBrokerModule
         {
             ControlResponse? pairings = await SendAsync(new(ControlProtocol.PairingsOperation));
             if (!shutDown && generation == current && lastAppliedObservation == own)
-                pairingsAnswer = pairings is { Success: true } ? pairings : null;
+                { pairingsAnswer = pairings is { Success: true } ? pairings : null; pairingsObservation = own; }
         }
         pressed.ReloadPaneAfter = true;
         return response is { Success: true, Snapshot: not null } ? "Broker list refreshed." : "The broker is unavailable. Try again after it reconnects.";
@@ -309,7 +309,9 @@ public sealed partial class AgentBrokerModule
         PairingView? offer = snapshot!.PairingOffers.FirstOrDefault(candidate => candidate.RequestId == shown.RequestId);
         if (offer is null || offer.VerificationCode != shown.VerificationCode || offer.Peer != shown.Peer)
             return "This offer changed or ended after the list was shown. Press Refresh brokers and compare the new code.";
-        if (offer.ExpiresAt <= McpNow()) return OfferExpiredText;
+        // r5e (Codex L's review of 449c64c2, finding 4): only the worker sees why an offer ended, so a row whose shown deadline
+        // passed sends nothing and says only that.
+        if (offer.ExpiresAt <= McpNow()) return OfferDeadlinePassedText;
         int current = generation;
         ControlResponse? response = await SendAsync(new("pair-approve", offer.RequestId));
         pressed.ReloadPaneAfter = true;

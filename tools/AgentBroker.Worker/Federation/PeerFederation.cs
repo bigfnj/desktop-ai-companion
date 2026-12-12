@@ -51,11 +51,18 @@ public sealed partial class PeerFederation : IPeerFederation
     // r5d (Codex L, finding 1): this broker's own save of a pairing both approvals reached (the pairing file or the state) failed.
     // Its own class at the commit boundary, never a missing answer, an identity change or a refusal by the other broker.
     internal const string PairingSaveFailedError = "pairing_save_failed";
+    // r5e (Codex L's review of 449c64c2, finding 1): when the store cannot even be read after that failure (an interrupted
+    // publication, which needs a reopen), nothing says whether the pairing was saved here, so it is never called a failed save.
+    internal const string PairingStateUnknownError = "pairing_state_unknown";
     private void FinalizeOrSaveFailed(Pending item)
     {
         try { FinalizePair(item); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        { throw new BrokerException(PairingSaveFailedError, "This broker could not save the pairing."); }
+        {
+            if (SavedUnderOrUnknown(item.Offer.RequestId) is null)
+                throw new BrokerException(PairingStateUnknownError, "This broker cannot read its own pairing state.");
+            throw new BrokerException(PairingSaveFailedError, "This broker could not save the pairing.");
+        }
     }
     // Design H5 (owner decision): each broker's own offer lasts five minutes on its own clock, the requester's and the receiver's.
     internal static readonly TimeSpan OfferWindow = TimeSpan.FromMinutes(5);
@@ -281,7 +288,11 @@ public sealed partial class PeerFederation : IPeerFederation
         catch (Exception error) when (error is HttpRequestException or OperationCanceledException or IOException or
             InvalidDataException or UnauthorizedAccessException or JsonException or BrokerException)
         {
-            lock (gate) { if (SavedUnder(requestId)) return PairApproveOutcome.PairedLocal; }
+            // r5e (Codex L's review of 449c64c2, finding 1): the recheck needs the store to answer. When it cannot (it must reopen
+            // after an interrupted save), neither outcome is established here, and the other broker may already have saved.
+            bool? saved = SavedUnderOrUnknown(requestId);
+            if (saved is null) throw new BrokerException(PairApproveOutcome.LocalStateUnknown, "This broker cannot read its own pairing state.");
+            if (saved.Value) return PairApproveOutcome.PairedLocal;
             throw new BrokerException(ApprovalFailureCode(error, token), "The pairing approval did not complete.");
         }
     }
@@ -289,6 +300,13 @@ public sealed partial class PeerFederation : IPeerFederation
     // A saved trust here whose agreed pair id is this request id: FinalizePair saved exactly this request, and no later pairing
     // replaced it. A stale trust of the same identity (another pair id) is not this request.
     private bool SavedUnder(Guid requestId) => store.Peers().Any(peer => store.PairingId(peer.BrokerId) == requestId);
+
+    // SavedUnder under the gate, or null when the store cannot be read.
+    private bool? SavedUnderOrUnknown(Guid requestId)
+    {
+        try { lock (gate) return SavedUnder(requestId); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
+    }
 
     internal static string ApprovalFailureCode(Exception error, CancellationToken token) => error switch
     {
@@ -506,6 +524,12 @@ public sealed partial class PeerFederation : IPeerFederation
                 // r5d: the other broker received both approvals but could not save the pairing; nothing was refused.
                 if (approval && error == PairingSaveFailedError)
                     throw new BrokerException(PairApproveOutcome.PeerSaveFailed, "The other broker could not save the pairing.");
+                // r5e (Codex L's review of 449c64c2): it cannot read its own state after a failed save, or its pairing record
+                // cannot issue another pairing (finding 8). Neither is a rejected or expired offer.
+                if (approval && error == PairingStateUnknownError)
+                    throw new BrokerException(PairApproveOutcome.PeerStateUnknown, "The other broker cannot read its own pairing state.");
+                if (approval && error == PairApproveOutcome.WitnessExhausted)
+                    throw new BrokerException(PairApproveOutcome.PeerWitnessExhausted, "The other broker's pairing record cannot issue another pairing.");
             }
             catch (JsonException) { }
         }

@@ -653,15 +653,19 @@ public sealed partial class AgentBrokerModule : IModule
 
     // A status from any other source (Refresh status, an action's answer) keeps the waiting mail already held; the row joins
     // it to the new snapshot by BrokerId and exact address when it is drawn.
-    private bool ApplyStatus(WorkerStatus state, long observation) => ApplyStatus(state, observation, waitingMail, pairingsAnswer);
+    private bool ApplyStatus(WorkerStatus state, long observation) => ApplyStatus(state, observation, waitingMail, pairingsAnswer, pairingsObservation);
 
-    private bool ApplyStatus(WorkerStatus state, long observation, ControlResponse? mail, ControlResponse? notices = null)
+    private bool ApplyStatus(WorkerStatus state, long observation, ControlResponse? mail, ControlResponse? notices = null) =>
+        ApplyStatus(state, observation, mail, notices, observation);
+
+    private bool ApplyStatus(WorkerStatus state, long observation, ControlResponse? mail, ControlResponse? notices, long noticesObservation)
     {
         if (!AcceptObservation(observation)) return false;
         // BSM-4: the poll's waiting-mail answer belongs to this accepted observation and is set before Status notifies, so
         // one poll raises one InfoChanged. No status means no measurement.
         waitingMail = state.Snapshot is null ? null : mail;
         pairingsAnswer = state.Snapshot is null ? null : notices;
+        pairingsObservation = noticesObservation;
         // A standby that takes over, or a worker that reappears on another port, makes every client verdict stale; Restart is
         // not the only way that happens (post-push audit U5). The same endpoint seen again keeps them.
         string? liveEndpoint = state.Snapshot?.LoopbackEndpoint;
@@ -766,8 +770,9 @@ public sealed partial class AgentBrokerModule : IModule
         PairingPeerIdentity? pairingPeer = pairing ? PairingSubject(request, snapshot) : null;
         // r5b (design H3): an approval's texts are bound to the exact offer it named, as the snapshot showed it at the press.
         PairingView? approvedOffer = approving ? snapshot?.PairingOffers.FirstOrDefault(offer => offer.RequestId == request.Id) : null;
-        // r5d (Codex L, finding 3): a cancel never removes an offer's note itself. A cancel that worked returns a snapshot without
-        // the offer, which retires the note; a failed cancel leaves the offer and its advice in place.
+        // r5d (Codex L, finding 3): nothing removes an offer's note before its cancel succeeds, so a failed cancel leaves the
+        // offer and its advice in place. r5e (Codex L's review of 449c64c2, finding 6): a cancel that succeeded removes that exact
+        // offer's note below, also when its answer arrives after the offer's deadline.
         if (approving) SetOfferNote(request.Id, approvedOffer, "Sending this workstation's confirmation. Sharing requires both approvals.", false, false);
         else if (pairing) SetPairingStatus("Contacting the other broker. Pairing can take up to 25 seconds.", false, pairingPeer);
         long requestedObservation = observation ?? NextObservation();
@@ -780,6 +785,7 @@ public sealed partial class AgentBrokerModule : IModule
             else if (!pairing && (!response.Success || request.Operation == "status"))
                 ReportControlFailure(request, "The worker did not return its status.", requestedObservation);
             if (pairing) ReportPairingResult(request, response, pairingPeer, approvedOffer);
+            else if (request.Operation == "pair-reject" && response.Success && offerNotes.Remove(request.Id)) RefreshPairingStatus();
             return response;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

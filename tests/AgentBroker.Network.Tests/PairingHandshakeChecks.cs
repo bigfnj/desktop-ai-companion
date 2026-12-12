@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json.Nodes;
 using AgentBroker.Core;
 using AgentBroker.Protocol;
 using AgentBroker.Worker;
@@ -18,6 +19,8 @@ internal static class PairingHandshakeChecks
         await EndedOfferAsync(scratch, identity, check);
         await ApproveOutcomeAsync(scratch, identity, check);
         await SaveFailureAsync(scratch, identity, check);
+        await StateUnknownAsync(scratch, identity, check);
+        await WitnessExhaustedAsync(scratch, identity, check);
         await RetryBoundAsync(scratch, identity, check);
         await OfferWindowAsync(scratch, identity, check);
     }
@@ -46,6 +49,12 @@ internal static class PairingHandshakeChecks
         bool waiting = Is(await controlB.Approve(first), true, PairApproveOutcome.ApprovedWaiting, "b-first") &&
             b.Federation.PairingOffers.Single().LocalApproved && b.Store.Peers().Count == 0;
         bool bilateral = Is(await controlA.Approve(first), true, PairApproveOutcome.Paired, "a-second") && BothSavedUnder(first);
+        // r5e (Codex L's review of 449c64c2, findings 3 and 5): the pairings read names the request each saved pairing completed,
+        // beside its token, which is a generation stamp and never the request.
+        ControlResponse read = await controlA.Pairings();
+        check(read.Pairings?.Pairings is [var row] && row.Peer.BrokerId == idB && row.PairingId == first && row.Token != Guid.Empty && row.Token != first,
+            "PAIRINGS_READ_CARRIES_PAIR_ID: the pairings read reports the saved pairing's agreed pair id (the request both brokers saved), beside its token (" +
+            string.Join(", ", read.Pairings?.Pairings.Select(p => p.PairingId + "/" + p.Token) ?? []) + ")");
         bool pressedAgain = Is(await controlA.Approve(first), true, PairApproveOutcome.PairedLocal, "a-again") &&
             Is(await controlB.Approve(first), true, PairApproveOutcome.PairedLocal, "b-again");
 
@@ -170,6 +179,96 @@ internal static class PairingHandshakeChecks
             Seen(bCrossing) + ", " + Seen(aRecovered) + ")");
     }
 
+    // r5e (Codex L's review of 449c64c2, finding 1): another reader holds this PC's published state while its save runs, so the
+    // store must reopen and cannot answer the recheck. The answer is approval_local_state_unknown, never a transport failure,
+    // although the other broker saved this request. The same at the receiving broker answers 409 pairing_state_unknown, which
+    // the approving broker reports as approval_peer_state_unknown, never as a failed save there.
+    private static async Task StateUnknownAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
+    {
+        var clock = new TestClock();
+        string State(Node node) => Path.Combine(node.Directory, "broker-state.json");
+        FileStream HoldState(Node node) => new(State(node), FileMode.Open, FileAccess.Read, FileShare.None);
+        bool NeedsReopen(Node node) { try { node.Store.Peers(); return false; } catch (IOException) { return true; } }
+        string Seen(ControlResponse answer) => (answer.Success ? "" : "!") + answer.Code;
+        {
+            await using var a = await Node.Create(Path.Combine(scratch, "handshake-state-a"), clock, identity);
+            await using var b = await Node.Create(Path.Combine(scratch, "handshake-state-b"), clock, identity);
+            await using var controlA = new Control(a);
+            await using var controlB = new Control(b);
+            Guid idA = a.Store.BrokerId;
+            await a.Federation.RequestPairAsync(b.Advertisement, default);
+            Guid request = a.Federation.PairingOffers.Single().RequestId;
+            ControlResponse waiting = await controlB.Approve(request);
+            byte[] before = File.ReadAllBytes(State(a));
+            ControlResponse unknown;
+            using (HoldState(a)) unknown = await controlA.Approve(request);
+            bool unchanged = File.ReadAllBytes(State(a)).AsSpan().SequenceEqual(before);
+            bool reopen = NeedsReopen(a);
+            check(waiting.Code == PairApproveOutcome.ApprovedWaiting && unknown is { Success: false, Code: PairApproveOutcome.LocalStateUnknown } &&
+                b.Store.PairingId(idA) == request && reopen,
+                "PAIRING_APPROVE_LOCAL_STATE_UNKNOWN: when this PC's store cannot be read after its save failed, the answer is approval_local_state_unknown, never a transport failure, while the other broker saved this request (" +
+                Seen(waiting) + ", " + Seen(unknown) + ", published state unchanged " + unchanged + ", needs reopen " + reopen + ")");
+        }
+        {
+            await using var a = await Node.Create(Path.Combine(scratch, "handshake-peerstate-a"), clock, identity);
+            await using var b = await Node.Create(Path.Combine(scratch, "handshake-peerstate-b"), clock, identity);
+            await using var controlA = new Control(a);
+            await using var controlB = new Control(b);
+            await a.Federation.RequestPairAsync(b.Advertisement, default);
+            Guid request = a.Federation.PairingOffers.Single().RequestId;
+            ControlResponse aFirst = await controlA.Approve(request);
+            ControlResponse peerUnknown;
+            using (HoldState(a)) peerUnknown = await controlB.Approve(request);
+            bool reopen = NeedsReopen(a);
+            check(aFirst.Code == PairApproveOutcome.ApprovedWaiting && peerUnknown is { Success: false, Code: PairApproveOutcome.PeerStateUnknown } &&
+                b.Store.Peers().Count == 0 && reopen,
+                "PAIRING_APPROVE_PEER_STATE_UNKNOWN: a receiving broker whose store cannot be read after its save failed answers pairing_state_unknown, reported as approval_peer_state_unknown and never as a failed save or a refusal (" +
+                Seen(aFirst) + ", " + Seen(peerUnknown) + ", needs reopen " + reopen + ")");
+        }
+    }
+
+    // r5e (Codex L's review of 449c64c2, finding 8): B's pairing record already holds the highest witness it can issue (synthetic,
+    // written while B was closed). Its refusal keeps its meaning at both ends: A reads approval_peer_witness_exhausted, never an
+    // invalid or expired offer, and B's own retry reads pairing_witness_exhausted, with B's pairing record left byte for byte.
+    private static async Task WitnessExhaustedAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
+    {
+        var clock = new TestClock();
+        string dirB = Path.Combine(scratch, "handshake-witness-b");
+        string ledger = Path.Combine(dirB, "broker-pairings-v1.json");
+        using (var seed = new BrokerStore(dirB, clock: clock))
+        {
+            var earlier = new PeerTrust(Guid.NewGuid(), "Synthetic earlier pairing", "https://192.0.2.90:7433/", new string('9', 64), clock.GetUtcNow());
+            seed.AuthorizePeer(earlier, Guid.NewGuid());
+            seed.RevokePeer(earlier.BrokerId);
+        }
+        var file = (JsonObject)JsonNode.Parse(File.ReadAllText(ledger))!;
+        // The highest witness instant a writer issues: its local time at the marker offset is exactly DateTimeOffset.MaxValue.
+        file["LastIssuedUtcTicks"] = DateTimeOffset.MaxValue.UtcTicks - TimeSpan.FromMinutes(1).Ticks;
+        File.WriteAllText(ledger, file.ToJsonString());
+        byte[] ledgerBefore = File.ReadAllBytes(ledger);
+        await using var a = await Node.Create(Path.Combine(scratch, "handshake-witness-a"), clock, identity);
+        await using var b = await Node.Create(dirB, clock, identity);
+        await using var controlA = new Control(a);
+        await using var controlB = new Control(b);
+        Guid idB = b.Store.BrokerId;
+        string Seen(ControlResponse answer) => (answer.Success ? "" : "!") + answer.Code;
+        bool initialEmpty = a.Store.Peers().Count == 0 && b.Store.Peers().Count == 0;
+        await a.Federation.RequestPairAsync(b.Advertisement, default);
+        Guid request = a.Federation.PairingOffers.Single().RequestId;
+        ControlResponse bFirst = await controlB.Approve(request);
+        ControlResponse aApprove = await controlA.Approve(request);
+        bool neitherSaved = a.Store.Peers().Count == 0 && b.Store.Peers().Count == 0;
+        ControlResponse bRetry = await controlB.Approve(request);
+        bool ledgerKept = File.ReadAllBytes(ledger).AsSpan().SequenceEqual(ledgerBefore);
+        check(initialEmpty && bFirst.Code == PairApproveOutcome.ApprovedWaiting &&
+            aApprove is { Success: false, Code: PairApproveOutcome.PeerWitnessExhausted } && neitherSaved &&
+            bRetry is { Success: false, Code: PairApproveOutcome.WitnessExhausted } && a.Store.PairingId(idB) == request &&
+            b.Store.Peers().Count == 0 && ledgerKept,
+            "PAIRING_APPROVE_WITNESS_EXHAUSTED: a broker whose pairing record cannot issue another pairing refuses as pairing_witness_exhausted, the other broker reports approval_peer_witness_exhausted (never an invalid or expired offer), and its record is unchanged (" +
+            Seen(bFirst) + ", " + Seen(aApprove) + ", " + neitherSaved + ", " + Seen(bRetry) + ", A saved " + (a.Store.PairingId(idB) == request) +
+            ", B paired " + b.Store.Peers().Count + ", ledger kept " + ledgerKept + ")");
+    }
+
     // r5d (Codex L, finding 3): offer_expired only for an expiry this broker observed. An offer cancelled here, before or while an
     // approval of it is in flight, is offer_ended; one that passed its own deadline is offer_expired.
     private static async Task EndedOfferAsync(string scratch, Func<string, Guid, BrokerIdentity> identity, Action<bool, string> check)
@@ -268,6 +367,11 @@ internal static class PairingHandshakeChecks
             try { return await server.HandleAsync(new("pair-approve", requestId), default); }
             catch (BrokerException error) { return new(false, error.Code); }
             catch (Exception error) when (error is not OutOfMemoryException) { return new(false, "threw " + error.GetType().Name); }
+        }
+        internal async Task<ControlResponse> Pairings()
+        {
+            await using var server = new LocalControlServer(worker);
+            return await server.HandleAsync(new(ControlProtocol.PairingsOperation), default);
         }
         public ValueTask DisposeAsync() => worker.Runtime.DisposeAsync();
     }

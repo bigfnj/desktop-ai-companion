@@ -65,7 +65,11 @@ public sealed record PairingNoticeView(Guid BrokerId, string Name, string Certif
 // token only when the row shows that same record, so a row rendered from a status read before a re-pairing or an endpoint
 // change never carries the token of a trust it does not show. The row keeps it and peer-revoke-notify sends it back, so the
 // worker revokes only the exact pairing the owner armed.
-public sealed record PairingTokenView(PeerView Peer, Guid Token);
+// r5e (Codex L's review of 449c64c2): PairingId, the pairing's agreed pair id (the RequestId of the offer both brokers saved it
+// under), absent when none is provable (paired before 2.1.0, or the pairing file unreadable). The token never names a request:
+// it is a generation stamp that changes at every pairing and at every worker restart. Only this operation carries either.
+public sealed record PairingTokenView(PeerView Peer, Guid Token,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid PairingId = default);
 // BrokerId is the answering worker's, so the pane discards an answer from another broker identity, as with waiting mail.
 public sealed record PairingsView(Guid BrokerId, PairingTokenView[] Pairings, PairingNoticeView[] Notices);
 // Lane 1211-revoke: a peer-revoke-notify answer is PeerRevokedPrefix plus one of these, what the other broker answered after
@@ -98,6 +102,13 @@ public static class PairApproveOutcome
     // as expiry (cancelled, replaced, revoked, or no longer remembered). SaveFailed, both approvals reached this broker but its
     // own save failed; PeerSaveFailed, the other broker reported the same about its own save. Both can be retried.
     public const string OfferEnded = "offer_ended", SaveFailed = "approval_save_failed", PeerSaveFailed = "approval_peer_save_failed";
+    // r5e (Codex L's review of 449c64c2): LocalStateUnknown, this broker's own state could not even be read after the approvals
+    // (an interrupted save that needs a reopen), so whether the pairing was saved here is not known; PeerStateUnknown, the other
+    // broker said the same about its own state. WitnessExhausted (the store's own code), this broker's pairing record cannot
+    // issue another pairing, so nothing was saved here; PeerWitnessExhausted, the other broker refused for that reason. A retry
+    // or a new invitation cannot change either.
+    public const string LocalStateUnknown = "approval_local_state_unknown", PeerStateUnknown = "approval_peer_state_unknown",
+        WitnessExhausted = "pairing_witness_exhausted", PeerWitnessExhausted = "approval_peer_witness_exhausted";
 }
 // File attachments (lane F, 1.10.5): the master switch, the paired brokers that may send files, what the quarantine holds
 // (counts only), and the README the pane reveals. Local control pipe only; never sent to a peer.

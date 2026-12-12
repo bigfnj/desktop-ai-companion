@@ -13,6 +13,8 @@ public sealed partial class AgentBrokerModule
 {
     // The answer read with the status the module last applied (or by Refresh brokers), or null when none was read.
     private ControlResponse? pairingsAnswer;
+    // r5e: the observation id that answer was read under; an action's status keeps both.
+    private long pairingsObservation;
 
     // The answer's view, only when it is a successful pairings answer from the broker identity of this status.
     private static PairingsView? UsablePairings(BrokerSnapshot? status, ControlResponse? answer) =>

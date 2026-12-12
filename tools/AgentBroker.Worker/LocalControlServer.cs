@@ -124,7 +124,7 @@ public sealed class LocalControlServer : IAsyncDisposable
             {
                 var notices = worker.Runtime.Federation.PairingNotices;
                 return new(true, "ok", Pairings: new(worker.Runtime.Store.BrokerId,
-                    worker.Runtime.Store.PairingTokens().Take(32).Select(p => new PairingTokenView(PairedView(p.Peer), p.Token)).ToArray(),
+                    worker.Runtime.Store.PairingTokens().Take(32).Select(p => new PairingTokenView(PairedView(p.Peer), p.Token, p.PairingId ?? Guid.Empty)).ToArray(),
                     // r5 (Codex L's finding 2): current refusals first, then the newest revokes.
                     AgentBroker.Worker.Federation.PeerFederation.SelectPairingNotices(
                         notices.Where(n => n.Kind == PairingNoticeView.RefusedByPeer), notices.Where(n => n.Kind != PairingNoticeView.RefusedByPeer), 32)

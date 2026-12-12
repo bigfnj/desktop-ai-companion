@@ -247,7 +247,9 @@ public sealed partial class AgentBrokerModule
             before = PairingRequestCount(control);
             result = Invoke(card, ApprovePairingLabel);
             module.McpNow = () => now;
-            check(PairingRequestCount(control) == before && result.StartsWith("This offer expired", StringComparison.Ordinal),
+            // r5e (Codex L's review of 449c64c2, finding 4): this check keeps the refusal (nothing sent, and a reason shown). What
+            // that reason may claim, only that the shown deadline passed, is PAIRING_DEADLINE_PASSED_ROW's to check.
+            check(PairingRequestCount(control) == before && result.Length != 0,
                 "BROKER_APPROVE_EXPIRED_REFUSED: an expired offer is never approved from a row still on screen");
 
             // Cancel sends pair-reject for the exact ticked request.

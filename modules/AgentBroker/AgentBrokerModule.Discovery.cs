@@ -26,12 +26,12 @@ public sealed partial class AgentBrokerModule
     private PairingView[] IncomingOffers() => WaitingOffers().Where(offer => !offer.Outbound && !offer.LocalApproved).ToArray();
 
     // "Name (1a2b3c4d, until 2:32 pm)", with the certificate hint where the broker ID is paired under another certificate.
-    private string OfferNames(PairingView[] offers)
+    private string OfferNames(PairingView[] offers, int limit = 4)
     {
-        string names = string.Join(", ", offers.Take(4).Select(offer => SafeBrokerName(offer.Peer) + " (" + ShortBrokerId(offer.Peer.BrokerId) +
+        string names = string.Join(", ", offers.Take(limit).Select(offer => SafeBrokerName(offer.Peer) + " (" + ShortBrokerId(offer.Peer.BrokerId) +
             ", until " + NoticeTime(offer.ExpiresAt) +
             (CertificateDiffers(snapshot, offer.Peer) ? ", " + CertificateDiffersHint : "") + ")"));
-        return offers.Length > 4 ? names + " and " + (offers.Length - 4) + " more" : names;
+        return offers.Length > limit ? names + " and " + (offers.Length - limit) + " more" : names;
     }
 
     // The live Pairing row's offer lines: who is waiting, in which direction and until when (the list's Detail holds only
@@ -52,10 +52,10 @@ public sealed partial class AgentBrokerModule
         foreach (var offer in remoteApproved.Take(4))
             parts.Add(BrokerRowName(offer.Peer) + " approved. Compare the full code under Awaiting approval on both PCs, then press " +
                 ApprovePairingLabel + " here before " + NoticeTime(offer.ExpiresAt) + ".");
-        // r5d (Codex L, finding 4): no silent cap. Beyond four lines the rest are named together, each with its deadline (and
-        // OfferNames says how many more beyond its own four).
+        // r5d (Codex L, finding 4): no silent cap. Beyond four lines the rest are named together, each with its deadline. r5e
+        // (Codex L's review of 449c64c2, finding 7): every one the list can show, not four and a count.
         if (remoteApproved.Length > 4)
-            parts.Add(OfferNames(remoteApproved.Skip(4).ToArray()) + " also approved. Compare each full code under Awaiting approval on both PCs, then press " +
+            parts.Add(OfferNames(remoteApproved.Skip(4).ToArray(), BrokerGroupLimit) + " also approved. Compare each full code under Awaiting approval on both PCs, then press " +
                 ApprovePairingLabel + " here before each one's time.");
         if (incoming.Length != 0)
             parts.Add((incoming.Length == 1 ? "Pairing request waiting from " : incoming.Length + " pairing requests waiting, from ") + OfferNames(incoming) + ".");
