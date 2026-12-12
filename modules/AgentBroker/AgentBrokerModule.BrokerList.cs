@@ -313,18 +313,22 @@ public sealed partial class AgentBrokerModule
         // passed sends nothing and says only that.
         if (offer.ExpiresAt <= McpNow()) return OfferDeadlinePassedText;
         int current = generation;
-        ControlResponse? response = await SendAsync(new("pair-approve", offer.RequestId));
+        // L28 (Codex L's review of d13da6a5, finding 3): this press's own send id, so the result is the decision SendAsync made
+        // after applying the current state (ReportApproveResult), the text the Pairing row shows for this press, never the raw
+        // answer formatted again here. A press that got no decision (a lost answer) claims nothing.
+        long own = NextObservation();
+        await SendAsync(new("pair-approve", offer.RequestId), own);
         pressed.ReloadPaneAfter = true;
+        ApproveDecision decision = approveDecisions.Remove(own, out ApproveDecision? decided) ? decided : new(LocalNoAnswerText, false, false);
         if (shutDown || generation != current) return BrokerActionRestarted;
-        // r5b (design H2): the result says what this approval's own answer established, never what a saved trust suggests: a
-        // pairing the other PC never learned was revoked would make that inference claim success. A failure or a lost answer is
-        // its text alone. A saved pairing still states the scope it granted (review LP-SAFE-2). r5f (design N2): a saved
-        // pairing's text is its past-tense line, led by the local time its answer was received (L26).
-        string outcome = ApproveOutcomeText(response, offer, McpNow());
-        if (response is not { Success: true }) return outcome;
+        // r5b (design H2): the result says what this approval's own answer established, never what a saved trust suggests. A
+        // failure or a lost answer is its text alone. A saved pairing still states the scope it granted (review LP-SAFE-2). r5f
+        // (design N2): a saved pairing's text is its past-tense line, led by the local time its answer was received (L26).
+        if (!decision.Approved) return decision.Text;
+        string outcome = decision.Text;
         // Every outcome text names the broker itself, so the prefix is the code alone.
         string approved = "Approved code " + Safe(offer.VerificationCode, 35) + ". ";
-        return response.Code is PairApproveOutcome.Paired or PairApproveOutcome.PairedLocal
+        return decision.Saved
             ? approved + outcome + " " + PairingScope
             : approved + outcome + " " + PairingScopeSentence;
     }

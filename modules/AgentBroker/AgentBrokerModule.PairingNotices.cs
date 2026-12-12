@@ -56,14 +56,16 @@ public sealed partial class AgentBrokerModule
     private static string NoticeTime(DateTimeOffset at) =>
         at.ToLocalTime().ToString("h:mm tt", CultureInfo.InvariantCulture).ToLowerInvariant();
 
-    // The Pairing row's line for one notice. Revoked and refused never share text: only the first is a confirmed removal.
-    internal static string PairingNoticeText(PairingNoticeView notice)
+    // The Pairing row's line for one notice. Revoked and refused never share text: only the first is a confirmed removal. L28
+    // (Codex L's review of d13da6a5, finding 1): current is whether the notice was read under the status on screen; only then
+    // does a refusal say the pairing remains saved here. Otherwise it is history: the refusal and its time.
+    internal static string PairingNoticeText(PairingNoticeView notice, bool current = true)
     {
         string who = BrokerRowName(NoticePeer(notice));
-        return notice.Kind == PairingNoticeView.RevokedByPeer
-            ? who + " revoked sharing with this PC at " + NoticeTime(notice.AtUtc) + ", so its saved trust was removed here."
-            : who + " refused this PC's directory access at " + NoticeTime(notice.AtUtc) +
-              ". The pairing remains saved here; Revoke sharing removes it if that PC no longer shares.";
+        if (notice.Kind == PairingNoticeView.RevokedByPeer)
+            return who + " revoked sharing with this PC at " + NoticeTime(notice.AtUtc) + ", so its saved trust was removed here.";
+        string refused = who + " refused this PC's directory access at " + NoticeTime(notice.AtUtc) + ".";
+        return current ? refused + " The pairing remains saved here; Revoke sharing removes it if that PC no longer shares." : refused;
     }
 
     internal const string RevokedHere = "Sharing revoked here.";
@@ -99,6 +101,12 @@ public sealed partial class AgentBrokerModule
         return RevokedHere + " " + told;
     }
 
-    // The notices line of the Pairing row, oldest first, empty while there are none.
-    private string PairingNoticesText() => string.Join(" ", CurrentPairingNotices().Select(PairingNoticeText));
+    // The notices line of the Pairing row, oldest first, empty while there are none. L28: present tense only for notices read
+    // under the status on screen, the same test as save attribution (ReconcileOfferNotes); a read an action's status kept from
+    // an earlier observation is history. Its token stays a guarded control input either way (PairingTokenFor).
+    private string PairingNoticesText()
+    {
+        bool current = pairingsObservation == lastAppliedObservation;
+        return string.Join(" ", CurrentPairingNotices().Select(notice => PairingNoticeText(notice, current)));
+    }
 }

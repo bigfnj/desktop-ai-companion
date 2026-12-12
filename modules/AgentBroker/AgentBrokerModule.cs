@@ -774,12 +774,15 @@ public sealed partial class AgentBrokerModule : IModule
         PairingPeerIdentity? pairingPeer = pairing ? PairingSubject(request, snapshot) : null;
         // r5b (design H3): an approval's texts are bound to the exact offer it named, as the snapshot showed it at the press.
         PairingView? approvedOffer = approving ? snapshot?.PairingOffers.FirstOrDefault(offer => offer.RequestId == request.Id) : null;
+        // L28 (Codex L's review of d13da6a5): allocated before this press's own note, so the note carries this press's send id;
+        // the Approve button allocated it itself and reads the decision made under it.
+        long requestedObservation = observation ?? NextObservation();
+        void Decide(ApproveDecision decision) { if (observation is not null) approveDecisions[requestedObservation] = decision; }
         // r5d (Codex L, finding 3): nothing removes an offer's note before its cancel succeeds, so a failed cancel leaves the
         // offer and its advice in place. r5e (Codex L's review of 449c64c2, finding 6): a cancel that succeeded removes that exact
         // offer's note below, also when its answer arrives after the offer's deadline.
-        if (approving) SetOfferNote(request.Id, approvedOffer, "Sending this workstation's confirmation. Sharing requires both approvals.", false, false);
+        if (approving) SetOfferNote(request.Id, approvedOffer, "Sending this workstation's confirmation. Sharing requires both approvals.", false, false, requestedObservation);
         else if (pairing) SetPairingStatus("Contacting the other broker. Pairing can take up to 25 seconds.", false, pairingPeer);
-        long requestedObservation = observation ?? NextObservation();
         try
         {
             ControlResponse response = await control.SendAsync(directory, request, token);
@@ -788,7 +791,8 @@ public sealed partial class AgentBrokerModule : IModule
             { if (applyStatus) ApplyStatus(new(true, ownsWorker, "updated", response.Snapshot), requestedObservation); }
             else if (!pairing && (!response.Success || request.Operation == "status"))
                 ReportControlFailure(request, "The worker did not return its status.", requestedObservation);
-            if (pairing) ReportPairingResult(request, response, pairingPeer, approvedOffer, requestedObservation);
+            if (approving) Decide(ReportApproveResult(request.Id, response, approvedOffer, requestedObservation));
+            else if (pairing) ReportPairingResult(response, pairingPeer);
             // L26 (Codex L's design check of r5f): a cancel that succeeded is recorded for its request even when no note exists.
             else if (request.Operation == "pair-reject" && response.Success)
             {
@@ -801,13 +805,13 @@ public sealed partial class AgentBrokerModule : IModule
         // The module never heard from its own worker. For an approval that claims nothing (design H3), bound to its offer.
         catch (OperationCanceledException)
         { if (!shutDown && generation == current) {
-            if (approving) ReportApproveResult(request.Id, null, approvedOffer, requestedObservation);
+            if (approving) Decide(ReportApproveResult(request.Id, null, approvedOffer, requestedObservation));
             else if (pairing) SetPairingStatus(PairingFailureText("pairing_outcome_unknown"), true, pairingPeer);
             else ReportControlFailure(request, "The status request timed out.", requestedObservation);
         } }
         catch (Exception)
         { if (!shutDown && generation == current) {
-            if (approving) ReportApproveResult(request.Id, null, approvedOffer, requestedObservation);
+            if (approving) Decide(ReportApproveResult(request.Id, null, approvedOffer, requestedObservation));
             else if (pairing) SetPairingStatus(PairingFailureText("pairing_control_unavailable"), true, pairingPeer);
             else ReportControlFailure(request, "The status connection is unavailable.", requestedObservation);
         } }

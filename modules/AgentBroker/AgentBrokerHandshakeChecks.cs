@@ -565,6 +565,146 @@ public sealed partial class AgentBrokerModule
                     "PAIRING_CANCEL_BEATS_LATE_ADVICE: the answer to an approval already in flight when a cancel of its request succeeded brings no advice back before the next poll, and an approval sent after the cancel still reports its own answer (" +
                     cancelledA + "): " + afterOldAnswer + " / " + afterLaterPress);
 
+                // L28 (Codex L's review of d13da6a5): every pairing text passes the same current-state filter, and stored advice
+                // belongs to the press that produced it. The Approve button is pressed through the list's own action, held while the
+                // tray acts (runs\codexl-advice-d13da6a5 fixture.patch).
+                Task<string> BeginList(TaskCompletionSource<ControlResponse> hold)
+                {
+                    foreach (var item in card.LoadItems()) card.SetChecked(item.Id, item.Group == AwaitingGroup);
+                    control.Pending = hold;
+                    Task<string> pressing = card.Actions.Single(action => action.Label == ApprovePairingLabel).InvokeAsync();
+                    control.Pending = null;
+                    return pressing;
+                }
+                string Finish(TaskCompletionSource<ControlResponse> hold, Task<string> pressing, ControlResponse answer)
+                {
+                    hold.SetResult(answer);
+                    Pump(() => pressing.IsCompleted, dispatcher);
+                    return pressing.GetAwaiter().GetResult();
+                }
+                ControlResponse waitingAnswer = new(true, PairApproveOutcome.ApprovedWaiting, empty with { PairingOffers = [near with { LocalApproved = true }] });
+
+                // Finding 2, first input: an approval in flight, a cancel that succeeds, a later press from a tray item kept from
+                // before the cancel (its offer_ended shown), then the first approval's held no-answer. The obsolete answer leaves the
+                // row as the later press left it. Whether the later press reports at all is PAIRING_CANCEL_BEATS_LATE_ADVICE's.
+                Reset();
+                Apply(waitingNear);
+                TrayItem firstPress = OldTrayApprove(), laterPress = OldTrayApprove();
+                var heldFirst = new TaskCompletionSource<ControlResponse>();
+                control.Pending = heldFirst;
+                firstPress.Click!();
+                control.Pending = null;
+                control.Respond = _ => new(true, "ok", empty);
+                string cancelFirst = PressBrokerAction(pane, CancelPairingLabel, row => row.Group == AwaitingGroup);
+                control.Respond = null;
+                control.Response = new(false, PairApproveOutcome.OfferEnded);
+                laterPress.Click!();
+                dispatcher.Drain();
+                string laterShown = Status();
+                heldFirst.SetResult(new(false, PairApproveOutcome.NoAnswer));
+                dispatcher.Drain();
+                string afterObsolete = Status();
+                check(cancelFirst.StartsWith("Pairing request cancelled for ", StringComparison.Ordinal) && afterObsolete == laterShown &&
+                    !afterObsolete.Contains("did not answer", StringComparison.Ordinal),
+                    "PAIRING_OBSOLETE_ANSWER_KEEPS_LATER_ADVICE: an answer from an approval sent before a successful cancel, arriving after a later press's answer, leaves the row as that later press left it (later text shown " +
+                    laterShown.Contains(OfferEndedText, StringComparison.Ordinal) + "): " + laterShown + " / " + afterObsolete);
+
+                // Finding 2, second input, no cancel: the Approve button's answer is held, a later tray press reports no answer, then
+                // the button's older answer arrives, approved_waiting or a failure. The later press's retry advice stays.
+                string OlderAnswerLast(ControlResponse older, out string newer)
+                {
+                    Reset();
+                    Apply(waitingNear);
+                    var heldOlder = new TaskCompletionSource<ControlResponse>();
+                    Task<string> olderButton = BeginList(heldOlder);
+                    control.Respond = null;
+                    control.Response = new(false, PairApproveOutcome.NoAnswer);
+                    OldTrayApprove().Click!();
+                    dispatcher.Drain();
+                    newer = Status();
+                    Finish(heldOlder, olderButton, older);
+                    return Status();
+                }
+                string waitingLast = OlderAnswerLast(waitingAnswer, out string newerRetry);
+                string failureLast = OlderAnswerLast(new(false, PairApproveOutcome.OfferExpired), out _);
+                check(newerRetry.Contains("did not answer", StringComparison.Ordinal) && waitingLast.Contains("did not answer", StringComparison.Ordinal) &&
+                    failureLast.Contains("did not answer", StringComparison.Ordinal) && !failureLast.Contains(OfferExpiredText, StringComparison.Ordinal),
+                    "PAIRING_OLDER_ANSWER_KEEPS_NEWER_ADVICE: an older press's approved_waiting or failure, arriving after a later press's no-answer, leaves that later advice in place: " +
+                    waitingLast + " / " + failureLast);
+
+                // Finding 3: the Approve button's result is the decision made after the current state is applied, never the raw
+                // answer formatted again. A cancel through the tray succeeds while the button's press is in flight.
+                string ButtonAfterTrayCancel(ControlResponse answer)
+                {
+                    Reset();
+                    Apply(waitingNear);
+                    var held = new TaskCompletionSource<ControlResponse>();
+                    Task<string> button = BeginList(held);
+                    control.Respond = null;
+                    control.Response = new(true, "ok", empty);
+                    module.BuildTray().Single(item => item.Label.StartsWith("Pairing code ", StringComparison.Ordinal)).BuildChildren!().Last().Click!();
+                    dispatcher.Drain();
+                    return Finish(held, button, answer);
+                }
+                string cancelledWaiting = ButtonAfterTrayCancel(waitingAnswer);
+                bool trayCancelled = control.Requests.Last(request => request.Operation == "pair-reject").Id == near.RequestId &&
+                    module.snapshot is { } trayCancelView && !trayCancelView.PairingOffers.Any();
+                // The same late approved_waiting with no cancel, after a newer status no longer lists the offer.
+                Reset();
+                Apply(waitingNear);
+                var heldGone = new TaskCompletionSource<ControlResponse>();
+                Task<string> goneButton = BeginList(heldGone);
+                Apply(empty);
+                string goneWaiting = Finish(heldGone, goneButton, waitingAnswer);
+                check(trayCancelled && cancelledWaiting == ApproveCancelledText && goneWaiting == OfferGoneText &&
+                    !cancelledWaiting.Contains("Waiting for", StringComparison.Ordinal) && !goneWaiting.Contains("Waiting for", StringComparison.Ordinal),
+                    "PAIRING_BUTTON_LATE_WAITING: a late approved_waiting on the Approve button says waiting only while the status on screen lists the offer: after a successful cancel it says the answer no longer applies, and after a status without the offer only that it is no longer waiting (" +
+                    trayCancelled + "): " + cancelledWaiting + " / " + goneWaiting);
+
+                string cancelledRetry = ButtonAfterTrayCancel(new(false, PairApproveOutcome.NoAnswer));
+                string retryRow = Status();
+                check(cancelledRetry == ApproveCancelledText && !cancelledRetry.Contains("again before", StringComparison.Ordinal) &&
+                    !retryRow.Contains("did not answer", StringComparison.Ordinal),
+                    "PAIRING_BUTTON_LATE_RETRY: a late no-answer on the Approve button after a successful cancel gives no retry advice for the cancelled offer, on the button or in the row: " +
+                    cancelledRetry + " / " + retryRow);
+
+                // Finding 3, unavailable: the status is lost while the button's press is in flight and the answer is
+                // approval_local_state_unknown. The button says what the row says: the unavailable text and the restart step.
+                Reset();
+                Apply(waitingNear);
+                var heldDown = new TaskCompletionSource<ControlResponse>();
+                Task<string> downButton = BeginList(heldDown);
+                control.Respond = null;
+                control.Response = new(false, "control_request_failed");
+                module.RefreshStatusAsync().GetAwaiter().GetResult();
+                string downResult = Finish(heldDown, downButton, new(false, PairApproveOutcome.LocalStateUnknown));
+                string downRow = Status();
+                check(module.snapshot is null && downResult == downRow && downResult.Contains("unavailable", StringComparison.OrdinalIgnoreCase) &&
+                    downResult.Contains("restart AgentBroker", StringComparison.OrdinalIgnoreCase),
+                    "PAIRING_BUTTON_UNAVAILABLE_SAME_AS_ROW: with no status the Approve button's result is the Pairing row's text, the unavailable text and the restart step: " +
+                    downResult + " / " + downRow);
+
+                // Finding 1: a refusal read with a status that listed Xray, then an action's status from the same broker with no
+                // paired peer, which keeps that read under its earlier observation. The refusal is history then: its event and time,
+                // never "The pairing remains saved here" beside an empty Paired list.
+                Reset();
+                PairingNoticeView priorRefusal = new(x.BrokerId, x.Name, x.CertificateSha256, PairingNoticeView.RefusedByPeer, now, tokenA);
+                module.ApplyStatus(new(true, false, "standby", saved), module.NextObservation(), null,
+                    new ControlResponse(true, "ok", Pairings: new(saved.BrokerId, [new(x, tokenA, near.RequestId)], [priorRefusal])));
+                string withRefusal = Status();
+                control.Respond = _ => new(true, "ok", empty);
+                module.SendAsync(new("status")).GetAwaiter().GetResult();
+                control.Respond = null;
+                string afterRemoval = Status();
+                bool keptOlderRead = module.pairingsAnswer is not null && module.pairingsObservation < module.lastAppliedObservation;
+                int pairedRows = card.LoadItems().Count(item => item.Group == PairedGroup);
+                string refusedAt = BrokerRowName(x) + " refused this PC's directory access at " + NoticeTime(now) + ".";
+                const string SavedClaim = "The pairing remains saved here";
+                check(withRefusal.Contains(refusedAt + " " + SavedClaim, StringComparison.Ordinal) && ListsX(withRefusal) && keptOlderRead && pairedRows == 0 &&
+                    afterRemoval.Contains(refusedAt, StringComparison.Ordinal) && !afterRemoval.Contains(SavedClaim, StringComparison.Ordinal),
+                    "PAIRING_REFUSAL_AFTER_STATUS_ONLY_REMOVAL: a refusal read under an earlier observation is history after an action's status lists no paired peer: its time, never that the pairing remains saved (" +
+                    keptOlderRead + " " + pairedRows + "): " + afterRemoval);
+
                 // r5e findings 1 and 8: the other broker's state that could not be read after a failed save, and a pairing record that
                 // cannot issue another pairing, here or there, each have their own text: no retry advice and no new invitation. This
                 // PC's unreadable record is PAIRING_LOCAL_STATE_UNKNOWN_TEXT's (r5f, N4).
