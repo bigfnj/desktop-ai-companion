@@ -91,7 +91,7 @@ public sealed partial class AgentBrokerModule
     private void ResetPairingStatus()
     {
         pairingStatus = ""; pairingFailed = false; pairingActivity = ""; pairingActivityPeer = null;
-        unscopedPairingFailure = null; pairingFailures.Clear(); offerNotes.Clear();
+        unscopedPairingFailure = null; pairingFailures.Clear(); offerNotes.Clear(); successLines.Clear(); cancelledRequests.Clear();
     }
 
     // r5b (design H2): a saved trust never suppresses a pairing result any more. A pairing the other side never learned was
@@ -104,72 +104,82 @@ public sealed partial class AgentBrokerModule
 
     private void RefreshPairingStatus()
     {
-        // r5e (Codex L's review of 449c64c2, finding 2): a note that says the pairing was saved shows only while the snapshot on
-        // screen lists that pairing, so an answer older than that snapshot never claims a pairing the pane does not show.
-        OfferNote[] shown = offerNotes.Values.Where(note => !note.Saved || note.Peer is not { } peer || HasTrustedPairingPeer(snapshot, peer)).ToArray();
-        pairingFailed = pairingFailures.Count != 0 || unscopedPairingFailure is not null || shown.Any(note => note.Failed);
-        IEnumerable<string> errors = shown.OrderBy(note => note.ExpiresAt ?? DateTimeOffset.MaxValue).ThenBy(note => note.RequestId)
-            .Select(note => note.Text).Concat(pairingFailures.Values);
-        if (unscopedPairingFailure is not null) errors = errors.Append(unscopedPairingFailure);
-        pairingStatus = string.Join(" ", (pairingActivity.Length == 0 ? errors : errors.Prepend(pairingActivity)).Distinct(StringComparer.Ordinal));
+        ComputePairingStatus();
         NotifyInfoChanged();
+    }
+
+    // r5f (design N1 to N3): the pairing text from what is held now, without notifying, so a status that clears the snapshot
+    // can recompute it before Status notifies once. With a status: the success lines, then each advice note unless that status
+    // lists its identity under Paired and no longer lists its offer (the list wins). With none: each advice note gives way to
+    // its restart step, if it has one (there are no success lines then).
+    private void ComputePairingStatus()
+    {
+        BrokerSnapshot? view = snapshot;
+        OfferNote[] shown = offerNotes.Values.Where(note => view is null ? note.Recovery is not null
+                : note.Peer is not { } peer || !HasTrustedPairingPeer(view, peer) || view.PairingOffers.Any(offer => offer.RequestId == note.RequestId))
+            .OrderBy(note => note.ExpiresAt ?? DateTimeOffset.MaxValue).ThenBy(note => note.RequestId).ToArray();
+        pairingFailed = pairingFailures.Count != 0 || unscopedPairingFailure is not null || shown.Any(note => note.Failed);
+        IEnumerable<string> texts = successLines.Values.Concat(shown.Select(note => view is null ? note.Recovery! : note.Text)).Concat(pairingFailures.Values);
+        if (unscopedPairingFailure is not null) texts = texts.Append(unscopedPairingFailure);
+        pairingStatus = string.Join(" ", (pairingActivity.Length == 0 ? texts : texts.Prepend(pairingActivity)).Distinct(StringComparer.Ordinal));
     }
 
     // r5b (design H3): what the last approval said about one offer, bound to that offer's request ID (and its peer and deadline
     // as the snapshot showed them when it was pressed, unknown when it was not listed). Expires: a retry note that no longer
-    // applies once its deadline passes. Saved: the note says the pairing was saved (paired, paired_local), so it is also bound to
-    // that pairing still being saved (r5d). Since (r5e, Codex L's review of 449c64c2, finding 2): an observation id allocated when
-    // the note was set, so only a status that started after the note's answer changes or retires it, and only a pairings read
-    // that started after it can say the saved pairing is another one.
+    // applies once its deadline passes. Recovery (r5f, design N3): the step that still applies with no status, or null. Since
+    // (r5e, Codex L's review of 449c64c2, finding 2): an observation id allocated when the note was set, so only a status that
+    // started after the note's answer changes or retires it. r5f: no note says a pairing was saved; that is a success line.
     private sealed record OfferNote(Guid RequestId, PairingPeerIdentity? Peer, DateTimeOffset? ExpiresAt, string Text, bool Failed, bool Expires,
-        bool Saved = false, long Since = 0);
+        string? Recovery, long Since);
     private readonly Dictionary<Guid, OfferNote> offerNotes = [];
 
-    private void SetOfferNote(Guid requestId, PairingView? offer, string text, bool failed, bool expires, bool saved = false)
+    // r5f (design N2, Codex L's review of 12a60a14): what a success answer (paired, paired_local) or a save observed under the
+    // request established, one past-tense line per request led by the local time this pane received that answer or saw that
+    // save (L26: a late reply cannot date the save itself). None asserts the current state: the first status applied after it,
+    // whoever started that status, retires it (ApplyStatus), and none is kept while there is no status (StatusUnavailable,
+    // ReportApproveResult).
+    private readonly Dictionary<Guid, string> successLines = [];
+
+    // L26 (Codex L's design check of r5f): the observation id allocated when a cancel of each request succeeded, recorded
+    // whether or not a note existed then. An approval of that request already in flight then started under a lower id, and its
+    // advice is dropped when it arrives (ReportApproveResult).
+    private readonly Dictionary<Guid, long> cancelledRequests = [];
+
+    private void SetOfferNote(Guid requestId, PairingView? offer, string text, bool failed, bool expires, string? recovery = null)
     {
-        offerNotes[requestId] = new(requestId, PairingIdentity(offer?.Peer), offer?.ExpiresAt, text, failed, expires, saved, NextObservation());
+        offerNotes[requestId] = new(requestId, PairingIdentity(offer?.Peer), offer?.ExpiresAt, text, failed, expires, recovery, NextObservation());
         RefreshPairingStatus();
     }
 
     // r5e: the pairings read row whose agreed pair id is exactly this request (the worker saved this offer's pairing), or null.
+    // L26: only a nonempty pair id credits a request; a row without one, like a Paired row, names only the broker.
     private static PairingTokenView? SavedUnderRequest(PairingsView? pairings, Guid requestId) =>
-        pairings?.Pairings.Where(row => row is not null && row.PairingId == requestId && PairingIdentity(row.Peer) is not null).ToArray() is [var only]
-            ? only : null;
+        pairings?.Pairings.Where(row => row is not null && row.PairingId != Guid.Empty && row.PairingId == requestId &&
+            PairingIdentity(row.Peer) is not null).ToArray() is [var only] ? only : null;
 
-    // r5e: the agreed pair id the pairings read reports for this identity's saved pairing, or null when it reports none.
-    private static Guid? SavedPairingId(PairingsView? pairings, PairingPeerIdentity identity) =>
-        pairings?.Pairings.Where(row => row is not null && PairingIdentity(row.Peer) == identity).ToArray() is [var only] && only.PairingId != Guid.Empty
-            ? only.PairingId : null;
-
-    // Each note goes once its offer is replaced (another offer for the same identity is listed). r5d (Codex L's review of
-    // c66f783f): a note that says the pairing was saved lives only while the snapshot still lists that pairing, so a revoke or a
-    // pairing removed elsewhere retires it, whatever the offer's deadline. A note about an offer never listed (a stale tray
-    // press) goes at the next snapshot. Otherwise a note whose offer left the list before its deadline goes (completed or
-    // cancelled); a retry note whose offer is first seen gone after its deadline says only that the offer is no longer waiting,
-    // because the snapshot does not show why it went. r5e (Codex L's review of 449c64c2): only a status that started after the
-    // note's answer acts on it (finding 2); a saved note also goes when a pairings read made after it reports another pair id
-    // for that identity (finding 5); and any other note becomes SavedObservedText once the pairings read reports this exact
-    // request saved here (finding 3).
+    // Each note goes once its offer is replaced (another offer for the same identity is listed). A note about an offer never
+    // listed (a stale tray press) goes at the next snapshot. Otherwise a note whose offer left the list before its deadline goes
+    // (completed or cancelled); a retry note whose offer is first seen gone after its deadline says only that the offer is no
+    // longer waiting, because the snapshot does not show why it went. Only a status that started after the note's answer acts
+    // on it (r5e). r5f (design N1 and N2): a note whose request the pairings read made under this same observation reports saved
+    // here gives way to one past-tense line; a read an action's status kept from an earlier observation proves nothing now
+    // (L26: a status-only update never adopts a kept read as its own).
     private void ReconcileOfferNotes()
     {
         if (snapshot is not { } view) return;
         DateTimeOffset now = McpNow();
-        PairingsView? pairings = UsablePairings(view, pairingsAnswer);
+        PairingsView? pairings = pairingsObservation == lastAppliedObservation ? UsablePairings(view, pairingsAnswer) : null;
         foreach (var note in offerNotes.Values.ToArray())
         {
             if (lastAppliedObservation <= note.Since) continue;
             bool listed = view.PairingOffers.Any(offer => offer.RequestId == note.RequestId);
             if (note.Peer is { } peer && view.PairingOffers.Any(offer => offer.RequestId != note.RequestId && PairingIdentity(offer.Peer) == peer))
                 offerNotes.Remove(note.RequestId);
-            else if (note.Saved)
-            {
-                if (note.Peer is not { } savedPeer || view.Paired.All(paired => PairingIdentity(paired) != savedPeer) ||
-                    (pairingsObservation > note.Since && SavedPairingId(pairings, savedPeer) is { } current && current != note.RequestId))
-                    offerNotes.Remove(note.RequestId);
-            }
             else if (SavedUnderRequest(pairings, note.RequestId) is { } saved)
-                offerNotes[note.RequestId] = note with { Peer = PairingIdentity(saved.Peer), Text = SavedObservedText(saved.Peer), Failed = false,
-                    Expires = false, Saved = true };
+            {
+                offerNotes.Remove(note.RequestId);
+                successLines[note.RequestId] = ObservedSaveLine(saved.Peer, now);
+            }
             else if (note.ExpiresAt is not { } deadline)
             { if (!listed) offerNotes.Remove(note.RequestId); }
             else if (listed) { }
@@ -187,23 +197,32 @@ public sealed partial class AgentBrokerModule
     internal const string OfferEndedText = "This offer is no longer waiting here, so this approval saved nothing. Press Refresh brokers and check Awaiting approval and Paired on both PCs.";
     internal const string OfferGoneText = "This offer is no longer waiting here. Press Refresh brokers and check Awaiting approval and Paired on both PCs.";
     internal const string OfferDeadlinePassedText = "The deadline shown for this offer has passed, so nothing was sent. Press Refresh brokers to see its current state.";
-    internal static string SavedObservedText(PeerView peer) => "This offer's pairing is now saved on this PC; check that " + BrokerRowName(peer) + " lists it too.";
     internal const string LocalNoAnswerText = "This PC's broker did not answer. Press Refresh brokers to see whether the approval was sent.";
+
+    // r5f (design N2): the success lines, each in the past tense. Only "paired" says both workstations approved (H2); a save
+    // observed under the request is this PC's alone. L26: each is led by what its time is, when this pane received the answer
+    // or saw the save, because a late reply cannot date the save itself.
+    internal static string PairedLine(string who, DateTimeOffset at) => ReceivedAt(at) + "both workstations approved the pairing with " + who + ".";
+    internal static string SavedHereLine(string who, DateTimeOffset at) =>
+        ReceivedAt(at) + "this PC saved the pairing with " + who + "; check that " + who + " lists it too.";
+    internal static string ObservedSaveLine(PeerView peer, DateTimeOffset at) => "Seen " + NoticeTime(at) + ": this PC found its pairing with " +
+        BrokerRowName(peer) + " saved under this offer; check that " + BrokerRowName(peer) + " lists it too.";
+    private static string ReceivedAt(DateTimeOffset at) => "Answer received " + NoticeTime(at) + ": ";
 
     private static string OfferPeerName(PairingView? offer) => offer is null ? "the other PC" : BrokerRowName(offer.Peer);
     private static string OfferDeadline(PairingView? offer) => offer is null ? "it expires" : NoticeTime(offer.ExpiresAt);
 
-    // r5b (design H2 and H3): the text for one pair-approve answer. Only "paired" says sharing has started; a lost local answer
-    // claims nothing.
-    internal static string ApproveOutcomeText(ControlResponse? response, PairingView? offer)
+    // r5b (design H2 and H3): the text for one pair-approve answer that arrived at `at`. Only "paired" says both workstations
+    // approved; a lost local answer claims nothing.
+    internal static string ApproveOutcomeText(ControlResponse? response, PairingView? offer, DateTimeOffset at)
     {
         string who = OfferPeerName(offer);
         if (response is null) return LocalNoAnswerText;
         if (response.Success)
             return response.Code switch
             {
-                PairApproveOutcome.Paired => PairingCompleteSentence,
-                PairApproveOutcome.PairedLocal => "Both approvals were received. Pairing saved on this PC; check that " + who + " lists it too.",
+                PairApproveOutcome.Paired => PairedLine(who, at),
+                PairApproveOutcome.PairedLocal => SavedHereLine(who, at),
                 PairApproveOutcome.ApprovedWaiting => "Approved here. Waiting for " + who + " to approve before " + OfferDeadline(offer) + ".",
                 _ => "Approval sent. If " + who + " also approved, the pairing appears under Paired; check both PCs."
             };
@@ -218,9 +237,9 @@ public sealed partial class AgentBrokerModule
             PairApproveOutcome.PeerSaveFailed => who + " received both approvals but could not save the pairing there. Press " + ApprovePairingLabel +
                 " again before " + OfferDeadline(offer) + " to retry.",
             // r5e (Codex L's review of 449c64c2, findings 1 and 8): neither is a missing answer or a rejected invitation, and a retry
-            // or a new invitation cannot help.
-            PairApproveOutcome.LocalStateUnknown => "This PC's broker could not read its own saved state after both approvals, so it cannot tell whether the pairing was saved here; " +
-                who + " may already have saved it. Restart AgentBroker, then check Brokers on both PCs.",
+            // or a new invitation cannot help. r5f (design N4, Codex L's review of 12a60a14, finding 6): the worker also answers
+            // approval_local_state_unknown for an offer the other PC never approved, so it says only what could not be read.
+            PairApproveOutcome.LocalStateUnknown => LocalStateUnknownText,
             PairApproveOutcome.PeerStateUnknown => who + " received both approvals but could not read its own saved state, so it cannot tell whether it saved the pairing. Nothing was saved on this PC. Restart AgentBroker on " +
                 who + ", then check Brokers on both PCs.",
             PairApproveOutcome.WitnessExhausted => "This PC's pairing record cannot issue another pairing, so nothing was saved here; " + who +
@@ -234,23 +253,50 @@ public sealed partial class AgentBrokerModule
         };
     }
 
+    internal const string LocalStateUnknownText = "This PC's broker could not read its own saved pairing record, so it cannot tell whether this approval saved anything here. Restart AgentBroker, then check Brokers on both PCs.";
+
+    // r5f (design N3): the one step of an advice text that does not depend on the list, shown in its place while there is no
+    // status: restarting the broker that could not read its own pairing record. Null for every other answer.
+    private static string? ApproveRecoveryText(ControlResponse? response, PairingView? offer) => response is { Success: false } ? response.Code switch
+    {
+        PairApproveOutcome.LocalStateUnknown => "This PC's broker could not read its own saved pairing record; restart AgentBroker.",
+        PairApproveOutcome.PeerStateUnknown => OfferPeerName(offer) + " could not read its own saved pairing record; restart AgentBroker on " + OfferPeerName(offer) + ".",
+        _ => null
+    } : null;
+
     // The result of one pair-approve, from the pane or the tray, bound to its offer. A pending approval needs no note: the live
-    // Pairing row already says it is approved here and waiting.
-    private void ReportApproveResult(Guid requestId, ControlResponse? response, PairingView? offer)
+    // Pairing row already says it is approved here and waiting. started: the observation id allocated when it was sent.
+    private void ReportApproveResult(Guid requestId, ControlResponse? response, PairingView? offer, long started)
     {
         string code = response?.Code ?? "";
-        if (response is { Success: true } && code == PairApproveOutcome.ApprovedWaiting) { offerNotes.Remove(requestId); RefreshPairingStatus(); return; }
-        bool saved = response is { Success: true } && code is PairApproveOutcome.Paired or PairApproveOutcome.PairedLocal;
-        // A saved pairing is that identity's request outcome, so it replaces the identity's earlier request text.
-        if (saved && PairingIdentity(offer?.Peer) is { } identity)
+        if (response is { Success: true } && code is PairApproveOutcome.ApprovedWaiting or PairApproveOutcome.Paired or PairApproveOutcome.PairedLocal)
         {
-            pairingFailures.Remove(identity);
-            if (pairingActivityPeer == identity) { pairingActivity = ""; pairingActivityPeer = null; }
+            offerNotes.Remove(requestId);
+            if (code != PairApproveOutcome.ApprovedWaiting)
+            {
+                // A saved pairing is that identity's request outcome, so it replaces the identity's earlier request text.
+                if (PairingIdentity(offer?.Peer) is { } identity)
+                {
+                    pairingFailures.Remove(identity);
+                    if (pairingActivityPeer == identity) { pairingActivity = ""; pairingActivityPeer = null; }
+                }
+                // r5f (design N2): its past-tense line, kept only beside a status (the list's result says it either way).
+                if (snapshot is not null) successLines[requestId] = ApproveOutcomeText(response, offer, McpNow());
+            }
+            RefreshPairingStatus();
+            return;
         }
-        SetOfferNote(requestId, offer, ApproveOutcomeText(response, offer), failed: response is not { Success: true },
+        // L26 (Codex L's design check of r5f): any other answer to an approval that was already in flight when a cancel of its
+        // request succeeded is dropped on arrival, so it cannot bring advice back after that cancel; one sent later reports.
+        if (cancelledRequests.TryGetValue(requestId, out long cancelled) && started < cancelled)
+        {
+            if (offerNotes.Remove(requestId)) RefreshPairingStatus();
+            return;
+        }
+        SetOfferNote(requestId, offer, ApproveOutcomeText(response, offer, McpNow()), failed: response is not { Success: true },
             expires: response is null || code is PairApproveOutcome.NoAnswer or PairApproveOutcome.Cancelled or PairApproveOutcome.SaveFailed or
                 PairApproveOutcome.PeerSaveFailed,
-            saved: saved);
+            recovery: ApproveRecoveryText(response, offer));
     }
 
     // The passive waiting-mail suffix precedes pairing errors and dropped notices. Incoming offers appear in Pairing and
@@ -300,9 +346,9 @@ public sealed partial class AgentBrokerModule
     }
 
     // r5b (design H2): the request's own answer, never inferred from a saved trust; an approval's answer is bound to its offer.
-    private void ReportPairingResult(ControlRequest request, ControlResponse response, PairingPeerIdentity? peer, PairingView? offer)
+    private void ReportPairingResult(ControlRequest request, ControlResponse response, PairingPeerIdentity? peer, PairingView? offer, long started)
     {
-        if (request.Operation == "pair-approve") { ReportApproveResult(request.Id, response, offer); return; }
+        if (request.Operation == "pair-approve") { ReportApproveResult(request.Id, response, offer, started); return; }
         if (!response.Success)
         {
             SetPairingStatus(PairingFailureText(response.Code), response.Code != "pairing_in_progress", peer,

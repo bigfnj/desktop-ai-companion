@@ -267,22 +267,22 @@ public sealed partial class AgentBrokerModule
     {
         if (shutDown || !settings.Enabled) return "Enable AgentBroker to list brokers.";
         int current = generation;
-        // r5c (Codex L, gh372): the observation id of this press's own status, allocated here. SendAsync answers success even
-        // when that status lost to a newer poll, so only this id says whether it was applied.
+        // r5c (Codex L, gh372): the observation id of this press's own status, allocated here, so only this id says whether
+        // that status was applied or lost to a newer poll.
         long own = NextObservation();
-        ControlResponse? response = await SendAsync(new("status"), own);
-        // Lane 1211-revoke: the pairing tokens and notices too, before the pane rebuilds, used only with a status from the same
-        // broker (UsablePairings). r5 (Codex L's finding 1): the answer belongs to this status observation, so a failed read
-        // clears the previous one (no notices, no tokens). r5c: it is read only when this press's own status was the one
-        // applied, and kept only if no newer status was applied during the read, so it never replaces a newer poll's answer.
-        if (response is { Success: true, Snapshot: not null } && !shutDown && generation == current && lastAppliedObservation == own)
-        {
-            ControlResponse? pairings = await SendAsync(new(ControlProtocol.PairingsOperation));
-            if (!shutDown && generation == current && lastAppliedObservation == own)
-                { pairingsAnswer = pairings is { Success: true } ? pairings : null; pairingsObservation = own; }
-        }
+        ControlResponse? response = await SendAsync(new("status"), own, applyStatus: false);
         pressed.ReloadPaneAfter = true;
-        return response is { Success: true, Snapshot: not null } ? "Broker list refreshed." : "The broker is unavailable. Try again after it reconnects.";
+        if (response is not { Success: true, Snapshot: { } view }) return "The broker is unavailable. Try again after it reconnects.";
+        // Lane 1211-revoke: the pairing tokens and notices too, before the pane rebuilds, used only with a status from the same
+        // broker (UsablePairings). r5f (design N5, Codex L's review of 12a60a14, finding 1): the status is held until its pairings
+        // read is in, and the two are applied as ONE observation under this press's id, so the pane is reconciled against both
+        // before it is rebuilt. A failed read applies the status with no pairings answer (no notices, no tokens; r5). r5c: the
+        // read is made only while no newer status has been applied, and a newer status applied during it drops both whole.
+        if (shutDown || generation != current || lastAppliedObservation > own) return "Broker list refreshed.";
+        ControlResponse? pairings = await SendAsync(new(ControlProtocol.PairingsOperation));
+        if (!shutDown && generation == current)
+            ApplyStatus(new(true, ownsWorker, "updated", view), own, waitingMail, pairings is { Success: true } ? pairings : null, own);
+        return "Broker list refreshed.";
     }
 
     private async Task<string> RequestPairingFromListAsync(PaneAction pressed)
@@ -318,12 +318,12 @@ public sealed partial class AgentBrokerModule
         if (shutDown || generation != current) return BrokerActionRestarted;
         // r5b (design H2): the result says what this approval's own answer established, never what a saved trust suggests: a
         // pairing the other PC never learned was revoked would make that inference claim success. A failure or a lost answer is
-        // its text alone. A saved pairing still states the scope it granted (review LP-SAFE-2).
-        string outcome = ApproveOutcomeText(response, offer);
+        // its text alone. A saved pairing still states the scope it granted (review LP-SAFE-2). r5f (design N2): a saved
+        // pairing's text is its past-tense line, led by the local time its answer was received (L26).
+        string outcome = ApproveOutcomeText(response, offer, McpNow());
         if (response is not { Success: true }) return outcome;
-        // Every outcome text but "paired" names the broker itself, so the prefix names it only then (the line stays short).
-        string approved = "Approved code " + Safe(offer.VerificationCode, 35) +
-            (response.Code == PairApproveOutcome.Paired ? " for " + BrokerRowName(offer.Peer) : "") + ". ";
+        // Every outcome text names the broker itself, so the prefix is the code alone.
+        string approved = "Approved code " + Safe(offer.VerificationCode, 35) + ". ";
         return response.Code is PairApproveOutcome.Paired or PairApproveOutcome.PairedLocal
             ? approved + outcome + " " + PairingScope
             : approved + outcome + " " + PairingScopeSentence;
@@ -332,7 +332,6 @@ public sealed partial class AgentBrokerModule
     // The scope consent at the decision point: in the live Pairing row while an offer waits, and in the approve result.
     internal const string PairingScope = "Pairing shares current and future discoverable sessions; private sessions stay hidden and muted sessions cannot receive.";
     internal const string PairingScopeSentence = "Sharing starts when both workstations approve the same code. " + PairingScope;
-    internal const string PairingCompleteSentence = "Both workstations have approved, so sharing has started.";
 
     private async Task<string> CancelPairingFromListAsync(PaneAction pressed)
     {

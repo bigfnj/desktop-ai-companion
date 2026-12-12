@@ -224,7 +224,8 @@ public sealed partial class AgentBrokerModule
             string secondApprover = PressBrokerAction(pane, ApprovePairingLabel, row => row.Group == AwaitingGroup);
             control.Response = new(true, "ok");
             check(module.snapshot!.Paired.Length == 1 && secondApprover.Contains(codeA, StringComparison.Ordinal) &&
-                secondApprover.Contains(PairingCompleteSentence, StringComparison.Ordinal) && secondApprover.Contains(PairingScope, StringComparison.Ordinal),
+                secondApprover.Contains(": both workstations approved the pairing with " + BrokerRowName(a) + ".", StringComparison.Ordinal) &&
+                secondApprover.Contains(PairingScope, StringComparison.Ordinal),
                 "SCOPE_AT_DECISION: the workstation that approves second, and so completes the pairing, still gets the sharing scope");
 
             // A rendered row binds the whole offer: a changed certificate or code under the same request sends nothing.

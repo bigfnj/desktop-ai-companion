@@ -15429,10 +15429,11 @@ CASES = (
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      "BROKER_ACTIONS_SERIALIZED"),
     # Lane 1211-revoke r5e (F9): re-pointed; its anchor matched 0 times after that lane's r4/r5a moved the line it guards.
+    # Lane 1211-revoke r5f: re-pointed; Refresh brokers sets the reload right after its status is read (design N5).
     ('broker-pane: list: Refresh brokers does not reload the pane',
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
-     b'        pressed.ReloadPaneAfter = true;\n        return response is { Success: true, Snapshot: not null } ? "Broker list refreshed."',
-     b'        _ = pressed;\n        return response is { Success: true, Snapshot: not null } ? "Broker list refreshed."',
+     b'        ControlResponse? response = await SendAsync(new("status"), own, applyStatus: false);\n        pressed.ReloadPaneAfter = true;\n',
+     b'        ControlResponse? response = await SendAsync(new("status"), own, applyStatus: false);\n        _ = pressed;\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'BROKER_REFRESH_RELOADS'),
@@ -16439,18 +16440,23 @@ CASES = (
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'WAITING_HELD_ACROSS_STATUS'),
     # Lane 1211-revoke r5e (F9): re-pointed; its anchor matched 0 times after that lane's r4/r5a moved the line it guards.
+    # Lane 1211-revoke r5f: re-pointed; a failed status and the poll loop's failure now share one helper (StatusUnavailable),
+    # so dropping its waiting-mail reset fails both of that label's checks: a documented two-label owner. The poll loop's own
+    # entry below now removes that path's call to the helper.
     ('broker-pane: waiting: review: a failed Refresh status keeps the held mail',
      AGENTBROKER_MODULE,
-     b'            snapshot = null; waitingMail = null; pairingsAnswer = null;\n            SetStatus("Worker unavailable. " + reason',
-     b'            snapshot = null; pairingsAnswer = null;\n            SetStatus("Worker unavailable. " + reason',
+     b'        snapshot = null; waitingMail = null; pairingsAnswer = null;\n        successLines.Clear();\n',
+     b'        snapshot = null; pairingsAnswer = null;\n        successLines.Clear();\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
-     'WAITING_STATUS_LOST_CLEARS: a failed Refresh status'),
+     ('WAITING_STATUS_LOST_CLEARS: a failed Refresh status',
+      'WAITING_STATUS_LOST_CLEARS: a poll loop that fails')),
     # Lane 1211-revoke r5e (F9): re-pointed; its anchor matched 0 times after that lane's r4/r5a moved the line it guards.
+    # r5f: re-pointed again; the poll loop's failure path now calls StatusUnavailable, and this mutant only sets the text.
     ('broker-pane: waiting: review: a failed poll loop keeps the held mail',
      AGENTBROKER_MODULE,
-     b'            snapshot = null; waitingMail = null; pairingsAnswer = null;\n            SetStatus("Worker unavailable. Check the packaged worker',
-     b'            snapshot = null; pairingsAnswer = null;\n            SetStatus("Worker unavailable. Check the packaged worker',
+     b'            if (AcceptObservation(observation)) StatusUnavailable("Worker unavailable. Check the packaged worker and settings.");\n',
+     b'            if (AcceptObservation(observation)) SetStatus("Worker unavailable. Check the packaged worker and settings.");\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'WAITING_STATUS_LOST_CLEARS: a poll loop that fails'),

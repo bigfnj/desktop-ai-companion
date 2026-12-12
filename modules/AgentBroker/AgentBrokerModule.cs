@@ -621,10 +621,7 @@ public sealed partial class AgentBrokerModule : IModule
         }
         catch (OperationCanceledException) { }
         catch (Exception) { Post(current, () => {
-            if (!AcceptObservation(observation)) return;
-            // BSM-4: no status means no measurement, so a later action's status never re-joins this answer.
-            snapshot = null; waitingMail = null; pairingsAnswer = null;
-            SetStatus("Worker unavailable. Check the packaged worker and settings.");
+            if (AcceptObservation(observation)) StatusUnavailable("Worker unavailable. Check the packaged worker and settings.");
         }); }
         finally
         {
@@ -661,6 +658,9 @@ public sealed partial class AgentBrokerModule : IModule
     private bool ApplyStatus(WorkerStatus state, long observation, ControlResponse? mail, ControlResponse? notices, long noticesObservation)
     {
         if (!AcceptObservation(observation)) return false;
+        // r5f (design N2): a success line is history, so the first status applied after it retires it, whoever started that
+        // status and whether or not it has a snapshot.
+        successLines.Clear();
         // BSM-4: the poll's waiting-mail answer belongs to this accepted observation and is set before Status notifies, so
         // one poll raises one InfoChanged. No status means no measurement.
         waitingMail = state.Snapshot is null ? null : mail;
@@ -679,6 +679,9 @@ public sealed partial class AgentBrokerModule : IModule
         if (state.Snapshot is null || state.Snapshot.BrokerId != snapshot?.BrokerId) revokeArm = null;
         snapshot = state.Snapshot;
         ownsWorker = state.OwnsWorker;
+        // r5f (Codex L's review of 12a60a14, finding 5): with no status the pairing text is recomputed before Status notifies, so
+        // nothing computed against the last snapshot is shown beside "unavailable".
+        if (snapshot is null) ComputePairingStatus();
         SetStatus(state.Connected ? (state.OwnsWorker ? "Running" : "Connected to the existing broker (standby)") +
             ". " + (snapshot?.Sessions.Length ?? 0) + " sessions, " + (snapshot?.Paired.Length ?? 0) + " paired brokers."
             : state.Code switch
@@ -758,8 +761,9 @@ public sealed partial class AgentBrokerModule : IModule
     private Task<ControlResponse?> SendAsync(ControlRequest request) => SendAsync(request, null);
 
     // observation: the id this request's status is applied under, allocated by a caller that must know whether its own status
-    // was the one applied (Refresh brokers); null allocates one here, as before.
-    private async Task<ControlResponse?> SendAsync(ControlRequest request, long? observation)
+    // was the one applied (Refresh brokers); null allocates one here, as before. applyStatus false (r5f, Refresh brokers): a
+    // successful status is returned for the caller to apply under that id; a failed one is reported here as before.
+    private async Task<ControlResponse?> SendAsync(ControlRequest request, long? observation, bool applyStatus = true)
     {
         string? directory = dataDirectory;
         if (shutDown || !settings.Enabled || directory is null || run is null) return null;
@@ -781,24 +785,29 @@ public sealed partial class AgentBrokerModule : IModule
             ControlResponse response = await control.SendAsync(directory, request, token);
             if (shutDown || generation != current) return null;
             if (response.Success && response.Snapshot is not null)
-                ApplyStatus(new(true, ownsWorker, "updated", response.Snapshot), requestedObservation);
+            { if (applyStatus) ApplyStatus(new(true, ownsWorker, "updated", response.Snapshot), requestedObservation); }
             else if (!pairing && (!response.Success || request.Operation == "status"))
                 ReportControlFailure(request, "The worker did not return its status.", requestedObservation);
-            if (pairing) ReportPairingResult(request, response, pairingPeer, approvedOffer);
-            else if (request.Operation == "pair-reject" && response.Success && offerNotes.Remove(request.Id)) RefreshPairingStatus();
+            if (pairing) ReportPairingResult(request, response, pairingPeer, approvedOffer, requestedObservation);
+            // L26 (Codex L's design check of r5f): a cancel that succeeded is recorded for its request even when no note exists.
+            else if (request.Operation == "pair-reject" && response.Success)
+            {
+                cancelledRequests[request.Id] = NextObservation();
+                if (offerNotes.Remove(request.Id)) RefreshPairingStatus();
+            }
             return response;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         // The module never heard from its own worker. For an approval that claims nothing (design H3), bound to its offer.
         catch (OperationCanceledException)
         { if (!shutDown && generation == current) {
-            if (approving) ReportApproveResult(request.Id, null, approvedOffer);
+            if (approving) ReportApproveResult(request.Id, null, approvedOffer, requestedObservation);
             else if (pairing) SetPairingStatus(PairingFailureText("pairing_outcome_unknown"), true, pairingPeer);
             else ReportControlFailure(request, "The status request timed out.", requestedObservation);
         } }
         catch (Exception)
         { if (!shutDown && generation == current) {
-            if (approving) ReportApproveResult(request.Id, null, approvedOffer);
+            if (approving) ReportApproveResult(request.Id, null, approvedOffer, requestedObservation);
             else if (pairing) SetPairingStatus(PairingFailureText("pairing_control_unavailable"), true, pairingPeer);
             else ReportControlFailure(request, "The status connection is unavailable.", requestedObservation);
         } }
@@ -812,17 +821,23 @@ public sealed partial class AgentBrokerModule : IModule
         // and never consumes an observation a later status needs.
         if (request.Operation == ControlProtocol.PairingsOperation) return;
         if (!AcceptObservation(observation)) return;
-        if (request.Operation == "status")
-        {
-            // BSM-4: no status means no measurement, so a later action's status never re-joins the held waiting mail.
-            snapshot = null; waitingMail = null; pairingsAnswer = null;
-            SetStatus("Worker unavailable. " + reason + " Retrying automatically.");
-        }
+        if (request.Operation == "status") StatusUnavailable("Worker unavailable. " + reason + " Retrying automatically.");
         // The read-only "connection" probe (Check client setup, Connect) changes nothing, so its failure must not replace the
         // module status (post-push audit U6). The callers report it where it decides their outcome: Connect Claude MCP stops
         // with "Could not verify the broker connection", and an HTTP entry checks as not verified. Stdio setup and absent or
         // stdio verdicts do not depend on the probe and do not mention it.
         else if (request.Operation != "connection") SetStatus("The broker could not apply that action.");
+    }
+
+    // A status that failed, applied under an accepted observation. BSM-4: no status means no measurement, so a later action's
+    // status never re-joins the held waiting mail or pairings read. r5f (design N2, Codex L's review of 12a60a14, finding 5): no
+    // success line stays either, and the pairing text is recomputed before Status notifies.
+    private void StatusUnavailable(string text)
+    {
+        snapshot = null; waitingMail = null; pairingsAnswer = null;
+        successLines.Clear();
+        ComputePairingStatus();
+        SetStatus(text);
     }
 
     private async Task<string> RefreshStatusAsync() => (await SendAsync(new("status"))) is
