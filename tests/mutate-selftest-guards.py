@@ -16672,16 +16672,6 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'WAITING_SIGNAL_LIFECYCLE_CLEARS: a poll that loses the worker'),
-    # Lane 1211-revoke r5h: re-pointed; was 'a pairing error drops out while mail is waiting'. r5h took every pairing answer
-    # out of Status (receipts are in Pairing), so that half is gone; WAITING_SIGNAL_KEEPS_ERRORS still asserts the other
-    # error signal, the dropped notice count, after the mail suffix, and this mutant hides that one while mail waits.
-    ('broker-pane: waiting: signal: the dropped-notice count drops out while mail is waiting',
-     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.Pairing.cs"),
-     b'(settings.Enabled ? NoticeDropText(snapshot?.DroppedNotices) : "")',
-     b'(settings.Enabled && WaitingMailSignalSessions() == 0 ? NoticeDropText(snapshot?.DroppedNotices) : "")',
-     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
-     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
-     'WAITING_SIGNAL_KEEPS_ERRORS'),
     ('broker-pane: waiting: signal: dropped notices drop out while mail is waiting',
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.Pairing.cs"),
      b'(settings.Enabled ? NoticeDropText(snapshot?.DroppedNotices) : "")',
