@@ -1,5 +1,5 @@
 <Project>
   <PropertyGroup>
-    <AgentBrokerVersion>2.0.2</AgentBrokerVersion>
+    <AgentBrokerVersion>2.1.0</AgentBrokerVersion>
   </PropertyGroup>
 </Project>

@@ -44,7 +44,23 @@ public sealed partial class AgentBrokerModule : IModule
     {
         Id = "agentbroker",
         Name = "AgentBroker",
-        Version = AgentBrokerVersion.Current, // During the 24 hours starting at a message's deadline, retrying the original message locally or forwarding it
+        Version = AgentBrokerVersion.Current, // Revoke sharing removes the selected pairing from this PC first. When a shared pairing ID is
+                             //        available, it asks the other broker to remove this PC. The other broker checks that the shared ID and
+                             //        the pairing authenticated by TLS still match its saved pairing. The receipt shows when the other PC
+                             //        confirms removal. Pairings made before 2.1.0, or without a verifiable shared ID, can be revoked locally
+                             //        on each PC. If a peer refuses a directory read, the matching Paired row can show "refused this PC".
+                             //        That refusal leaves the saved pairing in place. Each broker now gives a new pairing offer a five-minute
+                             //        deadline, up from two minutes. Pairing shows the latest applied status or explains when status is
+                             //        unavailable or AgentBroker is off. Up to five receipts follow, newest first. They show when you pressed
+                             //        and when the broker answered, when an unanswered attempt ended, or why nothing was sent. Refusal and
+                             //        revoke notices follow with their local times. Pairing answers no longer appear in Status. When a
+                             //        Brokers action asks you to tick a row, its message includes counts of renders, ticks, unticks and
+                             //        restarts. The local MCP server offers the agent guide through get_agent_guide, the
+                             //        agentbroker://guide/agents resource and the standby and collaborate prompts. You can also choose Open
+                             //        the agent guide in the pane. Agent profile lets you publish collaboration preferences to local clients
+                             //        admitted by this PC's MCP settings. All profile switches are off by default (the backlog marathon of
+                             //        2026-12-01).
+                             // 2.0.2: During the 24 hours starting at a message's deadline, retrying the original message locally or forwarding it
                              //        again from a paired broker now returns Uncertain (receipt_unconfirmed) if it was Submitted and never
                              //        confirmed. A receipt lookup gives the same status. Previously the retry could still return Submitted
                              //        until a receipt lookup or delivery pass updated the record. Accepted or Held messages still return
