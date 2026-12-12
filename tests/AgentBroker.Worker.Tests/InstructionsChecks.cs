@@ -13,7 +13,7 @@ internal static class InstructionsChecks
     internal static async Task RunAsync(Action<bool, string> check)
     {
         BuildIdentityChecks.RunMetadata(check);
-        AgentGuideEndpointChecks.Contract(check);
+        AgentGuideEndpointChecks.RunContract(check);
         await AgentGuideProtocolChecks.RunAsync(check, AgentGuide.Document.Text);
         check(BrokerInstructions.Text.Length is > 0 and <= BrokerInstructions.MaximumLength,
             "the server instructions card stays within 2,048 characters");
@@ -104,7 +104,7 @@ internal static class InstructionsChecks
                 httpCard.Contains("Worker restart resets timing. Wait data is local.", StringComparison.Ordinal),
                 "CARD_WAITING_ADVISORY: initialize describes the shared five-minute Busy or unacknowledged Codex advisory, restart timing and local wait data");
 
-            await AgentGuideEndpointChecks.ServedAsync(check, worker, client, initialized.GetProperty("result"));
+            await AgentGuideEndpointChecks.RunServedAsync(check, worker, client, initialized.GetProperty("result"));
 
             var input = new Pipe();
             var output = new Pipe();

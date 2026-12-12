@@ -17,7 +17,7 @@ internal static class AgentGuideEndpointChecks
         return reader.ReadToEnd();
     }
 
-    internal static void Contract(Action<bool, string> check)
+    internal static void RunContract(Action<bool, string> check)
     {
         string guide = AgentGuide.Document.Text;
         string html = Embedded("AgentBroker.Tests.ModuleGuide.html"), docs = Embedded("AgentBroker.Tests.BrokerDocs.md");
@@ -74,7 +74,7 @@ internal static class AgentGuideEndpointChecks
         return structured.GetProperty("markdown").GetString()!;
     }
 
-    internal static async Task ServedAsync(Action<bool, string> check, WorkerApplication worker, HttpClient client, JsonElement initialized)
+    internal static async Task RunServedAsync(Action<bool, string> check, WorkerApplication worker, HttpClient client, JsonElement initialized)
     {
         async Task<JsonElement> Get(string method, object args)
         {
