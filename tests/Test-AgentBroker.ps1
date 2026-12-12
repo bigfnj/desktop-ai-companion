@@ -370,7 +370,9 @@ $failures = New-Object 'Collections.Generic.List[string]'
 # completed-only store answer looks the ID up once, and never admits) and one Network check (a known forward is answered
 # by its one store decision); Core 839, Network 426.
 # The full Core suite includes the cutoff-state regression. Three new checks in the Worker discovery group raise its floor from 2845 to 2848.
-$assertionFloors = @{ Core = 853; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 426; Worker = 2848 }
+# 2026-12-12: the AgentBroker 2.1.0 release measured Core 897, Network 459 and Worker 2898 at 785e24fd (Worker and
+# Network also elevated, the same counts); the pairing, revoke and agent-guide lanes added them.
+$assertionFloors = @{ Core = 897; Relay = 40; Claude = 212; Desktop = 606; Adapter = 84; Network = 459; Worker = 2898 }
 $assertions = 0
 foreach ($harness in $harnesses) {
     Write-Host ("=== AgentBroker " + $harness.Name + ' deterministic harness')

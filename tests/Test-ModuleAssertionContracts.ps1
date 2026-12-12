@@ -54,7 +54,7 @@ $floorsCode = Assignment 'moduleAssertionFloors'
 $minimumCode = Assignment 'minimum'
 $counterCode = Assignment 'assertions'
 . ([scriptblock]::Create($floorsCode))
-Check ($moduleAssertionFloors.Count -eq 1 -and $moduleAssertionFloors.agentbroker -eq 820) 'MODULE_RECORDED_FLOOR_820'
+Check ($moduleAssertionFloors.Count -eq 1 -and $moduleAssertionFloors.agentbroker -eq 847) 'MODULE_RECORDED_FLOOR_847'
 $actualModuleFloor = [int]$moduleAssertionFloors.agentbroker
 $actualTerse = '[agentbroker] ' + $actualModuleFloor + ' checks passed'
 $id = 'agentbroker'

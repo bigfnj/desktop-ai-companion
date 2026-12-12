@@ -103,7 +103,8 @@ $ModuleTimeoutSeconds = @{ 'fortunes' = 300 }
 # 2026-11-12: Root's unstamped G2 module measurement is 631; the historical 1.10.4 floor was 520.
 # The first-offer health check adds one assertion to the AgentBroker pane fixture.
 # 2026-12-05: the AgentBroker 2.0.1 release measured agentbroker at 33de5d45 (unelevated and elevated 820). CI counted 819 at master 015712b6, as the 2.0.0 release run did locally for the same module code, so the floor is now the measured count: 633 was a minimum about 190 below it, which no single removed check could fail.
-$moduleAssertionFloors = @{ 'agentbroker' = 820 }
+# 2026-12-12: the AgentBroker 2.1.0 release measured agentbroker at 785e24fd (unelevated and elevated 847).
+$moduleAssertionFloors = @{ 'agentbroker' = 847 }
 
 # The EXACT set of failures each uncovered module is expected to report -- not merely "it failed",
 # and not just its first failure. The first draft of this file matched the first FAIL line only, and
