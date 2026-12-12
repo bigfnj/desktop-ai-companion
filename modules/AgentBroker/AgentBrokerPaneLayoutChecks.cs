@@ -336,5 +336,18 @@ public sealed partial class AgentBrokerModule
                 refused == BrokerListUnavailable,
                 "CLIPBOARD_PAIRING_PREVIEW_NO_ECHO_OWN_REFUSED_DISABLED_REFUSED: disabling AgentBroker clears its arm and cannot confirm it");
         });
+        // r5i (Codex L's review of defb7edb, finding 6): the confirming press is dated when it is pressed, before the clipboard
+        // read, here across a minute boundary that the read crosses.
+        Scenario(f =>
+        {
+            f.Now = new DateTimeOffset(2026, 12, 12, 20, 7, 59, 900, TimeSpan.Zero);
+            DateTimeOffset pressedAt = f.Now, readAt = f.Now.AddMilliseconds(200);
+            f.Arm();
+            f.Module.readInvitationClipboard = () => { f.Now = readAt; return f.Clipboard; };
+            string receipt = f.Press();
+            check(PairingRequestCount(f.Control) == 1 && NoticeTime(pressedAt) != NoticeTime(readAt) &&
+                receipt.StartsWith("Pairing request for " + BrokerRowName(f.Peer) + ", pressed " + NoticeTime(pressedAt) + ", answered " + NoticeTime(readAt) + ": ", StringComparison.Ordinal),
+                "CLIPBOARD_PAIRING_PRESS_TIME_BEFORE_READ: the confirming press's receipt carries the time it was pressed, read before the clipboard, not the time the read returned (" + receipt + ")");
+        });
     }
 }

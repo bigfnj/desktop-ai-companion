@@ -104,12 +104,13 @@ public sealed partial class AgentBrokerModule
 
     // One pairing press, from the list or the tray: sends it, then records its own receipt and returns it. A press made while
     // AgentBroker is off or restarting sends nothing, and one whose answer arrives after a restart records nothing (the restart
-    // cleared the history); both return null.
-    private async Task<string?> PairingPressAsync(string press, Func<Task<ControlResponse?>> send, Func<ControlResponse, string> body)
+    // cleared the history); both return null. pressedAt: the press time a caller already read (r5i: one clock read per press).
+    private async Task<string?> PairingPressAsync(string press, Func<Task<ControlResponse?>> send, Func<ControlResponse, string> body,
+        DateTimeOffset? pressedAt = null)
     {
         if (shutDown || !settings.Enabled || dataDirectory is null || run is null) return null;
         int current = generation;
-        DateTimeOffset pressed = McpNow();
+        DateTimeOffset pressed = pressedAt ?? McpNow();
         ControlResponse? response = await send();
         if (shutDown || generation != current) return null;
         DateTimeOffset at = McpNow();
@@ -118,25 +119,31 @@ public sealed partial class AgentBrokerModule
         return receipt;
     }
 
-    // S3 at dispatch (L34 point 3): an offer whose deadline has been reached, equality included, is never approved. The list's
-    // button refuses before this; a tray item kept open past the deadline records that nothing was sent.
-    private Task<string?> ApproveOfferAsync(PairingView offer)
+    // S3 at dispatch (L34 point 3): an offer whose deadline has been reached, equality included, is never approved. r5i (Codex L's
+    // review of defb7edb, finding 4): one clock read decides the press, the list's own (pressedAt) or this one for the tray; it is
+    // both the deadline test and the receipt's press time, and the send follows it with no other read. A press it refuses records
+    // and returns its not-sent receipt.
+    private Task<string?> ApproveOfferAsync(PairingView offer, DateTimeOffset? pressedAt = null)
     {
         string press = OfferPress("Approval", offer);
-        DateTimeOffset now = McpNow();
+        DateTimeOffset now = pressedAt ?? McpNow();
         if (now >= offer.ExpiresAt)
         {
-            AddPairingReceipt(press + ", pressed " + NoticeTime(now) + ": not sent, because the offer's deadline of " + NoticeTime(offer.ExpiresAt) + " had been reached.");
-            return Task.FromResult<string?>(null);
+            string refused = press + ", pressed " + NoticeTime(now) + ": not sent, because the offer's deadline of " + NoticeTime(offer.ExpiresAt) + " had been reached.";
+            AddPairingReceipt(refused);
+            return Task.FromResult<string?>(refused);
         }
-        return PairingPressAsync(press, () => SendAsync(new("pair-approve", offer.RequestId)), ApproveReceiptBody);
+        return PairingPressAsync(press, () => SendAsync(new("pair-approve", offer.RequestId)), ApproveReceiptBody, now);
     }
 
     private Task<string?> CancelOfferAsync(PairingView offer) =>
         PairingPressAsync(OfferPress("Cancel", offer), () => SendAsync(new("pair-reject", offer.RequestId)), CancelReceiptBody);
 
-    private Task<string?> RequestPairingAsync(PeerView peer) =>
-        PairingPressAsync("Pairing request for " + BrokerRowName(peer), () => SendAsync(new("pair-request", Peer: peer)), RequestReceiptBody);
+    private Task<string?> RequestPairingAsync(PeerView peer, DateTimeOffset? pressedAt = null) =>
+        PairingPressAsync("Pairing request for " + BrokerRowName(peer), () => SendAsync(new("pair-request", Peer: peer)), RequestReceiptBody, pressedAt);
+
+    // r5i (finding 4): a list press that recorded nothing, which only a generation change (restart or shutdown) causes after a send.
+    private string PressEnded(int current) => generation != current ? BrokerActionRestarted : BrokerListUnavailable;
 
     // What each pair-approve answer reported, in the past tense (L34 point 2): only "paired" says both workstations approved,
     // paired_local and an older worker's ok stay distinct, and approved_waiting dates nothing the other PC did.
@@ -150,7 +157,8 @@ public sealed partial class AgentBrokerModule
     {
         PairApproveOutcome.NoAnswer => "the other PC did not answer.",
         PairApproveOutcome.OfferExpired => "the offer had expired on this PC.",
-        PairApproveOutcome.OfferEnded => "the offer had ended on this PC, so this approval saved nothing.",
+        // r5i (finding 6): the worker's recheck covers only this PC's store, so nothing is said of what the other PC saved.
+        PairApproveOutcome.OfferEnded => "the offer had ended on this PC, and nothing was saved here under it.",
         PairApproveOutcome.SaveFailed => "both approvals arrived, but this PC could not save the pairing.",
         PairApproveOutcome.PeerSaveFailed => "both approvals arrived, but the other PC could not save the pairing.",
         PairApproveOutcome.LocalStateUnknown => "this PC's broker could not read its own saved pairing record, so it could not tell whether this approval saved anything.",
@@ -170,8 +178,11 @@ public sealed partial class AgentBrokerModule
         : response.Code switch
         {
             "pairing_in_progress" => "both brokers requested pairing at the same time.",
-            "pairing_network_timeout" or "pairing_connection_failed" or "pairing_connection_refused" => "this PC could not reach the other broker's LAN HTTPS port.",
-            "pairing_tls_failed" or "pairing_identity_refused" => "the other broker's TLS identity was refused.",
+            // r5i (finding 6): a timeout can follow an answered first exchange, and an identity refusal is not a TLS failure.
+            "pairing_network_timeout" => "the pairing request timed out.",
+            "pairing_connection_failed" or "pairing_connection_refused" => "this PC could not reach the other broker's LAN HTTPS port.",
+            "pairing_tls_failed" => "the other broker's TLS identity was refused.",
+            "pairing_identity_refused" => "the pairing identity verification failed.",
             "pairing_peer_refused" => "the other broker refused this pairing identity or confirmation.",
             "pairing_offer_invalid" => "the invitation or pairing offer was rejected or had expired.",
             "pairing_outcome_unknown" => "pairing reported no result before its deadline.",

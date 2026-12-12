@@ -30,7 +30,13 @@ public sealed partial class AgentBrokerModule
         public Task StopOwnedAsync(string dataDirectory, CancellationToken token) => Task.CompletedTask;
     }
 
-    private sealed record HandshakePress(string Kind, string Text, DateTimeOffset At, long Sent, int Gen);
+    // r5i (Codex L's review of defb7edb, finding 7): each press is identified apart from what the module did with it: its number,
+    // the operation and target the fixture meant, and the requests the test control actually received while it was dispatched.
+    private sealed record HandshakePress(string Kind, string Text, DateTimeOffset At, long Sent, int Gen, int Number, string Operation,
+        Guid? TargetId, PeerView? TargetPeer, int RequestsBefore)
+    {
+        internal ControlRequest[] Dispatched { get; set; } = [];
+    }
     private sealed record HeldListPress(Task<string> Task, HandshakePress Press, TaskCompletionSource<ControlResponse> Hold, int RecordedAtStart);
     private sealed record HeldTrayPress(HandshakePress Press, TaskCompletionSource<ControlResponse> Hold);
     private sealed record HeldRefresh(Task<string> Task, long Id, TaskCompletionSource<ControlResponse> Hold, BrokerSnapshot View);
@@ -50,19 +56,69 @@ public sealed partial class AgentBrokerModule
     private const string ScopeOracle = "Sharing starts when both workstations approve the same code.";
     private const string DeadlineOracle = "The deadline shown for this offer has passed, so nothing was sent. Press Refresh brokers to see its current state.";
     private const string RestartedOracle = "The broker restarted during that action. Press Refresh brokers to see the current state.";
+    private const string OfferGoneOracle = "This offer is no longer listed, so nothing was sent. Press Refresh brokers to see the current state.";
+    private const string TrayGoneOracle = "This offer is no longer listed. Open the menu again for current offers.";
+    private static string TrayApproveOracle(PairingView offer) => !offer.LocalApproved ? "Codes match; allow sharing"
+        : offer.RemoteApproved ? "Both approvals recorded; retry confirmation" : "Waiting for the other broker; retry confirmation";
+
+    // S3 (r5i, Codex L's review of defb7edb, finding 7): the whole first line from the fixture's status and clock, written apart
+    // from the renderer, so any sentence it adds (an instruction above all) is a miss whatever its wording, healthy empty included.
+    private static string OracleFirstLine(BrokerSnapshot? view, bool enabled, DateTimeOffset clock)
+    {
+        if (view is null || !enabled) return enabled ? UnavailableOracle : DisabledOracle;
+        if (view.AdapterNotes is not null || view.PeerClocks is not null || view.Paired.Concat(view.PairingOffers.Select(offer => offer.Peer))
+                .Any(peer => peer.Name.Length is 0 or > 20 || !peer.Name.All(ch => ch is >= ' ' and <= '~' and not '&')))
+            throw new InvalidOperationException("The first-line oracle has no phrase for notes, clocks or unusual names.");
+        string? Key(PeerView peer) => OracleIdentity(peer) ? OracleKey(peer) : null;
+        PeerView[] paired = view.Paired.Where(OracleIdentity).OrderBy(peer => peer.Name, StringComparer.OrdinalIgnoreCase).ThenBy(peer => peer.BrokerId).ToArray();
+        string summary = paired.Length == 0 ? "" : "Paired with " + string.Join(", ", paired.Take(4).Select(peer => peer.Name)) +
+            (paired.Length > 4 ? " and " + (paired.Length - 4) + " more" : "") + ". Trust is saved on this PC; current reachability is not verified.";
+        var health = view.Paired.OrderBy(peer => peer.Name, StringComparer.OrdinalIgnoreCase).ThenBy(peer => peer.BrokerId).Take(32)
+            .Select(peer => OracleWho(peer) + ": Clock: not checked by this worker.").ToList();
+        if (view.Paired.Length > 32) health.Add("Showing 32 of " + view.Paired.Length + " saved brokers.");
+        string text = (summary.Length != 0 ? summary : "No paired brokers. Pairing saves trust after both workstations approve.") +
+            (health.Count != 0 ? " " + string.Join(" ", health) : "");
+        PairingView[] live = view.PairingOffers.Where(offer => offer.ExpiresAt > clock && OracleIdentity(offer.Peer))
+            .OrderBy(offer => offer.ExpiresAt).ThenBy(offer => offer.RequestId).ToArray();
+        if (live.Length == 0) return text;
+        bool differs(PeerView peer) => view.Paired.Any(other => other.BrokerId == peer.BrokerId && Key(other) != Key(peer));
+        string names(IEnumerable<PairingView> offers, int limit = 4)
+        {
+            PairingView[] all = offers.ToArray();
+            return string.Join(", ", all.Take(limit).Select(offer => OracleUntil(offer) + (differs(offer.Peer) ? ", certificate differs from the paired one" : "") + ")")) +
+                (all.Length > limit ? " and " + (all.Length - limit) + " more" : "");
+        }
+        PairingView[] remote = live.Where(offer => offer.RemoteApproved && !offer.LocalApproved).ToArray();
+        PairingView[] incoming = live.Where(offer => !offer.Outbound && !offer.LocalApproved && !offer.RemoteApproved).ToArray();
+        PairingView[] outgoing = live.Where(offer => offer.Outbound && !offer.LocalApproved && !offer.RemoteApproved).ToArray();
+        PairingView[] here = live.Where(offer => offer.LocalApproved && !offer.RemoteApproved).ToArray();
+        PairingView[] both = live.Where(offer => offer.LocalApproved && offer.RemoteApproved).ToArray();
+        var parts = remote.Take(4).Select(offer => OracleWho(offer.Peer) + " approved. Compare the full code under Awaiting approval on both PCs, then press Codes match: approve here before " +
+            OracleTime(offer.ExpiresAt) + ".").ToList();
+        if (remote.Length > 4) parts.Add(names(remote.Skip(4), 32) + " also approved. Compare each full code under Awaiting approval on both PCs, then press Codes match: approve here before each one's time.");
+        if (incoming.Length != 0) parts.Add((incoming.Length == 1 ? "Pairing request waiting from " : incoming.Length + " pairing requests waiting, from ") + names(incoming) + ".");
+        if (outgoing.Length != 0) parts.Add("Your pairing request to " + names(outgoing) + " also needs approval here.");
+        if (here.Length != 0) parts.Add("Approved here; waiting for " + names(here) + " to approve.");
+        if (both.Length != 0) parts.Add("Both approvals are recorded for " + names(both) + "; an open offer does not show that either PC saved the pairing.");
+        if (incoming.Length + outgoing.Length != 0) parts.Add(CompareOracle);
+        if (live.Any(offer => differs(offer.Peer))) parts.Add("A request whose certificate differs from the paired one cannot complete while that pairing is saved.");
+        parts.Add(ScopeOracle + " Pairing shares current and future discoverable sessions; private sessions stay hidden and muted sessions cannot receive.");
+        string offers = string.Join(" ", parts);
+        return summary.Length != 0 ? offers + " " + text : health.Count == 0 ? offers : offers + " " + string.Join(" ", health);
+    }
 
     // A read the oracle may use: a successful pairings answer from the broker identity of the status it was applied with.
     private static PairingsView? OracleRead(BrokerSnapshot? status, ControlResponse? answer) =>
         status is not null && answer is { Success: true, Code: "ok", Pairings: { } view } && view.BrokerId == status.BrokerId &&
         view.Pairings is not null && view.Notices is not null ? view : null;
 
-    // S1 (L34 point 1): the read's one row with a token for exactly this listed peer, and the newest refusal from the same
-    // identity carrying that token.
+    // S1 (L34 point 1): the read's one row for exactly this listed peer, which must carry a token (r5i: the count comes first), and
+    // the newest refusal from the same identity carrying that token.
     private static PairingNoticeView? OracleRefusal(PairingsView? read, PeerView peer)
     {
         if (read is null || !OracleIdentity(peer)) return null;
-        PairingTokenView[] rows = read.Pairings.Where(row => row is not null && row.Token != Guid.Empty && row.Peer == peer).ToArray();
-        if (rows.Length != 1) return null;
+        PairingTokenView[] rows = read.Pairings.Where(row => row is not null && row.Peer == peer).ToArray();
+        if (rows.Length != 1 || rows[0].Token == Guid.Empty) return null;
         return read.Notices.Where(notice => notice is not null && notice.Kind == PairingNoticeView.RefusedByPeer && notice.Token == rows[0].Token &&
                 notice.BrokerId == peer.BrokerId && string.Equals(notice.CertificateSha256, peer.CertificateSha256, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(notice => notice.AtUtc).FirstOrDefault();
@@ -86,7 +142,7 @@ public sealed partial class AgentBrokerModule
         ("Approval", true, "ok") => "this PC's broker accepted the approval and reported no outcome (an older worker).",
         ("Approval", false, "approval_no_answer") => "the other PC did not answer.",
         ("Approval", false, "offer_expired") => "the offer had expired on this PC.",
-        ("Approval", false, "offer_ended") => "the offer had ended on this PC, so this approval saved nothing.",
+        ("Approval", false, "offer_ended") => "the offer had ended on this PC, and nothing was saved here under it.",
         ("Approval", false, "approval_save_failed") => "both approvals arrived, but this PC could not save the pairing.",
         ("Approval", false, "approval_peer_save_failed") => "both approvals arrived, but the other PC could not save the pairing.",
         ("Approval", false, "approval_local_state_unknown") => "this PC's broker could not read its own saved pairing record, so it could not tell whether this approval saved anything.",
@@ -102,7 +158,8 @@ public sealed partial class AgentBrokerModule
         ("Cancel", false, _) => "this PC's broker could not cancel the offer.",
         ("Pairing request", true, _) => "this PC's broker accepted the request; it may have reused an offer already open.",
         ("Pairing request", false, "pairing_in_progress") => "both brokers requested pairing at the same time.",
-        ("Pairing request", false, "pairing_network_timeout") => "this PC could not reach the other broker's LAN HTTPS port.",
+        ("Pairing request", false, "pairing_network_timeout") => "the pairing request timed out.",
+        ("Pairing request", false, "pairing_identity_refused") => "the pairing identity verification failed.",
         ("Pairing request", false, _) => "this PC's broker could not complete the request.",
         ("Revoke", true, "peer_revoked_notified") => "sharing was revoked here; the other PC confirmed it removed this PC.",
         ("Revoke", true, "peer_revoked_legacy") => "sharing was revoked here; no verifiable pairing ID was available, so the other PC was not told.",
@@ -146,15 +203,10 @@ public sealed partial class AgentBrokerModule
         var host = new TestHost();
         host.UseStorage(Id, new TestStorage(storage));
         host.SettingsFor(Id).Set("enabled", "true");
-        var referenceHost = new TestHost();
-        referenceHost.UseStorage(Id, new TestStorage(storage));
-        referenceHost.SettingsFor(Id).Set("enabled", "true");
         var control = new PaneControl();
         var module = new AgentBrokerModule(control, new OnePollSupervisor(empty)) { ClientSetup = new(new TestClientCommand()) };
-        var reference = new AgentBrokerModule(new PaneControl(), new OnePollSupervisor(empty)) { ClientSetup = new(new TestClientCommand()) };
         DateTimeOffset clock = now;
         module.McpNow = () => clock;
-        reference.McpNow = () => clock;
 
         // The fixture's model of the screen: the status applied last, the read applied with it (null when that status kept an
         // earlier read or had none), the read the module holds at all, and the observation order that decides which wins.
@@ -164,15 +216,19 @@ public sealed partial class AgentBrokerModule
         int modelGen = 0;
         bool enabled = true;
         var ledger = new List<string>();
-        int recorded = 0, approvesExpected = 0;
+        int recorded = 0, approvesExpected = 0, pressNumber = 0;
+        // r5i (finding 7): what the test control answered to each request it received, and every offer the fixture has shown.
+        var answered = new List<(ControlRequest Request, ControlResponse? Response)>();
+        var knownOffers = new Dictionary<Guid, PairingView>();
         string schedule = "", step = "";
         int schedules = 0, steps = 0;
         var misses = new Dictionary<string, List<string>> { ["S1"] = [], ["S2R"] = [], ["S2B"] = [], ["S3"] = [] };
         var missCount = new Dictionary<string, int> { ["S1"] = 0, ["S2R"] = 0, ["S2B"] = 0, ["S3"] = 0 };
-        int markerShown = 0, markerWithheld = 0, noticeShown = 0, noticeWithheld = 0, disagree = 0, purity = 0;
+        int markerShown = 0, markerWithheld = 0, noticeShown = 0, noticeWithheld = 0, disagree = 0, purity = 0, inconsistentRows = 0;
         int maxReceipts = 0, evicted = 0, noAnswers = 0, notSentQuiet = 0, restarts = 0, emptySteps = 0;
-        int buttons = 0, interleaved = 0, refusedButtons = 0, restartedButtons = 0;
+        int buttons = 0, interleaved = 0, refusedButtons = 0, restartedButtons = 0, goneButtons = 0, targetChecks = 0;
         int liveSteps = 0, noLiveSteps = 0, atDeadline = 0, pastDeadline = 0, unavailableSteps = 0, disabledSteps = 0, approvedHere = 0, outbound = 0;
+        int healthyEmpty = 0, bothRecorded = 0, lateLive = 0, lateGone = 0;
         bool rowRefused = false, rowsQuiet = true;
         string expiredRow = "";
         var rowTexts = new List<string>();
@@ -188,6 +244,7 @@ public sealed partial class AgentBrokerModule
             if (id < modelApplied) return;
             modelApplied = id;
             shownS = view;
+            foreach (var offer in view?.PairingOffers ?? []) knownOffers[offer.RequestId] = offer;
             shownRaw = view is null || keepsRead ? null : read;
             if (view is null) lastRaw = null;
             else if (!keepsRead) lastRaw = read;
@@ -204,11 +261,10 @@ public sealed partial class AgentBrokerModule
         try
         {
             module.Init(host);
-            reference.Init(referenceHost);
-            Pump(() => module.snapshot is not null && reference.snapshot is not null, dispatcher);
+            Pump(() => module.snapshot is not null, dispatcher);
             Show(Alloc(), empty, null);
-            OptionsPane pane = host.OptionsPanes.Single(), referencePane = referenceHost.OptionsPanes.Single();
-            ListCard card = pane.Lists!.Single(), referenceCard = referencePane.Lists!.Single();
+            OptionsPane pane = host.OptionsPanes.Single();
+            ListCard card = pane.Lists!.Single();
             string[] Receipts() => pane.Load()["pairingStatus"].Split('\n').Skip(1).Where(IsReceipt).ToArray();
 
             List<(string Group, string Label, string Detail, DateTimeOffset? Marker)> OracleRows(BrokerSnapshot? view, PairingsView? read)
@@ -247,15 +303,7 @@ public sealed partial class AgentBrokerModule
                 if (first.Contains(", pressed ", StringComparison.Ordinal) || first.Contains("refused this PC", StringComparison.Ordinal) ||
                     first.Contains("revoked sharing", StringComparison.Ordinal))
                     Miss("S1", "the first line carries a receipt or a notice: " + first);
-                PeerView[] paired = shownS is null ? [] : shownS.Paired.Where(OracleIdentity)
-                    .OrderBy(peer => peer.Name, StringComparer.OrdinalIgnoreCase).ThenBy(peer => peer.BrokerId).ToArray();
-                if (paired.Length != 0)
-                {
-                    string names = string.Join(", ", paired.Take(4).Select(peer => peer.Name)) + (paired.Length > 4 ? " and " + (paired.Length - 4) + " more" : "");
-                    if (!first.Contains("Paired with " + names + ". Trust is saved on this PC; current reachability is not verified.", StringComparison.Ordinal))
-                        Miss("S1", "the paired summary is missing: " + first);
-                }
-                else if (first.Contains("Paired with ", StringComparison.Ordinal)) Miss("S1", "a paired summary with nothing paired: " + first);
+                PeerView[] paired = shownS is null ? [] : shownS.Paired.Where(OracleIdentity).ToArray();
                 IReadOnlyList<ListItem> rows = card.LoadItems();
                 var wantRows = OracleRows(shownS, read);
                 bool rowsMatch = rows.Count == wantRows.Count && rows.Zip(wantRows).All(pair => pair.First.Group == pair.Second.Group &&
@@ -270,15 +318,17 @@ public sealed partial class AgentBrokerModule
                 {
                     markerWithheld += paired.Count(peer => OracleRefusal(read, peer) is null && OracleRefusal(held, peer) is not null);
                     if (read is not null && read.Pairings.Any(row => row is not null && shownS.Paired.All(peer => peer != row.Peer))) disagree++;
+                    if (read is not null) inconsistentRows += paired.Count(peer => read.Pairings.Count(row => row is not null && row.Peer == peer) > 1 &&
+                        read.Notices.Any(notice => notice is not null && notice.Kind == PairingNoticeView.RefusedByPeer && notice.Token != Guid.Empty &&
+                            read.Pairings.Any(row => row is not null && row.Peer == peer && row.Token == notice.Token)));
                 }
                 if (enabled)
                 {
-                    reference.ApplyStatus(shownS is null ? new(false, false, "worker_unresponsive", null) : new(true, false, "standby", shownS),
-                        reference.NextObservation(), null, shownS is null ? null : shownRaw);
-                    string referenceField = referencePane.Load()["pairingStatus"], mine = string.Join("\n", notices.Prepend(first));
-                    bool sameRows = rows.Select(row => row.Group + "|" + row.Label + "|" + row.Detail)
-                        .SequenceEqual(referenceCard.LoadItems().Select(row => row.Group + "|" + row.Label + "|" + row.Detail));
-                    if (referenceField != mine || !sameRows) Miss("S1", "a fresh module given the same status, read and clock renders " + referenceField + " (rows equal " + sameRows + "), this one " + mine);
+                    // r5i (finding 7): a new module for every observation, given only this status, its read and the clock.
+                    (string Field, string[] Rows) fresh = FreshRender();
+                    string mine = string.Join("\n", notices.Prepend(first));
+                    bool sameRows = rows.Select(row => row.Group + "|" + row.Label + "|" + row.Detail).SequenceEqual(fresh.Rows);
+                    if (fresh.Field != mine || !sameRows) Miss("S1", "a fresh module given the same status, read and clock renders " + fresh.Field + " (rows equal " + sameRows + "), this one " + mine);
                     purity++;
                 }
 
@@ -309,24 +359,13 @@ public sealed partial class AgentBrokerModule
                 }
                 else
                 {
-                    var wanted = new List<string>();
-                    var unwanted = new List<string>();
-                    PairingView[] remote = live.Where(offer => offer.RemoteApproved && !offer.LocalApproved).ToArray();
+                    // r5i (finding 7): the whole line, so no sentence outside what the status and the clock give can pass.
+                    string wantFirst = OracleFirstLine(shownS, enabled, clock);
+                    if (first != wantFirst) Miss("S3", "first line " + first + ", expected " + wantFirst);
                     PairingView[] needing = live.Where(offer => !offer.LocalApproved && !offer.RemoteApproved).ToArray();
                     PairingView[] here = live.Where(offer => offer.LocalApproved).ToArray();
-                    for (int i = 0; i < remote.Length; i++)
-                        wanted.Add(i < 4 ? OracleWho(remote[i].Peer) + " approved. Compare the full code under Awaiting approval on both PCs, then press Codes match: approve here before " +
-                            OracleTime(remote[i].ExpiresAt) + "." : OracleUntil(remote[i]));
-                    foreach (var offer in needing.Where(offer => !offer.Outbound).Take(4).Concat(needing.Where(offer => offer.Outbound).Take(4))) wanted.Add(OracleUntil(offer));
-                    foreach (var offer in here.Take(4)) { wanted.Add(OracleUntil(offer)); unwanted.Add(OracleWho(offer.Peer) + " approved. Compare"); }
-                    if (here.Length != 0) wanted.Add("Approved here; waiting for ");
-                    (needing.Length != 0 ? wanted : unwanted).Add(CompareOracle);
-                    if (live.Length != 0) wanted.Add(ScopeOracle);
-                    else unwanted.AddRange(["ompare", "Codes match: approve", ScopeOracle, "Approved here", "waiting from", "also needs approval"]);
-                    foreach (var offer in shownS.PairingOffers.Where(offer => offer.ExpiresAt <= clock && live.All(other => other.Peer.BrokerId != offer.Peer.BrokerId)))
-                        unwanted.AddRange([offer.Peer.Name + " (" + OracleId(offer.Peer.BrokerId) + ", until ", OracleWho(offer.Peer) + " approved."]);
-                    foreach (string part in wanted) if (!first.Contains(part, StringComparison.Ordinal)) Miss("S3", "missing \"" + part + "\" in " + first);
-                    foreach (string part in unwanted) if (first.Contains(part, StringComparison.Ordinal)) Miss("S3", "unexpected \"" + part + "\" in " + first);
+                    if (live.Length == 0 && shownS.Paired.Length == 0) healthyEmpty++;
+                    if (here.Any(offer => offer.RemoteApproved)) bothRecorded++;
                     if (live.Length != 0) liveSteps++; else noLiveSteps++;
                     if (shownS.PairingOffers.Any(offer => offer.ExpiresAt == clock)) atDeadline++;
                     if (shownS.PairingOffers.Any(offer => offer.ExpiresAt < clock)) pastDeadline++;
@@ -339,13 +378,43 @@ public sealed partial class AgentBrokerModule
                 string[] trayOffers = tray.Where(item => item.Label.StartsWith("Pairing code ", StringComparison.Ordinal))
                     .Select(item => item.Label + " > " + string.Join(" | ", item.BuildChildren!().Select(child => child.Label))).ToArray();
                 string[] wantTray = live.Take(32).Select(offer => "Pairing code " + offer.VerificationCode + " for " + offer.Peer.Name + " > " +
-                    (offer.LocalApproved ? "Waiting for the other broker; retry confirmation" : "Codes match; allow sharing") + " | Cancel pairing").ToArray();
+                    TrayApproveOracle(offer) + " | Cancel pairing").ToArray();
                 if (!trayOffers.SequenceEqual(wantTray)) Miss("S3", "tray offers [" + string.Join(" | ", trayOffers) + "]");
                 int approves = control.Requests.Count(request => request.Operation == "pair-approve");
                 if (approves != approvesExpected) Miss("S3", "pair-approve sent " + approves + " times, expected " + approvesExpected);
             }
 
-            // Presses, each recorded in the ledger at its press time; the answer's receipt is recorded when the fixture releases it.
+            (string Field, string[] Rows) FreshRender()
+            {
+                var freshHost = new TestHost();
+                freshHost.UseStorage(Id, new TestStorage(storage));
+                freshHost.SettingsFor(Id).Set("enabled", "true");
+                var fresh = new AgentBrokerModule(new PaneControl(), new OnePollSupervisor(shownS ?? empty)) { ClientSetup = new(new TestClientCommand()), McpNow = () => clock };
+                try
+                {
+                    fresh.Init(freshHost);
+                    Pump(() => fresh.snapshot is not null, dispatcher);
+                    fresh.ApplyStatus(shownS is null ? new(false, false, "worker_unresponsive", null) : new(true, false, "standby", shownS),
+                        fresh.NextObservation(), null, shownS is null ? null : shownRaw);
+                    OptionsPane freshPane = freshHost.OptionsPanes.Single();
+                    return (freshPane.Load()["pairingStatus"], freshPane.Lists!.Single().LoadItems().Select(row => row.Group + "|" + row.Label + "|" + row.Detail).ToArray());
+                }
+                finally { fresh.Shutdown(); Pump(() => fresh.pending.IsCompleted, dispatcher); }
+            }
+
+            // r5i (finding 5): a submenu first opened late shows its offer as the status and clock give it now, or that it is gone.
+            void LateSubmenu(TrayItem parent, PairingView offer)
+            {
+                TrayItem[] children = parent.BuildChildren!().ToArray();
+                PairingView? current = shownS is null || !enabled ? null : shownS.PairingOffers.FirstOrDefault(candidate => candidate.ExpiresAt > clock &&
+                    OracleIdentity(candidate.Peer) && candidate.RequestId == offer.RequestId && candidate.VerificationCode == offer.VerificationCode && candidate.Peer == offer.Peer);
+                string[] want = current is null ? [TrayGoneOracle] : [TrayApproveOracle(current), "Cancel pairing"];
+                if (!children.Select(child => child.Label).SequenceEqual(want) || children.Any(child => (child.Click is null) != (current is null)))
+                    Miss("S3", "a submenu opened late shows [" + string.Join(" | ", children.Select(child => child.Label)) + "], expected [" + string.Join(" | ", want) + "]");
+                if (current is null) lateGone++; else lateLive++;
+            }
+
+            // Presses, each identified at its press time; its receipt comes from what the test control received and answered for it.
             void Script(string operation, ControlResponse? answer, Exception? fault = null, Action? during = null)
             {
                 control.Pending = null;
@@ -353,22 +422,48 @@ public sealed partial class AgentBrokerModule
                 {
                     if (request.Operation != operation) return new(true, "ok");
                     during?.Invoke();
+                    answered.Add((request, answer));
                     return answer ?? throw (fault ?? new IOException("synthetic lost answer"));
                 };
             }
             string OfferSubject(PairingView offer) => OracleWho(offer.Peer) + ", code " + offer.VerificationCode;
             Func<ListItem, bool> RowOf(PairingView offer) => row => row.Id.Contains(offer.RequestId.ToString("N"), StringComparison.Ordinal);
-            HandshakePress Begin(string kind, string subject)
+            HandshakePress Begin(string kind, string subject, string operation, Guid? targetId = null, PeerView? targetPeer = null)
             {
                 if (kind == "Approval") approvesExpected++;
-                return new(kind, kind + " for " + subject, clock, Alloc(), modelGen);
+                return new(kind, kind + " for " + subject, clock, Alloc(), modelGen, ++pressNumber, operation, targetId, targetPeer, control.Requests.Count);
             }
+            HandshakePress BeginOffer(string kind, PairingView offer)
+            {
+                knownOffers[offer.RequestId] = offer;
+                return Begin(kind, OfferSubject(offer), kind == "Cancel" ? "pair-reject" : "pair-approve", targetId: offer.RequestId);
+            }
+            // The pairing requests the control received since the press began; called right after its synchronous dispatch.
+            void Bind(HandshakePress press) => press.Dispatched = control.Requests.Skip(press.RequestsBefore).Where(request =>
+                request.Operation is "pair-request" or "pair-approve" or "pair-reject" || request.Operation == ControlProtocol.PeerRevokeNotifyOperation ||
+                request.Operation == ControlProtocol.PeerRevokeOperation).ToArray();
             void Complete(HandshakePress press, ControlResponse? answer)
             {
                 if (press.Gen != modelGen) return;
+                // r5i (finding 7): the receipt the ledger expects is built from the request the control actually received for this press
+                // and the answer it gave that request, and the request must be the press's own operation and target.
+                ControlRequest? sent = press.Dispatched.FirstOrDefault();
+                targetChecks++;
+                if (sent is null || sent.Operation != press.Operation || press.Dispatched.Length != 1 ||
+                    (press.TargetId is { } id && sent.Id != id) || (press.TargetPeer is { } target && sent.Peer != target))
+                    Miss("S2R", "press " + press.Number + " (" + press.Text + ", " + press.Operation + ") made the control receive [" +
+                        string.Join(" | ", press.Dispatched.Select(request => request.Operation + " " + request.Id + " " + request.Peer?.Name)) + "]");
+                if (sent is not null && answered.LastOrDefault(entry => ReferenceEquals(entry.Request, sent)) is { Request: not null } logged)
+                {
+                    if (!Equals(logged.Response, answer)) Miss("S2R", "press " + press.Number + "'s request was answered " + logged.Response?.Code + ", planned " + answer?.Code);
+                    answer = logged.Response;
+                }
+                string subject = sent is null ? press.Text[(press.Kind.Length + 5)..]
+                    : sent.Operation is "pair-approve" or "pair-reject" ? (knownOffers.TryGetValue(sent.Id, out var target2) ? OfferSubject(target2) : "an unknown request " + sent.Id)
+                    : sent.Peer is { } named ? OracleWho(named) : "no peer";
                 if (answer is { Success: true, Snapshot: { } view }) Show(press.Sent, view, null, keepsRead: true);
                 if (answer is null) noAnswers++;
-                Record(press.Text + ", pressed " + OracleTime(press.At) + (answer is null
+                Record(press.Kind + " for " + subject + ", pressed " + OracleTime(press.At) + (answer is null
                     ? ", no answer from this PC's broker by " + OracleTime(clock) + "."
                     : ", answered " + OracleTime(clock) + ": " + OracleBody(press.Kind, answer)));
             }
@@ -383,12 +478,13 @@ public sealed partial class AgentBrokerModule
                 if (!ok) Miss("S2B", "button \"" + button + "\" against receipts [" + string.Join(" | ", after) + "]" + (constant is null ? "" : ", expected \"" + constant + "\""));
             }
             string ListPress(string label, Func<ListItem, bool> pick, string operation, string kind, string subject, ControlResponse? answer,
-                Exception? fault = null, Action? during = null)
+                Exception? fault = null, Action? during = null, Guid? targetId = null, PeerView? targetPeer = null)
             {
                 Script(operation, answer, fault, during);
                 string[] before = Receipts();
-                HandshakePress press = Begin(kind, subject);
+                HandshakePress press = Begin(kind, subject, operation, targetId, targetPeer);
                 string button = PressBrokerAction(pane, label, pick);
+                Bind(press);
                 control.Respond = null;
                 Complete(press, answer);
                 ButtonCheck(button, before, press, null);
@@ -396,7 +492,8 @@ public sealed partial class AgentBrokerModule
             }
             string ListApprove(PairingView offer, ControlResponse? answer, Exception? fault = null)
             {
-                if (clock < offer.ExpiresAt) return ListPress(ApprovePairingLabel, RowOf(offer), "pair-approve", "Approval", OfferSubject(offer), answer, fault);
+                knownOffers[offer.RequestId] = offer;
+                if (clock < offer.ExpiresAt) return ListPress(ApprovePairingLabel, RowOf(offer), "pair-approve", "Approval", OfferSubject(offer), answer, fault, targetId: offer.RequestId);
                 string[] before = Receipts();
                 string refusal = PressBrokerAction(pane, ApprovePairingLabel, RowOf(offer));
                 ButtonCheck(refusal, before, null, DeadlineOracle);
@@ -404,15 +501,16 @@ public sealed partial class AgentBrokerModule
                 return refusal;
             }
             string ListCancel(PairingView offer, ControlResponse? answer, Action? during = null) =>
-                ListPress(CancelPairingLabel, RowOf(offer), "pair-reject", "Cancel", OfferSubject(offer), answer, during: during);
+                ListPress(CancelPairingLabel, RowOf(offer), "pair-reject", "Cancel", OfferSubject(offer), answer, during: during, targetId: offer.RequestId);
             HeldListPress BeginListApprove(PairingView offer)
             {
                 foreach (var item in card.LoadItems()) card.SetChecked(item.Id, RowOf(offer)(item));
                 var hold = new TaskCompletionSource<ControlResponse>();
-                HandshakePress press = Begin("Approval", OfferSubject(offer));
+                HandshakePress press = BeginOffer("Approval", offer);
                 control.Pending = hold;
                 Task<string> task = card.Actions.Single(action => action.Label == ApprovePairingLabel).InvokeAsync();
                 control.Pending = null;
+                Bind(press);
                 return new(task, press, hold, recorded);
             }
             string FinishList(HeldListPress held, ControlResponse? answer)
@@ -440,12 +538,13 @@ public sealed partial class AgentBrokerModule
                     dispatcher.Drain();
                     Record("Approval for " + OfferSubject(offer) + ", pressed " + OracleTime(clock) + ": not sent, because the offer's deadline of " +
                         OracleTime(offer.ExpiresAt) + " had been reached.");
-                    if (control.Requests.Count == sent) notSentQuiet++;
+                    if (control.Requests.Count == sent) notSentQuiet++; else Miss("S3", "a tray approval at its deadline was sent");
                     return;
                 }
                 Script(cancel ? "pair-reject" : "pair-approve", answer);
-                HandshakePress press = Begin(cancel ? "Cancel" : "Approval", OfferSubject(offer));
+                HandshakePress press = BeginOffer(cancel ? "Cancel" : "Approval", offer);
                 item.Click!();
+                Bind(press);
                 dispatcher.Drain();
                 control.Respond = null;
                 Complete(press, answer);
@@ -453,10 +552,11 @@ public sealed partial class AgentBrokerModule
             HeldTrayPress TrayBegin(TrayItem item, PairingView offer)
             {
                 var hold = new TaskCompletionSource<ControlResponse>();
-                HandshakePress press = Begin("Approval", OfferSubject(offer));
+                HandshakePress press = BeginOffer("Approval", offer);
                 control.Pending = hold;
                 item.Click!();
                 control.Pending = null;
+                Bind(press);
                 return new(press, hold);
             }
             void TrayFinish(HeldTrayPress held, ControlResponse? answer)
@@ -468,8 +568,9 @@ public sealed partial class AgentBrokerModule
             void TrayRequest(PeerView peer, ControlResponse? answer)
             {
                 Script("pair-request", answer);
-                HandshakePress press = Begin("Pairing request", OracleWho(peer));
+                HandshakePress press = Begin("Pairing request", OracleWho(peer), "pair-request", targetPeer: peer);
                 module.BuildTray().Single(item => item.Label == "Pair a broker").BuildChildren!().Single(child => child.Label == peer.Name).Click!();
+                Bind(press);
                 dispatcher.Drain();
                 control.Respond = null;
                 Complete(press, answer);
@@ -479,8 +580,9 @@ public sealed partial class AgentBrokerModule
                 PressBrokerAction(pane, RevokeSharingLabel, row => row.Group == PairedGroup && row.Label == OracleId(peer.BrokerId) + " " + peer.Name);
                 Script(ControlProtocol.PeerRevokeNotifyOperation, answer);
                 string[] before = Receipts();
-                HandshakePress press = Begin("Revoke", OracleWho(peer));
+                HandshakePress press = Begin("Revoke", OracleWho(peer), ControlProtocol.PeerRevokeNotifyOperation, targetPeer: peer);
                 string button = Invoke(card, RevokeSharingLabel);
+                Bind(press);
                 control.Respond = null;
                 Complete(press, answer);
                 ButtonCheck(button, before, press, null);
@@ -1184,6 +1286,11 @@ public sealed partial class AgentBrokerModule
                 Observe("two rows for the listed broker");
                 Poll(saved, new(true, "ok", Pairings: new(empty.BrokerId, [new(x, Guid.Empty, aId)], [Refusal(x, Guid.Empty, now)])));
                 Observe("a row with no token");
+                // r5i (Codex L's review of defb7edb, finding 2): a tokenless row beside a matching one, in either order, links nothing.
+                Poll(saved, new(true, "ok", Pairings: new(empty.BrokerId, [new(x, Guid.Empty, aId), new(x, tokenA, pairB)], [Refusal(x, tokenA, now)])));
+                Observe("a tokenless row, then a matching one");
+                Poll(saved, new(true, "ok", Pairings: new(empty.BrokerId, [new(x, tokenA, pairB), new(x, Guid.Empty, aId)], [Refusal(x, tokenA, now)])));
+                Observe("a matching row, then a tokenless one");
                 Poll(saved, PairAnswer(aId, tokenA, new PairingNoticeView(x.BrokerId, x.Name, cert('C'), PairingNoticeView.RefusedByPeer, now, tokenA)));
                 Observe("a refusal under another certificate");
                 Poll(saved, PairAnswer(aId, tokenA, Refusal(x, tokenA, now.AddMinutes(-3)), Refusal(x, tokenA, now.AddMinutes(-1))));
@@ -1196,12 +1303,14 @@ public sealed partial class AgentBrokerModule
             {
                 Poll(empty with { Discovered = [y] });
                 Func<ListItem, bool> discoveredY = row => row.Group == DiscoveredGroup && row.Label == OracleId(y.BrokerId) + " " + y.Name;
-                ListPress(RequestPairingLabel, discoveredY, "pair-request", "Pairing request", OracleWho(y), new(true, "ok"));
+                ListPress(RequestPairingLabel, discoveredY, "pair-request", "Pairing request", OracleWho(y), new(true, "ok"), targetPeer: y);
                 Observe("requested");
-                ListPress(RequestPairingLabel, discoveredY, "pair-request", "Pairing request", OracleWho(y), No("pairing_in_progress"));
+                ListPress(RequestPairingLabel, discoveredY, "pair-request", "Pairing request", OracleWho(y), No("pairing_in_progress"), targetPeer: y);
                 Observe("requested at the same time");
                 TrayRequest(y, No("pairing_network_timeout"));
                 Observe("requested from the tray");
+                TrayRequest(y, No("pairing_identity_refused"));
+                Observe("the identity verification failed");
                 Poll(saved, PairAnswer(aId, tokenA));
                 Revoke(x, new(true, PeerRevokeNotice.PeerRevokedPrefix + PeerRevokeNotice.Legacy, empty));
                 Observe("revoked with no verifiable pairing id");
@@ -1218,6 +1327,43 @@ public sealed partial class AgentBrokerModule
                 FinishList(button, new(true, PairApproveOutcome.Paired, saved));
                 TrayFinish(tray, waitingAnswer);
                 Observe("their answers after the restart");
+            });
+            // ---- Codex L's L39 cases (CODEX-L-REVIEW-defb7edb.md, runs\codexl-ui-defb7edb).
+            Run("L39_TICKED_OFFER_GONE", () =>
+            {
+                foreach (BrokerSnapshot after in new[] { empty, empty with { PairingOffers = [near with { RequestId = Guid.NewGuid(), VerificationCode = codeY }] } })
+                {
+                    Poll(waitingNear);
+                    foreach (var item in card.LoadItems()) card.SetChecked(item.Id, RowOf(near)(item));
+                    Poll(after);
+                    string[] before = Receipts();
+                    int sent = PairingRequestCount(control);
+                    string button = Invoke(card, ApprovePairingLabel);
+                    ButtonCheck(button, before, null, OfferGoneOracle);
+                    if (PairingRequestCount(control) != sent) Miss("S2B", "a press on an offer no longer listed sent a request");
+                    refusedButtons++; goneButtons++;
+                    Observe(after.PairingOffers.Length == 0 ? "the ticked offer gone, then pressed" : "the ticked offer replaced, then pressed");
+                }
+            });
+            Run("L39_RETAINED_SUBMENU", () =>
+            {
+                var replacement = near with { RequestId = Guid.NewGuid(), VerificationCode = codeY };
+                foreach (string change in new[] { "expired", "replaced", "approved here", "unchanged" })
+                {
+                    clock = now;
+                    Poll(waitingNear);
+                    TrayItem parent = module.BuildTray().Single(item => item.Label == "Pairing code " + near.VerificationCode + " for " + near.Peer.Name);
+                    if (change == "expired") clock = near.ExpiresAt;
+                    else if (change == "replaced") Poll(empty with { PairingOffers = [replacement] });
+                    else if (change == "approved here") Poll(empty with { PairingOffers = [near with { LocalApproved = true }] });
+                    Observe("the parent menu kept, then " + change);
+                    LateSubmenu(parent, near);
+                    if (change == "approved here")
+                    {
+                        TrayClick(parent.BuildChildren!().First(), near with { LocalApproved = true }, false, waitingAnswer);
+                        Observe("the late submenu's retry");
+                    }
+                }
             });
             Run("L34_UNAVAILABLE_AND_DISABLED", () =>
             {
@@ -1236,31 +1382,43 @@ public sealed partial class AgentBrokerModule
             });
 
             string Witness(string rule) => missCount[rule] == 0 ? "" : ": " + missCount[rule] + " misses, first " + string.Join(" // ", misses[rule]);
-            check(missCount["S1"] == 0 && markerShown > 0 && markerWithheld > 0 && noticeShown > 0 && noticeWithheld > 0 && disagree > 0 && purity > 0,
-                "PAIRING_RULE_S1: after every step of " + schedules + " schedules (" + steps + " steps), the Pairing first line, its notice lines and every Brokers row are what the applied status, the read applied with it and the clock give, and a fresh module given only those renders the same; a refusal marker needs that read's one row for the listed peer carrying the notice's token (markers shown " +
+            check(missCount["S1"] == 0 && markerShown > 0 && markerWithheld > 0 && noticeShown > 0 && noticeWithheld > 0 && disagree > 0 && purity > 0 && inconsistentRows > 0,
+                "PAIRING_RULE_S1: after every step of " + schedules + " schedules (" + steps + " steps), the Pairing first line carries no receipt or notice, its notice lines and every Brokers row are what the applied status, the read applied with it and the clock give, and a new module made for that step and given only those renders the same; a refusal marker needs that read's one row for the listed peer, carrying the notice's token (markers shown " +
                 markerShown + ", withheld while only an earlier read had one " + markerWithheld + ", notice steps " + noticeShown + ", notices withheld " + noticeWithheld +
-                ", read and status disagreeing " + disagree + ", purity comparisons " + purity + ")" + Witness("S1"));
-            check(missCount["S2R"] == 0 && maxReceipts == 5 && evicted > 0 && noAnswers > 0 && notSentQuiet > 0 && restarts > 0 && emptySteps > 0,
-                "PAIRING_RULE_S2_RECEIPTS: every press's answer is one past-tense receipt with its press and answer times, or the time the attempt ended, or why nothing was sent; newest first, at most five, exactly the press ledger, with no instruction, no current-state word and no other offer, never in Status, the tray showing the newest (most shown " +
-                maxReceipts + ", evicted " + evicted + ", no-answer " + noAnswers + ", not sent " + notSentQuiet + ", restarts " + restarts + ", steps with none " + emptySteps + ")" + Witness("S2R"));
-            check(missCount["S2B"] == 0 && buttons > 0 && interleaved > 0 && refusedButtons > 0 && restartedButtons > 0,
-                "PAIRING_RULE_S2_BUTTON: each list press returns exactly the receipt its own completion added, or its fixed refusal before any send, or the restart text, never another press's (presses " +
-                buttons + ", completed after another press's answer " + interleaved + ", refused before sending " + refusedButtons + ", restarted " + restartedButtons + ")" + Witness("S2B"));
+                ", read and status disagreeing " + disagree + ", a tokenless row beside a matching one " + inconsistentRows + ", fresh-module comparisons " + purity + ")" + Witness("S1"));
+            check(missCount["S2R"] == 0 && maxReceipts == 5 && evicted > 0 && noAnswers > 0 && notSentQuiet > 0 && restarts > 0 && emptySteps > 0 && targetChecks > 0,
+                "PAIRING_RULE_S2_RECEIPTS: every press's answer is one past-tense receipt with its press and answer times, or the time the attempt ended, or why nothing was sent; newest first, at most five, exactly the press ledger, which is built from the operation, request ID or peer and answer the test control actually received for each separately numbered press and requires them to be that press's own, with no instruction, no current-state word and no other offer, never in Status, the tray showing the newest (most shown " +
+                maxReceipts + ", evicted " + evicted + ", no-answer " + noAnswers + ", not sent " + notSentQuiet + ", restarts " + restarts + ", steps with none " + emptySteps + ", dispatches matched to their press " + targetChecks + ")" + Witness("S2R"));
+            check(missCount["S2B"] == 0 && buttons > 0 && interleaved > 0 && refusedButtons > 0 && restartedButtons > 0 && goneButtons > 0,
+                "PAIRING_RULE_S2_BUTTON: each list press returns exactly the receipt its own completion added, or its fixed refusal before any send (a neutral one when the ticked offer is no longer listed), or the restart text, never another press's (presses " +
+                buttons + ", completed after another press's answer " + interleaved + ", refused before sending " + refusedButtons + ", of them offers no longer listed " + goneButtons + ", restarted " + restartedButtons + ")" + Witness("S2B"));
             check(missCount["S3"] == 0 && liveSteps > 0 && noLiveSteps > 0 && atDeadline > 0 && pastDeadline > 0 && unavailableSteps > 0 && disabledSteps > 0 &&
-                    approvedHere > 0 && outbound > 0 && notSentQuiet > 0,
-                "PAIRING_RULE_S3: instructions come only from the status and the clock: an offer before its deadline gets its approve instruction, one approved here says so and gets none, one at or past its deadline gets nothing and leaves the tray, an unavailable status gets the restart step and a disabled one its own sentence, a comparison appears only beside a listed offer, and no approval is sent at or after its deadline (steps with live offers " +
-                liveSteps + ", without " + noLiveSteps + ", at a deadline " + atDeadline + ", past one " + pastDeadline + ", unavailable " + unavailableSteps + ", disabled " + disabledSteps +
-                ", approved here " + approvedHere + ", outgoing " + outbound + ", tray presses refused unsent " + notSentQuiet + ")" + Witness("S3"));
+                    approvedHere > 0 && outbound > 0 && notSentQuiet > 0 && healthyEmpty > 0 && bothRecorded > 0 && lateLive > 0 && lateGone > 0,
+                "PAIRING_RULE_S3: instructions come only from the status and the clock: the whole first line is what they give, so nothing else, an instruction above all, can appear (healthy and empty included); an offer before its deadline gets its approve instruction, one approved here says so and gets none, one with both approvals recorded says only that, one at or past its deadline gets nothing and leaves the tray, an unavailable status gets the restart step and a disabled one its own sentence, a tray submenu first opened late shows its offer as it is then or that it is gone, and no approval is sent at or after its deadline (steps with live offers " +
+                liveSteps + ", without " + noLiveSteps + ", healthy and empty " + healthyEmpty + ", at a deadline " + atDeadline + ", past one " + pastDeadline + ", unavailable " + unavailableSteps + ", disabled " + disabledSteps +
+                ", approved here " + approvedHere + ", both approvals recorded " + bothRecorded + ", outgoing " + outbound + ", tray presses refused unsent " + notSentQuiet +
+                ", late submenus live " + lateLive + ", gone " + lateGone + ")" + Witness("S3"));
 
             // H4: the invitation refusal for an identity paired here names the route to revoke here, and first how to get the
-            // Paired row back while an offer for the same identity is current (and hides it).
+            // Paired row back while the list shows an offer for the same identity (and hides that row). r5i (Codex L's review of
+            // defb7edb, finding 3): the route and a list built from the same status agree, also with the clock at the offer's deadline.
             PairingPeerIdentity identityX = PairingIdentity(x)!.Value;
-            string plain = InvitationAlreadyPairedText(empty with { Paired = [x] }, identityX, now);
-            string withOffer = InvitationAlreadyPairedText(empty with { Paired = [x], PairingOffers = [offerX] }, identityX, now);
-            string withExpired = InvitationAlreadyPairedText(empty with { Paired = [x], PairingOffers = [offerX] }, identityX, offerX.ExpiresAt);
-            check(plain == InvitationAlreadyPaired + " " + InvitationRevokeRoute &&
-                withOffer == InvitationAlreadyPaired + " " + InvitationOfferFirst + " " + InvitationRevokeRoute && withExpired == plain,
-                "INVITATION_ALREADY_PAIRED_ROUTE: an already-paired invitation says to revoke here if the other PC no longer lists this one, and first to cancel or let expire a current offer that hides the Paired row");
+            var routes = new List<string>();
+            bool routesAgree = true;
+            foreach (var (status, at) in new[] { (empty with { Paired = [x], PairingOffers = [offerX] }, now), (empty with { Paired = [x], PairingOffers = [offerX] }, offerX.ExpiresAt),
+                (empty with { Paired = [x] }, now), (empty with { Paired = [x] }, offerX.ExpiresAt) })
+            {
+                clock = at;
+                Poll(status);
+                bool pairedRow = card.LoadItems().Any(row => row.Group == PairedGroup && row.Label == OracleId(x.BrokerId) + " " + x.Name);
+                string route = InvitationAlreadyPairedText(module.snapshot!, identityX);
+                routes.Add(route);
+                routesAgree &= route == InvitationAlreadyPaired + " " + (pairedRow ? "" : InvitationOfferFirst + " ") + InvitationRevokeRoute;
+            }
+            clock = now;
+            check(routesAgree && routes[0] == routes[1] && routes[1] != routes[2] && routes[2] == routes[3],
+                "INVITATION_ALREADY_PAIRED_ROUTE: an already-paired invitation says to revoke here if the other PC no longer lists this one, and first to cancel or let expire an offer the list shows, which hides the Paired row; the list built from the same status agrees, also at the offer's deadline (" +
+                string.Join(" / ", routes) + ")");
 
             // H6: a press that finds no ticked row adds counts only: the list's age and renders, ticks and unticks received since
             // that render, and restarts since.
@@ -1293,8 +1451,69 @@ public sealed partial class AgentBrokerModule
         finally
         {
             module.Shutdown();
-            reference.Shutdown();
-            Pump(() => module.pending.IsCompleted && reference.pending.IsCompleted, dispatcher);
+            Pump(() => module.pending.IsCompleted, dispatcher);
         }
+    }
+
+    // r5i (Codex L's review of defb7edb, finding 4): one clock read decides each approval press, from the list or the tray. The
+    // clock here returns its first value once and the deadline at every later read, so any second read before the send crosses it.
+    private static void RunPressClockChecks(Action<bool, string> check, TestDispatcher dispatcher)
+    {
+        var peer = new PeerView(Guid.NewGuid(), "Clock peer", "https://192.0.2.61:7433/", new string('C', 64));
+        var deadline = new DateTimeOffset(2026, 12, 12, 20, 8, 0, TimeSpan.Zero);
+        DateTimeOffset before = deadline.AddMilliseconds(-100);
+        var view = new BrokerSnapshot(Guid.NewGuid(), "Synthetic", "http://127.0.0.1:7432", "https://192.0.2.10:7433/",
+            [], [], [], [], new Dictionary<string, string>(), new string('E', 64));
+        var offer = new PairingView(Guid.NewGuid(), peer, "13579BDF 2468ACE0 13579BDF 2468ACE0", deadline, false);
+        var host = new TestHost();
+        host.UseStorage(Id, new TestStorage(Path.Combine(Path.GetTempPath(), "agentbroker-press-clock-synthetic")));
+        host.SettingsFor(Id).Set("enabled", "true");
+        var control = new PaneControl { Response = new(true, PairApproveOutcome.ApprovedWaiting, view) };
+        Func<DateTimeOffset> clock = () => before;
+        var module = new AgentBrokerModule(control, new OnePollSupervisor(view)) { ClientSetup = new(new TestClientCommand()), McpNow = () => clock() };
+        var results = new List<string>();
+        bool ok = true;
+        try
+        {
+            module.Init(host);
+            Pump(() => module.snapshot is not null, dispatcher);
+            ListCard card = host.OptionsPanes.Single().Lists!.Single();
+            string press = "Approval for " + BrokerRowName(peer) + ", code " + offer.VerificationCode + ", pressed ";
+            int generation = module.generation;
+            // One case: the offer listed, the row ticked and the tray item built while the clock reads `before`; then the first read
+            // at the press returns `first` and every later one the deadline.
+            (string Button, string Receipt, int Sent) Case(DateTimeOffset first, bool tray)
+            {
+                clock = () => before;
+                module.ApplyStatus(new(true, false, "standby", view with { PairingOffers = [offer] }));
+                foreach (var item in card.LoadItems()) card.SetChecked(item.Id, item.Group == AwaitingGroup);
+                TrayItem approve = module.BuildTray().Single(item => item.Label.StartsWith("Pairing code ", StringComparison.Ordinal)).BuildChildren!().First();
+                int sentBefore = control.Requests.Count(request => request.Operation == "pair-approve" && request.Id == offer.RequestId);
+                int reads = 0;
+                clock = () => reads++ == 0 ? first : deadline;
+                string button = "";
+                if (tray) { approve.Click!(); dispatcher.Drain(); }
+                else button = Invoke(card, ApprovePairingLabel);
+                clock = () => before;
+                string receipt = module.pairingReceipts.FirstOrDefault() ?? "";
+                return (button, receipt, control.Requests.Count(request => request.Operation == "pair-approve" && request.Id == offer.RequestId) - sentBefore);
+            }
+            string Answered(DateTimeOffset at) => press + NoticeTime(at) + ", answered " + NoticeTime(deadline) + ": " + ApproveReceiptBody(control.Response);
+            var list = Case(before, tray: false);
+            ok &= list.Sent == 1 && list.Button == list.Receipt && list.Receipt == Answered(before);
+            int receiptsBefore = module.pairingReceipts.Count;
+            var listAt = Case(deadline, tray: false);
+            ok &= listAt.Sent == 0 && listAt.Button == OfferDeadlinePassedText && module.pairingReceipts.Count == receiptsBefore;
+            var trayed = Case(before, tray: true);
+            ok &= trayed.Sent == 1 && trayed.Receipt == Answered(before);
+            var trayAt = Case(deadline, tray: true);
+            ok &= trayAt.Sent == 0 && trayAt.Receipt == press + NoticeTime(deadline) + ": not sent, because the offer's deadline of " + NoticeTime(deadline) + " had been reached.";
+            ok &= module.generation == generation;
+            results.AddRange([list.Button, listAt.Button, trayed.Receipt, trayAt.Receipt]);
+        }
+        catch (Exception error) { ok = false; results.Add(error.GetType().Name + ": " + error.Message); }
+        finally { module.Shutdown(); Pump(() => module.pending.IsCompleted, dispatcher); }
+        check(ok, "PAIRING_PRESS_ONE_CLOCK_READ: an approval press, list or tray, reads the clock once: before the deadline that reading is the receipt's press time and the send follows even when the clock reaches the deadline at once; at the deadline nothing is sent and the button or receipt says so, never that the broker restarted (" +
+            string.Join(" / ", results) + ")");
     }
 }

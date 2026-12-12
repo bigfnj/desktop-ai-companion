@@ -20,6 +20,7 @@ public sealed partial class AgentBrokerModule
         RunGroup(check, nameof(RunBrokerIdentityChecks), () => RunBrokerIdentityChecks(check, dispatcher));
         RunGroup(check, nameof(CheckConfirmedPairingStatus), () => CheckConfirmedPairingStatus(check, dispatcher));
         RunGroup(check, nameof(RunHandshakeChecks), () => RunHandshakeChecks(check, dispatcher));
+        RunGroup(check, nameof(RunPressClockChecks), () => RunPressClockChecks(check, dispatcher));
         RunGroup(check, nameof(CheckPairingObservationsAndList), () => CheckPairingObservationsAndList(check, dispatcher));
         RunGroup(check, nameof(CheckIssuedObservationOrdering), () => CheckIssuedObservationOrdering(check, dispatcher));
         const string privateDiagnostic = "SYNTHETIC_PRIVATE_PAIRING_DIAGNOSTIC";
@@ -55,7 +56,7 @@ public sealed partial class AgentBrokerModule
             string feedback = pane.Load()["pairingStatus"];
             // r5h (S2): the answer is one receipt, the result and a line under Pairing's status line, never in Status.
             static string FirstReceipt(string pairing) => pairing.Split('\n').ElementAtOrDefault(1) ?? "";
-            check(result.Contains("could not reach the other broker's LAN HTTPS port", StringComparison.Ordinal) && FirstReceipt(feedback) == result &&
+            check(result.EndsWith(": the pairing request timed out.", StringComparison.Ordinal) && FirstReceipt(feedback) == result &&
                 notifications > 0 && !pane.Load()["status"].Contains(result, StringComparison.Ordinal),
                 "pairing: manual timeout is visible in its action and as a receipt in Pairing, never in Status");
             int requests = control.Requests.Count;
@@ -73,7 +74,7 @@ public sealed partial class AgentBrokerModule
             string pressed = PressBrokerAction(pane, RequestPairingLabel, row => row.Group == DiscoveredGroup);
             check(control.Requests.Count == beforePress + 1 &&
                 control.Requests.Last() == "pair-request" && FirstReceipt(pane.Load()["pairingStatus"]) == pressed &&
-                pressed.Contains("could not reach the other broker's LAN HTTPS port", StringComparison.Ordinal) &&
+                pressed.EndsWith(": the pairing request timed out.", StringComparison.Ordinal) &&
                 host.TrayItems.Single().BuildChildren().Any(item => item.Label == pressed),
                 "pairing: a pane Request pairing failure remains visible in its result, Info and the tray");
 

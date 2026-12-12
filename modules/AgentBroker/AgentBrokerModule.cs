@@ -734,9 +734,7 @@ public sealed partial class AgentBrokerModule : IModule
         // r5h (S3, L34 point 3): only offers before their deadline are listed, and the approval checks it again when pressed.
         foreach (var offer in WaitingOffers().Take(32))
             items.Add(new() { Label = "Pairing code " + Safe(offer.VerificationCode, 35) + " for " + Safe(StripDisplayIdentity(offer.Peer.Name), 20),
-                BuildChildren = () => [new TrayItem { Label = offer.LocalApproved ? "Waiting for the other broker; retry confirmation" : "Codes match; allow sharing",
-                    Click = () => _ = ApproveOfferAsync(offer) },
-                    new TrayItem { Label = "Cancel pairing", Click = () => _ = CancelOfferAsync(offer) }] });
+                BuildChildren = () => TrayOfferChildren(offer) });
         items.Add(new() { Label = "Pair a broker", BuildChildren = () => view.Discovered.Take(32).Select(peer => new TrayItem
             { Label = Safe(StripDisplayIdentity(peer.Name), 60), Click = () => _ = RequestPairingAsync(peer) }).ToArray() });
         // No revoke in the tray (owner decision 2026-11-12, D10): removing a pairing is a deliberate action, the pane's two-press

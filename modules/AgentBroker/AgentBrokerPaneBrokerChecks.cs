@@ -550,7 +550,7 @@ public sealed partial class AgentBrokerModule
             var freshOffer = oldOffer with { RequestId = Guid.NewGuid(), Outbound = false, VerificationCode = "22222222 22222222 22222222 22222222" };
             module.ApplyStatus(new(true, true, "running", view with { PairingOffers = [freshOffer] }));
             string stale = Invoke(card, ApprovePairingLabel);
-            check(PairingRequestCount(control) == 0 && stale.StartsWith("This offer changed or ended", StringComparison.Ordinal),
+            check(PairingRequestCount(control) == 0 && stale == OfferGoneText,
                 "pairing: a row rendered for a replaced offer cannot approve either the old or the replacement offer");
             IReadOnlyList<ListItem> fresh = card.LoadItems();
             check(fresh.Count == 1 && fresh[0].Detail.StartsWith(freshOffer.VerificationCode, StringComparison.Ordinal) && !fresh[0].Checked,

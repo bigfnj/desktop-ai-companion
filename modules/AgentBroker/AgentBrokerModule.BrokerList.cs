@@ -157,12 +157,16 @@ public sealed partial class AgentBrokerModule
     // Each broker identity (broker ID and certificate) appears once, in the first group that applies: a pairing offer under
     // Awaiting approval (which sorts first), then Paired, then Discovered. A discovered record whose broker ID is paired
     // under a different certificate stays under Discovered and says so. At most 32 rows per group.
+    // The offers the list shows under Awaiting approval, in its order; each hides the other rows of its identity. r5i (Codex L's
+    // review of defb7edb, finding 3): the copied-invitation route asks the same question, so its steps match this list.
+    private static IEnumerable<PairingView> AwaitingOffers(BrokerSnapshot view) => view.PairingOffers
+        .Where(offer => PairingIdentity(offer.Peer) is not null).OrderBy(offer => offer.ExpiresAt).ThenBy(offer => offer.RequestId).Take(BrokerGroupLimit);
+
     private static List<BrokerRow> BrokerRows(BrokerSnapshot view, PairingsView? read, Func<PeerView, Guid?> token)
     {
         var rows = new List<BrokerRow>();
         var shown = new HashSet<PairingPeerIdentity>();
-        foreach (var offer in view.PairingOffers.Where(offer => PairingIdentity(offer.Peer) is not null)
-            .OrderBy(offer => offer.ExpiresAt).ThenBy(offer => offer.RequestId).Take(BrokerGroupLimit))
+        foreach (var offer in AwaitingOffers(view))
         {
             PairingPeerIdentity identity = PairingIdentity(offer.Peer)!.Value;
             shown.Add(identity);
@@ -290,9 +294,10 @@ public sealed partial class AgentBrokerModule
         // The exact rendered record, certificate pin included, must still be discovered now.
         if (!snapshot!.Discovered.Contains(row.Peer)) return BrokerListChanged;
         // r5h (S2): the result is this press's own receipt.
+        int current = generation;
         string? receipt = await RequestPairingAsync(row.Peer);
         pressed.ReloadPaneAfter = true;
-        return receipt ?? BrokerActionRestarted;
+        return receipt ?? PressEnded(current);
     }
 
     private async Task<string> ApprovePairingFromListAsync(PaneAction pressed)
@@ -301,19 +306,25 @@ public sealed partial class AgentBrokerModule
         if (TickedBrokerRow(AwaitingGroup, out string refusal) is not { Offer: { } shown } row) return refusal;
         // The whole rendered offer: same request, same complete code, same peer and certificate, still unexpired.
         PairingView? offer = snapshot!.PairingOffers.FirstOrDefault(candidate => candidate.RequestId == shown.RequestId);
-        if (offer is null || offer.VerificationCode != shown.VerificationCode || offer.Peer != shown.Peer)
-            return "This offer changed or ended after the list was shown. Press Refresh brokers and compare the new code.";
+        // r5i (Codex L's review of defb7edb, finding 5): an offer no longer listed has no new code to compare.
+        if (offer is null) return OfferGoneText;
+        if (offer.VerificationCode != shown.VerificationCode || offer.Peer != shown.Peer)
+            return "This offer changed after the list was shown. Press Refresh brokers and compare the new code.";
         // r5e (Codex L's review of 449c64c2, finding 4): only the worker sees why an offer ended, so a row whose shown deadline
-        // passed sends nothing and says only that.
-        if (offer.ExpiresAt <= McpNow()) return OfferDeadlinePassedText;
+        // passed sends nothing and says only that. r5i (finding 4): this is the press's one clock read; before the deadline it is
+        // also the press time, and the send follows it.
+        DateTimeOffset pressedAt = McpNow();
+        if (offer.ExpiresAt <= pressedAt) return OfferDeadlinePassedText;
         // r5h (S2): the result is exactly this press's own receipt, never another press's text.
-        string? receipt = await ApproveOfferAsync(offer);
+        int current = generation;
+        string? receipt = await ApproveOfferAsync(offer, pressedAt);
         pressed.ReloadPaneAfter = true;
-        return receipt ?? BrokerActionRestarted;
+        return receipt ?? PressEnded(current);
     }
 
     // r5e (Codex L's review of 449c64c2, finding 4): a press refused before any send, on a row whose shown deadline passed.
     internal const string OfferDeadlinePassedText = "The deadline shown for this offer has passed, so nothing was sent. Press Refresh brokers to see its current state.";
+    internal const string OfferGoneText = "This offer is no longer listed, so nothing was sent. Press Refresh brokers to see the current state.";
 
     // The scope consent at the decision point, in the live Pairing row while an offer waits.
     internal const string PairingScope = "Pairing shares current and future discoverable sessions; private sessions stay hidden and muted sessions cannot receive.";
@@ -326,9 +337,10 @@ public sealed partial class AgentBrokerModule
         PairingView? offer = snapshot!.PairingOffers.FirstOrDefault(candidate => candidate.RequestId == shown.RequestId);
         if (offer is null || offer.Peer != shown.Peer) return "This offer already ended. Press Refresh brokers to see the current state.";
         // r5h (S2): this press's own receipt, trust-neutral (review FU-2: pair-reject removes only the offer).
+        int current = generation;
         string? receipt = await CancelOfferAsync(offer);
         pressed.ReloadPaneAfter = true;
-        return receipt ?? BrokerActionRestarted;
+        return receipt ?? PressEnded(current);
     }
 
     // Two presses on the same Paired row within 15 seconds. The first only arms and asks for no reload (the reload's render
@@ -366,6 +378,6 @@ public sealed partial class AgentBrokerModule
             return response;
         }, RevokeReceiptBody);
         pressed.ReloadPaneAfter = true;
-        return receipt ?? BrokerActionRestarted;
+        return receipt ?? PressEnded(current);
     }
 }

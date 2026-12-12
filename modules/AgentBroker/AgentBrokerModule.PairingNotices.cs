@@ -34,11 +34,12 @@ public sealed partial class AgentBrokerModule
             .OrderBy(notice => notice.Kind == PairingNoticeView.RefusedByPeer ? 0 : 1).ThenByDescending(notice => notice.AtUtc)
             .Take(BrokerGroupLimit).OrderBy(notice => notice.AtUtc).ToArray();
 
-    // The read's unique row with a token for exactly this trust record (broker ID, name, endpoint and certificate, as the
-    // status lists it), or null.
+    // The read's one row for exactly this trust record (broker ID, name, endpoint and certificate, as the status lists it), when
+    // that row has a token, or null. r5i (Codex L's review of defb7edb, finding 2): the row count comes first, so a tokenless
+    // row beside a matching one makes the read inconsistent for this peer and links nothing.
     private static PairingTokenView? PairingRowFor(PairingsView? view, PeerView peer) =>
         view is not null && PairingIdentity(peer) is not null &&
-        view.Pairings.Where(pairing => pairing is not null && pairing.Token != Guid.Empty && pairing.Peer == peer).ToArray() is [var only]
+        view.Pairings.Where(pairing => pairing is not null && pairing.Peer == peer).ToArray() is [var only] && only.Token != Guid.Empty
             ? only : null;
 
     // The revoke control token for this row, from the read last held (kept across an action's status).
