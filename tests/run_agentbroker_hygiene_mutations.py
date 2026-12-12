@@ -4018,7 +4018,7 @@ WITNESSES += (
     Witness("guide-card-version", "tools/AgentBroker.Worker/BrokerInstructions.cs", "worker", ("--instructions-only",),
             (("Guide: get_agent_guide v1.", "Guide: get_agent_guide v2.", 1),),
             "GUIDE_CONTRACT: tool, version and discovery text agree on each surface (main card)"),
-    Witness("guide-modified-byte", "tools/AgentBroker.Worker/Guide/agent-guide.md", "worker", ("--instructions-only",),
+    Witness("guide-modified-byte", "tools/AgentBroker.Worker/Guide/agent-guide.txt", "worker", ("--instructions-only",),
             (("The message text limit is 16 KiB.", "The message text limit is sixteen KiB.", 1),),
             "GUIDE_VERSION_PINNED: embedded guide bytes match the pinned version digest"),
     Witness("guide-watch-meaning", "modules/AgentBroker/Guide/agentbroker-guide.html", "worker", ("--instructions-only",),

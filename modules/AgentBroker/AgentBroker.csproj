@@ -26,7 +26,7 @@
     <EmbeddedResource Include="Resources\agentbroker.png" />
     <!-- PANE-TEXT (1.10.5): the offline guide, embedded so it adds no file to the release output. -->
     <EmbeddedResource Include="Guide\agentbroker-guide.html" />
-    <EmbeddedResource Include="..\..\tools\AgentBroker.Worker\Guide\agent-guide.md" LogicalName="agent-guide.md" />
+    <EmbeddedResource Include="..\..\tools\AgentBroker.Worker\Guide\agent-guide.txt" LogicalName="agent-guide.md" />
     <!-- These inputs ship in a separate process, outside the host's assembly graph. -->
     <ModulePayloadProject Include="..\..\tools\AgentBroker.Worker\AgentBroker.Worker.csproj" />
     <ModulePayloadInput Include="..\..\packaging\Publish-AgentBrokerWorker.ps1" />
