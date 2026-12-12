@@ -183,7 +183,7 @@ public sealed partial class AgentBrokerModule
             Apply(empty with { Discovered = [c] });
             string result = PressBrokerAction(pane, RequestPairingLabel, row => row.Group == DiscoveredGroup);
             check(control.Requests.LastOrDefault() is { Operation: "pair-request" } request && request.Peer == c &&
-                result.Contains("does not share sessions", StringComparison.Ordinal),
+                result.StartsWith("Pairing request for " + BrokerRowName(c) + ", pressed ", StringComparison.Ordinal),
                 "BROKER_REQUEST_EXACT_PIN: Request pairing sends the ticked broker's exact identity and certificate");
 
             // A row rendered for a discovered record that changed before the press sends nothing.
@@ -218,15 +218,8 @@ public sealed partial class AgentBrokerModule
                 result.Contains(codeC, StringComparison.Ordinal),
                 "BROKER_APPROVE_TICKED_OFFER: Codes match: approve sends the ticked offer's request and names its full code");
 
-            // The workstation that approves second: the reply's snapshot already lists the broker as paired.
-            Apply(empty with { PairingOffers = [offerA] });
-            control.Response = new(true, PairApproveOutcome.Paired, empty with { Paired = [a] });
-            string secondApprover = PressBrokerAction(pane, ApprovePairingLabel, row => row.Group == AwaitingGroup);
-            control.Response = new(true, "ok");
-            check(module.snapshot!.Paired.Length == 1 && secondApprover.Contains(codeA, StringComparison.Ordinal) &&
-                secondApprover.Contains(": both workstations approved the pairing with " + BrokerRowName(a) + ".", StringComparison.Ordinal) &&
-                secondApprover.Contains(PairingScope, StringComparison.Ordinal),
-                "SCOPE_AT_DECISION: the workstation that approves second, and so completes the pairing, still gets the sharing scope");
+            // r5h (S2): SCOPE_AT_DECISION is retired. The approve result is exactly its receipt, so the sharing scope is stated
+            // before the press (SCOPE_BEFORE_DECISION); the second approver's receipt is in the handshake corpus (PAIRING_RULE_S2).
 
             // A rendered row binds the whole offer: a changed certificate or code under the same request sends nothing.
             Apply(empty with { PairingOffers = [offerA] });
@@ -255,17 +248,17 @@ public sealed partial class AgentBrokerModule
 
             // Cancel sends pair-reject for the exact ticked request.
             result = PressBrokerAction(pane, CancelPairingLabel, row => row.Group == AwaitingGroup);
+            const string TrustNeutral = "cancelling removed no saved trust.";
             check(control.Requests.LastOrDefault() is { Operation: "pair-reject" } reject && reject.Id == offerA.RequestId &&
-                result.StartsWith("Pairing request cancelled", StringComparison.Ordinal) &&
-                result.EndsWith("No pairing was created.", StringComparison.Ordinal),
+                result.StartsWith("Cancel for " + BrokerRowName(a) + ", code " + codeA + ", pressed ", StringComparison.Ordinal) &&
+                result.EndsWith(TrustNeutral, StringComparison.Ordinal),
                 "BROKER_CANCEL_EXACT: Cancel pairing rejects the ticked request and approves nothing");
             // A broker that is already paired under the same identity can still have a fresh offer waiting; cancelling it
-            // removes only the offer, so the result must say the pairing is unchanged, never that nothing is shared (FU-2).
+            // removes only the offer, so the result must stay trust-neutral, never that nothing is shared (FU-2).
             Apply(empty with { Paired = [a], PairingOffers = [offerA] });
             result = PressBrokerAction(pane, CancelPairingLabel, row => row.Group == AwaitingGroup);
             check(control.Requests.LastOrDefault() is { Operation: "pair-reject" } keptReject && keptReject.Id == offerA.RequestId &&
-                result.StartsWith("Pairing request cancelled", StringComparison.Ordinal) &&
-                result.EndsWith(PairingCancelKeepsTrust, StringComparison.Ordinal) &&
+                result.StartsWith("Cancel for ", StringComparison.Ordinal) && result.EndsWith(TrustNeutral, StringComparison.Ordinal) &&
                 !result.Contains("Nothing is shared", StringComparison.Ordinal) && !result.Contains("No pairing was created", StringComparison.Ordinal),
                 "BROKER_CANCEL_TRUST_NEUTRAL: cancelling a fresh offer from an already paired broker says its pairing is unchanged, never that nothing is shared");
             // FU-2's other axis: the saved pairing is looked up by broker ID alone, so an offer from b's broker ID under another
@@ -278,7 +271,8 @@ public sealed partial class AgentBrokerModule
             result = PressBrokerAction(pane, CancelPairingLabel, row => row.Group == AwaitingGroup);
             check(otherCertAwaiting && PairingRequestCount(control) == beforeOtherCert + 1 &&
                 control.Requests.LastOrDefault() is { Operation: "pair-reject" } otherCertReject && otherCertReject.Id == otherCertOffer.RequestId &&
-                result == "Pairing request cancelled for Same name (" + b.BrokerId.ToString("N")[..8] + "). " + PairingCancelKeepsTrust &&
+                result.StartsWith("Cancel for Same name (" + b.BrokerId.ToString("N")[..8] + "), code " + codeA + ", pressed ", StringComparison.Ordinal) &&
+                result.EndsWith(TrustNeutral, StringComparison.Ordinal) &&
                 module.snapshot!.Paired.Length == 1 && module.snapshot.Paired[0] == b && module.snapshot.Paired[0].CertificateSha256 == cert('B'),
                 "BROKER_CANCEL_TRUST_NEUTRAL: cancelling an offer from a paired broker ID under another certificate says its saved pairing is unchanged, and leaves it");
 
@@ -294,7 +288,8 @@ public sealed partial class AgentBrokerModule
             module.McpNow = () => now;
             check(afterFirst == before && !reloadAfterFirst && first.StartsWith("Press Revoke sharing again", StringComparison.Ordinal) &&
                 control.Requests.LastOrDefault() is { Operation: ControlProtocol.PeerRevokeNotifyOperation } revoked && revoked.Peer == b &&
-                second == RevokeResultText(new(true, "ok"), b),
+                second.StartsWith("Revoke for " + BrokerRowName(b) + ", pressed ", StringComparison.Ordinal) &&
+                second.EndsWith(": sharing was revoked here; this worker version could not tell the other PC.", StringComparison.Ordinal),
                 "BROKER_REVOKE_TWO_PRESS: the first press only arms, the second within 15 seconds revokes the ticked broker");
             check(revoke.ReloadPaneAfter, "BROKER_REVOKE_RELOADS: a press that revoked asks the host to reload the pane");
             // The next first press, after a revoke left ReloadPaneAfter true, must not reload: the reload would disarm it.

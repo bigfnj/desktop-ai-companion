@@ -545,7 +545,8 @@ public sealed partial class AgentBrokerModule : IModule
         ResetBrokerList();
         // BSM-4: the previous worker's waiting mail is process-local and never joins a status read after the restart.
         waitingMail = null; pairingsAnswer = null;
-        ResetPairingStatus();
+        // r5h: the pairing receipts belong to the connection that answered them.
+        pairingReceipts.Clear();
         lanFirewallStatus = "";
         // A check compared the entry with the previous port, worker and data directory; it no longer applies.
         claudeInspection = null; codexInspection = null; clientSetupResults.Clear();
@@ -658,9 +659,6 @@ public sealed partial class AgentBrokerModule : IModule
     private bool ApplyStatus(WorkerStatus state, long observation, ControlResponse? mail, ControlResponse? notices, long noticesObservation)
     {
         if (!AcceptObservation(observation)) return false;
-        // r5f (design N2): a success line is history, so the first status applied after it retires it, whoever started that
-        // status and whether or not it has a snapshot.
-        successLines.Clear();
         // BSM-4: the poll's waiting-mail answer belongs to this accepted observation and is set before Status notifies, so
         // one poll raises one InfoChanged. No status means no measurement.
         waitingMail = state.Snapshot is null ? null : mail;
@@ -679,9 +677,7 @@ public sealed partial class AgentBrokerModule : IModule
         if (state.Snapshot is null || state.Snapshot.BrokerId != snapshot?.BrokerId) revokeArm = null;
         snapshot = state.Snapshot;
         ownsWorker = state.OwnsWorker;
-        // r5f (Codex L's review of 12a60a14, finding 5): with no status the pairing text is recomputed before Status notifies, so
-        // nothing computed against the last snapshot is shown beside "unavailable".
-        if (snapshot is null) ComputePairingStatus();
+        // r5h (S1): the Pairing field is rendered from what was just set, so Status notifies it once.
         SetStatus(state.Connected ? (state.OwnsWorker ? "Running" : "Connected to the existing broker (standby)") +
             ". " + (snapshot?.Sessions.Length ?? 0) + " sessions, " + (snapshot?.Paired.Length ?? 0) + " paired brokers."
             : state.Code switch
@@ -699,7 +695,6 @@ public sealed partial class AgentBrokerModule : IModule
         // explicit press on one row or tray item sends pair-request, pair-approve or pair-reject.
         if (snapshot is null) return true;
         StartAutomaticClientCheck(state);
-        ReconcilePairingStatus();
         return true;
     }
 
@@ -725,7 +720,8 @@ public sealed partial class AgentBrokerModule : IModule
                 SaveOptions(new Dictionary<string, string> { ["enabled"] = settings.Enabled ? "false" : "true" }) }
         };
         if (settings.Enabled) items.AddRange(ClientTrayItems());
-        if (pairingStatus.Length != 0) items.Add(new() { Label = Safe(pairingStatus, 120) });
+        // r5h (S2): the newest pairing receipt, whole, as the tray showed the last pairing result before; the pane keeps up to five.
+        if (pairingReceipts.Count != 0) items.Add(new() { Label = Safe(pairingReceipts[0], 320) });
         string pairedSummary = PairedTrustSummary();
         if (pairedSummary.Length != 0) items.Add(new() { Label = Safe(pairedSummary, 120) });
         items.Add(new() { Label = "Allow LAN access", Click = () => _ = AllowLanAccessAsync() });
@@ -735,13 +731,14 @@ public sealed partial class AgentBrokerModule : IModule
         if (lanFirewallStatus.Length != 0) items.Add(new() { Label = Safe(lanFirewallStatus, 120) });
         BrokerSnapshot? view = snapshot;
         if (view is null) return items;
-        foreach (var offer in view.PairingOffers.Take(32))
+        // r5h (S3, L34 point 3): only offers before their deadline are listed, and the approval checks it again when pressed.
+        foreach (var offer in WaitingOffers().Take(32))
             items.Add(new() { Label = "Pairing code " + Safe(offer.VerificationCode, 35) + " for " + Safe(StripDisplayIdentity(offer.Peer.Name), 20),
                 BuildChildren = () => [new TrayItem { Label = offer.LocalApproved ? "Waiting for the other broker; retry confirmation" : "Codes match; allow sharing",
-                    Click = () => _ = SendAsync(new("pair-approve", offer.RequestId)) },
-                    new TrayItem { Label = "Cancel pairing", Click = () => _ = SendAsync(new("pair-reject", offer.RequestId)) }] });
+                    Click = () => _ = ApproveOfferAsync(offer) },
+                    new TrayItem { Label = "Cancel pairing", Click = () => _ = CancelOfferAsync(offer) }] });
         items.Add(new() { Label = "Pair a broker", BuildChildren = () => view.Discovered.Take(32).Select(peer => new TrayItem
-            { Label = Safe(StripDisplayIdentity(peer.Name), 60), Click = () => _ = SendAsync(new("pair-request", Peer: peer)) }).ToArray() });
+            { Label = Safe(StripDisplayIdentity(peer.Name), 60), Click = () => _ = RequestPairingAsync(peer) }).ToArray() });
         // No revoke in the tray (owner decision 2026-11-12, D10): removing a pairing is a deliberate action, the pane's two-press
         // Revoke sharing. The paired summary line above still names the paired brokers.
         items.Add(new() { Label = "Sessions", BuildChildren = () => view.Sessions.Take(256).Select(session => new TrayItem
@@ -769,52 +766,26 @@ public sealed partial class AgentBrokerModule : IModule
         if (shutDown || !settings.Enabled || directory is null || run is null) return null;
         int current = generation;
         CancellationToken token = run.Token;
-        bool pairing = ControlProtocol.IsPairingOperation(request.Operation);
-        bool approving = request.Operation == "pair-approve";
-        PairingPeerIdentity? pairingPeer = pairing ? PairingSubject(request, snapshot) : null;
-        // r5b (design H3): an approval's texts are bound to the exact offer it named, as the snapshot showed it at the press.
-        PairingView? approvedOffer = approving ? snapshot?.PairingOffers.FirstOrDefault(offer => offer.RequestId == request.Id) : null;
-        // L28 (Codex L's review of d13da6a5): allocated before this press's own note, so the note carries this press's send id;
-        // the Approve button allocated it itself and reads the decision made under it.
+        // r5h (S2): a pairing, cancel or revoke answer is its press's receipt (PairingPressAsync), never a Status text.
+        bool receipted = request.Operation is "pair-request" or "pair-approve" or "pair-reject" or
+            ControlProtocol.PeerRevokeNotifyOperation or ControlProtocol.PeerRevokeOperation;
         long requestedObservation = observation ?? NextObservation();
-        void Decide(ApproveDecision decision) { if (observation is not null) approveDecisions[requestedObservation] = decision; }
-        // r5d (Codex L, finding 3): nothing removes an offer's note before its cancel succeeds, so a failed cancel leaves the
-        // offer and its advice in place. r5e (Codex L's review of 449c64c2, finding 6): a cancel that succeeded removes that exact
-        // offer's note below, also when its answer arrives after the offer's deadline.
-        if (approving) SetOfferNote(request.Id, approvedOffer, "Sending this workstation's confirmation. Sharing requires both approvals.", false, false, requestedObservation);
-        else if (pairing) SetPairingStatus("Contacting the other broker. Pairing can take up to 25 seconds.", false, pairingPeer);
         try
         {
             ControlResponse response = await control.SendAsync(directory, request, token);
             if (shutDown || generation != current) return null;
             if (response.Success && response.Snapshot is not null)
             { if (applyStatus) ApplyStatus(new(true, ownsWorker, "updated", response.Snapshot), requestedObservation); }
-            else if (!pairing && (!response.Success || request.Operation == "status"))
+            else if (!receipted && (!response.Success || request.Operation == "status"))
                 ReportControlFailure(request, "The worker did not return its status.", requestedObservation);
-            if (approving) Decide(ReportApproveResult(request.Id, response, approvedOffer, requestedObservation));
-            else if (pairing) ReportPairingResult(response, pairingPeer);
-            // L26 (Codex L's design check of r5f): a cancel that succeeded is recorded for its request even when no note exists.
-            else if (request.Operation == "pair-reject" && response.Success)
-            {
-                cancelledRequests[request.Id] = NextObservation();
-                if (offerNotes.Remove(request.Id)) RefreshPairingStatus();
-            }
             return response;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        // The module never heard from its own worker. For an approval that claims nothing (design H3), bound to its offer.
+        // The module never heard from its own worker.
         catch (OperationCanceledException)
-        { if (!shutDown && generation == current) {
-            if (approving) Decide(ReportApproveResult(request.Id, null, approvedOffer, requestedObservation));
-            else if (pairing) SetPairingStatus(PairingFailureText("pairing_outcome_unknown"), true, pairingPeer);
-            else ReportControlFailure(request, "The status request timed out.", requestedObservation);
-        } }
+        { if (!shutDown && generation == current && !receipted) ReportControlFailure(request, "The status request timed out.", requestedObservation); }
         catch (Exception)
-        { if (!shutDown && generation == current) {
-            if (approving) Decide(ReportApproveResult(request.Id, null, approvedOffer, requestedObservation));
-            else if (pairing) SetPairingStatus(PairingFailureText("pairing_control_unavailable"), true, pairingPeer);
-            else ReportControlFailure(request, "The status connection is unavailable.", requestedObservation);
-        } }
+        { if (!shutDown && generation == current && !receipted) ReportControlFailure(request, "The status connection is unavailable.", requestedObservation); }
         return null;
     }
 
@@ -834,13 +805,10 @@ public sealed partial class AgentBrokerModule : IModule
     }
 
     // A status that failed, applied under an accepted observation. BSM-4: no status means no measurement, so a later action's
-    // status never re-joins the held waiting mail or pairings read. r5f (design N2, Codex L's review of 12a60a14, finding 5): no
-    // success line stays either, and the pairing text is recomputed before Status notifies.
+    // status never re-joins the held waiting mail or pairings read.
     private void StatusUnavailable(string text)
     {
         snapshot = null; waitingMail = null; pairingsAnswer = null;
-        successLines.Clear();
-        ComputePairingStatus();
         SetStatus(text);
     }
 

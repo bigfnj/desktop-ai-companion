@@ -293,7 +293,8 @@ public sealed partial class AgentBrokerModule
     private static void RunPairingAvailabilityChecks(Action<bool, string> check, TestDispatcher dispatcher)
     {
         using var f = new ClipboardPairingFixture(dispatcher);
-        f.Module.pairingStatus = "Synthetic pairing activity.";
+        // r5h: the activity beside it is a receipt (S2), listed under the status line.
+        f.Module.pairingReceipts.Add("Synthetic receipt.");
         f.Module.snapshot = null;
         string unavailable = f.Module.PairingDisplayText();
         f.Module.snapshot = f.View;
@@ -301,9 +302,9 @@ public sealed partial class AgentBrokerModule
         f.Module.snapshot = null;
         f.Module.settings = f.Module.settings with { Enabled = false };
         string disabled = f.Module.PairingDisplayText();
-        check(unavailable.Contains("Paired broker status is unavailable.", StringComparison.Ordinal) &&
-            unavailable.Contains("Synthetic pairing activity.", StringComparison.Ordinal) &&
+        check(unavailable.StartsWith("Paired broker status is unavailable.", StringComparison.Ordinal) &&
+            unavailable.EndsWith("\nSynthetic receipt.", StringComparison.Ordinal) &&
             !healthy.Contains("unavailable", StringComparison.Ordinal) && !disabled.Contains("unavailable", StringComparison.Ordinal),
-            "PAIRING_UNAVAILABLE_WITH_ACTIVITY: missing worker status stays visible beside activity, with healthy/disabled controls");
+            "PAIRING_UNAVAILABLE_WITH_ACTIVITY: missing worker status stays visible above the pairing receipts, with healthy/disabled controls");
     }
 }

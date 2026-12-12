@@ -146,10 +146,9 @@ public sealed partial class AgentBrokerModule
             // throwing and skipping every check after it.
             ListItem[] offerRows = brokers.LoadItems().Where(item => item.Group == AwaitingGroup).ToArray();
             if (offerRows.Length == 1) brokers.SetChecked(offerRows[0].Id, true);
-            string approved = brokers.Actions.Single(action => action.Label == ApprovePairingLabel).InvokeAsync().GetAwaiter().GetResult();
-            Check(offerRows.Length == 1 && approved.Contains(comparisonCode, StringComparison.Ordinal) && approved.Contains("current and future", StringComparison.Ordinal) &&
-                approved.Contains("both workstations", StringComparison.Ordinal) && approved.Length <= 400,
-                "SCOPE_AT_DECISION: the approve result carries the full 128-bit code and the current-and-future sharing scope");
+            // r5h (S2): this check's SCOPE_AT_DECISION is retired; the approve result is exactly its receipt, and the scope is
+            // stated before the press (SCOPE_BEFORE_DECISION).
+            _ = brokers.Actions.Single(action => action.Label == ApprovePairingLabel).InvokeAsync().GetAwaiter().GetResult();
             Check(control.Requests.Where(r => r.Operation == "pair-approve").ToArray() is [var approvedRequest] && approvedRequest.Id == unpairedOffer.RequestId,
                 "explicit allow approves exact offer");
             foreach (var row in offerRows) brokers.SetChecked(row.Id, false);
@@ -158,10 +157,10 @@ public sealed partial class AgentBrokerModule
             module.ApplyStatus(new(true, false, "standby", view with { PairingOffers = [outbound] }));
             Check(host.Asks.Count == asked && control.Requests.Count == requestsBeforeOutbound &&
                 brokers.LoadItems().Where(item => item.Group == AwaitingGroup).ToArray() is [{ } outboundRow] && outboundRow.Detail == comparisonCode &&
-                host.TrayItems.Single().BuildChildren().Any(t => t.Label.Contains(comparisonCode, StringComparison.Ordinal)),
+                host.TrayItems.Single().BuildChildren().Any(t => t.BuildChildren is not null && t.Label.Contains(comparisonCode, StringComparison.Ordinal)),
                 "PAIRING_FINISHES_IN_PANE: an outgoing request waits under Awaiting approval with the complete code for a separate final approval");
             module.ApplyStatus(new(true, false, "standby", view with { PairingOffers = [outbound with { LocalApproved = true }] }));
-            Check(host.Asks.Count == asked && host.TrayItems.Single().BuildChildren().Single(t =>
+            Check(host.Asks.Count == asked && host.TrayItems.Single().BuildChildren().Single(t => t.BuildChildren is not null &&
                 t.Label.Contains(comparisonCode, StringComparison.Ordinal)).BuildChildren().First().Label.StartsWith("Waiting", StringComparison.Ordinal),
                 "local confirmation waits for authenticated remote approval without another consent prompt");
             module.ApplyStatus(new(true, false, "standby", view with { PairingOffers = [] }));
@@ -215,7 +214,7 @@ public sealed partial class AgentBrokerModule
             Check(module.PairInvitationAsync(invitation).GetAwaiter().GetResult().Contains("could not", StringComparison.Ordinal),
                 "manual invitation does not claim success after broker refusal");
             control.Success = true;
-            Check(module.PairInvitationAsync(invitation).GetAwaiter().GetResult().Contains("Pairing requested", StringComparison.Ordinal),
+            Check(module.PairInvitationAsync(invitation).GetAwaiter().GetResult().EndsWith(": this PC's broker accepted the request; it may have reused an offer already open.", StringComparison.Ordinal),
                 "manual invitation uses exact peer and ordinary pairing approval flow");
 
             string syntheticWorker = typeof(AgentBrokerModule).Assembly.Location;
@@ -381,7 +380,8 @@ public sealed partial class AgentBrokerModule
             Check(control.Requests.Count == requestsBeforeFault && host.ThrowNextAsk,
                 "an offer never calls the question service, so a failing one cannot approve or reject an offer implicitly");
             host.ThrowNextAsk = false;
-            var manualConfirmation = host.TrayItems.Single().BuildChildren().Single(t =>
+            // r5h: the tray's newest pairing receipt also names the code; only the offer's own item has a submenu.
+            var manualConfirmation = host.TrayItems.Single().BuildChildren().Single(t => t.BuildChildren is not null &&
                 t.Label.Contains(comparisonCode, StringComparison.Ordinal)).BuildChildren().First();
             manualConfirmation.Click();
             Check(control.Requests.Last().Operation == "pair-approve" && control.Requests.Last().Id == failedOffer.RequestId,

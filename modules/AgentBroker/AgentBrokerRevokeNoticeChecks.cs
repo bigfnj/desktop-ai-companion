@@ -17,28 +17,28 @@ public sealed partial class AgentBrokerModule
         Guid tokenB = Guid.NewGuid(), tokenC = Guid.NewGuid(), laterB = Guid.NewGuid();
         string bravo = "Bravo (" + b.BrokerId.ToString("N")[..8] + ")";
 
-        // Every answer that reports a committed revoke starts "Sharing revoked here." and each outcome has its own text; only
-        // notified claims the other side removed anything.
+        // Every answer that reports a committed revoke says "sharing was revoked here" and each outcome has its own text; only
+        // notified claims the other side removed anything. r5h (S2): each is the past-tense body of the press's receipt.
+        const string RevokedHere = "sharing was revoked here; ";
         string[] codes = [PeerRevokeNotice.Notified, PeerRevokeNotice.NotSupported, PeerRevokeNotice.Refused, PeerRevokeNotice.Mismatch,
             PeerRevokeNotice.Legacy, PeerRevokeNotice.NoAnswer, PeerRevokeNotice.Unreachable, PeerRevokeNotice.TlsFailed, PeerRevokeNotice.Failed,
             "some_future_code"];
-        string[] texts = codes.Select(code => RevokeResultText(new(true, PeerRevokeNotice.PeerRevokedPrefix + code), b)).ToArray();
-        string olderWorker = RevokeResultText(new(true, "ok"), b);
-        string failed = RevokeResultText(new(false, "control_request_failed"), b);
-        check(texts.All(text => text.StartsWith(RevokedHere + " ", StringComparison.Ordinal)) &&
+        string[] texts = codes.Select(code => RevokeReceiptBody(new(true, PeerRevokeNotice.PeerRevokedPrefix + code))).ToArray();
+        string olderWorker = RevokeReceiptBody(new(true, "ok"));
+        string failed = RevokeReceiptBody(new(false, "control_request_failed"));
+        check(texts.All(text => text.StartsWith(RevokedHere, StringComparison.Ordinal)) &&
             texts.Take(codes.Length - 1).Distinct(StringComparer.Ordinal).Count() == codes.Length - 1 &&
             texts[^1] == texts[^2] &&
             texts.Count(text => text.Contains("confirmed", StringComparison.Ordinal)) == 1 &&
-            texts[0].Contains(bravo + " confirmed it removed this PC.", StringComparison.Ordinal) &&
-            olderWorker == "Sharing is off on this PC. This version cannot tell " + bravo + "; remove this PC there too." &&
-            texts[4] == RevokedHere + " No verifiable pairing ID is available, so " + bravo + " was not told; remove this PC there too." &&
-            !failed.StartsWith(RevokedHere, StringComparison.Ordinal) && failed.StartsWith("The broker could not revoke sharing", StringComparison.Ordinal),
+            texts[0] == RevokedHere + "the other PC confirmed it removed this PC." &&
+            olderWorker == RevokedHere + "this worker version could not tell the other PC." &&
+            texts[4] == RevokedHere + "no verifiable pairing ID was available, so the other PC was not told." &&
+            failed == "this PC's broker could not revoke sharing.",
             "REVOKE_NOTICE_TEXTS: every committed revoke says sharing was revoked here, each notice outcome has its own text, only notified claims the other side removed it, an unknown code reads as failed");
 
         // A stale answer means the worker revoked nothing: it never says sharing was revoked.
-        string stale = RevokeResultText(new(true, PeerRevokeNotice.Stale), b);
-        check(stale == RevokeStaleText && !stale.Contains("revoked here", StringComparison.Ordinal) &&
-            !stale.Contains("Sharing is off", StringComparison.Ordinal),
+        string stale = RevokeReceiptBody(new(true, PeerRevokeNotice.Stale));
+        check(stale == "the pairing had changed after it was shown, so nothing was revoked." && !stale.Contains("revoked here", StringComparison.Ordinal),
             "REVOKE_STALE_TEXT: a stale answer says the pairing changed and nothing was revoked, never that sharing was revoked");
 
         var host = new TestHost();
@@ -55,9 +55,10 @@ public sealed partial class AgentBrokerModule
         static PairingTokenView Token(PeerView peer, Guid token) => new(peer, token);
         static ControlResponse Answer(Guid broker, PairingTokenView[] pairings, params PairingNoticeView[] notices) =>
             new(true, "ok", Pairings: new(broker, pairings, notices));
-        check(RevokeResultText(null, b) == RevokeUnconfirmedText && !RevokeUnconfirmedText.StartsWith(RevokedHere, StringComparison.Ordinal) &&
-            RevokeUnconfirmedText != failed,
-            "REVOKE_UNCONFIRMED_TEXT: no answer from the broker claims neither a revoke nor a failure, and says how to find out");
+        string unconfirmed = NoAnswerReceipt("Revoke for " + bravo, now, now.AddSeconds(30));
+        check(unconfirmed == "Revoke for " + bravo + ", pressed " + NoticeTime(now) + ", no answer from this PC's broker by " + NoticeTime(now.AddSeconds(30)) + "." &&
+            !unconfirmed.Contains("revoked", StringComparison.Ordinal) && !unconfirmed.Contains("could not", StringComparison.Ordinal),
+            "REVOKE_UNCONFIRMED_TEXT: no answer from the broker claims neither a revoke nor a failure");
         try
         {
             module.Init(host); Pump(() => module.snapshot is not null, dispatcher);
@@ -80,7 +81,8 @@ public sealed partial class AgentBrokerModule
             string fellBack = RevokeRow(b);
             var sent = SentSince(before);
             check(sent.Length == 2 && sent[0] == (ControlProtocol.PeerRevokeNotifyOperation, tokenB, b) &&
-                sent[1] == (ControlProtocol.PeerRevokeOperation, b.BrokerId, null) && fellBack == olderWorker,
+                sent[1] == (ControlProtocol.PeerRevokeOperation, b.BrokerId, null) &&
+                fellBack.StartsWith("Revoke for " + bravo + ", pressed ", StringComparison.Ordinal) && fellBack.EndsWith(": " + olderWorker, StringComparison.Ordinal),
                 "REVOKE_FALLBACK_UNKNOWN_ONLY: peer-revoke-notify carries the row's token and identity; an older worker's unknown_control_operation falls back to peer-revoke once, and the answer claims only the local revoke");
 
             // Any other failure (a timeout reads as control_request_failed) is never replayed.
@@ -89,7 +91,7 @@ public sealed partial class AgentBrokerModule
             before = control.Requests.Count;
             string notReplayed = RevokeRow(c);
             sent = SentSince(before);
-            check(sent.Length == 1 && sent[0] == (ControlProtocol.PeerRevokeNotifyOperation, tokenC, c) && notReplayed == failed,
+            check(sent.Length == 1 && sent[0] == (ControlProtocol.PeerRevokeNotifyOperation, tokenC, c) && notReplayed.EndsWith(": " + failed, StringComparison.Ordinal),
                 "REVOKE_NO_REPLAY: a failed or timed-out peer-revoke-notify is reported, never replayed as peer-revoke");
 
             // With no pairings answer the press knows no token and sends none: never the broker ID or any other guess.
@@ -141,8 +143,9 @@ public sealed partial class AgentBrokerModule
                 "REVOKE_ROW_TICK_DROPPED: a render after the pairing was replaced drops the tick made on the earlier pairing's row");
             control.Respond = null;
 
-            // Notices: a refusal about Bravo's exact pairing marks its Paired row, a revoke by Charlie marks its Discovered
-            // row, and Xray, with no row at all, is still listed in the Pairing row.
+            // Notices: a refusal about Bravo's exact pairing marks its Paired row with its time, and every notice, Charlie's revoke
+            // and Xray's with no row at all included, is listed in the Pairing row as a dated event. r5h (S1, L34 point 1): a past
+            // revoke marks no row, because it cannot show why a broker is unpaired now.
             PairingNoticeView refusedB = new(b.BrokerId, b.Name, b.CertificateSha256, PairingNoticeView.RefusedByPeer, now, tokenB);
             PairingNoticeView revokedC = new(c.BrokerId, c.Name, c.CertificateSha256, PairingNoticeView.RevokedByPeer, now.AddMinutes(1));
             PairingNoticeView revokedX = new(x.BrokerId, x.Name, x.CertificateSha256, PairingNoticeView.RevokedByPeer, now.AddMinutes(2));
@@ -150,15 +153,15 @@ public sealed partial class AgentBrokerModule
             Apply(listed, Answer(listed.BrokerId, [Token(b, tokenB)], refusedB, revokedC, revokedX));
             var rows = card.LoadItems();
             string pairing = module.PairingDisplayText();
-            check(rows.Single(row => row.Group == PairedGroup).Detail.EndsWith(", refused this PC", StringComparison.Ordinal) &&
-                rows.Single(row => row.Group == DiscoveredGroup).Detail == "not paired, it revoked sharing" &&
-                pairing.Contains(PairingNoticeText(refusedB), StringComparison.Ordinal) &&
-                pairing.Contains(PairingNoticeText(revokedC), StringComparison.Ordinal) &&
-                pairing.Contains(PairingNoticeText(revokedX), StringComparison.Ordinal) &&
-                PairingNoticeText(revokedX).Contains("revoked sharing with this PC", StringComparison.Ordinal) &&
-                PairingNoticeText(refusedB).Contains("The pairing remains saved here", StringComparison.Ordinal) &&
+            string refusedAt = ", refused this PC at " + NoticeTime(now);
+            check(rows.Single(row => row.Group == PairedGroup).Detail.EndsWith(refusedAt, StringComparison.Ordinal) &&
+                rows.Single(row => row.Group == DiscoveredGroup).Detail == "not paired" &&
+                pairing.Split('\n').Contains(PairingNoticeText(refusedB)) && pairing.Split('\n').Contains(PairingNoticeText(revokedC)) &&
+                pairing.Split('\n').Contains(PairingNoticeText(revokedX)) &&
+                PairingNoticeText(revokedX).Contains("revoked sharing with this PC at " + NoticeTime(now.AddMinutes(2)), StringComparison.Ordinal) &&
+                PairingNoticeText(refusedB) == bravo + " refused this PC's directory access at " + NoticeTime(now) + "." &&
                 !PairingNoticeText(refusedB).Contains("revoked sharing with this PC", StringComparison.Ordinal),
-                "REVOKE_NOTICES_SHOWN: a refusal marks its exact Paired row, a revoke marks its exact Discovered row, every notice is listed in the Pairing row, and refused never reads as revoked");
+                "REVOKE_NOTICES_SHOWN: a refusal marks its exact Paired row with its time, every notice is its own dated line in the Pairing row, a revoke marks no row, and refused never reads as revoked");
 
             // A refusal observed under an earlier pairing never marks a later pairing with the same broker and certificate,
             // and a row whose token is not reported is never marked.
@@ -177,7 +180,7 @@ public sealed partial class AgentBrokerModule
             Apply(listed, Answer(listed.BrokerId, [Token(b with { Name = "Bravo renamed" }, laterB)], refusedLater));
             bool renamedUnmarked = !card.LoadItems().Single(row => row.Group == PairedGroup).Detail.Contains("refused", StringComparison.Ordinal);
             Apply(listed, Answer(listed.BrokerId, [Token(b, laterB)], refusedLater));
-            check(movedUnmarked && renamedUnmarked && card.LoadItems().Single(row => row.Group == PairedGroup).Detail.EndsWith(", refused this PC", StringComparison.Ordinal),
+            check(movedUnmarked && renamedUnmarked && card.LoadItems().Single(row => row.Group == PairedGroup).Detail.EndsWith(refusedAt, StringComparison.Ordinal),
                 "REVOKE_ROW_TOKEN_SNAPSHOT: a Paired row gets a pairing token only when the pairings read lists that trust exactly as the row shows it");
 
             // The same broker IDs under other certificates inherit nothing.
@@ -204,7 +207,7 @@ public sealed partial class AgentBrokerModule
             string refreshed = Invoke(card, RefreshBrokersLabel);
             string[] operations = control.Requests.Skip(before).Select(request => request.Operation).ToArray();
             check(refreshed == "Broker list refreshed." && operations.SequenceEqual(["status", ControlProtocol.PairingsOperation]) &&
-                card.LoadItems().Single(row => row.Group == PairedGroup).Detail.EndsWith(", refused this PC", StringComparison.Ordinal),
+                card.LoadItems().Single(row => row.Group == PairedGroup).Detail.EndsWith(refusedAt, StringComparison.Ordinal),
                 "REVOKE_REFRESH_READS_PAIRINGS: Refresh brokers reads the pairings after its status, and the list it rebuilds shows them");
 
             // A worker without the pairings read (or a failed read) costs only the tokens and notices: the status it just
@@ -226,7 +229,7 @@ public sealed partial class AgentBrokerModule
                     : new(true, "ok");
             string refreshedLate = Invoke(card, RefreshBrokersLabel);
             check(refreshedLate == "Broker list refreshed." &&
-                card.LoadItems().Single(row => row.Group == PairedGroup).Detail.EndsWith(", refused this PC", StringComparison.Ordinal),
+                card.LoadItems().Single(row => row.Group == PairedGroup).Detail.EndsWith(refusedAt, StringComparison.Ordinal),
                 "REVOKE_REFRESH_ORDERED: a pairings answer that arrives after a newer status was applied does not replace that status's answer");
 
             // r5c (Codex L, gh372): Refresh brokers' own status loses to a newer poll that shows a refusal (the poll is applied
@@ -248,7 +251,7 @@ public sealed partial class AgentBrokerModule
                 before = control.Requests.Count;
                 string refreshedDropped = Invoke(card, RefreshBrokersLabel);
                 string[] sentOperations = control.Requests.Skip(before).Select(request => request.Operation).ToArray();
-                bool rowKept = card.LoadItems().Single(row => row.Group == PairedGroup).Detail.EndsWith(", refused this PC", StringComparison.Ordinal);
+                bool rowKept = card.LoadItems().Single(row => row.Group == PairedGroup).Detail.EndsWith(refusedAt, StringComparison.Ordinal);
                 if (refreshedDropped == "Broker list refreshed." && sentOperations.SequenceEqual(["status"]) && module.snapshot == listed && rowKept)
                     keptNewer.Add(lateAnswer.Code);
             }
@@ -261,8 +264,8 @@ public sealed partial class AgentBrokerModule
             var history = Enumerable.Range(0, 32).Select(i => new PairingNoticeView(Guid.NewGuid(), "Past " + i, cert('A'),
                 PairingNoticeView.RevokedByPeer, now.AddMinutes(10 + i))).ToArray();
             Apply(listed, Answer(listed.BrokerId, [Token(b, tokenB)], [.. history, refusedB]));
-            check(module.PairingDisplayText().Contains(PairingNoticeText(refusedB), StringComparison.Ordinal) &&
-                card.LoadItems().Single(row => row.Group == PairedGroup).Detail.EndsWith(", refused this PC", StringComparison.Ordinal),
+            check(module.PairingDisplayText().Split('\n').Contains(PairingNoticeText(refusedB)) &&
+                card.LoadItems().Single(row => row.Group == PairedGroup).Detail.EndsWith(refusedAt, StringComparison.Ordinal),
                 "REVOKE_NOTICES_REFUSALS_FIRST: a current refusal is kept ahead of 32 past revokes in the pane");
 
             // No answer at all to the revoke (the pipe failed after the request) claims nothing and is not replayed.
@@ -273,7 +276,8 @@ public sealed partial class AgentBrokerModule
             string lost = RevokeRow(b);
             sent = SentSince(before);
             // The exact text is REVOKE_UNCONFIRMED_TEXT's; here: sent once, never replayed, and no claim that anything was revoked.
-            check(!lost.StartsWith(RevokedHere, StringComparison.Ordinal) && lost != RevokeStaleText && sent.Length == 1 &&
+            check(!lost.Contains("revoked here", StringComparison.Ordinal) && lost.Contains(", no answer from this PC's broker by ", StringComparison.Ordinal) &&
+                lost != RevokeStaleText && sent.Length == 1 &&
                 sent[0].Operation == ControlProtocol.PeerRevokeNotifyOperation,
                 "REVOKE_UNCONFIRMED_PRESS: a revoke whose answer is lost is sent once, never replayed, and claims no revoke");
             control.Respond = null;

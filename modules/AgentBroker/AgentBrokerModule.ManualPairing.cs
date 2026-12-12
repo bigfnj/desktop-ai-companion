@@ -221,11 +221,7 @@ public sealed partial class AgentBrokerModule
             return "Copy a valid broker invitation first.";
         if (!TryReadInvitation(json, out PeerView? peer) || peer!.BrokerId == snapshot.BrokerId)
             return "This broker invitation is invalid.";
-        ControlResponse? response = await SendAsync(new("pair-request", Peer: peer));
-        // r5b (design H2): the request's own answer, never "already paired" inferred from a saved trust.
-        if (response?.Code == "pairing_in_progress") return pairingStatus;
-        return response?.Success == true
-            ? "Pairing requested. Compare the complete code, then approve on both workstations to share current and future discoverable sessions. The request alone does not share sessions."
-            : "The broker could not request pairing. " + pairingStatus;
+        // r5h (S2): this press's own receipt; the Pairing row says what to compare once the offer is listed (S3).
+        return await RequestPairingAsync(peer!) ?? BrokerActionRestarted;
     }
 }

@@ -14433,10 +14433,12 @@ CASES = (
     # WRONG on 03dce70b and 34f73e81 alike).
     # Re-anchored by lane P (1.10.5): AskAboutDiscovery was removed with the discovery popup; the mutant still starts a
     # client check on every applied status, from the end of ApplyStatus.
+    # Lane 1211-revoke r5h: re-pointed; ReconcilePairingStatus() is gone (r5h renders Pairing from the status), so the
+    # anchor is the end of ApplyStatus; the mutant still starts a client check on every applied status.
     ("backlog-a: every status poll runs the vendor CLI check",
      AGENTBROKER_MODULE,
-     b"        ReconcilePairingStatus();\n        return true;\n",
-     b"        ReconcilePairingStatus();\n        _ = CheckClientSetupAsync();\n        return true;\n",
+     b'        StartAutomaticClientCheck(state);\n        return true;\n',
+     b'        StartAutomaticClientCheck(state);\n        _ = CheckClientSetupAsync();\n        return true;\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      "status: refresh timeout updates the visible Info, sends only status, and neither saves nor restarts"),
@@ -14570,10 +14572,12 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      "WITNESS: strict mode (the switch off) keeps the flag out"),
+    # Lane 1211-revoke r5h: re-pointed; no pairing answer is in Status any more (r5h: receipts are in Pairing), so the
+    # mutant drops only the notice clause.
     ("broker-batch-2: Status says nothing about dropped notices",
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.Pairing.cs"),
-     b"        (pairingFailed ? \" \" + pairingStatus : \"\") + (settings.Enabled ? NoticeDropText(snapshot?.DroppedNotices) : \"\");\n",
-     b"        (pairingFailed ? \" \" + pairingStatus : \"\");\n",
+     b'        (settings.Enabled ? NoticeDropText(snapshot?.DroppedNotices) : "");\n',
+     b'        "";\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      "Status counts dropped delivery notices by reason"),
@@ -14769,10 +14773,12 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'INVITATION_PAIRED_CERTIFICATE_CHANGED'),
+    # Lane 1211-revoke r5h: re-pointed; pairing activity is now the receipts under the status line, and the mutant lets them
+    # replace the unavailable line.
     ('broker-pane: layout: pairing activity hides an unavailable worker',
-     os.path.join(REPO, 'modules', 'AgentBroker', 'AgentBrokerModule.Pairing.cs'),
-     b'if (snapshot is null)\n        {\n            text = UnavailablePairingText();',
-     b'if (snapshot is null && pairingStatus.Length == 0)\n        {\n            text = UnavailablePairingText();',
+     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.Pairing.cs"),
+     b'        if (snapshot is null) return UnavailablePairingText();\n',
+     b'        if (snapshot is null) return pairingReceipts.Count != 0 ? "" : UnavailablePairingText();\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'PAIRING_UNAVAILABLE_WITH_ACTIVITY'),
@@ -15096,10 +15102,12 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'pairing list: the list shows thirty-two actual peers'),
+    # Lane 1211-revoke r5h: re-pointed; the sentence gained the restart step (L34 point 3); with no pairing status left to
+    # condition on, the mutant shows the empty-list sentence for every unavailable status.
     ('broker-pane: layout: an unavailable worker looks like an empty paired list',
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.Pairing.cs"),
-     b'"Paired broker status is unavailable. Wait for the worker or refresh status."',
-     b'(pairingStatus.Length == 0 ? "No paired brokers. Pairing saves trust after both workstations approve." : "Paired broker status is unavailable. Wait for the worker or refresh status.")',
+     b'"Paired broker status is unavailable. Wait for the worker or refresh status; if it stays unavailable, restart AgentBroker."',
+     b'"No paired brokers. Pairing saves trust after both workstations approve."',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'pairing list: Pairing reports unavailable worker state'),
@@ -15252,24 +15260,32 @@ CASES = (
     # --module-selftest=agentbroker (AgentBrokerPaneBrokerChecks.cs, AgentBrokerSelfTest.cs). Each case puts back a
     # shortcut the design refuses. Named "broker-pane: <signals|list|revoke>: ..." so --only=broker-pane runs the lane
     # and --only=broker-pane: list (and so on) runs one part of it.
+    # Lane 1211-revoke r5h: re-pointed; ReconcilePairingStatus() is gone (r5h renders Pairing from the status), so the
+    # anchor is the end of ApplyStatus.
     ("broker-pane: signals: a discovered broker raises a question again",
      AGENTBROKER_MODULE,
-     b"        ReconcilePairingStatus();\n        return true;\n",
-     b"        ReconcilePairingStatus();\n        foreach (var found in snapshot.Discovered.Take(1)) _ = questions?.AskAsync(Id, new TrayQuestion { Key = \"discover.\" + found.BrokerId.ToString(\"N\"), Title = \"Another broker discovered\", Text = \"Request pairing?\", Choices = [new(\"allow\", \"Request pairing\")] }, CancellationToken.None);\n        return true;\n",
+     b'        StartAutomaticClientCheck(state);\n        return true;\n',
+     b'        StartAutomaticClientCheck(state);\n        foreach (var found in snapshot.Discovered.Take(1)) _ = questions?.AskAsync(Id, new TrayQuestion { Key = "discover." + found.BrokerId.ToString("N"), Title = "Another broker discovered", Text = "Request pairing?", Choices = [new("allow", "Request pairing")] }, CancellationToken.None);\n        return true;\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      "NO_DISCOVERY_POPUP"),
+    # Lane 1211-revoke r5h: re-pointed; ReconcilePairingStatus() is gone (r5h renders Pairing from the status), so the
+    # anchor is the end of ApplyStatus.
     ("broker-pane: signals: every pairing offer raises a question again",
      AGENTBROKER_MODULE,
-     b"        ReconcilePairingStatus();\n        return true;\n",
-     b"        ReconcilePairingStatus();\n        foreach (var found in snapshot.PairingOffers) _ = questions?.AskAsync(Id, new TrayQuestion { Key = \"pair.\" + found.RequestId.ToString(\"N\"), Title = \"Share with\", Text = found.VerificationCode, Choices = [new(\"allow\", \"Allow sharing\")] }, CancellationToken.None);\n        return true;\n",
+     b'        StartAutomaticClientCheck(state);\n        return true;\n',
+     b'        StartAutomaticClientCheck(state);\n        foreach (var found in snapshot.PairingOffers) _ = questions?.AskAsync(Id, new TrayQuestion { Key = "pair." + found.RequestId.ToString("N"), Title = "Share with", Text = found.VerificationCode, Choices = [new("allow", "Allow sharing")] }, CancellationToken.None);\n        return true;\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      "NO_OFFER_POPUP: an incoming offer across 40 snapshots raises no question"),
+    # Lane 1211-revoke r5h: re-pointed; ReconcilePairingStatus() is gone (r5h renders Pairing from the status), so the
+    # anchor is the end of ApplyStatus. The mutant approves each incoming offer once (a process-wide flag per
+    # RequestId): approving on every applied status recursed through synthetic answers that still list the offer
+    # unapproved and timed the self-test out (BROKEN at 300 s; reproduced at 180 s by probe_r5h_autoapprove.py).
     ("broker-pane: signals: an incoming offer is approved automatically",
      AGENTBROKER_MODULE,
-     b"        ReconcilePairingStatus();\n        return true;\n",
-     b"        ReconcilePairingStatus();\n        foreach (var found in snapshot.PairingOffers.Where(o => !o.Outbound && !o.LocalApproved)) _ = SendAsync(new(\"pair-approve\", found.RequestId));\n        return true;\n",
+     b'        StartAutomaticClientCheck(state);\n        return true;\n',
+     b'        StartAutomaticClientCheck(state);\n        foreach (var found in snapshot.PairingOffers.Where(o => !o.Outbound && !o.LocalApproved && AppDomain.CurrentDomain.GetData("auto-approve." + o.RequestId.ToString("N")) is null)) { AppDomain.CurrentDomain.SetData("auto-approve." + found.RequestId.ToString("N"), true); _ = SendAsync(new("pair-approve", found.RequestId)); }\n        return true;\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      "NO_AUTO_APPROVE"),
@@ -15294,13 +15310,10 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      ('INBOUND_OFFER_SIGNAL: an incoming offer shows in Pairing and the tray without repeating Status', 'PAIRING_FIRST_OFFER_DISCOVERY_HEALTH')),
-    ('broker-pane: signals: the approve result drops the sharing scope',
-     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
-     b'            : approved + outcome + " " + PairingScopeSentence;\n',
-     b'            : approved + outcome;\n',
-     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
-     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
-     'SCOPE_AT_DECISION'),
+    # RETIRED 2026-12-12 (lane 1211-revoke r5h): 'broker-pane: signals: the approve result drops the sharing scope' guarded
+    # the scope sentence appended to the list Approve result. r5h deleted it: a receipt says only what the answer reported
+    # (S2), the scope stays in the live Pairing line beside a waiting offer, and both SCOPE_AT_DECISION checks were retired
+    # with it.
     ("broker-pane: list: Discovered repeats a broker already listed",
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
      b"                PairingIdentity(peer) is { } identity && shown.Add(identity)).ToArray()\n",
@@ -15329,17 +15342,21 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'BROKER_DETAIL_FULL_CODE'),
+    # Lane 1211-revoke r5h: re-pointed; the list press now passes the ticked row's peer to RequestPairingAsync (shared with
+    # the invitation path), so the mutant pins a fixed certificate at the list's call and leaves the invitation path alone.
     ("broker-pane: list: Request pairing pins a fixed certificate",
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
-     b"SendAsync(new(\"pair-request\", Peer: row.Peer));",
-     b'SendAsync(new("pair-request", Peer: pairingFailed ? row.Peer : row.Peer with { CertificateSha256 = new string(\'0\', 64) }));',
+     b'        string? receipt = await RequestPairingAsync(row.Peer);\n',
+     b"        string? receipt = await RequestPairingAsync(row.Peer with { CertificateSha256 = new string('0', 64) });\n",
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      "BROKER_REQUEST_EXACT_PIN"),
+    # Lane 1211-revoke r5h: re-pointed; the list press now passes the ticked offer to ApproveOfferAsync (shared with the
+    # tray), so the mutant picks the first offer at the list's call.
     ("broker-pane: list: approve sends the first offer",
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
-     b"SendAsync(new(\"pair-approve\", offer.RequestId), own);",
-     b"SendAsync(new(\"pair-approve\", snapshot!.PairingOffers.First().RequestId), own);",
+     b'        string? receipt = await ApproveOfferAsync(offer);\n',
+     b'        string? receipt = await ApproveOfferAsync(snapshot!.PairingOffers.First());\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      "BROKER_APPROVE_TICKED_OFFER"),
@@ -15371,10 +15388,11 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      "BROKER_EXACTLY_ONE"),
+    # Lane 1211-revoke r5h: re-pointed; the cancel send moved into CancelOfferAsync (one send for the list and the tray).
     ("broker-pane: list: Cancel pairing sends an approval",
-     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
-     b"SendAsync(new(\"pair-reject\", offer.RequestId));",
-     b"SendAsync(new(\"pair-approve\", offer.RequestId));",
+     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.Pairing.cs"),
+     b'SendAsync(new("pair-reject", offer.RequestId))',
+     b'SendAsync(new("pair-approve", offer.RequestId))',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      "BROKER_CANCEL_EXACT"),
@@ -15400,10 +15418,11 @@ CASES = (
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      "BROKER_REVOKE_BOUND_ROW"),
     # Lane 1211-revoke r5e (F9): re-pointed; its anchor matched 0 times after that lane's r4/r5a moved the line it guards.
+    # Lane 1211-revoke r5h: re-pointed; the revoke sends now run inside PairingPressAsync, and the reload follows that call.
     ('broker-pane: revoke: revoking leaves ReloadPaneAfter false',
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
-     b'            response = await SendAsync(new(ControlProtocol.PeerRevokeOperation, row.Peer.BrokerId));\n        pressed.ReloadPaneAfter = true;\n',
-     b'            response = await SendAsync(new(ControlProtocol.PeerRevokeOperation, row.Peer.BrokerId));\n        _ = pressed;\n',
+     b'        }, RevokeReceiptBody);\n        pressed.ReloadPaneAfter = true;\n',
+     b'        }, RevokeReceiptBody);\n        _ = pressed;\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'BROKER_REVOKE_RELOADS'),
@@ -15509,10 +15528,12 @@ CASES = (
     # Lane attach-pairing: pairing is the permission, so an older worker's allow list must not reach the Paired rows. The
     # mutant puts back the retired ", attachments allowed" hint, read from the view's AllowedBrokers.
     # Lane 1211-revoke r5e (F9): re-pointed; its anchor matched 0 times after that lane's r4/r5a moved the line it guards.
+    # Lane 1211-revoke r5h: re-pointed; the Paired row's refusal marker is now a dated event from the read applied with the
+    # status (L34 point 1).
     ('broker-pane: attachments: the Paired row reads the allow list again',
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
-     b'        return RefusedBy(notices, peer, token) ? endpoint + ", refused this PC" : endpoint;\n',
-     b'        return (RefusedBy(notices, peer, token) ? endpoint + ", refused this PC" : endpoint) + (view.Attachments?.AllowedBrokers.Contains(peer.BrokerId) == true ? ", attachments allowed" : "");\n',
+     b'        return RefusalIn(read, peer) is { } refusal ? endpoint + ", refused this PC at " + NoticeTime(refusal.AtUtc) : endpoint;\n',
+     b'        return (RefusalIn(read, peer) is { } refusal ? endpoint + ", refused this PC at " + NoticeTime(refusal.AtUtc) : endpoint) + (view.Attachments?.AllowedBrokers.Contains(peer.BrokerId) == true ? ", attachments allowed" : "");\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'ATTACHMENTS_OLDER_WORKER_LIST'),
@@ -15704,13 +15725,8 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'SCOPE_BEFORE_DECISION'),
-    ("broker-pane: review: signals: the second approver's result drops the sharing scope",
-     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
-     b'            ? approved + outcome + " " + PairingScope\n',
-     b'            ? approved + outcome\n',
-     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
-     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
-     'SCOPE_AT_DECISION: the workstation that approves second'),
+    # RETIRED 2026-12-12 (lane 1211-revoke r5h): 'broker-pane: review: signals: the second approver's result drops the
+    # sharing scope' guarded the same deleted scope sentence on the second approver's result (see above).
     ('broker-pane: review: signals: an outgoing request raises the incoming signal',
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.Discovery.cs"),
      b'    private PairingView[] IncomingOffers() => WaitingOffers().Where(offer => !offer.Outbound && !offer.LocalApproved).ToArray();\n',
@@ -15739,10 +15755,12 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'BROKER_SUMMARY_LIVE'),
+    # Lane 1211-revoke r5h: re-pointed; ReconcilePairingStatus() is gone (r5h renders Pairing from the status), so the
+    # anchor is the end of ApplyStatus.
     ('broker-pane: review: signals: a failing offer question is swallowed',
      AGENTBROKER_MODULE,
-     b'        ReconcilePairingStatus();\n        return true;\n',
-     b'        ReconcilePairingStatus();\n        foreach (var found in snapshot.PairingOffers) try { _ = questions?.AskAsync(Id, new TrayQuestion { Key = "pair." + found.RequestId.ToString("N"), Title = "Share with", Text = found.VerificationCode, Choices = [new("allow", "Allow sharing")] }, CancellationToken.None); } catch (InvalidOperationException) { }\n        return true;\n',
+     b'        StartAutomaticClientCheck(state);\n        return true;\n',
+     b'        StartAutomaticClientCheck(state);\n        foreach (var found in snapshot.PairingOffers) try { _ = questions?.AskAsync(Id, new TrayQuestion { Key = "pair." + found.RequestId.ToString("N"), Title = "Share with", Text = found.VerificationCode, Choices = [new("allow", "Allow sharing")] }, CancellationToken.None); } catch (InvalidOperationException) { }\n        return true;\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'an offer never calls the question service'),
@@ -15834,10 +15852,11 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'BROKER_BUSY_PRESS_NO_RELOAD'),
+    # Lane 1211-revoke r5h: re-pointed; every pairing press now checks the generation after its await in PairingPressAsync.
     ('broker-pane: review: list: approve skips the generation check after its await',
-     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
-     b'new(LocalNoAnswerText, false, false);\n        if (shutDown || generation != current) return BrokerActionRestarted;\n',
-     b'new(LocalNoAnswerText, false, false);\n',
+     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.Pairing.cs"),
+     b'        if (shutDown || generation != current) return null;\n        DateTimeOffset at = McpNow();\n',
+     b'        DateTimeOffset at = McpNow();\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'BROKER_ACTION_RESTART_DURING_AWAIT'),
@@ -15884,20 +15903,23 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'pairing: the re-rendered list shows only the fresh complete code, unticked'),
+    # Lane 1211-revoke r5h: re-pointed; the approve send moved into ApproveOfferAsync (one send for the list and the tray).
     ('broker-pane: review: list: approve sends the same request twice',
-     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
-     b'        await SendAsync(new("pair-approve", offer.RequestId), own);\n',
-     b'        await SendAsync(new("pair-approve", offer.RequestId));\n        await SendAsync(new("pair-approve", offer.RequestId), own);\n',
+     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.Pairing.cs"),
+     b'        return PairingPressAsync(press, () => SendAsync(new("pair-approve", offer.RequestId)), ApproveReceiptBody);\n',
+     b'        return PairingPressAsync(press, async () => { await SendAsync(new("pair-approve", offer.RequestId)); return await SendAsync(new("pair-approve", offer.RequestId)); }, ApproveReceiptBody);\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'pairing: only an explicit press on the freshly rendered row sends its exact replacement request ID'),
+    # Lane 1211-revoke r5h: expectation fixed; the label is BROKER_RESTART_CLEARS_TICKS since r5a (e59520ac), which left
+    # this expectation naming no label.
     ('broker-pane: review: list: Restart keeps ticks and rendered rows',
      AGENTBROKER_MODULE,
      b'        snapshot = null; ownsWorker = false;\n        ResetBrokerList();\n',
      b'        snapshot = null; ownsWorker = false;\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
-     'pairing: restart clears ticks and rendered rows'),
+     'BROKER_RESTART_CLEARS_TICKS: restart clears ticks and rendered rows'),
     ('broker-pane: review: list: a newly discovered broker is not listed',
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
      b'        foreach (var peer in view.Discovered.Where(peer => peer.BrokerId != view.BrokerId &&\n',
@@ -15905,20 +15927,25 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'a newly discovered broker is listed under Discovered without a question or a pairing request'),
+    # Lane 1211-revoke r5h: re-pointed; the list press returns its own receipt (r5h S2) instead of the deleted pairingStatus
+    # fallback; the mutant puts the generic text back for every request that was not accepted.
     ('broker-pane: review: list: failed Request pairing result loses actionable guidance',
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
-     b'            : pairingStatus.Length != 0 ? pairingStatus : "The broker could not request pairing.";\n',
-     b'            : pairingFailed ? "The broker could not request pairing." : pairingStatus.Length != 0 ? pairingStatus : "The broker could not request pairing.";\n',
+     b'        string? receipt = await RequestPairingAsync(row.Peer);\n        pressed.ReloadPaneAfter = true;\n        return receipt ?? BrokerActionRestarted;\n',
+     b'        string? receipt = await RequestPairingAsync(row.Peer);\n        pressed.ReloadPaneAfter = true;\n        return receipt is { } own && !own.Contains(": this PC\'s broker accepted", StringComparison.Ordinal) ? "The broker could not request pairing." : receipt ?? BrokerActionRestarted;\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'pairing: a pane Request pairing failure remains visible'),
+    # Lane 1211-revoke r5h: re-pointed; the list press returns its own receipt (r5h S2); the mutant replaces only the
+    # simultaneous answer with the generic text. The label was reworded in r5h (the receipt is the invitation path's
+    # answer).
     ('broker-pane: review: list: simultaneous Request pairing result loses nonretry guidance',
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
-     b'            : pairingStatus.Length != 0 ? pairingStatus : "The broker could not request pairing.";\n',
-     b'            : pairingStatus.Length != 0 && pairingFailed ? pairingStatus : "The broker could not request pairing.";\n',
+     b'        string? receipt = await RequestPairingAsync(row.Peer);\n        pressed.ReloadPaneAfter = true;\n        return receipt ?? BrokerActionRestarted;\n',
+     b'        string? receipt = await RequestPairingAsync(row.Peer);\n        pressed.ReloadPaneAfter = true;\n        return receipt is { } own && own.EndsWith(": both brokers requested pairing at the same time.", StringComparison.Ordinal) ? "The broker could not request pairing." : receipt ?? BrokerActionRestarted;\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
-     'pairing: a simultaneous pane Request pairing uses the same informative nonretry code guidance'),
+     'pairing: a simultaneous pane Request pairing reports the same answer as the invitation path'),
     ('broker-pane: review: revoke: a press keeps the previous ReloadPaneAfter',
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
      b'        pressed.ReloadPaneAfter = false;\n        if (pressed.Label != PairCopiedInvitationLabel) invitationArm = null;\n        if (brokerActionRunning)',
@@ -16038,10 +16065,11 @@ CASES = (
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'WAITING_STALE_LATE_ANSWER'),
     # Lane 1211-revoke r5e (F9): re-pointed; its anchor matched 0 times after that lane's r4/r5a moved the line it guards.
+    # Lane 1211-revoke r5h: re-pointed; ResetPairingStatus() was deleted; the receipts are cleared on the next line.
     ('broker-pane: waiting: a restart keeps the held mail',
      AGENTBROKER_MODULE,
-     b'        waitingMail = null; pairingsAnswer = null;\n        ResetPairingStatus();\n',
-     b'        pairingsAnswer = null;\n        ResetPairingStatus();\n',
+     b'        waitingMail = null; pairingsAnswer = null;\n        // r5h: the pairing receipts belong to the connection that answered them.\n',
+     b'        pairingsAnswer = null;\n        // r5h: the pairing receipts belong to the connection that answered them.\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'WAITING_STALE_RESTART_CLEARS'),
@@ -16443,10 +16471,11 @@ CASES = (
     # Lane 1211-revoke r5f: re-pointed; a failed status and the poll loop's failure now share one helper (StatusUnavailable),
     # so dropping its waiting-mail reset fails both of that label's checks: a documented two-label owner. The poll loop's own
     # entry below now removes that path's call to the helper.
+    # Lane 1211-revoke r5h: re-pointed; successLines was deleted; StatusUnavailable now sets the text right after the reset.
     ('broker-pane: waiting: review: a failed Refresh status keeps the held mail',
      AGENTBROKER_MODULE,
-     b'        snapshot = null; waitingMail = null; pairingsAnswer = null;\n        successLines.Clear();\n',
-     b'        snapshot = null; pairingsAnswer = null;\n        successLines.Clear();\n',
+     b'        snapshot = null; waitingMail = null; pairingsAnswer = null;\n        SetStatus(text);\n',
+     b'        snapshot = null; pairingsAnswer = null;\n        SetStatus(text);\n',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      ('WAITING_STATUS_LOST_CLEARS: a failed Refresh status',
@@ -16498,20 +16527,18 @@ CASES = (
     # ---- lane P follow-ups FU-2 and FU-3 (Codex's cold review of freeze 1), applied by the lead ----
     # Each mutant touches only the already-paired branch or the client-lines sentence, so BROKER_CANCEL_EXACT and
     # WORDING_DELIVERY_STATES, which run first, stay green and the expected label is the first failure.
-    ('broker-pane: wording: review: cancel ignores the saved pairing of an already paired broker',
-     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
-     b'        bool alreadyPaired = snapshot?.Paired.Any(peer => peer.BrokerId == offer.Peer.BrokerId) == true;\n',
-     b'        bool alreadyPaired = false;\n',
-     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
-     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
-     'BROKER_CANCEL_TRUST_NEUTRAL'),
+    # RETIRED 2026-12-12 (lane 1211-revoke r5h): 'broker-pane: wording: review: cancel ignores the saved pairing of an
+    # already paired broker' guarded the alreadyPaired lookup in the list Cancel. r5h deleted it: CancelReceiptBody has one
+    # trust-neutral sentence for every offer, so there is no lookup left to break (the wording entry below guards it).
+    # Lane 1211-revoke r5h: re-pointed; the cancel wording is now CancelReceiptBody's one trust-neutral sentence for every
+    # offer, so the mutant's claim reaches both BROKER_CANCEL_TRUST_NEUTRAL checks: a documented two-label owner.
     ('broker-pane: wording: review: cancelling an already paired broker\'s offer claims nothing is shared',
-     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
-     b'            (alreadyPaired ? PairingCancelKeepsTrust : "No pairing was created.");\n',
-     b'            (alreadyPaired ? "Nothing is shared with it." : "No pairing was created.");\n',
+     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.Pairing.cs"),
+     b'"this PC\'s broker removed the offer or found it already gone; cancelling removed no saved trust."',
+     b'"this PC\'s broker removed the offer or found it already gone. Nothing is shared with it."',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
-     'BROKER_CANCEL_TRUST_NEUTRAL'),
+     ('BROKER_CANCEL_TRUST_NEUTRAL: cancelling a fresh offer from an already paired broker', 'BROKER_CANCEL_TRUST_NEUTRAL: cancelling an offer from a paired broker ID under another certificate')),
     ('broker-pane: wording: review: the guide says every healthy client is one line',
      AGENTBROKER_GUIDE_HTML,
      b'Each state that is not ok adds one line with its next step, and supplementary notes or a stored setup result (Last setup action) add lines too, so a healthy client is a single line only when it has neither.',
@@ -16624,10 +16651,13 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'WAITING_SIGNAL_LIFECYCLE_CLEARS: a poll that loses the worker'),
-    ('broker-pane: waiting: signal: a pairing error drops out while mail is waiting',
+    # Lane 1211-revoke r5h: re-pointed; was 'a pairing error drops out while mail is waiting'. r5h took every pairing answer
+    # out of Status (receipts are in Pairing), so that half is gone; WAITING_SIGNAL_KEEPS_ERRORS still asserts the other
+    # error signal, the dropped notice count, after the mail suffix, and this mutant hides that one while mail waits.
+    ('broker-pane: waiting: signal: the dropped-notice count drops out while mail is waiting',
      os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.Pairing.cs"),
-     b'(pairingFailed ? " " + pairingStatus : "")',
-     b'(pairingFailed && WaitingMailSignalSessions() == 0 ? " " + pairingStatus : "")',
+     b'(settings.Enabled ? NoticeDropText(snapshot?.DroppedNotices) : "")',
+     b'(settings.Enabled && WaitingMailSignalSessions() == 0 ? NoticeDropText(snapshot?.DroppedNotices) : "")',
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'WAITING_SIGNAL_KEEPS_ERRORS'),
@@ -16683,15 +16713,8 @@ CASES = (
      AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
      "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
      'WAITING_SIGNAL_WITH_PAIRING'),
-    # FU-2's certificate axis: the saved pairing is found by broker ID alone. Narrowing it to the exact certificate keeps the
-    # same-certificate BROKER_CANCEL_TRUST_NEUTRAL check green and fails the different-certificate one first.
-    ("broker-pane: wording: review: cancel trusts only a saved pairing under the offer's certificate",
-     os.path.join(REPO, "modules", "AgentBroker", "AgentBrokerModule.BrokerList.cs"),
-     b'        bool alreadyPaired = snapshot?.Paired.Any(peer => peer.BrokerId == offer.Peer.BrokerId) == true;\n',
-     b'        bool alreadyPaired = snapshot?.Paired.Any(peer => PairingIdentity(peer) == PairingIdentity(offer.Peer)) == true;\n',
-     AGENTBROKER_CSPROJ, AGENTBROKER_DLL,
-     "--module-selftest=agentbroker", "dp-module-agentbroker-selftest.txt",
-     'BROKER_CANCEL_TRUST_NEUTRAL: cancelling an offer from a paired broker ID under another certificate'),
+    # RETIRED 2026-12-12 (lane 1211-revoke r5h): 'broker-pane: wording: review: cancel trusts only a saved pairing under the
+    # offer's certificate' guarded the certificate axis of the same deleted alreadyPaired lookup (see above).
     # ---- lane P freeze 4: the compiled --watch-inbox recipe in the guide's wake section (Codex's CLI contract 193B7065) ----
     # Each mutant breaks one property Codex's review c5d17a39 and a8c3d5e1 asked the recipe to keep; every anchor sits inside
     # the guide's code examples, so the prose that also names --seen-ids and --max-seconds cannot mask a kill.

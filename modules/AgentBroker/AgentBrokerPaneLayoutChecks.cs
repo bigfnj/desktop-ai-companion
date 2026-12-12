@@ -153,7 +153,9 @@ public sealed partial class AgentBrokerModule
             check(preview.Contains("No request has been sent.", StringComparison.Ordinal) &&
                 PairingRequestCount(f.Control) == 1 && f.Control.Requests.LastOrDefault() is { Operation: "pair-request" } request &&
                 request.Peer == f.Peer && f.Pair.ReloadPaneAfter && f.Module.invitationArm is null &&
-                confirmed.Contains("both", StringComparison.OrdinalIgnoreCase),
+                // r5h (S2): the confirming press returns its own receipt, the newest in Pairing.
+                confirmed.StartsWith("Pairing request for " + BrokerRowName(f.Peer) + ", pressed ", StringComparison.Ordinal) &&
+                f.Module.pairingReceipts.FirstOrDefault() == confirmed,
                 "CLIPBOARD_PAIRING_PREVIEW_NO_ECHO_OWN_REFUSED_WINDOW_30_ACCEPTS: a matching second press exactly thirty seconds after arming requests the same peer");
         });
         Scenario(f =>
