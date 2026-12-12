@@ -57,6 +57,7 @@ SOURCES = {
     "claims": "tools/AgentBroker.Worker/DeferredDeliveryClaims.cs",
     "store": "src/AgentBroker.Core/BrokerStore.cs",
     "publication": "src/AgentBroker.Core/BrokerStore.Publication.cs",
+    "pendinginbox": "src/AgentBroker.Core/PendingInbox.cs",
     "tools": "tools/AgentBroker.Worker/BrokerTools.cs",
     "workerapp": "tools/AgentBroker.Worker/WorkerApplication.cs",
     "tracker": "tools/AgentBroker.Worker/McpActivityTracker.cs",
@@ -321,10 +322,12 @@ WITNESSES = (
         "return Accept(sent with { CreatedAt = Now }, authenticatedBroker, assessment);",
     ),), failure_check="a send retry with the same fields returns the identical receipt with the original CreatedAt"),
     # An inbox with held history must still yield its next eligible message. The control withholds the entire result.
-    Witness("bus-wait-returns-acknowledged", "store", "worker", ("--wait-tools-only",), "WaitToolChecks.cs", ((
-        "return state.Messages.Where(r => r.Message.Recipient == recipient && r.Status == MessageStatus.Accepted &&",
-        "if (state.Messages.Any(r => r.Message.Recipient == recipient && r.Status == MessageStatus.Held)) return [];\n"
-        "            return state.Messages.Where(r => r.Message.Recipient == recipient && r.Status == MessageStatus.Accepted &&",
+    # Re-pointed at the AgentBroker 2.1.0 release (2026-12-12): lane 1211-guide moved the wait's incoming selection from
+    # BrokerStore.SelectAcceptedIncoming to PendingInbox.AcceptedForDelivery (ObservePending); same intent.
+    Witness("bus-wait-returns-acknowledged", "pendinginbox", "worker", ("--wait-tools-only",), "WaitToolChecks.cs", ((
+        "            observation = ObservePending(recipient, now, eligible);\n",
+        "            observation = ObservePending(recipient, now, eligible);\n"
+        "            if (state.Messages.Any(r => r.Message.Recipient == recipient && r.Status == MessageStatus.Held)) return [];\n",
     ),), failure_check="wait_for_messages skips a Held receipt and returns the next Accepted message in the same inbox"),
     # Re-pointed by lane feature/agentbroker-wait-classes (2026-11-08): the slot key is now (session, class); same intent.
     Witness("bus-wait-per-session-unbounded", "runtime", "worker", ("--wait-tools-only",), "WaitToolChecks.cs", ((
