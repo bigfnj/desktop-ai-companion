@@ -6945,7 +6945,11 @@ Assert-True ($w2CoreUnregistered.Count -eq 0 -and @(@('TestW2WitnessGroup') | Wh
 # tests\Invoke-ShimejiConvertChecks.ps1 pins $shimejiSuiteFloor: deleting one fails here and has to be a deliberate edit of
 # this number, while adding one costs nothing.
 # 118 -> 234 in the step 11 merge of master 905c03b9, whose AgentBroker harnesses carry 234 call sites (measured).
-$w2BrokerCallSiteFloor = 234
+# 234 -> 278 after the AgentBroker 2.1.0 release (marathon-1201 release-210, Codex L3 review of 534ec0da): the harnesses
+# had grown to 276 call sites under a floor of 234, so deleting the default AcceptedIncomingChecks.Run(root) beside its
+# focused switch still passed and its mutation case could only SURVIVE. The two AgentGuideEndpointChecks entry points
+# renamed RunContract and RunServedAsync add two; 278 measured on this tree.
+$w2BrokerCallSiteFloor = 278
 $w2BrokerClasses = 0
 $w2BrokerCallSites = 0
 $w2BrokerUnrun = New-Object 'Collections.Generic.List[string]'

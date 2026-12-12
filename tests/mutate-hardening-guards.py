@@ -5717,12 +5717,16 @@ CASES = (
     ),
     # N-audit-1106-054: the default run's call is deleted while the focused --accepted-incoming-only switch still calls the
     # class, so only the call-site floor can see it. Re-pointed at the step 11 master merge: master reordered the default
-    # run and added check classes, so AcceptedIncomingChecks now follows CommitTimingChecks; same intent.
+    # run and added check classes, so AcceptedIncomingChecks now follows CommitTimingChecks; same intent. Re-pointed again
+    # after the AgentBroker 2.1.0 release (Codex L3 review of 534ec0da): 2d477294 put PairingStoreChecks between the two,
+    # so the anchor is the default pair it now sits in, at four-space indent (the focused switch's calls sit at eight), and
+    # the mutant keeps PairingStoreChecks. The floor was raised to the measured count in the same change, without which
+    # this mutant passed it and SURVIVED.
     (
         "bd-w2-tests-scripts-1: an AgentBroker default-run call is deleted beside its focused switch (N-audit-1106-054)",
         os.path.join(REPO, "tests", "AgentBroker.Core.Tests", "Program.cs"),
-        b"    passed += CommitTimingChecks.Run(root);\n    passed += AcceptedIncomingChecks.Run(root);\n",
-        b"    passed += CommitTimingChecks.Run(root);\n",
+        b"    passed += PairingStoreChecks.Run(root);\n    passed += AcceptedIncomingChecks.Run(root);\n",
+        b"    passed += PairingStoreChecks.Run(root);\n",
         "w2-tests-scripts-1: the AgentBroker harnesses keep at least the",
     ),
     # N-audit-1106-052: the A/B driver deletes the folder -WorkRoot names again, whatever was in it.
