@@ -15,6 +15,7 @@ internal static class PendingInboxToolChecks
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     internal static async Task RunAsync(Action<bool, string> check)
     {
+        await PendingInboxExplanationChecks.RunAsync(check);
         var fixture = new ToolFixture("pending-inbox-tools");
         try
         {

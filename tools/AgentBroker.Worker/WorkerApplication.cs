@@ -109,6 +109,7 @@ public sealed class WorkerApplication : IAsyncDisposable
                     }));
             });
             builder.Services.AddSingleton(runtime);
+            builder.Services.AddSingleton(options);
             builder.Services.AddHttpContextAccessor();
             var mcpActivity = new McpActivityTracker();
             var mcpFilters = new McpActivityFilters(mcpActivity, store.BrokerId, runtime);
@@ -116,11 +117,14 @@ public sealed class WorkerApplication : IAsyncDisposable
             builder.Services.AddMcpServer(server =>
             {
                 server.ServerInstructions = BrokerInstructions.Text;
+                server.ServerInfo = new() { Name = "AgentBroker.Worker", Version = AgentBrokerVersion.Current };
                 server.Capabilities ??= new();
                 server.Capabilities.Experimental ??= new Dictionary<string, object>();
                 server.Capabilities.Experimental[BrokerBuildIdentity.Capability] = BrokerBuildIdentity.Describe("worker");
+                server.Capabilities.Experimental["agentbroker/guide"] = AgentGuide.Capability();
             }).WithHttpTransport(transport =>
                 transport.SessionMode = HttpServerSessionMode.Stateless).WithTools<BrokerTools>(McpToolJson.Create())
+                .WithTools<AgentGuide>(McpToolJson.Create()).WithResources<AgentGuide>().WithPrompts<AgentGuide>()
                 .WithMessageFilters(filters => filters.AddIncomingFilter(mcpFilters.Incoming()).AddOutgoingFilter(mcpFilters.Outgoing()))
                 .WithRequestFilters(filters => filters.AddListToolsFilter(mcpFilters.ListTools()).AddCallToolFilter(mcpFilters.CallTool()));
             app = builder.Build();

@@ -1,6 +1,8 @@
 # AgentBroker
 
 Thin host module for the separately packaged AgentBroker worker. Requires host 1.6.1.
+
+The **Open the agent guide** pane action opens the embedded versioned guide. Local agents can call `get_agent_guide` for the same text and the profile published on this PC. Use the **Agent profile** group to enable preferences or publish an edited draft. All preferences default to off.
 The module starts disabled. Enable it in Options, then request pairing from the Brokers list in its pane or from its tray submenu.
 Compare the complete four-group code and approve sharing separately on both workstations. A request
 or one approval alone grants no access. Pairing authorizes sharing current and future discoverable sessions. Session controls separately hide

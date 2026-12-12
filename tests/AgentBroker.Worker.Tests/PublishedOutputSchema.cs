@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-// A fail-closed evaluator for the vocabulary emitted by these two SDK-generated output schemas.
+// A fail-closed evaluator for the vocabulary emitted by the SDK-generated output schemas.
 // Unrecognized validation keywords fail instead of silently weakening the contract as schemas evolve.
 // This is deliberately not a general-purpose JSON Schema implementation.
 internal static class PublishedOutputSchema

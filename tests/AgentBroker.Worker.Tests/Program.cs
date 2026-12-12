@@ -86,6 +86,16 @@ if (args is ["--sender-admission-only"] or ["--sender-admission-only", "transpor
     try { await SenderAdmissionChecks.RunAsync(Check, includeRestart: args.Length == 1); scratchAudit.PassAfterCleanup(assertions); return 0; }
     catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
+if (args.SequenceEqual(["--watch-auto-parent-only"]))
+{
+    try { await InboxWatchChecks.RunAutoParentOnlyAsync(Check); scratchAudit.PassAfterCleanup(assertions); return 0; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
+if (args is ["--agentbroker-version-only", var versionRepo, var versionPayload])
+{
+    try { AgentBrokerVersionChecks.Run(Check, versionRepo, versionPayload); scratchAudit.PassAfterCleanup(assertions); return 0; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
 if (args.SequenceEqual(["--inbox-watch-only"]))
 {
     try { await InboxWatchChecks.RunAsync(Check); scratchAudit.PassAfterCleanup(assertions); return 0; }
@@ -807,11 +817,8 @@ try
         var initialize = await Rpc(client, "initialize", new { protocolVersion = "2025-11-25", capabilities = new { }, clientInfo = new { name = "agentbroker-synthetic", version = "1" } });
         Check(initialize.GetProperty("result").TryGetProperty("protocolVersion", out _), "official MCP HTTP transport negotiates initialization");
         var tools = await Rpc(client, "tools/list", new { });
-        var names = tools.GetProperty("result").GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("name").GetString()).ToArray();
-        Check(names.Length == 19 && new[] { "list_sessions", "whoami", "inspect_codex_thread", "register_agent", "send", "send_message", "wait_for_messages", "wait_for_reply",
-                "wait_for_receipt", "read_inbox", "read_inbox_page", "read_native_recovery", "set_session_declaration", "set_session_title",
-                "acknowledge_message", "get_message_receipt", "reply_to_message", "send_with_attachments", "fetch_attachment" }.All(names.Contains),
-            "MCP publishes exactly the nineteen real broker operations");
+        Check(BrokerToolInventory.Matches(tools.GetProperty("result").GetProperty("tools").EnumerateArray()),
+            "MCP publishes exactly the expected broker operations");
         var stdioInput = new System.IO.Pipelines.Pipe();
         var stdioOutput = new System.IO.Pipelines.Pipe();
         using (var bridgeInput = stdioInput.Reader.AsStream())
@@ -823,7 +830,8 @@ try
             string line = await WorkerTestWait.WithinAsync(bridgeReader.ReadLineAsync(),
                 "STDIO_WAIT_TOOL_LIST: the bridge did not return the tool list", seconds: 10) ?? throw new IOException("Missing stdio response.");
             using var reply = JsonDocument.Parse(line);
-            Check(reply.RootElement.GetProperty("id").GetInt32() == 77 && reply.RootElement.GetProperty("result").GetProperty("tools").GetArrayLength() == 19,
+            Check(reply.RootElement.GetProperty("id").GetInt32() == 77 &&
+                BrokerToolInventory.Matches(reply.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray()),
                 "stdio bridge discovers authenticated broker tools without persisting a token");
             Check(!line.Contains(connection.BearerToken!, StringComparison.Ordinal), "stdio output never exposes the local bearer token");
             await stdioInput.Writer.CompleteAsync();

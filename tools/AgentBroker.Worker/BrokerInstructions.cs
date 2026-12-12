@@ -25,8 +25,8 @@ public static class BrokerInstructions
         "During background work, read_inbox_page at milestones and before reporting a missing response, unless a documented watcher is armed on a supported host.\n" +
         "Answer: retain content -> reply_to_message. Fresh eligible local replies remove parent text. To keep text: acknowledge Held before reply; mark Delivered before expiry. Held does not extend the deadline. If not replying or reply does not acknowledge, acknowledge_message (Delivered) when permitted.\n" +
         "On recipient_unavailable, refresh list_sessions; verify the full address before resending. read_native_recovery is report-only.\n" +
-        "Ask: list_sessions -> send -> wait_for_receipt -> wait_for_reply. One message/reply wait per inbox plus one wait_for_receipt. Accepted/Submitted aren't Delivered. Retry identical messageId/text. At remainingReplies 0, send with the same conversationId; replies count hops.\n" +
+        "Ask: list_sessions -> send -> wait_for_receipt -> wait_for_reply. One message/reply wait per inbox plus one wait_for_receipt. Accepted/Submitted aren't Delivered. At remainingReplies 0, send with the same conversationId; replies count hops.\n" +
         "After 5 minutes of fresh observed Busy or codex_wake_queued awaiting ack, local senders may get a nonterminal advisory. Worker restart resets timing. Wait data is local.\n" +
         "agentbroker:notices: Expired/Refused or historical Uncertain; check current receipt, acknowledge, never auto-resend.\n" +
-        "Text <=16 KiB; use paths + SHA-256.";
+        "Text <=16 KiB; use paths + SHA-256.\nGuide: get_agent_guide v1.";
 }

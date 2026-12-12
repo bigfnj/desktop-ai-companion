@@ -56,16 +56,29 @@ internal static class NativeRecoveryToolChecks
             {
                 Task<JsonElement> Call(string name, object arguments) => rpc("tools/call", new { name, arguments });
                 var tools = (await rpc("tools/list", new { })).GetProperty("result").GetProperty("tools").EnumerateArray().ToArray();
-                check(HasSchemaFixtureCoverage(tools),
-                    "RECOVERY_OUTPUT_SCHEMA_COVERAGE_" + transport + ": every published outputSchema has exactly one named contract fixture");
-                var uncovered = JsonSerializer.SerializeToElement(new { name = "uncovered_query", outputSchema = new { type = "object" } });
-                check(!HasSchemaFixtureCoverage(tools.Append(uncovered)),
-                    "RECOVERY_SCHEMA_UNCOVERED_CONTROL_" + transport + ": a third tool publishing an outputSchema cannot escape contract coverage");
-                check(tools.Length == 19 && new[] { "read_inbox_page", "read_native_recovery" }.All(name => tools.Any(tool =>
+                var validated = new HashSet<string>(StringComparer.Ordinal);
+                JsonElement Schema(string name) => tools.Single(tool => tool.GetProperty("name").GetString() == name).GetProperty("outputSchema");
+                async Task<JsonElement> CallValidated(string name, object arguments, string label)
+                {
+                    var response = await Call(name, arguments);
+                    var schema = Schema(name);
+                    string failure = "expected a successful tool result with structuredContent";
+                    bool valid = response.TryGetProperty("result", out var result) &&
+                        (!result.TryGetProperty("isError", out var isError) || isError.ValueKind == JsonValueKind.False) &&
+                        result.TryGetProperty("structuredContent", out var structured) &&
+                        PublishedOutputSchema.Matches(schema, structured, out failure) &&
+                        PublishedOutputSchema.Matches(schema, Body(response), out failure) && StructuredMatches(response);
+                    check(valid, label + ": structured and text results must agree and match the published schema for " + name + ". " + failure);
+                    if (valid) validated.Add(name);
+                    return response;
+                }
+                check(BrokerToolInventory.Matches(tools) && new[] { "get_agent_guide", "read_inbox_page", "read_native_recovery" }.All(name => tools.Any(tool =>
                         tool.GetProperty("name").GetString() == name && tool.TryGetProperty("outputSchema", out var schema) && schema.ValueKind == JsonValueKind.Object)) &&
                     tools.All(tool => tool.GetProperty("name").GetString() is not ("acknowledge_recovered_message" or "reply_to_recovered_message")),
                     "RECOVERY_READ_ONLY_TOOLS_" + transport + ": structured query tools exist without successor mutation operations");
-                var ordinary = await Call("read_inbox_page", new { session = seed.Current });
+                await CheckGuideSchemaAsync(scratch, transport, Schema("get_agent_guide"),
+                    status => CallValidated("get_agent_guide", new { }, $"GUIDE_OUTPUT_SCHEMA_{transport}: {status}"), check);
+                var ordinary = await CallValidated("read_inbox_page", new { session = seed.Current }, "RECOVERY_INBOX_OUTPUT_SCHEMA_" + transport);
                 check(Body(ordinary).GetProperty("pendingCount").GetInt32() == 0 && StructuredMatches(ordinary) && RecoveryHint(ordinary, seed.Current, 2),
                     "RECOVERY_NO_RETARGET_" + transport + ": prior mail stays outside current inbox and is separately reported");
                 var generic = await Call("register_agent", new { clientId = Guid.NewGuid(), incarnation = Guid.NewGuid(), label = seed.Current.SessionId });
@@ -75,14 +88,11 @@ internal static class NativeRecoveryToolChecks
                     IsError(await Call("read_native_recovery", new { session = impostor.Address }), "native_recovery_unverified") &&
                     IsError(await Call("read_native_recovery", new { session = seed.Old }), "native_recovery_unverified"),
                     "RECOVERY_DISCOVERY_AUTHORITY_" + transport + ": labels, native-looking registrations and predecessors cannot borrow discovery proof");
-                var recovered = await Call("read_native_recovery", new { session = seed.Current }); var page = Body(recovered);
-                var outputSchema = tools.Single(tool => tool.GetProperty("name").GetString() == "read_native_recovery").GetProperty("outputSchema");
-                check(PublishedOutputSchema.Matches(outputSchema, recovered.GetProperty("result").GetProperty("structuredContent"), out string schemaFailure) &&
-                    PublishedOutputSchema.Matches(outputSchema, page, out schemaFailure),
-                    "RECOVERY_OUTPUT_SCHEMA_" + transport + ": actual non-reply and unblocked entries follow tools/list schema; " + schemaFailure);
+                var recovered = await CallValidated("read_native_recovery", new { session = seed.Current }, "RECOVERY_OUTPUT_SCHEMA_" + transport);
+                var page = Body(recovered);
                 var missingBlock = JsonNode.Parse(page.GetRawText())!;
                 missingBlock["entries"]![0]!.AsObject().Remove("blockReason");
-                check(!PublishedOutputSchema.Matches(outputSchema, JsonSerializer.SerializeToElement(missingBlock), out string missingFailure) &&
+                check(!PublishedOutputSchema.Matches(Schema("read_native_recovery"), JsonSerializer.SerializeToElement(missingBlock), out string missingFailure) &&
                     missingFailure.Contains("blockReason: required", StringComparison.Ordinal),
                     "RECOVERY_SCHEMA_MISSING_CONTROL_" + transport + ": evaluator refuses the omitted nullable block reason");
                 var entries = page.GetProperty("entries").EnumerateArray().ToArray();
@@ -122,6 +132,13 @@ internal static class NativeRecoveryToolChecks
                     "RECOVERY_CURSOR_NEW_RECORD_" + transport + ": saved inventory cursor observes the explicit new send");
                 check(RecoveryHint(await Call("read_inbox_page", new { session = seed.Current }), seed.Current, 2),
                     "RECOVERY_REPORT_PRESERVES_PENDING_" + transport + ": report-only recovery does not drain predecessor receipt state");
+
+                var published = PublishedSchemaNames(tools);
+                check(validated.SetEquals(published), "RECOVERY_OUTPUT_SCHEMA_COVERAGE_" + transport +
+                    ": every advertised schema was validated on this transport. Missing: " + string.Join(", ", published.Except(validated)));
+                var uncovered = JsonSerializer.SerializeToElement(new { name = "uncovered_query", outputSchema = new { type = "object" } });
+                check(!validated.SetEquals(PublishedSchemaNames(tools.Append(uncovered))),
+                    "RECOVERY_SCHEMA_UNCOVERED_CONTROL_" + transport + ": an additional tool publishing an outputSchema cannot escape contract coverage");
             }
         }
         finally
@@ -131,12 +148,45 @@ internal static class NativeRecoveryToolChecks
             CleanupScratch(scratch);
         }
     }
-    // Match the actual tools/list schema inventory, including any existing tool that later enables structured content.
-    // These names identify the contract fixtures here and in PendingInboxToolChecks, not a subset guessed from the result.
-    private static bool HasSchemaFixtureCoverage(IEnumerable<JsonElement> tools) => tools
+    private static IEnumerable<string> PublishedSchemaNames(IEnumerable<JsonElement> tools) => tools
         .Where(tool => tool.TryGetProperty("outputSchema", out _))
-        .Select(tool => tool.GetProperty("name").GetString() ?? "")
-        .Order(StringComparer.Ordinal).SequenceEqual(new[] { "read_inbox_page", "read_native_recovery" });
+        .Select(tool => tool.GetProperty("name").GetString()!);
+
+    private static async Task CheckGuideSchemaAsync(string scratch, string transport, JsonElement schema,
+        Func<string, Task<JsonElement>> getValidatedGuide, Action<bool, string> check)
+    {
+        string publication = Path.Combine(scratch, "agent-profile.json");
+        async Task<JsonElement> Read(string status, int? minutes, int? days, string? reason)
+        {
+            var guide = await getValidatedGuide(status);
+            var body = Body(guide);
+
+            var profile = body.GetProperty("profile");
+            bool hasDigest = profile.GetProperty("sha256").ValueKind == JsonValueKind.String;
+            check(profile.GetProperty("status").GetString() == status && hasDigest == (status == "active") &&
+                JsonElement.DeepEquals(profile.GetProperty("heartbeatMinutes"), JsonSerializer.SerializeToElement(minutes)) &&
+                JsonElement.DeepEquals(profile.GetProperty("heartbeatExpiryDays"), JsonSerializer.SerializeToElement(days)) &&
+                profile.GetProperty("reason").GetString() == reason,
+                $"GUIDE_PROFILE_CONTRACT_{transport}: {status} carries its digest, heartbeat values and reason");
+            return body;
+        }
+
+        var off = await Read("off", null, null, null);
+        var missingProfile = JsonNode.Parse(off.GetRawText())!.AsObject();
+        missingProfile.Remove("profile");
+        check(!PublishedOutputSchema.Matches(schema, JsonSerializer.SerializeToElement(missingProfile), out string missing) &&
+            missing.Contains("profile: required", StringComparison.Ordinal),
+            "GUIDE_SCHEMA_MISSING_CONTROL_" + transport + ": the published guide schema requires its profile");
+        try
+        {
+            var active = new { schema = 1, switches = new[] { "heartbeat" }, heartbeatMinutes = 7, heartbeatExpiryDays = 19, extra = "" };
+            await File.WriteAllTextAsync(publication, JsonSerializer.Serialize(active));
+            await Read("active", 7, 19, null);
+            await File.WriteAllTextAsync(publication, "{}");
+            await Read("unavailable", null, null, "profile_unreadable");
+        }
+        finally { File.Delete(publication); }
+    }
 
     private sealed record RecoverySeed(SessionAddress Current, SessionAddress Old, SessionAddress Peer,
         MessageReceipt Incoming, MessageReceipt Outgoing, MessageReceipt Reply);

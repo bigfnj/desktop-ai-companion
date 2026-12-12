@@ -55,7 +55,8 @@ public sealed partial class BrokerStore
         }
     }
 
-    private bool MayDispatch(MessageReceipt receipt) => evidence.Failure is null && receipt.CanActuate && !IsConflicted(receipt.Message.Id);
+    private bool MayDispatch(MessageReceipt receipt) => MayDispatch(receipt, IsConflicted(receipt.Message.Id));
+    private bool MayDispatch(MessageReceipt receipt, bool conflicted) => evidence.Failure is null && receipt.CanActuate && !conflicted;
     private MessageReceipt WithAdmissionHealth(MessageReceipt receipt)
     {
         if (IsConflicted(receipt.Message.Id)) return receipt with { Reason = IdentityConflict };

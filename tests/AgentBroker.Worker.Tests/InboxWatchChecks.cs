@@ -30,12 +30,14 @@ internal static class InboxWatchChecks
         using var owner = OwnedScratch.Create("inbox-watch");
         string root = owner.Root;
         Options(check, root);
+        await AutoParentAsync(check, root);
         await ProtocolAsync(check, root);
         await EdgeCasesAsync(check, root);
         await OutputFailureAsync(check, root);
         await OwnershipAsync(check, root);
         await DeletePendingCleanupAsync(check, root);
         await ParentExitAsync(check, root);
+        await ParentExitAsync(check, root, autoParent: true);
         await ProcessAsync(check, root);
         await ActualTransportAsync(check);
     }
@@ -91,11 +93,12 @@ internal static class InboxWatchChecks
     { var result = args.ToArray(); result[Array.IndexOf(result, key) + 1] = value; return result; }
 
     private static async Task<(int Code, JsonElement Value)> Run(Action<bool, string> check, string root, InboxWatchClient.Call call,
-        InboxWatchClient.Options? options = null, Clock? clock = null)
+        InboxWatchClient.Options? options = null, Clock? clock = null, Func<IReadOnlyList<CallerProcess>>? callerChain = null)
     {
         clock ??= new Clock();
         using var output = new MemoryStream();
-        Task<int> pending = InboxWatchClient.RunAsync(options ?? InboxWatchClient.Options.Parse(Arguments(root)), output, call, clock);
+        Task<int> pending = InboxWatchClient.RunAsync(options ?? InboxWatchClient.Options.Parse(Arguments(root)), output, call, clock,
+            callerChain: callerChain);
         var budget = Stopwatch.StartNew();
         while (!pending.IsCompleted && budget.Elapsed < TimeSpan.FromSeconds(5))
         { await Task.Delay(2); clock.AdvanceNext(); }
@@ -107,6 +110,72 @@ internal static class InboxWatchChecks
         check(HasMetadata(document.RootElement, options?.Unbound == false ? "bound" : "unbound"),
             "WATCH_PARENT_CLEANUP_METADATA: every retained armed outcome reports its exact parent mode and successful owned-lock cleanup");
         return (code, document.RootElement.Clone());
+    }
+
+    private static InboxWatchClient.Reply Identity(BrokerSession row) => new(0,
+        JsonSerializer.SerializeToElement(new { status = "ok", dispatchState = "confirmed", result = row }, ModelContextProtocol.McpJsonUtilities.DefaultOptions));
+
+    private static BrokerSession ClaudeSession() => new(Address, "Synthetic watcher fixture", "claude-native",
+        SessionCapabilities.Receive, SessionActivity.Busy, DateTimeOffset.UtcNow.AddMinutes(1));
+
+    private static async Task AutoParentAsync(Action<bool, string> check, string root)
+    {
+        string[] args = [.. Arguments(root)[..^1], "--auto-parent"];
+        var options = InboxWatchClient.Options.Parse(args);
+        bool valid = options.AutoParent && !options.Unbound &&
+            new string[][] { ["--unbound"], ["--auto-parent"], ["--parent-pid", "5"], ["--parent-start", "1"],
+                ["--parent-pid", "5", "--parent-start", "1"] }.All(extra => Refused([.. args, .. extra]));
+
+        using var current = Process.GetCurrentProcess();
+        ulong start = (ulong)current.StartTime.ToUniversalTime().ToFileTimeUtc();
+        // A real handle owned by this test supplies lifetime only. Names, rows and inbound mail are synthetic.
+        IReadOnlyList<CallerProcess> Chain(int boundaryDepth)
+        {
+            var tree = new Dictionary<int, (int Parent, string Image)>();
+            int parent = current.Id;
+            tree.Add(parent, (0, "claude.exe"));
+            for (int depth = 1; depth < boundaryDepth; depth++)
+            {
+                int wrapper = int.MaxValue - depth;
+                tree.Add(wrapper, (parent, "wrapper.exe"));
+                parent = wrapper;
+            }
+            return WindowsCallerProcessResolver.Walk(parent, tree, _ => start);
+        }
+        var row = ClaudeSession();
+        var tools = new List<string>();
+        var matched = await Run(check, root, (tool, _, _) =>
+        {
+            tools.Add(tool);
+            return Task.FromResult(tool == "whoami" ? Identity(row) : tools.Count == 2 ? Page() : Page([Entry(1)]));
+        }, options, callerChain: () => Chain(16));
+        check(matched.Code == 0 && HasId(matched.Value.GetRawText(), Id(1)) &&
+            tools.SequenceEqual(["whoami", "read_inbox_page", "read_inbox_page"]),
+            "WATCH_AUTO_PARENT: supported bound launch reads an empty inbox, then reports the later ID without an acknowledgement");
+
+        async Task<bool> RefusedBeforeArm(Func<IReadOnlyList<CallerProcess>> chain, InboxWatchClient.Reply identity, bool called)
+        {
+            tools.Clear();
+            var ended = await Run(check, root, (tool, _, _) =>
+            {
+                tools.Add(tool);
+                return Task.FromResult(tool == "whoami" ? identity : Page([Entry(1)]));
+            }, options, callerChain: chain);
+            return ended.Code == 2 && HasReason(ended.Value.GetRawText(), "parent_identity") &&
+                (called ? tools.SequenceEqual(["whoami"]) : tools.Count == 0);
+        }
+        foreach (var other in new[] {
+            row with { Address = Address with { BrokerId = Guid.NewGuid() } },
+            row with { Address = Address with { SessionId = "claude:" + Guid.NewGuid().ToString("D") } },
+            row with { Address = Address with { Incarnation = Guid.NewGuid() } },
+            row with { Capabilities = SessionCapabilities.None },
+            row with { Adapter = "synthetic-generic" } })
+            valid &= await RefusedBeforeArm(() => Chain(1), Identity(other), true);
+        valid &= await RefusedBeforeArm(() => Chain(1), Error("caller_unresolved"), true);
+        valid &= await RefusedBeforeArm(() => Chain(17), Identity(row), false);
+        valid &= await RefusedBeforeArm(() => [new(current.Id, start, "codex.exe"), .. Chain(1)], Identity(row), false);
+        valid &= await RefusedBeforeArm(() => [new(current.Id, start - 1, "claude.exe")], Identity(row), false);
+        check(valid, "WATCH_AUTO_PARENT: conflicting arguments and unmatched parent identity end before an inbox read");
     }
 
     private static async Task ProtocolAsync(Action<bool, string> check, string root)
@@ -431,8 +500,30 @@ internal static class InboxWatchChecks
             "WATCH_PAGE_BUDGET: a broken continuation chain stops after64 pages per failed scan");
     }
 
-    private static async Task ParentExitAsync(Action<bool, string> check, string root)
+    internal static async Task RunAutoParentOnlyAsync(Action<bool, string> check)
     {
+        // This fixture creates no broker, key or configuration. Its two directories must be empty on exit.
+        var root = Directory.CreateTempSubdirectory("auto-parent-");
+        try
+        {
+            await AutoParentAsync(check, root.FullName);
+            await ParentExitAsync(check, root.FullName, autoParent: true);
+        }
+        finally
+        {
+            foreach (string leaf in new[] { "data", "arm" })
+            {
+                string child = Path.Combine(root.FullName, leaf);
+                if (Directory.Exists(child)) Directory.Delete(child);
+            }
+            root.Delete();
+        }
+    }
+
+    private static async Task ParentExitAsync(Action<bool, string> check, string root, bool autoParent = false)
+    {
+        string assertion = autoParent ? "WATCH_AUTO_PARENT: automatic binding observes the exact parent exit during a 300-second sleep" :
+            "WATCH_PARENT_EXIT_INTERRUPTS: the exact owned parent exiting interrupts a300-second sleep promptly";
         var info = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
             RedirectStandardOutput = true, RedirectStandardError = true };
@@ -449,17 +540,20 @@ internal static class InboxWatchChecks
         {
             bool parentReady = await Task.WhenAny(ready.Task, Task.Delay(TimeSpan.FromSeconds(3))) == ready.Task &&
                 ready.Task.IsCompletedSuccessfully && ready.Task.Result == "INBOX_WATCH_PARENT_READY";
-            check(parentReady, "WATCH_PARENT_EXIT_INTERRUPTS: the exact owned parent exiting interrupts a300-second sleep promptly");
+            check(parentReady, assertion);
             var options = InboxWatchClient.Options.Parse(Arguments(root)) with { Unbound = false, ParentPid = child.Id,
                 ParentStartFileTime = child.StartTime.ToUniversalTime().ToFileTimeUtc(), IntervalSeconds = 300, MaxSeconds = 600 };
-            watch = InboxWatchClient.RunAsync(options, output, (_, _, _) => Task.FromResult(Page()), clock, stop.Token);
+            if (autoParent) options = options with { AutoParent = true, ParentPid = 0, ParentStartFileTime = 0 };
+            var fixture = new CallerProcess(child.Id, (ulong)child.StartTime.ToUniversalTime().ToFileTimeUtc(), "claude.exe");
+            watch = InboxWatchClient.RunAsync(options, output, (tool, _, _) =>
+                Task.FromResult(tool == "whoami" ? Identity(ClaudeSession()) : Page()), clock, stop.Token, () => [fixture]);
             check(await Task.WhenAny(clock.Sleeping.Task, Task.Delay(TimeSpan.FromSeconds(3))) == clock.Sleeping.Task,
-                "WATCH_PARENT_EXIT_INTERRUPTS: the exact owned parent exiting interrupts a300-second sleep promptly");
+                assertion);
             child.Kill(); await child.WaitForExitAsync(stop.Token);
             bool prompt = await Task.WhenAny(watch, Task.Delay(TimeSpan.FromSeconds(2))) == watch;
             int code = prompt ? await watch : -1;
             check(prompt && code == 23 && HasReason(Encoding.UTF8.GetString(output.ToArray()), "parent_exited"),
-                "WATCH_PARENT_EXIT_INTERRUPTS: the exact owned parent exiting interrupts a300-second sleep promptly");
+                assertion);
         }
         finally
         {

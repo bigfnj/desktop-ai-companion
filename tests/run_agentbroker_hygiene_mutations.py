@@ -58,6 +58,8 @@ class Witness:
             return "AgentBroker.ClaudeAdapter.dll"
         if self.source.startswith("tools/AgentBroker.CodexDesktopAdapter/"):
             return "AgentBroker.CodexDesktopAdapter.dll"
+        if self.source == "modules/AgentBroker/Guide/agentbroker-guide.html":
+            return "AgentBroker.Worker.Tests.dll"  # Embedded in this test build for parity with the served guide.
         if self.source.startswith("tests/AgentBroker.TestSupport/"):
             return PROJECTS[self.project][2]
         if self.source.startswith("tests/AgentBroker.Core.Tests/"):
@@ -2179,7 +2181,7 @@ WITNESSES = (
     Witness('watch-output-write-retried', 'tools/AgentBroker.Worker/InboxWatchClient.cs', 'worker', ('--inbox-watch-only',), (('catch (Exception) { return 26; }', 'catch (Exception) { try { await output.WriteAsync(bytes); } catch (Exception) { } return 26; }', 1),), 'WATCH_OUTPUT_SINGLE_WRITE: a failed first write is not retried even when the next write would succeed'),
     Witness('watch-duration-ceiling-48-hours', 'tools/AgentBroker.Worker/InboxWatchClient.cs', 'worker', ('--inbox-watch-only',), (('MaximumSeconds = 31_536_000;', 'MaximumSeconds = 172_800;', 1),), 'WATCH_LONG_EXPLICIT_BUDGET: explicit multi-day and one-year durations are supported without a 48-hour limit'),
     Witness('watch-command-duration-overridden', 'tools/AgentBroker.Worker/InboxWatchClient.cs', 'worker', ('--inbox-watch-only',), (('try { options = Options.Parse(args); }', 'try { options = Options.Parse(args) with { MaxSeconds = 100 }; }', 1),), 'WATCH_COMMAND_LIFETIME: the actual authenticated command ends at its explicit short budget without touching mailbox state'),
-    Witness('watch-parent-apphost-as-muxer', 'tests/AgentBroker.Worker.Tests/InboxWatchChecks.cs', 'worker', ('--inbox-watch-only',), (('    private static async Task ParentExitAsync(Action<bool, string> check, string root)\n    {\n        var info = new ProcessStartInfo("dotnet")', '    private static async Task ParentExitAsync(Action<bool, string> check, string root)\n    {\n        var info = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "AgentBroker.Worker.Tests.exe"))', 1),), 'WATCH_PARENT_EXIT_INTERRUPTS: the exact owned parent exiting interrupts a300-second sleep promptly'),
+    Witness('watch-parent-apphost-as-muxer', 'tests/AgentBroker.Worker.Tests/InboxWatchChecks.cs', 'worker', ('--inbox-watch-only',), (('            "WATCH_PARENT_EXIT_INTERRUPTS: the exact owned parent exiting interrupts a300-second sleep promptly";\n        var info = new ProcessStartInfo("dotnet")', '            "WATCH_PARENT_EXIT_INTERRUPTS: the exact owned parent exiting interrupts a300-second sleep promptly";\n        var info = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "AgentBroker.Worker.Tests.exe"))', 1),), 'WATCH_PARENT_EXIT_INTERRUPTS: the exact owned parent exiting interrupts a300-second sleep promptly'),
     Witness('watch-parent-ready-marker-wrong', 'tests/AgentBroker.Worker.Tests/Program.cs', 'worker', ('--inbox-watch-only',), (('Console.WriteLine("INBOX_WATCH_PARENT_READY");', 'Console.WriteLine("INBOX_WATCH_PARENT_NOT_READY");', 1),), 'WATCH_PARENT_EXIT_INTERRUPTS: the exact owned parent exiting interrupts a300-second sleep promptly'),
 
     Witness('watch-cleanup-exists-omitted', 'tools/AgentBroker.Worker/InboxWatchClient.cs', 'worker', ('--inbox-watch-only',), (('if (File.Exists(lockPath)) cleanup = "failed";', '', 1),), 'WATCH_CLEANUP_DELETE_PENDING: a visible delete-pending lock reports cleanup failed without changing the mail exit code'),
@@ -2364,7 +2366,7 @@ EXPECTED_COUNTS = {("core", ("--waiting-mail-only",)): 128, ("worker", ("--waiti
                    # 36 -> 41 (review round 1, measured): CASE_SENSITIVE_ANCESTOR, HANDOFF_CLI_CLEANUP, MCP_CLI_CLEANUP,
                    # POST_CREATE_CHAIN and POST_CREATE_CASE.
                    ("worker", ("--local-output-only",)): 43,
-                   ("worker", ("--inbox-watch-only",)): 167,
+                   ("worker", ("--inbox-watch-only",)): 182,
                    # 1.10.5 lane F, measured on the lane's healthy focused runs (2026-11-14): Core 64, Worker 23, Network 17;
                    # round 2 (003-F-round2.md) re-measured Core 64, Worker 44, Network 42; round 2b (audit fixes) Core 64,
                    # Worker 57 (51 plus five checks after the check-coverage audit and ATTACHMENT_SOURCE_ZONE_WITH_BYTES,
@@ -4004,6 +4006,45 @@ WITNESSES += (
             (("if (observation.QueuedSettlement == receipt.UpdatedAt)",
               "if (observation.QueuedWakeTimestamp.HasValue && observation.QueuedSettlement == receipt.UpdatedAt)", 1),),
             "WAITING_CODEX_QUEUE_POLICY_REOBSERVES_ONCE"),
+)
+
+
+# Worker controls for the served guide and the pending-inbox explanation.
+EXPECTED_COUNTS[("worker", ("--instructions-only",))] = 38
+EXPECTED_COUNTS[("worker", ("--pending-inbox-only",))] = 48
+EXPECTED_COUNTS[("worker", ("--watch-auto-parent-only",))] = 15
+
+WITNESSES += (
+    Witness("guide-card-version", "tools/AgentBroker.Worker/BrokerInstructions.cs", "worker", ("--instructions-only",),
+            (("Guide: get_agent_guide v1.", "Guide: get_agent_guide v2.", 1),),
+            "GUIDE_CONTRACT: tool, version and discovery text agree on each surface (main card)"),
+    Witness("guide-modified-byte", "tools/AgentBroker.Worker/Guide/agent-guide.md", "worker", ("--instructions-only",),
+            (("The message text limit is 16 KiB.", "The message text limit is sixteen KiB.", 1),),
+            "GUIDE_VERSION_PINNED: embedded guide bytes match the pinned version digest"),
+    Witness("guide-watch-meaning", "modules/AgentBroker/Guide/agentbroker-guide.html", "worker", ("--instructions-only",),
+            (("Four scans in a row failed.", "Five scans in a row failed.", 1),),
+            "GUIDE_WATCHER_TABLE_PARITY: the served and human guides give each of the nine watcher exits the same meaning and next step"),
+    Witness("guide-refusal-mapping", "src/AgentBroker.Core/BrokerStore.cs", "worker", ("--instructions-only",),
+            (("LocalSenderRefusal.BridgeUnverified => \"bridge_unverified\",", "LocalSenderRefusal.BridgeUnverified => \"direct_unverified\",", 1),),
+            "GUIDE_REFUSAL_CATEGORIES: each local assessment writes the category defined for it in the served guide"),
+    Witness("guide-attempt-accounting", "tools/AgentBroker.Worker/Adapters/CodexQueueAdapter.cs", "worker", ("--instructions-only",),
+            (("keepSlot = true;", "keepSlot = false;", 1),),
+            "GUIDE_CODEX_LIMITS: the guide reflects launch attempts, same-chat spacing, both hourly ceilings and the outstanding window"),
+    Witness("guide-resource-trimmed", "tools/AgentBroker.Worker/AgentGuide.cs", "worker", ("--instructions-only",),
+            (("return Document.Text;", "return Document.Text.TrimEnd();", 1),),
+            "GUIDE_SERVED: tool, resources, prompts and initialization expose the canonical guide and its separate local profile"),
+    Witness("guide-local-loopback-refused", "tools/AgentBroker.Worker/AgentGuide.cs", "worker", ("--instructions-only",),
+            (("!IPAddress.IsLoopback(address)", "address.Equals(IPAddress.Loopback) || !IPAddress.IsLoopback(address)", 1),),
+            "GUIDE_LOCAL_ONLY: all five content readers require the local transport and allow ordinary local reads"),
+    Witness("guide-pending-later-snapshot", "tools/AgentBroker.Worker/BrokerTools.Inbox.cs", "worker", ("--pending-inbox-only",),
+            (("pending = wait ?? runtime.Store.ObservePendingInbox(session);", "pending = runtime.Store.ObservePendingInbox(session);", 1),),
+            "PENDING_MAILBOX_ONLY: policy, exclusion reasons and uncapped eligibility come from the decisive wait read; other hints report current visible mail"),
+    Witness("guide-auto-parent-unusable", "tools/AgentBroker.Worker/InboxWatchClient.cs", "worker", ("--watch-auto-parent-only",),
+            (("row.Adapter == \"claude-native\"", "row.Adapter == \"synthetic-unmatched-adapter\"", 1),),
+            "WATCH_AUTO_PARENT: supported bound launch reads an empty inbox, then reports the later ID without an acknowledgement"),
+    Witness("guide-whoami-pending-omitted", "tools/AgentBroker.Worker/BrokerTools.cs", "worker", ("--advisory-kinds-only",),
+            (("if (session is null) throw ToolFailure(code);\n        ObserveInboxParticipant(session.Address);\n        return session;", "if (session is null) throw ToolFailure(code);\n        return session;", 1),),
+            "ADVISORY_KINDS_EXACT_SET: the advisory kinds in this run's actual worker tool results are exactly agentbroker.pending_messages and agentbroker.recovery_guidance"),
 )
 
 

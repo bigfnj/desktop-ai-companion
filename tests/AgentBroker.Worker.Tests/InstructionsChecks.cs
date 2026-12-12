@@ -13,6 +13,8 @@ internal static class InstructionsChecks
     internal static async Task RunAsync(Action<bool, string> check)
     {
         BuildIdentityChecks.RunMetadata(check);
+        AgentGuideEndpointChecks.Contract(check);
+        await AgentGuideProtocolChecks.RunAsync(check, AgentGuide.Document.Text);
         check(BrokerInstructions.Text.Length is > 0 and <= BrokerInstructions.MaximumLength,
             "the server instructions card stays within 2,048 characters");
         check(BrokerInstructions.MaximumLength == 2048,
@@ -102,6 +104,8 @@ internal static class InstructionsChecks
                 httpCard.Contains("Worker restart resets timing. Wait data is local.", StringComparison.Ordinal),
                 "CARD_WAITING_ADVISORY: initialize describes the shared five-minute Busy or unacknowledged Codex advisory, restart timing and local wait data");
 
+            await AgentGuideEndpointChecks.ServedAsync(check, worker, client, initialized.GetProperty("result"));
+
             var input = new Pipe();
             var output = new Pipe();
             using (var bridgeInput = input.Reader.AsStream())
@@ -118,6 +122,11 @@ internal static class InstructionsChecks
                 check(reply.RootElement.GetProperty("id").GetInt32() == 41 &&
                     reply.RootElement.GetProperty("result").TryGetProperty("instructions", out var stdio) && stdio.GetString() == BrokerInstructions.Text,
                     "the instructions card is in the initialize result over the stdio bridge");
+                await input.Writer.WriteAsync(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"tools/call\",\"params\":{\"name\":\"get_agent_guide\",\"arguments\":{}}}\n"));
+                string guideLine = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)) ?? throw new IOException("Missing stdio guide.");
+                using var guideReply = JsonDocument.Parse(guideLine);
+                check(AgentGuideEndpointChecks.ToolMarkdown(guideReply.RootElement.GetProperty("result")) == AgentGuide.Document.Text,
+                    "GUIDE_SERVED_STDIO: stdio serves the exact guide in both tool content forms");
                 await input.Writer.CompleteAsync();
                 check(await bridge.WaitAsync(TimeSpan.FromSeconds(5)) == 0, "the instructions stdio bridge shuts down cleanly at EOF");
             }
@@ -223,7 +232,7 @@ internal static class InstructionsChecks
         }
     }
 
-    private static async Task<JsonElement> Rpc(HttpClient client, string method, object parameters)
+    internal static async Task<JsonElement> Rpc(HttpClient client, string method, object parameters)
     {
         using var response = await client.PostAsJsonAsync("", new { jsonrpc = "2.0", id = Guid.NewGuid().ToString("N"), method, @params = parameters });
         response.EnsureSuccessStatusCode();
@@ -231,6 +240,8 @@ internal static class InstructionsChecks
         if (response.Content.Headers.ContentType?.MediaType == "text/event-stream")
             body = string.Join("\n", body.Split('\n').Where(line => line.StartsWith("data: ", StringComparison.Ordinal)).Select(line => line[6..]));
         using var document = JsonDocument.Parse(body);
+        if (document.RootElement.TryGetProperty("error", out var error))
+            throw new InvalidDataException(method + " returned " + error.GetRawText());
         return document.RootElement.Clone();
     }
 }

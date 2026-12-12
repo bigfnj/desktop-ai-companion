@@ -38,6 +38,8 @@ public sealed class WindowsCallerProcessResolver : ICallerProcessResolver
     public static readonly WindowsCallerProcessResolver Instance = new();
     internal const int MaximumDepth = 16;
 
+    internal static IReadOnlyList<CallerProcess> CurrentProcessChain() => Walk(Environment.ProcessId, Snapshot(), StartTime);
+
     public IReadOnlyList<CallerProcess> Resolve(IPAddress clientAddress, int clientPort, int serverPort)
         => ResolveCaller(clientAddress, clientPort, serverPort).Chain;
 

@@ -39,6 +39,12 @@ BrokerMessage Message(BrokerSession from, BrokerSession to) => new(Guid.NewGuid(
 bool reportedFailure = false;
 try
 {
+    if (args.SequenceEqual(["--agent-profile-only"]))
+    {
+        passed += AgentProfileChecks.Run(root);
+        Console.WriteLine($"AgentBroker profile smoke: {passed} assertions passed.");
+        return 0;
+    }
     if (args.SequenceEqual(["--waiting-mail-only"]))
     {
         passed += WaitingMailChecks.Run(root);
@@ -265,6 +271,7 @@ try
     passed += CommitTimingChecks.Run(root);
     passed += PairingStoreChecks.Run(root);
     passed += AcceptedIncomingChecks.Run(root);
+    passed += AgentProfileChecks.Run(root);
     passed += PendingInboxChecks.Run(root);
     passed += NativeRecoveryChecks.Run(root);
     passed += AvailabilityDiagnosticChecks.Run(root);
