@@ -150,6 +150,9 @@ public sealed partial class AgentBrokerModule
         }
         int current = generation;
         Guid localBrokerId = snapshot!.BrokerId;
+        // r5i (Codex L's review of defb7edb, finding 6): the press time is read before the clipboard read can delay it, and it is
+        // the time this press's arm window and receipt use.
+        DateTimeOffset pressedAt = McpNow();
         string? json = await ReadInvitationClipboardAsync();
         if (shutDown || generation != current) { invitationArm = null; return BrokerActionRestarted; }
         if (BrokerActionUnavailable() is { } noLongerAvailable)
@@ -178,16 +181,15 @@ public sealed partial class AgentBrokerModule
         if (IsTrustedPairingPeer(PairingIdentity(peer)))
         {
             invitationArm = null;
-            return "That broker identity is already paired. See Paired in the Brokers list.";
+            return InvitationAlreadyPairedText(snapshot!, PairingIdentity(peer)!.Value);
         }
-        DateTimeOffset now = McpNow();
         if (invitationArm is not { } arm || arm.Peer != peer || arm.Generation != current || arm.BrokerId != localBrokerId ||
-            now > arm.Deadline || now < arm.Deadline - InvitationConfirmWindow)
+            pressedAt > arm.Deadline || pressedAt < arm.Deadline - InvitationConfirmWindow)
         {
             string authority;
             try { authority = InvitationPreviewAuthority(peer); }
             catch (UriFormatException) { invitationArm = null; return "This broker invitation is invalid."; }
-            invitationArm = (peer, now + InvitationConfirmWindow, current, localBrokerId);
+            invitationArm = (peer, pressedAt + InvitationConfirmWindow, current, localBrokerId);
             return "Invitation from " + InvitationPreviewName(peer) + " at " + authority +
                 ". Review this identity, then press Pair from copied invitation again within " +
                 InvitationConfirmWindow.TotalSeconds.ToString("0", CultureInfo.InvariantCulture) +
@@ -198,11 +200,22 @@ public sealed partial class AgentBrokerModule
         string result = await PairInvitationAsync(new Dictionary<string, string>
         {
             ["manualPeer"] = JsonSerializer.Serialize(peer, ControlProtocol.Json)
-        });
+        }, pressedAt);
         return shutDown || generation != current ? BrokerActionRestarted : result;
     }
 
-    private async Task<string> PairInvitationAsync(IReadOnlyDictionary<string, string> values)
+    // r5b (design H4): a one-sided pairing (the other PC no longer lists this one) is revoked here. While the Brokers list shows an
+    // offer for the same identity under Awaiting approval it hides the Paired row, so the route says first how to get it back.
+    // r5i (finding 3): the list's own predicate (AwaitingOffers), so an offer at its deadline, still listed, gets that step too.
+    internal const string InvitationAlreadyPaired = "That broker is already paired here.";
+    internal const string InvitationOfferFirst = "Cancel the waiting offer or let it expire, then press Refresh brokers.";
+    internal const string InvitationRevokeRoute = "If the other PC no longer lists this one, tick the broker under Paired and press Revoke sharing here.";
+    private static string InvitationAlreadyPairedText(BrokerSnapshot view, PairingPeerIdentity identity) =>
+        AwaitingOffers(view).Any(offer => PairingIdentity(offer.Peer) == identity)
+            ? InvitationAlreadyPaired + " " + InvitationOfferFirst + " " + InvitationRevokeRoute
+            : InvitationAlreadyPaired + " " + InvitationRevokeRoute;
+
+    private async Task<string> PairInvitationAsync(IReadOnlyDictionary<string, string> values, DateTimeOffset? pressedAt = null)
     {
         if (shutDown || !settings.Enabled || !settings.EnableLan || snapshot is null)
             return "Enable LAN and wait for the broker to start first.";
@@ -210,11 +223,7 @@ public sealed partial class AgentBrokerModule
             return "Copy a valid broker invitation first.";
         if (!TryReadInvitation(json, out PeerView? peer) || peer!.BrokerId == snapshot.BrokerId)
             return "This broker invitation is invalid.";
-        ControlResponse? response = await SendAsync(new("pair-request", Peer: peer));
-        if (IsTrustedPairingPeer(PairingIdentity(peer))) return PairingDisplayText();
-        if (response?.Code == "pairing_in_progress") return pairingStatus;
-        return response?.Success == true
-            ? "Pairing requested. Compare the complete code, then approve on both workstations to share current and future discoverable sessions. The request alone does not share sessions."
-            : "The broker could not request pairing. " + pairingStatus;
+        // r5h (S2): this press's own receipt; the Pairing row says what to compare once the offer is listed (S3).
+        return await RequestPairingAsync(peer!, pressedAt) ?? BrokerActionRestarted;
     }
 }

@@ -97,12 +97,39 @@ public sealed class LocalControlServer : IAsyncDisposable
             case "pair-request" when request.Peer is { } peer:
                 await worker.Runtime.Federation.RequestPairAsync(new(peer.BrokerId, peer.Name, peer.Endpoint,
                     peer.CertificateSha256, DateTimeOffset.UtcNow), token); break;
+            // Lane 1211-revoke r5b (design H2): Success and the snapshot as before; the Code says what this approval established
+            // (PairApproveOutcome). A failure is the federation's BrokerException, whose Code is its concrete class.
             case "pair-approve" when request.Id != Guid.Empty:
-                await worker.Runtime.Federation.ApprovePairAsync(request.Id, token); break;
+                return new(true, await worker.Runtime.Federation.ApprovePairOutcomeAsync(request.Id, token), Snapshot());
             case "pair-reject" when request.Id != Guid.Empty:
                 worker.Runtime.Federation.RejectPair(request.Id); break;
-            case "peer-revoke" when request.Id != Guid.Empty:
+            case ControlProtocol.PeerRevokeOperation when request.Id != Guid.Empty:
                 worker.Runtime.Federation.RevokePeer(request.Id); break;
+            case ControlProtocol.PeerRevokeNotifyOperation:
+            {
+                // Lane 1211-revoke (design r3): only the pairing the owner armed (broker, certificate and token, compared under the
+                // pairing and store locks) is revoked here, and the other broker is told after every lock is released. A pairing
+                // that changed since it was shown, or none at all: peer_revoke_stale, nothing changed. No token (Guid.Empty, the
+                // pane's answer when it never read one) and no certificate match no saved trust, so they are stale here too. The
+                // token is the pairing's generation (design r4), so a revoke armed before this worker restarted is stale as well.
+                if (request.Peer is not { } selected) return new(true, PeerRevokeNotice.Stale, Snapshot());
+                RevokedPairing? revoked = worker.Runtime.Federation.RevokePeerForNotice(selected.BrokerId, trust =>
+                    string.Equals(trust.CertificateSha256, selected.CertificateSha256, StringComparison.OrdinalIgnoreCase) &&
+                    worker.Runtime.Store.PairingToken(trust) == request.Id);
+                if (revoked is null) return new(true, PeerRevokeNotice.Stale, Snapshot());
+                string told = await worker.Runtime.Federation.NotifyRevokedAsync(revoked, token);
+                return new(true, PeerRevokeNotice.PeerRevokedPrefix + told, Snapshot());
+            }
+            case ControlProtocol.PairingsOperation:
+            {
+                var notices = worker.Runtime.Federation.PairingNotices;
+                return new(true, "ok", Pairings: new(worker.Runtime.Store.BrokerId,
+                    worker.Runtime.Store.PairingTokens().Take(32).Select(p => new PairingTokenView(PairedView(p.Peer), p.Token, p.PairingId ?? Guid.Empty)).ToArray(),
+                    // r5 (Codex L's finding 2): current refusals first, then the newest revokes.
+                    AgentBroker.Worker.Federation.PeerFederation.SelectPairingNotices(
+                        notices.Where(n => n.Kind == PairingNoticeView.RefusedByPeer), notices.Where(n => n.Kind != PairingNoticeView.RefusedByPeer), 32)
+                        .Select(n => new PairingNoticeView(n.BrokerId, n.Name, n.CertificateSha256, n.Kind, n.AtUtc, n.Token)).ToArray()));
+            }
             // Lane attach-pairing (the owner's decision of 2026-12-04): pairing grants file permission, so the per-broker choice
             // is gone. A pane that predates this lane still sends this operation from its "Allow or stop attachments" action; it
             // gets this answer, never "ok", and its own failure text, so nothing reads as a saved change. Nothing is read or
@@ -177,7 +204,7 @@ public sealed class LocalControlServer : IAsyncDisposable
         if (discoveryText is not null) notes[ControlProtocol.PeerDiscoveryNoteKey] = discovery + ": " + discoveryText;
         return new(runtime.Store.BrokerId, worker.Options.Name, LoopbackEndpoint(), lanEndpoint,
             runtime.Federation.Discovered.Take(32).Select(Peer).ToArray(),
-            peers.Select(p => new PeerView(p.BrokerId, p.Name, p.Endpoint, p.CertificateSha256)).ToArray(),
+            peers.Select(PairedView).ToArray(),
             runtime.Federation.PairingOffers.Take(32).Select(p => new PairingView(p.RequestId, Peer(p.Peer),
                 p.VerificationCode, p.ExpiresAt, p.Outbound, p.LocalApproved, p.RemoteApproved)).ToArray(),
             directory.Select(s => new SessionView(s.Address.SessionId, s.Address.Incarnation,
@@ -211,6 +238,8 @@ public sealed class LocalControlServer : IAsyncDisposable
         Uri.TryCreate(lanEndpoint, UriKind.Absolute, out var endpoint) && System.Net.IPAddress.TryParse(endpoint.Host, out var address)
             ? worker.LanProfile.Snapshot(address, Environment.ProcessPath ?? "", endpoint.Port) : null;
     private static PeerView Peer(BrokerAdvertisement peer) => new(peer.BrokerId, peer.Name, peer.Endpoint, peer.CertificateSha256);
+    // A saved trust as the status lists it and as the pairings read pairs it with its token: one builder, so they always agree.
+    private static PeerView PairedView(PeerTrust peer) => new(peer.BrokerId, peer.Name, peer.Endpoint, peer.CertificateSha256);
     internal static async Task<byte[]> ReadFrameAsync(Stream stream, CancellationToken token)
     {
         using var frame = new MemoryStream();

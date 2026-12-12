@@ -163,19 +163,19 @@ public sealed partial class AgentBrokerModule
                 pairingBoth == pairingRow && pairingBoth.StartsWith("Pairing request waiting from Pairing peer (", StringComparison.Ordinal),
                 "WAITING_SIGNAL_WITH_PAIRING: Pairing and the tray carry the offer while Status keeps only the core status and mail suffix");
 
-            // A pairing error and dropped notices at the same time: the suffix sits after the core status and before both, and
-            // replaces neither. Reset afterwards so the later checks compare against the same baseline.
+            // A pairing receipt and dropped notices at the same time: the suffix sits after the core status and before the drop
+            // text, and replaces nothing. r5h (S2): a pairing answer is a receipt in Pairing, never in Status. Reset afterwards so the
+            // later checks compare against the same baseline.
             BrokerSnapshot dropping = status with { DroppedNotices = new NoticeDropView(1, 0, 0, null) };
-            module.SetPairingStatus("Synthetic pairing failure.", true);
+            module.pairingReceipts.Add("Synthetic pairing receipt.");
             var errorsQuiet = Shown(dropping, quiet);
             var errorsRaised = Shown(dropping, eligible);
             string dropText = NoticeDropText(dropping.DroppedNotices);
-            string errorsTail = " Synthetic pairing failure." + dropText;
-            check(dropText.Length > 0 && errorsQuiet.Status == baseline.Status + errorsTail &&
-                errorsRaised.Status == baseline.Status + WaitingStatusSuffix + errorsTail &&
+            check(dropText.Length > 0 && errorsQuiet.Status == baseline.Status + dropText &&
+                errorsRaised.Status == baseline.Status + WaitingStatusSuffix + dropText &&
                 errorsQuiet.Tray == "AgentBroker" && errorsRaised.Tray == WaitingTrayLabel,
-                "WAITING_SIGNAL_KEEPS_ERRORS: with a pairing error and dropped notices, Status keeps both after the mail suffix and the tray root still carries the signal");
-            module.ResetPairingStatus();
+                "WAITING_SIGNAL_KEEPS_ERRORS: with dropped notices and a pairing receipt, Status keeps the drop text after the mail suffix and no receipt, and the tray root still carries the signal");
+            module.pairingReceipts.Clear();
             _ = Shown(status, quiet);
 
             // A waiting-only change notifies the open pane once, through InfoValues, and the Status it reloads carries the suffix.

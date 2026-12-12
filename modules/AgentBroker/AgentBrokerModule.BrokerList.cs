@@ -24,16 +24,43 @@ public sealed partial class AgentBrokerModule
     private const string BrokerListUnreadable = "The broker list could not be shown. Press Refresh brokers.";
     internal const string CertificateDiffersHint = "certificate differs from the paired one";
 
-    // One rendered row. Its Id carries the group, the broker ID and certificate, and an offer's request ID, so a tick is
-    // bound to that exact subject. Offer rows keep the complete offer they showed, code and expiry included; only a pane
-    // render replaces this map, and no live Info refresh touches it.
-    private sealed record BrokerRow(string Id, string Group, string Label, string Detail, PeerView Peer, PairingView? Offer);
+    // One rendered row. Its Id carries the group, the broker ID and certificate, an offer's request ID, and a Paired row's
+    // pairing token, so a tick is bound to that exact subject: a render after the pairing was replaced drops the tick
+    // (design r4, J's finding 1 on r3). Offer rows keep the complete offer they showed, code and expiry included, and Paired
+    // rows the token they showed (null when none was reported); only a pane render replaces this map, and no live Info
+    // refresh touches it.
+    private sealed record BrokerRow(string Id, string Group, string Label, string Detail, PeerView Peer, PairingView? Offer, Guid? Token = null);
 
     private ListCard? brokerCard;
     private IReadOnlyDictionary<string, BrokerRow> renderedBrokerRows = new Dictionary<string, BrokerRow>(StringComparer.Ordinal);
     private readonly HashSet<string> tickedBrokerRows = new(StringComparer.Ordinal);
-    private (string RowId, DateTimeOffset Deadline)? revokeArm;
+    // Lane 1211-revoke: the arm keeps the pairing token its row was rendered with, so the second press revokes only that exact
+    // pairing (none known: Guid.Empty is sent, and the worker answers stale).
+    private (string RowId, DateTimeOffset Deadline, Guid? Token)? revokeArm;
     private bool brokerActionRunning;
+    // The owner's report (2026-12-11): a restart clears the ticks (no action may run on a list rendered before it), but the
+    // host still shows the old boxes ticked until the pane is rebuilt. Set by that clearing and cleared by the next render, so
+    // an action pressed in between says why, never "tick one first" beside a visibly ticked row.
+    private bool brokerListReset;
+    internal const string BrokerListResetText =
+        "AgentBroker restarted after this list was shown, so its ticks were cleared. Press Refresh brokers, then tick the broker again.";
+    // r5b (design H6): counts only, in memory, never written anywhere: list renders, ticks and unticks received since the last
+    // render, restarts since the last render, and when the list was last shown. A press that finds no ticked row quotes them, so
+    // a lost tick can be described if it happens again.
+    private int brokerListRenders, ticksSinceRender, unticksSinceRender, resetsSinceRender;
+    private DateTimeOffset? brokerListShownAt;
+
+    private string TickCounts()
+    {
+        string age = "list not shown since the module started";
+        if (brokerListShownAt is { } shown)
+        {
+            int minutes = (int)Math.Max(0, (McpNow() - shown).TotalMinutes);
+            age = minutes == 0 ? "list shown less than a minute ago" : minutes == 1 ? "list shown 1 minute ago" : "list shown " + minutes + " minutes ago";
+        }
+        return " (" + age + "; renders: " + brokerListRenders + "; ticks received since: " + ticksSinceRender +
+            "; unticks received since: " + unticksSinceRender + "; restarts since: " + resetsSinceRender + ")";
+    }
     private const string CopyInvitationLabel = "Copy my invitation";
     private const string PairCopiedInvitationLabel = "Pair from copied invitation";
 
@@ -113,7 +140,7 @@ public sealed partial class AgentBrokerModule
     private static bool CertificateDiffers(BrokerSnapshot? view, PeerView peer) => view is not null &&
         view.Paired.Any(paired => paired.BrokerId == peer.BrokerId && PairingIdentity(paired) != PairingIdentity(peer));
 
-    private static string PairedDetail(PeerView peer, BrokerSnapshot view)
+    private static string PairedDetail(PeerView peer, BrokerSnapshot view, PairingsView? read)
     {
         string endpoint = "endpoint unavailable";
         if (Uri.TryCreate(peer.Endpoint, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && uri.UserInfo.Length == 0)
@@ -121,19 +148,25 @@ public sealed partial class AgentBrokerModule
             try { endpoint = Safe(InvitationPreviewAuthority(peer), 80); }
             catch (UriFormatException) { }
         }
-        return (view.PeerClocks?.FirstOrDefault(clock => clock.BrokerId == peer.BrokerId)?.Warning == true
-            ? endpoint + ", check clocks" : endpoint);
+        if (view.PeerClocks?.FirstOrDefault(clock => clock.BrokerId == peer.BrokerId)?.Warning == true) endpoint += ", check clocks";
+        // r5h (S1, L34 point 1): a refusal of exactly this listed pairing in the read applied with this status, as a dated
+        // event from that read; none without that read.
+        return RefusalIn(read, peer) is { } refusal ? endpoint + ", refused this PC at " + NoticeTime(refusal.AtUtc) : endpoint;
     }
 
     // Each broker identity (broker ID and certificate) appears once, in the first group that applies: a pairing offer under
     // Awaiting approval (which sorts first), then Paired, then Discovered. A discovered record whose broker ID is paired
     // under a different certificate stays under Discovered and says so. At most 32 rows per group.
-    private static List<BrokerRow> BrokerRows(BrokerSnapshot view)
+    // The offers the list shows under Awaiting approval, in its order; each hides the other rows of its identity. r5i (Codex L's
+    // review of defb7edb, finding 3): the copied-invitation route asks the same question, so its steps match this list.
+    private static IEnumerable<PairingView> AwaitingOffers(BrokerSnapshot view) => view.PairingOffers
+        .Where(offer => PairingIdentity(offer.Peer) is not null).OrderBy(offer => offer.ExpiresAt).ThenBy(offer => offer.RequestId).Take(BrokerGroupLimit);
+
+    private static List<BrokerRow> BrokerRows(BrokerSnapshot view, PairingsView? read, Func<PeerView, Guid?> token)
     {
         var rows = new List<BrokerRow>();
         var shown = new HashSet<PairingPeerIdentity>();
-        foreach (var offer in view.PairingOffers.Where(offer => PairingIdentity(offer.Peer) is not null)
-            .OrderBy(offer => offer.ExpiresAt).ThenBy(offer => offer.RequestId).Take(BrokerGroupLimit))
+        foreach (var offer in AwaitingOffers(view))
         {
             PairingPeerIdentity identity = PairingIdentity(offer.Peer)!.Value;
             shown.Add(identity);
@@ -143,14 +176,16 @@ public sealed partial class AgentBrokerModule
         }
         foreach (var peer in view.Paired.Where(peer => PairingIdentity(peer) is { } identity && shown.Add(identity)).ToArray()
             .OrderBy(peer => Safe(peer.Name, 48), StringComparer.OrdinalIgnoreCase).ThenBy(peer => peer.BrokerId).Take(BrokerGroupLimit))
-            rows.Add(new("paired:" + BrokerRowKey(PairingIdentity(peer)!.Value), PairedGroup, BrokerRowLabel(peer),
-                PairedDetail(peer, view), peer, null));
+        {
+            Guid? shownToken = token(peer);
+            rows.Add(new("paired:" + BrokerRowKey(PairingIdentity(peer)!.Value) + ":" + (shownToken?.ToString("N") ?? "none"), PairedGroup,
+                BrokerRowLabel(peer), PairedDetail(peer, view, read), peer, null, shownToken));
+        }
         foreach (var peer in view.Discovered.Where(peer => peer.BrokerId != view.BrokerId &&
                 PairingIdentity(peer) is { } identity && shown.Add(identity)).ToArray()
             .OrderBy(peer => Safe(peer.Name, 48), StringComparer.OrdinalIgnoreCase).ThenBy(peer => peer.BrokerId).Take(BrokerGroupLimit))
             rows.Add(new("discovered:" + BrokerRowKey(PairingIdentity(peer)!.Value), DiscoveredGroup, BrokerRowLabel(peer),
-                view.Paired.Any(paired => paired.BrokerId == peer.BrokerId) ? CertificateDiffersHint : "not paired",
-                peer, null));
+                view.Paired.Any(paired => paired.BrokerId == peer.BrokerId) ? CertificateDiffersHint : "not paired", peer, null));
         return rows;
     }
 
@@ -162,9 +197,11 @@ public sealed partial class AgentBrokerModule
     {
         revokeArm = null;
         invitationArm = null;
+        brokerListReset = false;
+        brokerListRenders++; ticksSinceRender = 0; unticksSinceRender = 0; resetsSinceRender = 0; brokerListShownAt = McpNow();
         if (brokerCard is not null) brokerCard.EmptyHint = BrokerListUnreadable;
         BrokerSnapshot? view = shutDown || !settings.Enabled ? null : snapshot;
-        List<BrokerRow> rows = view is null ? [] : BrokerRows(view);
+        List<BrokerRow> rows = view is null ? [] : BrokerRows(view, SameObservationPairings(), peer => PairingTokenFor(view, pairingsAnswer, peer));
         renderedBrokerRows = rows.ToDictionary(row => row.Id, StringComparer.Ordinal);
         tickedBrokerRows.IntersectWith(renderedBrokerRows.Keys);
         if (brokerCard is not null)
@@ -179,12 +216,17 @@ public sealed partial class AgentBrokerModule
     private void SetBrokerChecked(string id, bool value)
     {
         revokeArm = null;
+        if (value) ticksSinceRender++; else unticksSinceRender++;
         if (value && renderedBrokerRows.ContainsKey(id)) tickedBrokerRows.Add(id);
         else tickedBrokerRows.Remove(id);
     }
 
     private void ResetBrokerList()
     {
+        // Only a list that was on screen can still show ticks the reset cleared. Latched until the next render: a tray off and
+        // on is two restarts, and the second one finds the map already empty (Codex L, r5a review).
+        brokerListReset = brokerListReset || renderedBrokerRows.Count != 0;
+        resetsSinceRender++;
         renderedBrokerRows = new Dictionary<string, BrokerRow>(StringComparer.Ordinal);
         tickedBrokerRows.Clear();
         revokeArm = null;
@@ -198,7 +240,7 @@ public sealed partial class AgentBrokerModule
     private BrokerRow? TickedBrokerRow(string group, out string refusal)
     {
         string[] ticked = tickedBrokerRows.Where(renderedBrokerRows.ContainsKey).ToArray();
-        refusal = ticked.Length == 0 ? "Tick one broker under " + group + " first."
+        refusal = ticked.Length == 0 ? (brokerListReset ? BrokerListResetText : "Tick one broker under " + group + " first.") + TickCounts()
             : ticked.Length > 1 ? "Tick exactly one broker. " + ticked.Length + " are ticked." : "";
         if (ticked.Length != 1) return null;
         BrokerRow row = renderedBrokerRows[ticked[0]];
@@ -226,9 +268,23 @@ public sealed partial class AgentBrokerModule
     private async Task<string> RefreshBrokersAsync(PaneAction pressed)
     {
         if (shutDown || !settings.Enabled) return "Enable AgentBroker to list brokers.";
-        ControlResponse? response = await SendAsync(new("status"));
+        int current = generation;
+        // r5c (Codex L, gh372): the observation id of this press's own status, allocated here, so only this id says whether
+        // that status was applied or lost to a newer poll.
+        long own = NextObservation();
+        ControlResponse? response = await SendAsync(new("status"), own, applyStatus: false);
         pressed.ReloadPaneAfter = true;
-        return response is { Success: true, Snapshot: not null } ? "Broker list refreshed." : "The broker is unavailable. Try again after it reconnects.";
+        if (response is not { Success: true, Snapshot: { } view }) return "The broker is unavailable. Try again after it reconnects.";
+        // Lane 1211-revoke: the pairing tokens and notices too, before the pane rebuilds, used only with a status from the same
+        // broker (UsablePairings). r5f (design N5, Codex L's review of 12a60a14, finding 1): the status is held until its pairings
+        // read is in, and the two are applied as ONE observation under this press's id, so the pane is reconciled against both
+        // before it is rebuilt. A failed read applies the status with no pairings answer (no notices, no tokens; r5). r5c: the
+        // read is made only while no newer status has been applied, and a newer status applied during it drops both whole.
+        if (shutDown || generation != current || lastAppliedObservation > own) return "Broker list refreshed.";
+        ControlResponse? pairings = await SendAsync(new(ControlProtocol.PairingsOperation));
+        if (!shutDown && generation == current)
+            ApplyStatus(new(true, ownsWorker, "updated", view), own, waitingMail, pairings is { Success: true } ? pairings : null, own);
+        return "Broker list refreshed.";
     }
 
     private async Task<string> RequestPairingFromListAsync(PaneAction pressed)
@@ -237,14 +293,11 @@ public sealed partial class AgentBrokerModule
         if (TickedBrokerRow(DiscoveredGroup, out string refusal) is not { } row) return refusal;
         // The exact rendered record, certificate pin included, must still be discovered now.
         if (!snapshot!.Discovered.Contains(row.Peer)) return BrokerListChanged;
+        // r5h (S2): the result is this press's own receipt.
         int current = generation;
-        ControlResponse? response = await SendAsync(new("pair-request", Peer: row.Peer));
+        string? receipt = await RequestPairingAsync(row.Peer);
         pressed.ReloadPaneAfter = true;
-        if (shutDown || generation != current) return BrokerActionRestarted;
-        if (IsTrustedPairingPeer(PairingIdentity(row.Peer))) return PairingDisplayText();
-        return response?.Success == true
-            ? "Pairing requested with " + BrokerRowName(row.Peer) + ". Compare the full code under Awaiting approval on both workstations, then approve on both. The request alone does not share sessions."
-            : pairingStatus.Length != 0 ? pairingStatus : "The broker could not request pairing.";
+        return receipt ?? PressEnded(current);
     }
 
     private async Task<string> ApprovePairingFromListAsync(PaneAction pressed)
@@ -253,26 +306,29 @@ public sealed partial class AgentBrokerModule
         if (TickedBrokerRow(AwaitingGroup, out string refusal) is not { Offer: { } shown } row) return refusal;
         // The whole rendered offer: same request, same complete code, same peer and certificate, still unexpired.
         PairingView? offer = snapshot!.PairingOffers.FirstOrDefault(candidate => candidate.RequestId == shown.RequestId);
-        if (offer is null || offer.VerificationCode != shown.VerificationCode || offer.Peer != shown.Peer)
-            return "This offer changed or ended after the list was shown. Press Refresh brokers and compare the new code.";
-        if (offer.ExpiresAt <= McpNow()) return "This offer expired. Request pairing again, then compare the new code.";
+        // r5i (Codex L's review of defb7edb, finding 5): an offer no longer listed has no new code to compare.
+        if (offer is null) return OfferGoneText;
+        if (offer.VerificationCode != shown.VerificationCode || offer.Peer != shown.Peer)
+            return "This offer changed after the list was shown. Press Refresh brokers and compare the new code.";
+        // r5e (Codex L's review of 449c64c2, finding 4): only the worker sees why an offer ended, so a row whose shown deadline
+        // passed sends nothing and says only that. r5i (finding 4): this is the press's one clock read; before the deadline it is
+        // also the press time, and the send follows it.
+        DateTimeOffset pressedAt = McpNow();
+        if (offer.ExpiresAt <= pressedAt) return OfferDeadlinePassedText;
+        // r5h (S2): the result is exactly this press's own receipt, never another press's text.
         int current = generation;
-        ControlResponse? response = await SendAsync(new("pair-approve", offer.RequestId));
+        string? receipt = await ApproveOfferAsync(offer, pressedAt);
         pressed.ReloadPaneAfter = true;
-        if (shutDown || generation != current) return BrokerActionRestarted;
-        string approved = "Approved code " + Safe(offer.VerificationCode, 35) + " for " + BrokerRowName(offer.Peer) + ". ";
-        // The workstation that approves second gets a snapshot that already lists the broker as paired; its result still
-        // states the scope it just granted (review LP-SAFE-2).
-        if (IsTrustedPairingPeer(PairingIdentity(offer.Peer))) return approved + PairingCompleteSentence + " " + PairingScope;
-        return response?.Success == true
-            ? approved + PairingScopeSentence
-            : pairingStatus.Length != 0 ? pairingStatus : "The broker could not send this approval.";
+        return receipt ?? PressEnded(current);
     }
 
-    // The scope consent at the decision point: in the live Pairing row while an offer waits, and in the approve result.
+    // r5e (Codex L's review of 449c64c2, finding 4): a press refused before any send, on a row whose shown deadline passed.
+    internal const string OfferDeadlinePassedText = "The deadline shown for this offer has passed, so nothing was sent. Press Refresh brokers to see its current state.";
+    internal const string OfferGoneText = "This offer is no longer listed, so nothing was sent. Press Refresh brokers to see the current state.";
+
+    // The scope consent at the decision point, in the live Pairing row while an offer waits.
     internal const string PairingScope = "Pairing shares current and future discoverable sessions; private sessions stay hidden and muted sessions cannot receive.";
     internal const string PairingScopeSentence = "Sharing starts when both workstations approve the same code. " + PairingScope;
-    internal const string PairingCompleteSentence = "Both workstations have approved, so sharing has started.";
 
     private async Task<string> CancelPairingFromListAsync(PaneAction pressed)
     {
@@ -280,20 +336,12 @@ public sealed partial class AgentBrokerModule
         if (TickedBrokerRow(AwaitingGroup, out string refusal) is not { Offer: { } shown }) return refusal;
         PairingView? offer = snapshot!.PairingOffers.FirstOrDefault(candidate => candidate.RequestId == shown.RequestId);
         if (offer is null || offer.Peer != shown.Peer) return "This offer already ended. Press Refresh brokers to see the current state.";
+        // r5h (S2): this press's own receipt, trust-neutral (review FU-2: pair-reject removes only the offer).
         int current = generation;
-        ControlResponse? response = await SendAsync(new("pair-reject", offer.RequestId));
+        string? receipt = await CancelOfferAsync(offer);
         pressed.ReloadPaneAfter = true;
-        if (shutDown || generation != current) return BrokerActionRestarted;
-        if (response?.Success != true) return "The broker could not cancel this pairing. Press Refresh brokers and check it again.";
-        // Cancelling an offer never removes saved trust: a broker that is already paired (under this or another certificate)
-        // can still have a fresh offer waiting, and pair-reject removes only the offer (review FU-2). So the result is
-        // trust-neutral and never claims that nothing is shared.
-        bool alreadyPaired = snapshot?.Paired.Any(peer => peer.BrokerId == offer.Peer.BrokerId) == true;
-        return "Pairing request cancelled for " + BrokerRowName(offer.Peer) + ". " +
-            (alreadyPaired ? PairingCancelKeepsTrust : "No pairing was created.");
+        return receipt ?? PressEnded(current);
     }
-
-    internal const string PairingCancelKeepsTrust = "Its existing pairing is unchanged; use Revoke sharing to stop sharing with it.";
 
     // Two presses on the same Paired row within 15 seconds. The first only arms and asks for no reload (the reload's render
     // would disarm it); a press that sent a revoke asks for one. A clock stepped back to before the arm time re-arms; a step
@@ -306,18 +354,30 @@ public sealed partial class AgentBrokerModule
         PairingPeerIdentity? identity = PairingIdentity(row.Peer);
         if (snapshot!.Paired.All(peer => PairingIdentity(peer) != identity))
         { revokeArm = null; return "This broker is no longer paired. Press Refresh brokers to see the current state."; }
+        // Design r4 (J's finding 1 on r3): every press, the first and the one that would send, compares the token the row was
+        // rendered with to the one the worker reports now. A pairing replaced after the render is refused at that press, with
+        // nothing armed and nothing sent; the worker compares the token once more under its locks.
+        if (PairingTokenFor(snapshot, pairingsAnswer, row.Peer) != row.Token) { revokeArm = null; return RevokeStaleText; }
         DateTimeOffset now = McpNow();
         if (revokeArm is not { } arm || arm.RowId != row.Id || now > arm.Deadline || now < arm.Deadline - RevokeConfirmWindow)
         {
-            revokeArm = (row.Id, now + RevokeConfirmWindow);
+            revokeArm = (row.Id, now + RevokeConfirmWindow, row.Token);
             return "Press Revoke sharing again within 15 seconds to remove the saved trust for " + BrokerRowName(row.Peer) + ". Sharing with it stops.";
         }
         revokeArm = null;
         int current = generation;
-        ControlResponse? response = await SendAsync(new("peer-revoke", row.Peer.BrokerId));
+        // Lane 1211-revoke: peer-revoke-notify names the armed pairing (its token, the selected broker and certificate),
+        // revokes it here only if it is still the saved one, and tells the other broker. A worker without it answers
+        // unknown_control_operation having done nothing, and only that answer falls back to the old peer-revoke (local only,
+        // by the selected row's broker ID); a timeout or any other failure is never replayed. r5h (S2): one receipt for the press.
+        string? receipt = await PairingPressAsync("Revoke for " + BrokerRowName(row.Peer), async () =>
+        {
+            ControlResponse? response = await SendAsync(new(ControlProtocol.PeerRevokeNotifyOperation, arm.Token ?? Guid.Empty, Peer: row.Peer));
+            if (response is { Success: false, Code: "unknown_control_operation" } && !shutDown && generation == current)
+                response = await SendAsync(new(ControlProtocol.PeerRevokeOperation, row.Peer.BrokerId));
+            return response;
+        }, RevokeReceiptBody);
         pressed.ReloadPaneAfter = true;
-        if (shutDown || generation != current) return BrokerActionRestarted;
-        return response?.Success == true ? "Sharing revoked for " + BrokerRowName(row.Peer) + ". Pair again to share with it."
-            : "The broker could not revoke sharing. Press Refresh brokers and check it again.";
+        return receipt ?? PressEnded(current);
     }
 }

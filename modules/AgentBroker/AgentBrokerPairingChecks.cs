@@ -15,9 +15,12 @@ public sealed partial class AgentBrokerModule
         // labelled failure (SELFTEST_GROUP_ABORTED) and the other sub-groups still run.
         RunGroup(check, nameof(CheckPairingControlDeadlinesAsync), () => CheckPairingControlDeadlinesAsync(check).GetAwaiter().GetResult());
         RunGroup(check, nameof(RunPaneBrokerChecks), () => RunPaneBrokerChecks(check, dispatcher));
+        RunGroup(check, nameof(RunRevokeNoticeChecks), () => RunRevokeNoticeChecks(check, dispatcher));
         RunGroup(check, nameof(RunPaneLayoutChecks), () => RunPaneLayoutChecks(check, dispatcher));
         RunGroup(check, nameof(RunBrokerIdentityChecks), () => RunBrokerIdentityChecks(check, dispatcher));
         RunGroup(check, nameof(CheckConfirmedPairingStatus), () => CheckConfirmedPairingStatus(check, dispatcher));
+        RunGroup(check, nameof(RunHandshakeChecks), () => RunHandshakeChecks(check, dispatcher));
+        RunGroup(check, nameof(RunPressClockChecks), () => RunPressClockChecks(check, dispatcher));
         RunGroup(check, nameof(CheckPairingObservationsAndList), () => CheckPairingObservationsAndList(check, dispatcher));
         RunGroup(check, nameof(CheckIssuedObservationOrdering), () => CheckIssuedObservationOrdering(check, dispatcher));
         const string privateDiagnostic = "SYNTHETIC_PRIVATE_PAIRING_DIAGNOSTIC";
@@ -30,8 +33,8 @@ public sealed partial class AgentBrokerModule
             (new HttpRequestException(privateDiagnostic), "pairing_connection_failed"),
             (new UnauthorizedAccessException(privateDiagnostic), "pairing_identity_refused") })
             check(ControlProtocol.FailureCode("pair-request", item.Error) == item.Code &&
-                !PairingFailureText(item.Code).Contains(privateDiagnostic, StringComparison.Ordinal),
-                "pairing: worker failure classification has fixed actionable guidance without private diagnostics");
+                !RequestReceiptBody(new(false, item.Code)).Contains(privateDiagnostic, StringComparison.Ordinal),
+                "pairing: worker failure classification has fixed receipt text without private diagnostics");
 
         var host = new TestHost();
         host.UseStorage(Id, new TestStorage(Path.Combine(Path.GetTempPath(), "agentbroker-pairing-ui-synthetic")));
@@ -51,14 +54,15 @@ public sealed partial class AgentBrokerModule
             var invitation = new Dictionary<string, string> { ["manualPeer"] = JsonSerializer.Serialize(peer, ControlProtocol.Json) };
             string result = module.PairInvitationAsync(invitation).GetAwaiter().GetResult();
             string feedback = pane.Load()["pairingStatus"];
-            check(result.Contains("could not", StringComparison.Ordinal) && result.Contains("7433", StringComparison.Ordinal) &&
-                notifications > 0 && pane.Load()["status"].Contains(feedback, StringComparison.Ordinal),
-                "pairing: manual timeout is visible in its action, persistent pairing Info and pinned status");
+            // r5h (S2): the answer is one receipt, the result and a line under Pairing's status line, never in Status.
+            static string FirstReceipt(string pairing) => pairing.Split('\n').ElementAtOrDefault(1) ?? "";
+            check(result.EndsWith(": the pairing request timed out.", StringComparison.Ordinal) && FirstReceipt(feedback) == result &&
+                notifications > 0 && !pane.Load()["status"].Contains(result, StringComparison.Ordinal),
+                "pairing: manual timeout is visible in its action and as a receipt in Pairing, never in Status");
             int requests = control.Requests.Count;
             module.ApplyStatus(new(true, true, "running", view));
             module.ApplyStatus(new(true, true, "running", view));
-            check(pane.Load()["status"].StartsWith("Running", StringComparison.Ordinal) &&
-                pane.Load()["status"].Contains(feedback, StringComparison.Ordinal) && pane.Load()["pairingStatus"] == feedback &&
+            check(pane.Load()["status"].StartsWith("Running", StringComparison.Ordinal) && pane.Load()["pairingStatus"] == feedback &&
                 control.Requests.Count == requests && !feedback.Contains("sharing was enabled", StringComparison.Ordinal),
                 "pairing: healthy status polls preserve the failure without retrying or making a trust claim");
 
@@ -69,43 +73,51 @@ public sealed partial class AgentBrokerModule
             int beforePress = control.Requests.Count;
             string pressed = PressBrokerAction(pane, RequestPairingLabel, row => row.Group == DiscoveredGroup);
             check(control.Requests.Count == beforePress + 1 &&
-                control.Requests.Last() == "pair-request" && pane.Load()["pairingStatus"].Contains("7433", StringComparison.Ordinal) &&
-                pressed.Contains("7433", StringComparison.Ordinal) &&
-                host.TrayItems.Single().BuildChildren().Any(item => item.Label.StartsWith("Pairing could not", StringComparison.Ordinal)),
+                control.Requests.Last() == "pair-request" && FirstReceipt(pane.Load()["pairingStatus"]) == pressed &&
+                pressed.EndsWith(": the pairing request timed out.", StringComparison.Ordinal) &&
+                host.TrayItems.Single().BuildChildren().Any(item => item.Label == pressed),
                 "pairing: a pane Request pairing failure remains visible in its result, Info and the tray");
 
             control.Response = new(false, "pairing_tls_failed");
             result = module.PairInvitationAsync(invitation).GetAwaiter().GetResult();
-            check(result.Contains("TLS identity", StringComparison.Ordinal) && result.Contains("Never bypass the certificate check.", StringComparison.Ordinal),
-                "pairing: certificate failure advises a current invitation and preserves pin verification");
+            check(result.EndsWith(": the other broker's TLS identity was refused.", StringComparison.Ordinal),
+                "pairing: a certificate failure is reported as the refused TLS identity");
             control.Response = new(false, "pairing_in_progress");
             result = module.PairInvitationAsync(invitation).GetAwaiter().GetResult();
-            check(!module.pairingFailed && result.Contains("current incoming offer", StringComparison.Ordinal) &&
+            const string Simultaneous = ": both brokers requested pairing at the same time.";
+            check(result.EndsWith(Simultaneous, StringComparison.Ordinal) &&
                 !result.Contains("could not", StringComparison.Ordinal) && module.snapshot!.Paired.Length == 0,
-                "pairing: a simultaneous manual request gives informative current-code guidance without claiming failure or trust");
+                "pairing: a simultaneous manual request is reported as such without claiming failure or trust");
             module.ApplyStatus(new(true, true, "running", view with { Discovered = [peer] }));
             beforePress = control.Requests.Count;
             pressed = PressBrokerAction(pane, RequestPairingLabel, row => row.Group == DiscoveredGroup);
             check(control.Requests.Count == beforePress + 1 &&
-                !module.pairingFailed && pane.Load()["pairingStatus"].Contains("Do not request another offer.", StringComparison.Ordinal) &&
-                pressed.Contains("Do not request another offer.", StringComparison.Ordinal),
-                "pairing: a simultaneous pane Request pairing uses the same informative nonretry code guidance");
+                FirstReceipt(pane.Load()["pairingStatus"]) == pressed && pressed.EndsWith(Simultaneous, StringComparison.Ordinal),
+                "pairing: a simultaneous pane Request pairing reports the same answer as the invitation path");
             control.Response = new(false, privateDiagnostic);
             result = module.PairInvitationAsync(invitation).GetAwaiter().GetResult();
             check(!result.Contains(privateDiagnostic, StringComparison.Ordinal) && !pane.Load()["pairingStatus"].Contains(privateDiagnostic, StringComparison.Ordinal),
                 "pairing: unknown worker codes never appear as raw diagnostics");
             control.Response = new(true, "ok", view);
             result = module.PairInvitationAsync(invitation).GetAwaiter().GetResult();
-            check(result.Contains("Pairing requested", StringComparison.Ordinal) &&
-                !pane.Load()["status"].Contains("could not", StringComparison.Ordinal) &&
-                pane.Load()["pairingStatus"].Contains("both workstations", StringComparison.Ordinal) && module.snapshot!.Paired.Length == 0,
-                "pairing: an explicit successful retry clears the old failure and still requires both final approvals");
+            string[] afterSuccess = pane.Load()["pairingStatus"].Split('\n');
+            check(result.EndsWith(": this PC's broker accepted the request; it may have reused an offer already open.", StringComparison.Ordinal) &&
+                !pane.Load()["status"].Contains("could not", StringComparison.Ordinal) && afterSuccess.ElementAtOrDefault(1) == result &&
+                afterSuccess.Length == 1 + PairingReceiptLimit && module.snapshot!.Paired.Length == 0,
+                "pairing: a successful request is its own receipt, newest above the older ones, and claims no trust");
 
+            // A confirmation whose answer never came from this PC's own broker: a receipt that says so, and no automatic retry.
+            var lostOffer = new PairingView(Guid.NewGuid(), peer, "01234567 89ABCDEF FEDCBA98 76543210", DateTimeOffset.UtcNow.AddMinutes(5), false);
+            module.ApplyStatus(new(true, true, "running", view with { PairingOffers = [lostOffer] }));
+            int approvesBefore = control.Requests.Count(operation => operation == "pair-approve");
             control.Failure = new OperationCanceledException(privateDiagnostic);
-            module.SendAsync(new("pair-approve", Guid.NewGuid())).GetAwaiter().GetResult();
-            check(pane.Load()["pairingStatus"].Contains("outcome is unconfirmed", StringComparison.Ordinal) &&
-                !pane.Load()["pairingStatus"].Contains(privateDiagnostic, StringComparison.Ordinal),
-                "pairing: a lost confirmation outcome asks for state inspection rather than an automatic retry");
+            string? lost = module.ApproveOfferAsync(lostOffer).GetAwaiter().GetResult();
+            control.Failure = null;
+            check(lost is not null && lost.StartsWith("Approval for " + BrokerRowName(peer) + ", code " + lostOffer.VerificationCode + ", pressed ", StringComparison.Ordinal) &&
+                lost.Contains(", no answer from this PC's broker by ", StringComparison.Ordinal) && !lost.Contains("answered", StringComparison.Ordinal) &&
+                FirstReceipt(pane.Load()["pairingStatus"]) == lost && !pane.Load()["pairingStatus"].Contains(privateDiagnostic, StringComparison.Ordinal) &&
+                control.Requests.Count(operation => operation == "pair-approve") == approvesBefore + 1,
+                "pairing: a lost confirmation outcome is a no-answer receipt and is never retried automatically");
         }
         finally { module.Shutdown(); Pump(() => module.pending.IsCompleted, dispatcher); }
     }
@@ -327,117 +339,86 @@ public sealed partial class AgentBrokerModule
                 host.Asks.Count == 0 && control.Requests.Count == 0,
                 "pairing: restart restores saved trust summary without manufacturing a new approval or popup");
 
+            // r5b (design H2): a saved trust never suppresses a result. A request failure stays when a poll lists that broker as
+            // paired, a late failure is still that request's answer, and the invitation path reports its own answer.
+            var invitation = new Dictionary<string, string> { ["manualPeer"] = JsonSerializer.Serialize(peer, ControlProtocol.Json) };
             Apply(view with { Paired = [] });
             control.Response = new(false, "pairing_tls_failed");
-            module.SendAsync(new("pair-request", Peer: peer)).GetAwaiter().GetResult();
-            check(module.pairingFailed && pane.Load()["pairingStatus"].Contains("TLS identity", StringComparison.Ordinal),
-                "pairing: a failed untrusted peer attempt retains its scoped failure");
+            string? tlsReceipt = module.RequestPairingAsync(peer).GetAwaiter().GetResult();
+            bool failedShown = tlsReceipt is not null && tlsReceipt.EndsWith("TLS identity was refused.", StringComparison.Ordinal) &&
+                pane.Load()["pairingStatus"].Contains(tlsReceipt, StringComparison.Ordinal);
             Apply(view);
-            check(!module.pairingFailed && pane.Load()["pairingStatus"].Contains("Paired with Approved peer", StringComparison.Ordinal) &&
-                !pane.Load()["pairingStatus"].Contains("TLS identity", StringComparison.Ordinal),
-                "pairing: matching confirmed trust clears its earlier failure even when completion arrives only by polling");
-
-            control.Response = new(false, "pairing_connection_refused");
-            module.SendAsync(new("pair-request", Peer: other)).GetAwaiter().GetResult();
-            string unrelatedFailure = module.pairingStatus;
-            Apply(view); Apply(view);
-            check(module.pairingFailed && module.pairingStatus == unrelatedFailure &&
-                pane.Load()["pairingStatus"].Contains("Paired with Approved peer", StringComparison.Ordinal) &&
-                pane.Load()["pairingStatus"].Contains("could not reach", StringComparison.Ordinal),
-                "pairing: confirming one peer preserves a different peer's outstanding failure");
-
-            Apply(view with { Paired = [] });
+            bool keptAfterPoll = tlsReceipt is not null && pane.Load()["pairingStatus"].Contains(tlsReceipt, StringComparison.Ordinal) &&
+                pane.Load()["pairingStatus"].StartsWith("Paired with Approved peer", StringComparison.Ordinal);
             control.Pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            Task<ControlResponse?> late = module.SendAsync(new("pair-request", Peer: peer));
-            Apply(view);
-            control.Pending.SetResult(new(false, "pairing_tls_failed"));
+            Task<string?> late = module.RequestPairingAsync(other);
+            Apply(view with { Paired = [peer, other] });
+            control.Pending.SetResult(new(false, "pairing_connection_refused"));
             Pump(() => late.IsCompleted, dispatcher);
-            late.GetAwaiter().GetResult(); control.Pending = null;
-            check(module.pairingFailed && module.pairingStatus == unrelatedFailure &&
-                !pane.Load()["pairingStatus"].Contains("TLS identity", StringComparison.Ordinal),
-                "pairing: a late failed command cannot restore a matching error after confirmed trust or erase another peer's error");
-
-            var changedCertificate = peer with { CertificateSha256 = new string('D', 64) };
-            control.Response = new(false, "pairing_tls_failed");
-            module.SendAsync(new("pair-request", Peer: changedCertificate)).GetAwaiter().GetResult();
-            Apply(view);
-            check(module.pairingFailed && pane.Load()["pairingStatus"].Contains("TLS identity", StringComparison.Ordinal),
-                "pairing: matching broker ID with a different certificate cannot clear a failed identity");
-            Apply(view with { Paired = [changedCertificate] });
-            check(module.pairingFailed && module.pairingStatus == unrelatedFailure &&
-                !pane.Load()["pairingStatus"].Contains("TLS identity", StringComparison.Ordinal),
-                "pairing: only the exact confirmed certificate clears its scoped failure");
+            string? lateReceipt = late.GetAwaiter().GetResult(); control.Pending = null;
+            bool lateKept = lateReceipt is not null && lateReceipt.StartsWith("Pairing request for " + BrokerRowName(other) + ", pressed ", StringComparison.Ordinal) &&
+                lateReceipt.EndsWith("could not reach the other broker's LAN HTTPS port.", StringComparison.Ordinal) &&
+                pane.Load()["pairingStatus"].Contains(lateReceipt, StringComparison.Ordinal);
+            control.Response = new(false, "pairing_connection_refused");
+            string manual = module.PairInvitationAsync(invitation).GetAwaiter().GetResult();
+            check(failedShown && keptAfterPoll && lateKept && manual.StartsWith("Pairing request for " + BrokerRowName(peer) + ", pressed ", StringComparison.Ordinal) &&
+                manual.EndsWith("could not reach the other broker's LAN HTTPS port.", StringComparison.Ordinal),
+                "PAIRING_ERRORS_NOT_SUPPRESSED: a request failure stays when a poll lists that broker as paired, a late failure is still reported, and the invitation path reports its own answer, never the saved trust");
+            // The checks below keep a failure of a broker that is never paired, so they hold whatever a saved trust does.
+            control.Response = new(false, "pairing_connection_refused");
+            string kept = module.RequestPairingAsync(other with { BrokerId = Guid.NewGuid(), CertificateSha256 = new string('F', 64) }).GetAwaiter().GetResult() ?? "(none)";
 
             var offer = new PairingView(Guid.NewGuid(), peer, "01234567 89ABCDEF FEDCBA98 76543210",
-                DateTimeOffset.UtcNow.AddMinutes(2), true, true);
-            Apply(view with { Paired = [], PairingOffers = [offer] });
-            control.Response = new(true, "ok", view);
-            module.SendAsync(new("pair-approve", offer.RequestId)).GetAwaiter().GetResult();
-            shown = module.PairingDisplayText();
-            check(shown.Contains("Paired with Approved peer", StringComparison.Ordinal) &&
-                !shown.Contains("Sending this workstation", StringComparison.Ordinal) &&
-                !shown.Contains("Confirmation received", StringComparison.Ordinal) && module.pairingStatus == unrelatedFailure,
-                "pairing: confirmed command-response trust outranks generic confirmation wording while preserving unrelated errors");
-
+                DateTimeOffset.UtcNow.AddMinutes(5), true, true);
             Apply(view with { Paired = [] });
             control.Pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            late = module.SendAsync(new("pair-request", Peer: peer));
+            Task<ControlResponse?> lateSend = module.SendAsync(new("pair-request", Peer: peer));
             Apply(view);
             control.Pending.SetResult(new(true, "ok", view with { Paired = [], PairingOffers = [offer] }));
-            Pump(() => late.IsCompleted, dispatcher);
-            late.GetAwaiter().GetResult(); control.Pending = null;
+            Pump(() => lateSend.IsCompleted, dispatcher);
+            lateSend.GetAwaiter().GetResult(); control.Pending = null;
             check(module.PairingDisplayText().Contains("Paired with Approved peer", StringComparison.Ordinal) &&
-                !module.PairingDisplayText().Contains("Pairing requested", StringComparison.Ordinal) &&
-                module.snapshot!.Paired.Any(paired => paired.BrokerId == peer.BrokerId) && module.pairingStatus == unrelatedFailure,
-                "pairing: a late successful pre-completion reply cannot replace already confirmed trust with an older pending snapshot");
-
-            Apply(view with { Paired = [] });
-            control.Pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            var invitation = new Dictionary<string, string> { ["manualPeer"] = JsonSerializer.Serialize(peer, ControlProtocol.Json) };
-            Task<string> manual = module.PairInvitationAsync(invitation);
-            Apply(view);
-            control.Pending.SetResult(new(false, "pairing_connection_refused"));
-            Pump(() => manual.IsCompleted, dispatcher);
-            shown = manual.GetAwaiter().GetResult(); control.Pending = null;
-            check(shown.StartsWith("Paired with Approved peer", StringComparison.Ordinal) &&
-                !shown.StartsWith("The broker could not request", StringComparison.Ordinal),
-                "pairing: a late failed invitation action returns current confirmed trust rather than contradicting the pane");
+                module.snapshot!.Paired.Any(paired => paired.BrokerId == peer.BrokerId),
+                "pairing: a late successful pre-completion reply cannot replace a newer status with its older pending snapshot");
 
             Apply(view with { Paired = [], PairingOffers = [offer] });
             Apply(view with { Paired = [] });
-            check(!module.PairingDisplayText().Contains("Paired with", StringComparison.Ordinal) && module.pairingFailed,
+            check(!module.PairingDisplayText().Contains("Paired with", StringComparison.Ordinal) && module.PairingDisplayText().Contains(kept, StringComparison.Ordinal),
                 "pairing: superseded or disappearing offers alone cannot imply completed trust");
             module.ApplyStatus(new(false, false, "worker_unresponsive"));
             check(!pane.Load()["pairingStatus"].Contains("Paired with", StringComparison.Ordinal) &&
-                module.pairingStatus == unrelatedFailure,
+                pane.Load()["pairingStatus"].Contains(kept, StringComparison.Ordinal) && kept.Contains("could not reach", StringComparison.Ordinal),
                 "pairing: a missing snapshot does not clear failures or assert stale live trust");
+            // r5h: each answer is its own receipt, so one approval's answer leaves every other receipt as it was.
+            Apply(view with { PairingOffers = [offer] });
             control.Failure = new OperationCanceledException("SYNTHETIC_PRIVATE_PAIRING_DIAGNOSTIC");
-            module.SendAsync(new("pair-approve", Guid.NewGuid())).GetAwaiter().GetResult();
-            control.Failure = null; control.Response = new(true, "ok", view);
-            module.SendAsync(new("pair-approve", Guid.NewGuid())).GetAwaiter().GetResult();
-            check(module.pairingFailed && pane.Load()["pairingStatus"].Contains("outcome is unconfirmed", StringComparison.Ordinal) &&
-                pane.Load()["pairingStatus"].Contains("could not reach", StringComparison.Ordinal),
-                "pairing: an uncorrelated successful confirmation cannot clear unknown or unrelated failure subjects");
+            string lostApproval = module.ApproveOfferAsync(offer).GetAwaiter().GetResult() ?? "(none)";
+            control.Failure = null; control.Response = new(true, "ok", view with { PairingOffers = [offer] });
+            string otherApproval = module.ApproveOfferAsync(offer with { RequestId = Guid.NewGuid() }).GetAwaiter().GetResult() ?? "(none)";
+            check(pane.Load()["pairingStatus"].Contains(lostApproval, StringComparison.Ordinal) && lostApproval.Contains("no answer from this PC's broker", StringComparison.Ordinal) &&
+                pane.Load()["pairingStatus"].Contains(otherApproval, StringComparison.Ordinal) && pane.Load()["pairingStatus"].Contains(kept, StringComparison.Ordinal) &&
+                !pane.Load()["pairingStatus"].Contains("SYNTHETIC_PRIVATE_PAIRING_DIAGNOSTIC", StringComparison.Ordinal),
+                "pairing: an approval's answer about one offer cannot clear another approval's or another identity's failure");
 
-            module.ResetPairingStatus();
+            module.pairingReceipts.Clear();
             Apply(view with { Paired = [], PairingOffers = [offer] });
             control.Pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            late = module.SendAsync(new("pair-approve", offer.RequestId));
+            lateSend = module.SendAsync(new("pair-approve", offer.RequestId));
             Apply(view);
             Apply(view with { Paired = [] });
             control.Pending.SetResult(new(true, "ok", view));
-            Pump(() => late.IsCompleted, dispatcher);
-            late.GetAwaiter().GetResult(); control.Pending = null;
+            Pump(() => lateSend.IsCompleted, dispatcher);
+            lateSend.GetAwaiter().GetResult(); control.Pending = null;
             check(module.snapshot!.Paired.Length == 0 && !module.PairingDisplayText().Contains("Paired with", StringComparison.Ordinal),
                 "pairing: a delayed successful approval snapshot cannot resurrect trust after a newer revocation poll");
 
             Apply(view with { Paired = [] });
             control.Pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            late = module.SendAsync(new("pair-request", Peer: peer));
+            lateSend = module.SendAsync(new("pair-request", Peer: peer));
             Apply(view with { Paired = [peer, other] });
             control.Pending.SetResult(new(true, "ok", view));
-            Pump(() => late.IsCompleted, dispatcher);
-            late.GetAwaiter().GetResult(); control.Pending = null;
+            Pump(() => lateSend.IsCompleted, dispatcher);
+            lateSend.GetAwaiter().GetResult(); control.Pending = null;
             shown = pane.Load()["pairingStatus"];
             check(module.snapshot!.Paired.Length == 2 && shown.Contains("Approved peer", StringComparison.Ordinal) &&
                 shown.Contains("Unrelated peer", StringComparison.Ordinal),

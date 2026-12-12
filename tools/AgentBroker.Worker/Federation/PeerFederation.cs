@@ -33,8 +33,39 @@ public sealed partial class PeerFederation : IPeerFederation
         public string Nonce { get; } = nonce;
         public BrokerAdvertisement Local { get; } = local;
     }
+    // Expired: this record was made when the offer passed its own deadline here (Trim), the only observed expiry.
     private sealed record Finished(BrokerAdvertisement Peer, BrokerAdvertisement Local, string Nonce,
-        string VerificationCode, DateTimeOffset Until, bool Authorized);
+        string VerificationCode, DateTimeOffset Until, bool Authorized, bool Expired = false);
+    // Lane 1211-revoke r5b (design H2): the offer an approval names is no longer pending here. An InvalidDataException as
+    // before, so callers that classify those still do; the outcome answer carries the code in its Data (InvalidDataException is
+    // sealed). r5d (Codex L, finding 3): offer_expired only when this broker saw the offer pass its deadline; a cancelled,
+    // replaced or revoked offer, or one no longer remembered, is offer_ended, which names no cause.
+    private const string OfferEndedKey = "agentbroker.offer_ended";
+    private InvalidDataException OfferEnded(Guid requestId, string message)
+    {
+        var error = new InvalidDataException(message);
+        error.Data[OfferEndedKey] = consumed.TryGetValue(requestId, out var ended) && ended.Expired
+            ? PairApproveOutcome.OfferExpired : PairApproveOutcome.OfferEnded;
+        return error;
+    }
+    // r5d (Codex L, finding 1): this broker's own save of a pairing both approvals reached (the pairing file or the state) failed.
+    // Its own class at the commit boundary, never a missing answer, an identity change or a refusal by the other broker.
+    internal const string PairingSaveFailedError = "pairing_save_failed";
+    // r5e (Codex L's review of 449c64c2, finding 1): when the store cannot even be read after that failure (an interrupted
+    // publication, which needs a reopen), nothing says whether the pairing was saved here, so it is never called a failed save.
+    internal const string PairingStateUnknownError = "pairing_state_unknown";
+    private void FinalizeOrSaveFailed(Pending item)
+    {
+        try { FinalizePair(item); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            if (SavedUnderOrUnknown(item.Offer.RequestId) is null)
+                throw new BrokerException(PairingStateUnknownError, "This broker cannot read its own pairing state.");
+            throw new BrokerException(PairingSaveFailedError, "This broker could not save the pairing.");
+        }
+    }
+    // Design H5 (owner decision): each broker's own offer lasts five minutes on its own clock, the requester's and the receiver's.
+    internal static readonly TimeSpan OfferWindow = TimeSpan.FromMinutes(5);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) {
         MaxDepth = 16, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true };
@@ -140,7 +171,7 @@ public sealed partial class PeerFederation : IPeerFederation
                     if (StringComparer.Ordinal.Compare(store.BrokerId.ToString("N"), request.Peer.BrokerId.ToString("N")) < 0)
                     {
                         var rejected = new PairingOffer(request.RequestId, request.Peer,
-                            Verification(local, request.Peer, request.RequestId, request.Nonce), Now.AddMinutes(2), false);
+                            Verification(local, request.Peer, request.RequestId, request.Nonce), Now + OfferWindow, false);
                         Remember(new(rejected, request.Nonce, local));
                         throw new BrokerException("pairing_in_progress", "Compare the current pairing offer.");
                     }
@@ -148,8 +179,8 @@ public sealed partial class PeerFederation : IPeerFederation
                 }
                 if (pending.Count >= 32) throw new InvalidDataException("Pairing offer limit reached.");
                 string code = Verification(local, request.Peer, request.RequestId, request.Nonce);
-                // Each broker owns its two-minute deadline. Remote wall clocks are not authorization evidence.
-                var offer = new PairingOffer(request.RequestId, request.Peer, code, Now.AddMinutes(2), false);
+                // Each broker owns its five-minute deadline (design H5). Remote wall clocks are not authorization evidence.
+                var offer = new PairingOffer(request.RequestId, request.Peer, code, Now + OfferWindow, false);
                 pending.Add(request.RequestId, new(offer, request.Nonce, local));
                 return Results.Json(offer, Json);
             }
@@ -168,7 +199,7 @@ public sealed partial class PeerFederation : IPeerFederation
                 item.Offer = item.Offer with { RemoteApproved = true };
                 var answer = new ApprovalAnswer(approval.RequestId, item.Nonce, item.Local,
                     item.Offer.VerificationCode, item.Offer.LocalApproved);
-                if (item.Offer.LocalApproved) FinalizePair(item);
+                if (item.Offer.LocalApproved) FinalizeOrSaveFailed(item);
                 return Results.Json(answer, Json);
             }
         })));
@@ -194,6 +225,7 @@ public sealed partial class PeerFederation : IPeerFederation
         MapMailboxOnlyEndpoints(application);
         MapAmendmentEndpoints(application);
         MapAttachmentEndpoints(application);
+        MapRevocationEndpoints(application);
     }
     private Guid RequirePeer(HttpContext c) => AuthenticatePeer(c) ?? throw new UnauthorizedAccessException("An explicitly paired TLS identity is required.");
     private static async Task<IResult> Handle(HttpContext c, Func<Task<IResult>> action)
@@ -211,6 +243,7 @@ public sealed partial class PeerFederation : IPeerFederation
         if (port == 0) throw new InvalidOperationException("Start HTTPS before starting peer federation.");
         if (enableDiscovery) { discovery = new MdnsDiscovery(LocalAdvertisement, clock, ReadPrivateAddresses); await discovery.StartAsync(token); }
         if (enableDiscovery || DiscoverySource is not null) StartReconnect(token);
+        StartPairingChecks(token);
     }
     public async Task RequestPairAsync(BrokerAdvertisement peer, CancellationToken token)
     {
@@ -224,7 +257,7 @@ public sealed partial class PeerFederation : IPeerFederation
         if (!SameIdentity(info, peer)) throw new UnauthorizedAccessException("Displayed identity changed.");
         var local = Local(source ?? throw new IOException("No direct peer connection."));
         Guid id = Guid.NewGuid(); string nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        var offer = new PairingOffer(id, peer, Verification(local, peer, id, nonce), Now.AddMinutes(2), true);
+        var offer = new PairingOffer(id, peer, Verification(local, peer, id, nonce), Now + OfferWindow, true);
         lock (gate)
         {
             Trim();
@@ -244,47 +277,107 @@ public sealed partial class PeerFederation : IPeerFederation
         }
         catch { RejectPair(id); throw; }
     }
-    public async Task ApprovePairAsync(Guid requestId, CancellationToken token)
+    public async Task ApprovePairAsync(Guid requestId, CancellationToken token) => await ApprovePairCoreAsync(requestId, token);
+
+    // Lane 1211-revoke r5b (design H2): the local pair-approve answer. Every failure, wherever it happened, is followed by a recheck
+    // of this exact request under the gate: the other broker's approval can arrive and be saved here while this call's own answer
+    // is lost, and then the honest answer is paired_local. Otherwise the failure keeps its concrete class.
+    public async Task<string> ApprovePairOutcomeAsync(Guid requestId, CancellationToken token)
+    {
+        try { return await ApprovePairCoreAsync(requestId, token); }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or IOException or
+            InvalidDataException or UnauthorizedAccessException or JsonException or BrokerException)
+        {
+            // r5e (Codex L's review of 449c64c2, finding 1): the recheck needs the store to answer. When it cannot (it must reopen
+            // after an interrupted save), neither outcome is established here, and the other broker may already have saved.
+            bool? saved = SavedUnderOrUnknown(requestId);
+            if (saved is null) throw new BrokerException(PairApproveOutcome.LocalStateUnknown, "This broker cannot read its own pairing state.");
+            if (saved.Value) return PairApproveOutcome.PairedLocal;
+            throw new BrokerException(ApprovalFailureCode(error, token), "The pairing approval did not complete.");
+        }
+    }
+
+    // A saved trust here whose agreed pair id is this request id: FinalizePair saved exactly this request, and no later pairing
+    // replaced it. A stale trust of the same identity (another pair id) is not this request.
+    private bool SavedUnder(Guid requestId) => store.Peers().Any(peer => store.PairingId(peer.BrokerId) == requestId);
+
+    // SavedUnder under the gate, or null when the store cannot be read.
+    private bool? SavedUnderOrUnknown(Guid requestId)
+    {
+        try { lock (gate) return SavedUnder(requestId); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    internal static string ApprovalFailureCode(Exception error, CancellationToken token) => error switch
+    {
+        InvalidDataException ended when ended.Data[OfferEndedKey] is string code => code,
+        BrokerException { Code: PairingSaveFailedError } => PairApproveOutcome.SaveFailed,
+        OperationCanceledException when token.IsCancellationRequested => PairApproveOutcome.Cancelled,
+        OperationCanceledException => PairApproveOutcome.NoAnswer,
+        HttpRequestException { StatusCode: HttpStatusCode.Forbidden } => PairApproveOutcome.Refused,
+        HttpRequestException http when http.HttpRequestError == HttpRequestError.SecureConnectionError ||
+            http.InnerException is System.Security.Authentication.AuthenticationException => PairApproveOutcome.TlsFailed,
+        // No status: refused, reset, or ended before a response. A connected socket proves nothing about the other side.
+        HttpRequestException { StatusCode: null } or IOException => PairApproveOutcome.NoAnswer,
+        UnauthorizedAccessException or BrokerException { Code: "peer_identity_changed" } => PairApproveOutcome.IdentityChanged,
+        BrokerException broker => broker.Code,
+        _ => ControlProtocol.FailureCode("pair-approve", error)
+    };
+
+    private async Task<string> ApprovePairCoreAsync(Guid requestId, CancellationToken token)
     {
         Pending item;
         lock (gate)
         {
             Trim();
-            if (consumed.TryGetValue(requestId, out var done) && IsAuthorized(done)) return;
-            item = pending.GetValueOrDefault(requestId) ?? throw new InvalidDataException("No current pairing offer.");
+            // r5b (H2): a consumed record proves only that this request is saved here, never that the other PC saved it, so a
+            // second press never adds certainty; and only a trust saved under this request counts, never a stale one.
+            if (consumed.TryGetValue(requestId, out var done) && IsAuthorized(done) && SavedUnder(requestId)) return PairApproveOutcome.PairedLocal;
+            item = pending.GetValueOrDefault(requestId) ?? throw OfferEnded(requestId, "No current pairing offer.");
             item.Offer = item.Offer with { LocalApproved = true };
         }
         // Never perform a callback while holding our inbound state lock: both users can
         // approve together, and each broker must remain able to receive the other's proof.
         using var client = Client(item.Offer.Peer);
         var answer = await Exchange<ApprovalAnswer>(client, HttpMethod.Post, "pair/approve",
-            new Approval(requestId, item.Nonce, item.Local, item.Offer.VerificationCode), token);
+            new Approval(requestId, item.Nonce, item.Local, item.Offer.VerificationCode), token, approval: true);
         if (answer.RequestId != requestId || answer.Nonce != item.Nonce ||
             answer.VerificationCode != item.Offer.VerificationCode || !SameIdentity(answer.Peer, item.Offer.Peer))
             throw new UnauthorizedAccessException("Pairing approval acknowledgement differs.");
         lock (gate)
         {
             Trim();
-            if (consumed.TryGetValue(requestId, out var done) && IsAuthorized(done)) return;
+            // The inbound handler completed this request while this call waited: saved here, but not by this call.
+            if (consumed.TryGetValue(requestId, out var done) && IsAuthorized(done) && SavedUnder(requestId)) return PairApproveOutcome.PairedLocal;
             if (!pending.TryGetValue(requestId, out var current) || !ReferenceEquals(current, item))
-                throw new InvalidDataException("Pairing offer expired or was rejected.");
+                throw OfferEnded(requestId, "Pairing offer expired or was rejected.");
             item.Offer = item.Offer with { RemoteApproved = item.Offer.RemoteApproved || answer.LocalApproved };
-            if (item.Offer.LocalApproved && item.Offer.RemoteApproved) FinalizePair(item);
+            if (!item.Offer.LocalApproved || !item.Offer.RemoteApproved) return PairApproveOutcome.ApprovedWaiting;
+            FinalizeOrSaveFailed(item);
+            // Bilateral only with this call's own same-request positive answer (the other broker sends LocalApproved after its
+            // own commit) and this call's own commit of this request.
+            return answer.LocalApproved && SavedUnder(requestId) ? PairApproveOutcome.Paired : PairApproveOutcome.PairedLocal;
         }
     }
     public void RejectPair(Guid requestId) { lock (gate) { if (pending.Remove(requestId, out var item)) Remember(item); } }
-    public void RevokePeer(Guid brokerId)
-    {
-        // Lane attach-pairing: the pairing is the attachment permission, so removing it here ends both at once.
-        lock (gate) { foreach (var item in pending.Values.Where(p => p.Offer.Peer.BrokerId == brokerId).ToArray()) { Remember(item); pending.Remove(item.Offer.RequestId); } store.RevokePeer(brokerId); }
-    }
+    // Lane 1211-revoke: the same local revoke as RevokePeerForNotice (PeerFederation.Revocation.cs), which also returns what it removed.
+    public void RevokePeer(Guid brokerId) => RevokePeerForNotice(brokerId);
     public async Task<PeerDirectory> GetDirectoryAsync(PeerTrust peer, CancellationToken token)
     {
         var authorization = Current(peer); using var client = Client(Advert(peer));
-        var directory = await Exchange<PeerDirectory>(client, HttpMethod.Get, "federation/directory", null, token, maximum: MaximumDirectoryBodyBytes,
-            authorization: authorization, peerBrokerId: peer.BrokerId); Current(authorization);
+        PeerDirectory directory;
+        // Lane 1211-revoke: the pinned broker's 403 here means it refused this pairing's access; only a valid directory for
+        // the pinned broker means it accepts it. Recorded for the pane only (ObservePairingAnswer), in ticket order; the
+        // pairing itself is not changed.
+        long ticket = BeginPairingObservation(peer.BrokerId);
+        try { directory = await Exchange<PeerDirectory>(client, HttpMethod.Get, "federation/directory", null, token, maximum: MaximumDirectoryBodyBytes,
+            authorization: authorization, peerBrokerId: peer.BrokerId); }
+        catch (HttpRequestException refused) when (refused.StatusCode == HttpStatusCode.Forbidden)
+        { ObservePairingAnswer(peer, authorization, ticket, refused: true); throw; }
+        Current(authorization);
         if (!PeerDirectoryPolicy.IsValid(directory, peer.BrokerId, PeerDirectoryPolicy.WireMaximumSessions))
             throw new InvalidDataException("Peer directory contains invalid or transitive identities.");
+        ObservePairingAnswer(peer, authorization, ticket, refused: false);
         return directory;
     }
     public Task<MessageReceipt> SubmitAsync(PeerTrust peer, BrokerMessage message, CancellationToken token) =>
@@ -332,24 +425,29 @@ public sealed partial class PeerFederation : IPeerFederation
         item.Offer.VerificationCode == proof.VerificationCode && SameIdentity(item.Offer.Peer, proof.Peer);
     private bool IsAuthorized(Finished done) => done.Authorized && store.Peers().Any(p =>
         p.BrokerId == done.Peer.BrokerId && p.CertificateSha256.Equals(done.Peer.CertificateSha256, StringComparison.OrdinalIgnoreCase));
+    // A retried approval of a request this broker already completed. r5b (H2): only while the saved trust's agreed pair id is
+    // this request id, so a later pairing with the same certificate never attests an old offer.
     private bool Completed(Approval proof, out Finished done)
     {
         if (consumed.TryGetValue(proof.RequestId, out var found) && found.Nonce == proof.Nonce &&
-            found.VerificationCode == proof.VerificationCode && SameIdentity(found.Peer, proof.Peer) && IsAuthorized(found))
+            found.VerificationCode == proof.VerificationCode && SameIdentity(found.Peer, proof.Peer) && IsAuthorized(found) &&
+            store.PairingId(found.Peer.BrokerId) == proof.RequestId)
         { done = found; return true; }
         done = null!; return false;
     }
     private void FinalizePair(Pending item)
     {
-        store.AuthorizePeer(Trust(item.Offer.Peer));
+        // Lane 1211-revoke: the RequestId both brokers finalize under is the pairing's agreed id (BrokerStore.Pairings).
+        store.AuthorizePeer(Trust(item.Offer.Peer), item.Offer.RequestId);
+        ForgetPairingNotices(item.Offer.Peer.BrokerId);
         Remember(item, authorized: true); pending.Remove(item.Offer.RequestId);
     }
-    private void Remember(Pending p, bool authorized = false)
+    private void Remember(Pending p, bool authorized = false, bool expired = false)
     {
-        consumed[p.Offer.RequestId] = new(p.Offer.Peer, p.Local, p.Nonce, p.Offer.VerificationCode, Now.AddMinutes(10), authorized);
+        consumed[p.Offer.RequestId] = new(p.Offer.Peer, p.Local, p.Nonce, p.Offer.VerificationCode, Now.AddMinutes(10), authorized, expired);
         if (consumed.Count > 256) consumed.Remove(consumed.MinBy(p => p.Value.Until).Key);
     }
-    private void Trim() { foreach (var p in pending.Where(p => p.Value.Offer.ExpiresAt <= Now).ToArray()) { Remember(p.Value); pending.Remove(p.Key); } foreach (var p in consumed.Where(p => p.Value.Until <= Now).ToArray()) consumed.Remove(p.Key); }
+    private void Trim() { foreach (var p in pending.Where(p => p.Value.Offer.ExpiresAt <= Now).ToArray()) { Remember(p.Value, expired: true); pending.Remove(p.Key); } foreach (var p in consumed.Where(p => p.Value.Until <= Now).ToArray()) consumed.Remove(p.Key); }
     private HttpClient Client(BrokerAdvertisement peer, Action<IPAddress>? local = null, ConnectionAttempt? attempt = null,
         Func<HttpMessageHandler, HttpMessageHandler>? wrap = null)
     {
@@ -376,7 +474,7 @@ public sealed partial class PeerFederation : IPeerFederation
         return new HttpClient(wrap is null ? handler : wrap(handler)) { BaseAddress = endpoint, Timeout = TimeSpan.FromSeconds(10) };
     }
     private async Task<T> Exchange<T>(HttpClient client, HttpMethod method, string path, object? payload, CancellationToken token,
-        int maximum = 32768, bool pairingRequest = false, BrokerStore.PeerAuthorization? authorization = null,
+        int maximum = 32768, bool pairingRequest = false, BrokerStore.PeerAuthorization? authorization = null, bool approval = false,
         Guid peerBrokerId = default, bool submission = false, int maximumRequest = 32768, ConnectionAttempt? attempt = null)
     {
         using var request = new HttpRequestMessage(method, path);
@@ -413,15 +511,25 @@ public sealed partial class PeerFederation : IPeerFederation
             byte[] refused = await Bounded(await response.Content.ReadAsStreamAsync(timeout.Token), 1024, timeout.Token);
             if (PeerAdmissionRefusal.TryRead(refused, peerBrokerId, out var refusal)) throw refusal!;
         }
-        if (pairingRequest && response.StatusCode == HttpStatusCode.Conflict)
+        if ((pairingRequest || approval) && response.StatusCode == HttpStatusCode.Conflict)
         {
             // Only the pinned peer's exact, bounded collision response has this meaning.
             // A generic conflict still follows the normal unsuccessful-HTTP path.
             byte[] conflict = await Bounded(await response.Content.ReadAsStreamAsync(timeout.Token), 1024, timeout.Token);
             try
             {
-                if (JsonSerializer.Deserialize<PairingConflict>(conflict, Json)?.Error == "pairing_in_progress")
+                string? error = JsonSerializer.Deserialize<PairingConflict>(conflict, Json)?.Error;
+                if (pairingRequest && error == "pairing_in_progress")
                     throw new BrokerException("pairing_in_progress", "Compare the current pairing offer.");
+                // r5d: the other broker received both approvals but could not save the pairing; nothing was refused.
+                if (approval && error == PairingSaveFailedError)
+                    throw new BrokerException(PairApproveOutcome.PeerSaveFailed, "The other broker could not save the pairing.");
+                // r5e (Codex L's review of 449c64c2): it cannot read its own state after a failed save, or its pairing record
+                // cannot issue another pairing (finding 8). Neither is a rejected or expired offer.
+                if (approval && error == PairingStateUnknownError)
+                    throw new BrokerException(PairApproveOutcome.PeerStateUnknown, "The other broker cannot read its own pairing state.");
+                if (approval && error == PairApproveOutcome.WitnessExhausted)
+                    throw new BrokerException(PairApproveOutcome.PeerWitnessExhausted, "The other broker's pairing record cannot issue another pairing.");
             }
             catch (JsonException) { }
         }
@@ -447,6 +555,7 @@ public sealed partial class PeerFederation : IPeerFederation
         try
         {
             await StopReconnectAsync();
+            await StopPairingChecksAsync();
             if (discovery is not null) await discovery.DisposeAsync();
         }
         finally { await pullsStopped; }

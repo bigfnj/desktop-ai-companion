@@ -153,7 +153,9 @@ public sealed partial class AgentBrokerModule
             check(preview.Contains("No request has been sent.", StringComparison.Ordinal) &&
                 PairingRequestCount(f.Control) == 1 && f.Control.Requests.LastOrDefault() is { Operation: "pair-request" } request &&
                 request.Peer == f.Peer && f.Pair.ReloadPaneAfter && f.Module.invitationArm is null &&
-                confirmed.Contains("both", StringComparison.OrdinalIgnoreCase),
+                // r5h (S2): the confirming press returns its own receipt, the newest in Pairing.
+                confirmed.StartsWith("Pairing request for " + BrokerRowName(f.Peer) + ", pressed ", StringComparison.Ordinal) &&
+                f.Module.pairingReceipts.FirstOrDefault() == confirmed,
                 "CLIPBOARD_PAIRING_PREVIEW_NO_ECHO_OWN_REFUSED_WINDOW_30_ACCEPTS: a matching second press exactly thirty seconds after arming requests the same peer");
         });
         Scenario(f =>
@@ -190,7 +192,7 @@ public sealed partial class AgentBrokerModule
             f.Arm();
             string refused = f.Press();
             check(PairingRequestCount(f.Control) == 0 && f.Module.invitationArm is null && !f.Pair.ReloadPaneAfter &&
-                refused == "That broker identity is already paired. See Paired in the Brokers list.",
+                refused == "That broker is already paired here. If the other PC no longer lists this one, tick the broker under Paired and press Revoke sharing here.",
                 "CLIPBOARD_PAIRING_PREVIEW_NO_ECHO_OWN_REFUSED_PAIRED_REFUSED: an already-paired identity clears an existing arm without sending");
         });
 
@@ -333,6 +335,19 @@ public sealed partial class AgentBrokerModule
             check(PairingRequestCount(f.Control) == 0 && f.Module.invitationArm is null && !f.Pair.ReloadPaneAfter &&
                 refused == BrokerListUnavailable,
                 "CLIPBOARD_PAIRING_PREVIEW_NO_ECHO_OWN_REFUSED_DISABLED_REFUSED: disabling AgentBroker clears its arm and cannot confirm it");
+        });
+        // r5i (Codex L's review of defb7edb, finding 6): the confirming press is dated when it is pressed, before the clipboard
+        // read, here across a minute boundary that the read crosses.
+        Scenario(f =>
+        {
+            f.Now = new DateTimeOffset(2026, 12, 12, 20, 7, 59, 900, TimeSpan.Zero);
+            DateTimeOffset pressedAt = f.Now, readAt = f.Now.AddMilliseconds(200);
+            f.Arm();
+            f.Module.readInvitationClipboard = () => { f.Now = readAt; return f.Clipboard; };
+            string receipt = f.Press();
+            check(PairingRequestCount(f.Control) == 1 && NoticeTime(pressedAt) != NoticeTime(readAt) &&
+                receipt.StartsWith("Pairing request for " + BrokerRowName(f.Peer) + ", pressed " + NoticeTime(pressedAt) + ", answered " + NoticeTime(readAt) + ": ", StringComparison.Ordinal),
+                "CLIPBOARD_PAIRING_PRESS_TIME_BEFORE_READ: the confirming press's receipt carries the time it was pressed, read before the clipboard, not the time the read returned (" + receipt + ")");
         });
     }
 }

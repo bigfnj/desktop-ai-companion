@@ -197,7 +197,7 @@ public sealed partial class AgentBrokerModule
         {
             f.Apply(f.View with { Paired = [f.Peer with { CertificateSha256 = f.Peer.CertificateSha256.ToLowerInvariant() }] });
             f.Arm();
-            check(f.Press() == "That broker identity is already paired. See Paired in the Brokers list." &&
+            check(f.Press() == "That broker is already paired here. If the other PC no longer lists this one, tick the broker under Paired and press Revoke sharing here." &&
                 f.Module.invitationArm is null && PairingRequestCount(f.Control) == 0,
                 "CLIPBOARD_PAIRING_PREVIEW_NO_ECHO_OWN_REFUSED_PAIRED_REFUSED: certificate hex casing does not invent a different identity");
         }
@@ -293,7 +293,8 @@ public sealed partial class AgentBrokerModule
     private static void RunPairingAvailabilityChecks(Action<bool, string> check, TestDispatcher dispatcher)
     {
         using var f = new ClipboardPairingFixture(dispatcher);
-        f.Module.pairingStatus = "Synthetic pairing activity.";
+        // r5h: the activity beside it is a receipt (S2), listed under the status line.
+        f.Module.pairingReceipts.Add("Synthetic receipt.");
         f.Module.snapshot = null;
         string unavailable = f.Module.PairingDisplayText();
         f.Module.snapshot = f.View;
@@ -301,9 +302,9 @@ public sealed partial class AgentBrokerModule
         f.Module.snapshot = null;
         f.Module.settings = f.Module.settings with { Enabled = false };
         string disabled = f.Module.PairingDisplayText();
-        check(unavailable.Contains("Paired broker status is unavailable.", StringComparison.Ordinal) &&
-            unavailable.Contains("Synthetic pairing activity.", StringComparison.Ordinal) &&
+        check(unavailable.StartsWith("Paired broker status is unavailable.", StringComparison.Ordinal) &&
+            unavailable.EndsWith("\nSynthetic receipt.", StringComparison.Ordinal) &&
             !healthy.Contains("unavailable", StringComparison.Ordinal) && !disabled.Contains("unavailable", StringComparison.Ordinal),
-            "PAIRING_UNAVAILABLE_WITH_ACTIVITY: missing worker status stays visible beside activity, with healthy/disabled controls");
+            "PAIRING_UNAVAILABLE_WITH_ACTIVITY: missing worker status stays visible above the pairing receipts, with healthy/disabled controls");
     }
 }

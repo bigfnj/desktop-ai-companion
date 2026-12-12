@@ -12,17 +12,20 @@ public sealed partial class AgentBrokerModule
     {
         internal List<ControlRequest> Requests { get; } = [];
         internal ControlResponse Response = new(true, "ok");
+        // Lane 1211-revoke: an answer per request when set (RunRevokeNoticeChecks), otherwise Response.
+        internal Func<ControlRequest, ControlResponse>? Respond;
         internal TaskCompletionSource<ControlResponse>? Pending;
         public Task<ControlResponse> SendAsync(string directory, ControlRequest request, CancellationToken token, int? requiredServerPid = null)
         {
             token.ThrowIfCancellationRequested();
             Requests.Add(request);
-            return Pending?.Task ?? Task.FromResult(Response);
+            return Pending?.Task ?? Task.FromResult(Respond?.Invoke(request) ?? Response);
         }
     }
 
     private static int PairingRequestCount(PaneControl control) =>
-        control.Requests.Count(request => request.Operation is "pair-request" or "pair-approve" or "pair-reject" or "peer-revoke");
+        control.Requests.Count(request => request.Operation is "pair-request" or "pair-approve" or "pair-reject" or
+            ControlProtocol.PeerRevokeOperation or ControlProtocol.PeerRevokeNotifyOperation);
 
     // Ticks exactly the rows `pick` selects on a fresh render, then presses one list action. An exception is a result too.
     private static string PressBrokerAction(OptionsPane pane, string label, Func<ListItem, bool> pick)
@@ -180,7 +183,7 @@ public sealed partial class AgentBrokerModule
             Apply(empty with { Discovered = [c] });
             string result = PressBrokerAction(pane, RequestPairingLabel, row => row.Group == DiscoveredGroup);
             check(control.Requests.LastOrDefault() is { Operation: "pair-request" } request && request.Peer == c &&
-                result.Contains("does not share sessions", StringComparison.Ordinal),
+                result.StartsWith("Pairing request for " + BrokerRowName(c) + ", pressed ", StringComparison.Ordinal),
                 "BROKER_REQUEST_EXACT_PIN: Request pairing sends the ticked broker's exact identity and certificate");
 
             // A row rendered for a discovered record that changed before the press sends nothing.
@@ -215,14 +218,8 @@ public sealed partial class AgentBrokerModule
                 result.Contains(codeC, StringComparison.Ordinal),
                 "BROKER_APPROVE_TICKED_OFFER: Codes match: approve sends the ticked offer's request and names its full code");
 
-            // The workstation that approves second: the reply's snapshot already lists the broker as paired.
-            Apply(empty with { PairingOffers = [offerA] });
-            control.Response = new(true, "ok", empty with { Paired = [a] });
-            string secondApprover = PressBrokerAction(pane, ApprovePairingLabel, row => row.Group == AwaitingGroup);
-            control.Response = new(true, "ok");
-            check(module.snapshot!.Paired.Length == 1 && secondApprover.Contains(codeA, StringComparison.Ordinal) &&
-                secondApprover.Contains(PairingCompleteSentence, StringComparison.Ordinal) && secondApprover.Contains(PairingScope, StringComparison.Ordinal),
-                "SCOPE_AT_DECISION: the workstation that approves second, and so completes the pairing, still gets the sharing scope");
+            // r5h (S2): SCOPE_AT_DECISION is retired. The approve result is exactly its receipt, so the sharing scope is stated
+            // before the press (SCOPE_BEFORE_DECISION); the second approver's receipt is in the handshake corpus (PAIRING_RULE_S2).
 
             // A rendered row binds the whole offer: a changed certificate or code under the same request sends nothing.
             Apply(empty with { PairingOffers = [offerA] });
@@ -244,22 +241,24 @@ public sealed partial class AgentBrokerModule
             before = PairingRequestCount(control);
             result = Invoke(card, ApprovePairingLabel);
             module.McpNow = () => now;
-            check(PairingRequestCount(control) == before && result.StartsWith("This offer expired.", StringComparison.Ordinal),
+            // r5e (Codex L's review of 449c64c2, finding 4): this check keeps the refusal (nothing sent, and a reason shown). What
+            // that reason may claim, only that the shown deadline passed, is PAIRING_DEADLINE_PASSED_ROW's to check.
+            check(PairingRequestCount(control) == before && result.Length != 0,
                 "BROKER_APPROVE_EXPIRED_REFUSED: an expired offer is never approved from a row still on screen");
 
             // Cancel sends pair-reject for the exact ticked request.
             result = PressBrokerAction(pane, CancelPairingLabel, row => row.Group == AwaitingGroup);
+            const string TrustNeutral = "cancelling removed no saved trust.";
             check(control.Requests.LastOrDefault() is { Operation: "pair-reject" } reject && reject.Id == offerA.RequestId &&
-                result.StartsWith("Pairing request cancelled", StringComparison.Ordinal) &&
-                result.EndsWith("No pairing was created.", StringComparison.Ordinal),
+                result.StartsWith("Cancel for " + BrokerRowName(a) + ", code " + codeA + ", pressed ", StringComparison.Ordinal) &&
+                result.EndsWith(TrustNeutral, StringComparison.Ordinal),
                 "BROKER_CANCEL_EXACT: Cancel pairing rejects the ticked request and approves nothing");
             // A broker that is already paired under the same identity can still have a fresh offer waiting; cancelling it
-            // removes only the offer, so the result must say the pairing is unchanged, never that nothing is shared (FU-2).
+            // removes only the offer, so the result must stay trust-neutral, never that nothing is shared (FU-2).
             Apply(empty with { Paired = [a], PairingOffers = [offerA] });
             result = PressBrokerAction(pane, CancelPairingLabel, row => row.Group == AwaitingGroup);
             check(control.Requests.LastOrDefault() is { Operation: "pair-reject" } keptReject && keptReject.Id == offerA.RequestId &&
-                result.StartsWith("Pairing request cancelled", StringComparison.Ordinal) &&
-                result.EndsWith(PairingCancelKeepsTrust, StringComparison.Ordinal) &&
+                result.StartsWith("Cancel for ", StringComparison.Ordinal) && result.EndsWith(TrustNeutral, StringComparison.Ordinal) &&
                 !result.Contains("Nothing is shared", StringComparison.Ordinal) && !result.Contains("No pairing was created", StringComparison.Ordinal),
                 "BROKER_CANCEL_TRUST_NEUTRAL: cancelling a fresh offer from an already paired broker says its pairing is unchanged, never that nothing is shared");
             // FU-2's other axis: the saved pairing is looked up by broker ID alone, so an offer from b's broker ID under another
@@ -272,7 +271,8 @@ public sealed partial class AgentBrokerModule
             result = PressBrokerAction(pane, CancelPairingLabel, row => row.Group == AwaitingGroup);
             check(otherCertAwaiting && PairingRequestCount(control) == beforeOtherCert + 1 &&
                 control.Requests.LastOrDefault() is { Operation: "pair-reject" } otherCertReject && otherCertReject.Id == otherCertOffer.RequestId &&
-                result == "Pairing request cancelled for Same name (" + b.BrokerId.ToString("N")[..8] + "). " + PairingCancelKeepsTrust &&
+                result.StartsWith("Cancel for Same name (" + b.BrokerId.ToString("N")[..8] + "), code " + codeA + ", pressed ", StringComparison.Ordinal) &&
+                result.EndsWith(TrustNeutral, StringComparison.Ordinal) &&
                 module.snapshot!.Paired.Length == 1 && module.snapshot.Paired[0] == b && module.snapshot.Paired[0].CertificateSha256 == cert('B'),
                 "BROKER_CANCEL_TRUST_NEUTRAL: cancelling an offer from a paired broker ID under another certificate says its saved pairing is unchanged, and leaves it");
 
@@ -287,8 +287,9 @@ public sealed partial class AgentBrokerModule
             string second = Invoke(card, RevokeSharingLabel);
             module.McpNow = () => now;
             check(afterFirst == before && !reloadAfterFirst && first.StartsWith("Press Revoke sharing again", StringComparison.Ordinal) &&
-                control.Requests.LastOrDefault() is { Operation: "peer-revoke" } revoked && revoked.Id == b.BrokerId &&
-                second.StartsWith("Sharing revoked", StringComparison.Ordinal),
+                control.Requests.LastOrDefault() is { Operation: ControlProtocol.PeerRevokeNotifyOperation } revoked && revoked.Peer == b &&
+                second.StartsWith("Revoke for " + BrokerRowName(b) + ", pressed ", StringComparison.Ordinal) &&
+                second.EndsWith(": sharing was revoked here; this worker version could not tell the other PC.", StringComparison.Ordinal),
                 "BROKER_REVOKE_TWO_PRESS: the first press only arms, the second within 15 seconds revokes the ticked broker");
             check(revoke.ReloadPaneAfter, "BROKER_REVOKE_RELOADS: a press that revoked asks the host to reload the pane");
             // The next first press, after a revoke left ReloadPaneAfter true, must not reload: the reload would disarm it.
@@ -549,7 +550,7 @@ public sealed partial class AgentBrokerModule
             var freshOffer = oldOffer with { RequestId = Guid.NewGuid(), Outbound = false, VerificationCode = "22222222 22222222 22222222 22222222" };
             module.ApplyStatus(new(true, true, "running", view with { PairingOffers = [freshOffer] }));
             string stale = Invoke(card, ApprovePairingLabel);
-            check(PairingRequestCount(control) == 0 && stale.StartsWith("This offer changed or ended", StringComparison.Ordinal),
+            check(PairingRequestCount(control) == 0 && stale == OfferGoneText,
                 "pairing: a row rendered for a replaced offer cannot approve either the old or the replacement offer");
             IReadOnlyList<ListItem> fresh = card.LoadItems();
             check(fresh.Count == 1 && fresh[0].Detail.StartsWith(freshOffer.VerificationCode, StringComparison.Ordinal) && !fresh[0].Checked,
@@ -560,12 +561,15 @@ public sealed partial class AgentBrokerModule
                 control.Requests.Single(request => request.Operation == "pair-approve").Id == freshOffer.RequestId,
                 "pairing: only an explicit press on the freshly rendered row sends its exact replacement request ID");
             module.Restart();
+            module.Restart(); // a tray off and on is two restarts before the next render
             Pump(() => module.snapshot is not null, dispatcher);
             module.ApplyStatus(new(true, true, "running", view with { PairingOffers = [freshOffer] }));
             string afterRestart = Invoke(card, ApprovePairingLabel);
+            card.LoadItems();
+            string afterRender = Invoke(card, ApprovePairingLabel);
             check(control.Requests.Count(request => request.Operation == "pair-approve") == 1 &&
-                afterRestart.StartsWith("Tick one broker", StringComparison.Ordinal),
-                "pairing: restart clears ticks and rendered rows, so no approval or rejection is sent for stale state");
+                afterRestart.StartsWith(BrokerListResetText, StringComparison.Ordinal) && afterRender.StartsWith("Tick one broker", StringComparison.Ordinal),
+                "BROKER_RESTART_CLEARS_TICKS: restart clears ticks and rendered rows, so no approval or rejection is sent for stale state; until the next render a press says so");
         }
         finally { module.Shutdown(); Pump(() => module.pending.IsCompleted, dispatcher); }
     }

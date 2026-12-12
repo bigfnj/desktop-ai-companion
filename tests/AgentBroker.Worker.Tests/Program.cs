@@ -101,6 +101,12 @@ if (args.SequenceEqual(["--waiting-mail-only"]))
     try { await WaitingMailToolChecks.RunAsync(Check); scratchAudit.PassAfterCleanup(assertions); return 0; }
     catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
 }
+// Lane 1211-revoke (AgentBroker 2.1.0): the control side of Revoke sharing (selection token, legacy op, status shape).
+if (args.SequenceEqual(["--pairing-control-only"]))
+{
+    try { await PairingControlChecks.RunAsync(Check); scratchAudit.PassAfterCleanup(assertions); return 0; }
+    catch (Exception error) { scratchAudit.ReportFailure(error); Console.WriteLine("RESULT=FAIL"); return 1; }
+}
 // 1.10.6 lane N: the Codex typed pre-frame deferral in the adapter and provider (N-broker-native-confirmation-01).
 if (args.SequenceEqual(["--codex-preframe-only"]))
 {
@@ -704,6 +710,7 @@ try
         await DirectoryStopChecks.RunAsync(Check);
         await PendingInboxToolChecks.RunAsync(Check);
         await WaitingMailToolChecks.RunAsync(Check);
+        await PairingControlChecks.RunAsync(Check);
         await RecoveryGuidanceChecks.RunAsync(Check);
         await NativeRecoveryToolChecks.RunAsync(Check);
         await MetadataChecks.RunAsync(Check);

@@ -450,7 +450,8 @@ BUSY_MAIL_1105_WITNESSES = (
             (('? SenderReceipt.From(receipt, Now, includeText)', '? SenderReceipt.From(receipt, Now, includeText, waits: store.ReadMessageWait(receipt)?.Waits)', 1),),
             'WAITING_PEER_HISTORY_OMITTED'),
     Witness('legacy-null-member-emitted', 'tools/AgentBroker.Worker/ControlProtocol.cs', 'worker', ('--waiting-mail-only',),
-            (('    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WaitingMailView? WaitingMail = null);', '    WaitingMailView? WaitingMail = null);', 1),),
+            # Lane 1211-revoke r5e (F9): re-pointed; this lane's r4/r5a moved the line, so the anchor matched 0 times.
+            (('    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WaitingMailView? WaitingMail = null,', '    WaitingMailView? WaitingMail = null,', 1),),
             'WAITING_LEGACY_STATUS_SHAPE'),
     Witness('sender-waits-empty-instead-of-null', 'tools/AgentBroker.Worker/SenderReceipt.cs', 'worker', ('--compact-receipts-only',),
             (('held ? Encoding.UTF8.GetByteCount(message.Text) : null, readAt, busySince, engine, waits);', 'held ? Encoding.UTF8.GetByteCount(message.Text) : null, readAt, busySince, engine, waits ?? []);', 1),),
@@ -974,7 +975,9 @@ ATTACHMENT_WITNESSES = (
     Witness("attachment-r2b-repair-pairedat", STORE_SOURCE_R3, "network", ATTACHMENT_GROUP,
             # R3: a same-certificate pairing no longer rotates the generation (StillPaired's PairedAt clause is gone; the
             # generation stamp carries it).
-            (("            peerAuthorizations[peer.BrokerId] = Guid.NewGuid();", "            if (existing is null) peerAuthorizations[peer.BrokerId] = Guid.NewGuid();", 1),),
+            # Lane 1211-revoke r5e (F9): re-pointed; this lane's r4/r5a moved the line, so the anchor matched 0 times.
+            # AuthorizePeerCore no longer has `existing`; TryAdd keeps the generation a pairing of the same broker already holds.
+            (("        peerAuthorizations[peer.BrokerId] = Guid.NewGuid();", "        peerAuthorizations.TryAdd(peer.BrokerId, Guid.NewGuid());", 1),),
             "ATTACHMENT_REPAIRED_BEFORE_ADMISSION: the same broker and certificate paired again after the files arrived but before admission refuse the message attachments_refused_by_policy and keep nothing"),
     # attachment-r2b-repair-certificate RETIRED in R3: StillPaired's certificate clause is gone. A new certificate always comes
     # through a revoke (AuthorizePeer refuses peer_identity_changed otherwise), and the revoke removes the generation, so no
@@ -1102,7 +1105,8 @@ ATTACHMENT_WITNESSES = (
             "ATTACHMENT_VIEW_SHAPE_BOTH_WAYS: an older pane reads this worker's status and sees every paired broker allowed while attachments are on and none while off, and this protocol still reads an older worker's allow list, unreadable list and unsaved change"),
     # Finding 4: the pairing cap is the bound on who may send files.
     Witness("attachment-pairing-cap", "src/AgentBroker.Core/BrokerStore.cs", "core", ATTACHMENT_GROUP,
-            (("            if (peers.Count >= limits.MaximumPeers) Fail(\"peer_limit\");", "            if (peers.Count > limits.MaximumPeers) Fail(\"peer_limit\");", 1),),
+            # Lane 1211-revoke r5e (F9): re-pointed; this lane's r4/r5a moved the line, so the anchor matched 0 times.
+            (("        if (state.Peers.Count(p => p.BrokerId != peer.BrokerId) >= limits.MaximumPeers) Fail(\"peer_limit\");", "        if (state.Peers.Count(p => p.BrokerId != peer.BrokerId) > limits.MaximumPeers) Fail(\"peer_limit\");", 1),),
             "ATTACHMENT_SENDERS_BOUNDED_BY_PAIRING_CAP: pairing is the attachment permission, so the 32-pairing cap bounds the brokers that may send files: a 33rd pairing is refused peer_limit and leaves 32, and pairing one of the 32 again still works"),
     # Check e: the store reads the retired sidecar again when one exists, as the retired AttachmentPolicy constructor did.
     Witness("attachment-pairing-retired-sidecar", "tools/AgentBroker.Worker/Attachments/AttachmentStore.cs", "worker", ATTACHMENT_GROUP,

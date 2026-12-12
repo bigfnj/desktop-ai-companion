@@ -116,6 +116,11 @@ async Task RunChecksAsync(string scratch)
         MailboxForwardChecks.CheckStageDiagnostics(scratch, Check);
         return;
     }
+    if (args.SequenceEqual(["--peer-revocation-only"]))
+    {
+        await PeerRevocationChecks.RunAsync(scratch, Identity, Check);
+        return;
+    }
     if (args.SequenceEqual(["--mailbox-forward-only"]))
     {
         await MailboxForwardChecks.RunAsync(scratch, Identity, Check);
@@ -263,14 +268,15 @@ async Task RunChecksAsync(string scratch)
     a.Federation.RevokePeer(b.Store.BrokerId);
     await MutualPairingChecks.RunAsync(a, b, Check, Refuses);
     await c.Federation.RequestPairAsync(b.Advertisement, default);
-    Check(b.Federation.PairingOffers.Single().ExpiresAt <= clock.GetUtcNow().AddMinutes(2), "clock-skewed initiators cannot extend the receiver's local offer deadline");
+    Check(b.Federation.PairingOffers.Single().ExpiresAt <= clock.GetUtcNow().AddMinutes(5), "clock-skewed initiators cannot extend the receiver's local offer deadline");
     Guid rejectedId = b.Federation.PairingOffers.Single().RequestId;
     b.Federation.RejectPair(rejectedId); c.Federation.RejectPair(rejectedId);
     await Refuses(() => b.Federation.ApprovePairAsync(rejectedId, default), "explicitly rejected pairing cannot become trust");
     await c.Federation.RequestPairAsync(b.Advertisement, default);
     var expiredId = b.Federation.PairingOffers.Single().RequestId;
-    clock.Advance(TimeSpan.FromMinutes(3));
-    Check(b.Federation.PairingOffers.Count == 0, "pairing offers expire after two minutes");
+    // Design H5 (r5b): five minutes on the receiver's own clock (the boundary itself is PAIRING_OFFER_WINDOW's).
+    clock.Advance(TimeSpan.FromMinutes(6));
+    Check(b.Federation.PairingOffers.Count == 0, "pairing offers expire after five minutes");
     await Refuses(() => b.Federation.ApprovePairAsync(expiredId, default), "expired pairing cannot become trust");
     Check(!b.Store.Peers().Any(p => p.BrokerId == c.Store.BrokerId), "expired or rejected offers create no transitive trust");
     using (var offers = b.Client(c.Identity))
@@ -319,6 +325,7 @@ async Task RunChecksAsync(string scratch)
     MailboxForwardChecks.CheckStageDiagnostics(scratch, Check);
     await FederationBoundaryChecks.RunAsync(scratch, Identity, Check);
     await AttachmentFederationChecks.RunAsync(scratch, Identity, Check);
+    await PeerRevocationChecks.RunAsync(scratch, Identity, Check);
 }
 
 void CheckDnsBound(IPAddress source, DateTimeOffset now)
@@ -411,7 +418,8 @@ sealed class Node : IAsyncDisposable
     public AgentBroker.Worker.Attachments.AttachmentStore? Attachments => Federation.Attachments;
     public static async Task<Node> Create(string directory, TimeProvider clock, Func<string, Guid, BrokerIdentity> loadIdentity,
         Func<IReadOnlyList<BrokerAdvertisement>>? discovered = null, TimeSpan? reconnectInterval = null, bool enableLan = true,
-        bool? attachments = null, AgentBroker.Worker.Attachments.AttachmentLimits? attachmentLimits = null, bool workerDataLayout = false)
+        bool? attachments = null, AgentBroker.Worker.Attachments.AttachmentLimits? attachmentLimits = null, bool workerDataLayout = false,
+        TimeSpan? pairingCheckPass = null, TimeSpan? pairingCheckInterval = null)
     {
         var store = new BrokerStore(workerDataLayout ? Path.Combine(directory, "store") : directory, clock: clock);
         BrokerIdentity? identity = null;
@@ -450,8 +458,17 @@ sealed class Node : IAsyncDisposable
                 Interlocked.Increment(ref probe.InfoRequests);
                 if (probe.BeforeInfo is { } beforeInfo && await beforeInfo(context)) return;
             }
-            if (context.Request.Path == "/federation/directory" && probe.BeforeDirectory is { } beforeDirectory)
-                await beforeDirectory();
+            if (context.Request.Path == "/federation/directory")
+            {
+                Interlocked.Increment(ref probe.DirectoryRequests);
+                if (probe.BeforeDirectory is { } beforeDirectory) await beforeDirectory();
+                if (probe.InterceptDirectory is { } interceptDirectory && await interceptDirectory(context)) return;
+            }
+            if (context.Request.Path == "/federation/revoke/v1")
+            {
+                Interlocked.Increment(ref probe.RevokeRequests);
+                if (probe.BeforeRevoke is { } beforeRevoke && await beforeRevoke(context)) return;
+            }
             if (context.Request.Path == "/pair/request" && probe.BeforeRequest is { } beforeRequest)
             {
                 context.Request.EnableBuffering();
@@ -465,6 +482,23 @@ sealed class Node : IAsyncDisposable
             using (var reader = new StreamReader(context.Request.Body, Encoding.UTF8, leaveOpen: true))
                 probe.LastApproval = await reader.ReadToEndAsync();
             context.Request.Body.Position = 0;
+            // Lane 1211-revoke r5b: holds an inbound approval before the handler sees it, so a check can let the other
+            // direction complete first (simultaneous approval).
+            if (probe.BeforeApprove is { } beforeApprove) await beforeApprove();
+            // r5d: holds the next answer after the handler computed it and before it is sent, so an answer prepared before a
+            // later change can arrive after it.
+            if (Interlocked.Exchange(ref probe.HoldNextApprovalResponse, null) is { } hold)
+            {
+                Stream sending = context.Response.Body;
+                await using var computed = new MemoryStream();
+                context.Response.Body = computed;
+                try { await next(context); }
+                finally { context.Response.Body = sending; }
+                await hold();
+                computed.Position = 0;
+                await computed.CopyToAsync(sending);
+                return;
+            }
             if (!probe.DropNextApprovalResponse) { await next(context); return; }
             probe.DropNextApprovalResponse = false;
             Stream original = context.Response.Body;
@@ -475,6 +509,9 @@ sealed class Node : IAsyncDisposable
         });
         federation = new PeerFederation(store, identity, new(directory, "Synthetic broker", LanPort: 0, EnableLan: enableLan), enableDiscovery: false, clock: clock)
         { DiscoverySource = discovered, ReconnectInterval = reconnectInterval ?? TimeSpan.FromSeconds(5),
+          // Lane 1211-revoke: the pairing check loop runs in every LAN node; an hour unless a check asks, so no other check
+          // sees a background directory read.
+          PairingCheckPass = pairingCheckPass ?? TimeSpan.FromHours(1), PairingCheckInterval = pairingCheckInterval ?? TimeSpan.FromSeconds(60),
           Attachments = attachments is { } enabled ? new AgentBroker.Worker.Attachments.AttachmentStore(directory, store, enabled, clock, attachmentLimits) : null };
         federation.MapEndpoints(app); await app.StartAsync(); await federation.StartAsync(default);
         return new Node { Directory = directory, Store = store, Identity = identity, Federation = federation, App = app,
@@ -534,10 +571,17 @@ sealed class PairingProbe
     public Func<HttpContext, Task<bool>>? BeforeInfo;
     public int InfoRequests;
     public Func<Task>? BeforeDirectory;
+    // Lane 1211-revoke: every /federation/directory and /federation/revoke/v1 request, and an optional revoke interception.
+    public int DirectoryRequests, RevokeRequests;
+    public Func<HttpContext, Task<bool>>? BeforeRevoke;
+    // Answers a directory request itself when it returns true (design r3: a 500, an invalid body, a silent broker).
+    public Func<HttpContext, Task<bool>>? InterceptDirectory;
     public Func<Task>? BeforeRequest;
     public string? LastRequest;
     public bool DropNextApprovalResponse;
     public string? LastApproval;
+    public Func<Task>? BeforeApprove;
+    public Func<Task>? HoldNextApprovalResponse;
     // Lane F: every /federation/attachments request this node served or intercepted, and an optional interception.
     public int AttachmentRequests;
     public Func<HttpContext, Task<bool>>? BeforeAttachment;
